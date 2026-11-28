@@ -63,6 +63,13 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 | POST | `/notifications/{device_id}/{id}/dismiss` | Best-effort, fire-and-forget |
 | POST | `/likes/toggle` | Body = `LikeToggle{device_id, device_name, entry_key, liked}` — idempotent, desired end-state not a toggle-in-place |
 
+Movie extras carry `extra_type`, `extra_title`, and the owning movie's `parent_entry_key`.
+Use the parent key for the detail screen and exclude entries with `extra_type` from movie
+shelves. Use each extra's own `entry_key` to play it. A scan can attach a dated sibling folder
+such as `Movie - Gag Reel (2020)` when the library has exactly one matching feature alongside
+it. These extras have a catalog `relative_path` and may omit `extra_relative_path` because
+they live outside the feature's folder.
+
 ### `PlaybackPreferences` → `PlaybackPlan`
 
 Request:

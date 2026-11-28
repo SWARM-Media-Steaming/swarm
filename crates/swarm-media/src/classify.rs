@@ -208,6 +208,71 @@ fn is_extras_folder(name: &str) -> bool {
     crate::plex::PlexExtraKind::from_dir_name(name).is_some()
 }
 
+pub(crate) fn dated_movie_folder(path: &str) -> Option<(&str, u32)> {
+    let (dir, _) = path.rsplit_once('/')?;
+    let folder = dir.rsplit('/').next()?.trim_end();
+    let (title, year) = folder.strip_suffix(')')?.rsplit_once(" (")?;
+    let year = parse_bare_year(year)?;
+    Some((title.trim(), year))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SiblingMovieExtra {
+    pub parent_title: String,
+    pub year: u32,
+    pub title: String,
+    pub kind: crate::plex::PlexExtraKind,
+}
+
+/// Produce possible readings of a dated clip folder. The scanner must find
+/// the owning movie before it can treat any of these readings as an extra.
+pub(crate) fn sibling_movie_extras(path: &str) -> impl Iterator<Item = SiblingMovieExtra> + '_ {
+    use crate::plex::PlexExtraKind;
+
+    dated_movie_folder(path)
+        .into_iter()
+        .flat_map(|(folder, year)| {
+            folder.match_indices(" - ").filter_map(move |(index, _)| {
+                let parent_title = clean_title(&folder[..index]);
+                let title = clean_title(&folder[index + " - ".len()..]);
+                if parent_title.is_empty() || title.is_empty() {
+                    return None;
+                }
+                // Match whole words so a label like "Trailer Breakdown" can be
+                // recognized without interpreting "trailersome" as a trailer.
+                let lower = title.to_lowercase();
+                let words: Vec<_> = lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let kind = PlexExtraKind::from_dir_name(&title).unwrap_or_else(|| {
+                    if words.windows(3).any(|w| w == ["behind", "the", "scenes"]) {
+                        PlexExtraKind::BehindTheScenes
+                    } else if words
+                        .windows(2)
+                        .any(|w| w[0] == "deleted" && matches!(w[1], "scene" | "scenes"))
+                    {
+                        PlexExtraKind::DeletedScenes
+                    } else if words.iter().any(|w| matches!(*w, "trailer" | "trailers")) {
+                        PlexExtraKind::Trailers
+                    } else {
+                        PlexExtraKind::Featurettes
+                    }
+                });
+                Some(SiblingMovieExtra {
+                    parent_title,
+                    year,
+                    title,
+                    kind,
+                })
+            })
+        })
+}
+
+pub(crate) fn movie_title_key(title: &str) -> String {
+    clean_title(title).to_lowercase()
+}
+
 #[derive(Debug)]
 struct MovieExtra {
     movie_title: String,
@@ -1754,6 +1819,38 @@ fn clean_title(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dated_sibling_movie_folder_supplies_title_year_and_kind() {
+        for (label, kind) in [
+            ("Gag Reel", "featurette"),
+            ("Alternate Deleted Scenes", "deletedScene"),
+            ("Official Trailer 2", "trailer"),
+            ("Behind the Scenes: On Set", "behindTheScenes"),
+        ] {
+            let path = format!("Movies/Bridesmaids Unrated - {label} (2011)/clip.mkv");
+            let extra = sibling_movie_extras(&path).next().unwrap();
+            assert_eq!(extra.parent_title, "Bridesmaids Unrated");
+            assert_eq!(extra.year, 2011);
+            assert_eq!(extra.title, label);
+            assert_eq!(extra.kind.slug(), kind);
+            assert!(classify(&path).unwrap().extra_kind.is_none());
+        }
+    }
+
+    #[test]
+    fn sibling_extra_pattern_requires_a_dated_directory_and_nonempty_parts() {
+        for path in [
+            "Movie - Clip (2011).mkv",
+            "Movie - Clip/clip.mkv",
+            "Movie - Clip [2011]/clip.mkv",
+            "Movie - Clip (2111)/clip.mkv",
+            "Movie (2011)/clip.mkv",
+            "Movie -  (2011)/clip.mkv",
+        ] {
+            assert!(sibling_movie_extras(path).next().is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn audio_track_with_artist_album_and_number() {

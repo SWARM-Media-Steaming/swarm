@@ -501,6 +501,24 @@ async function main() {
     failures.push("Expected a resolved client problem to remain visible with resolved status.");
   }
 
+  // A sibling-folder extra has a catalog path and a parent key, but no
+  // location relative to the feature's folder.
+  testLibraryEntries = [
+    { entry_key: "feature", kind: "movie", title: "Bridesmaids", year: 2011, relative_path: "Movies/Bridesmaids (2011)/Bridesmaids.mkv", genres: [], cast: [] },
+    { entry_key: "extra", kind: "movie", title: "Bridesmaids Unrated - Gag Reel", relative_path: "Movies/Bridesmaids Unrated - Gag Reel (2011)/clip.mkv", extra_title: "Gag Reel", extra_type: "featurette", parent_entry_key: "feature", genres: [], cast: [] },
+  ];
+  dom.window.eval(`libraryEntries = ${JSON.stringify(testLibraryEntries)}; mediaSection = "browse"; browsePath = { kind: "root" }; renderMediaTab();`);
+  const movieTiles = document.querySelectorAll("[data-movie]");
+  if (movieTiles.length !== 1 || movieTiles[0].dataset.movie !== "feature") {
+    failures.push("Expected the movie shelf to show only the feature.");
+  }
+  document.querySelector('[data-movie="feature"]')?.click();
+  const extraRow = document.querySelector(".detail-view table tbody tr");
+  const extraCells = [...(extraRow?.cells ?? [])].map(cell => cell.textContent);
+  if (JSON.stringify(extraCells) !== JSON.stringify(["Featurette", "Gag Reel", testLibraryEntries[1].relative_path])) {
+    failures.push("Expected the movie detail Extras table to show the sibling clip and its library path.");
+  }
+
   // Missing artwork is counted at its real scrape granularity. Two tracks
   // in one coverless album are one missing item, and a coverless extra does
   // not make an otherwise-artworked show look incomplete.

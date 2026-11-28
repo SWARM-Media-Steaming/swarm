@@ -11,15 +11,19 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use swarm_core::entry_key::entry_key;
-use swarm_core::peer::MediaKind;
+use swarm_core::peer::{MediaKind, PeerRequest};
 use swarm_media::roots::{MediaRoot, MediaRootAssetType, RootResolver, SharedRootResolver};
-use swarm_media::scan::{scan_root, scan_roots, scan_roots_with_options, ScanOptions};
+use swarm_media::scan::{
+    scan_root, scan_roots, scan_roots_scoped, scan_roots_with_options, ScanOptions,
+};
+use swarm_media::serve::{Body, MediaService};
 use swarm_media::store::{EntryRecord, Library};
 
 struct Fixture {
     root: PathBuf,
-    library: Library,
+    library: Arc<Library>,
     _base: PathBuf,
 }
 
@@ -33,7 +37,7 @@ async fn fixture(tag: &str) -> Fixture {
         .unwrap();
     Fixture {
         root,
-        library,
+        library: Arc::new(library),
         _base: base,
     }
 }
@@ -167,6 +171,168 @@ async fn nested_movie_extras_attach_to_the_feature_and_nearest_category_wins() {
         find(&entries, moved_path).extra_type.as_deref(),
         Some("featurette")
     );
+}
+
+#[tokio::test]
+async fn sibling_movie_extras_reclassify_without_changing_files_or_entry_keys() {
+    let fx = fixture("sibling-movie-extras").await;
+    let feature = "Movies/Bridesmaids (2011)/Bridesmaids.mkv";
+    let feature_key = entry_key(feature);
+    let mut clips = vec![
+        (
+            "Movies/Bridesmaids Unrated - Gag Reel (2011)/Bridesmaids.mkv".to_string(),
+            "featurette",
+        ),
+        (
+            "Movies/Bridesmaids Unrated - Deleted Scenes (2011)/clip.mkv".to_string(),
+            "deletedScene",
+        ),
+        (
+            "Movies/Bridesmaids Unrated - Official Trailer (2011)/clip.mkv".to_string(),
+            "trailer",
+        ),
+    ];
+    clips.extend((1..=10).map(|n| {
+        (
+            format!("Movies/Bridesmaids Unrated - Set Visit {n} (2011)/clip.mkv"),
+            "featurette",
+        )
+    }));
+    for (path, _) in &clips {
+        write(&fx.root, path, path.as_bytes());
+    }
+
+    scan_root(&fx.library, &fx.root).await.unwrap();
+    let before = fx.library.list().await.unwrap();
+    assert_eq!(before.len(), 13);
+    assert!(before.iter().all(|entry| entry.extra_type.is_none()));
+    write(&fx.root, feature, b"feature");
+    let original_tree = tree(&fx.root);
+
+    let report = scan_root(&fx.library, &fx.root).await.unwrap();
+    assert_eq!((report.added, report.updated), (1, 13));
+    assert_eq!(tree(&fx.root), original_tree);
+    // The desktop rescan runs this path-only repair immediately after walking
+    // the filesystem. It must preserve the links resolved by the scan.
+    let roots = SharedRootResolver::new(RootResolver::single(fx.root.clone()));
+    let repair = fx.library.reclassify_all(&roots).await.unwrap();
+    assert_eq!(repair.changed, 0);
+    let entries = fx.library.list().await.unwrap();
+    let (_, catalog) = fx.library.catalog_snapshot().await.unwrap();
+    assert_eq!(catalog.len(), 14);
+    assert_eq!(
+        catalog
+            .iter()
+            .filter(|entry| entry.extra_type.is_none())
+            .count(),
+        1
+    );
+    let pending = fx.library.missing_scrape().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].entry_key, feature_key);
+    let service = MediaService::new(Arc::clone(&fx.library), fx.root.clone());
+    for (path, kind) in &clips {
+        let entry = find(&entries, path);
+        assert_eq!(
+            entry.parent_entry_key.as_deref(),
+            Some(feature_key.as_str())
+        );
+        assert_eq!(entry.extra_type.as_deref(), Some(*kind));
+        assert_eq!(entry.fingerprint, find(&before, path).fingerprint);
+        let client_entry = catalog
+            .iter()
+            .find(|item| item.entry_key == entry.entry_key)
+            .unwrap();
+        assert_eq!(client_entry.relative_path.as_deref(), Some(path.as_str()));
+        assert_eq!(
+            client_entry.parent_entry_key.as_deref(),
+            Some(feature_key.as_str())
+        );
+        assert_eq!(client_entry.extra_type.as_deref(), Some(*kind));
+        let response = service
+            .resolve(&PeerRequest {
+                path: format!("/media/{}", client_entry.entry_key),
+                range: None,
+                if_none_match: None,
+                playback: None,
+                error_report: None,
+                like: None,
+            })
+            .await;
+        assert_eq!(response.header.status, 200);
+        let Body::File {
+            path: served_path, ..
+        } = response.body
+        else {
+            panic!("expected a media file for {path}");
+        };
+        assert_eq!(std::fs::read(served_path).unwrap(), path.as_bytes());
+    }
+    assert_eq!(
+        scan_root(&fx.library, &fx.root).await.unwrap().unchanged,
+        14
+    );
+
+    // A second copy anywhere in the library makes the match ambiguous.
+    let duplicate = "Other/Bridesmaids (2011)/Bridesmaids.mkv";
+    write(&fx.root, duplicate, b"second copy");
+    scan_root(&fx.library, &fx.root).await.unwrap();
+    let entries = fx.library.list().await.unwrap();
+    assert!(entries
+        .iter()
+        .all(|entry| entry.extra_type.is_none() && entry.parent_entry_key.is_none()));
+
+    std::fs::remove_file(fx.root.join(duplicate)).unwrap();
+    scan_root(&fx.library, &fx.root).await.unwrap();
+    assert_eq!(
+        fx.library
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.extra_type.is_some())
+            .count(),
+        13
+    );
+    std::fs::remove_file(fx.root.join(feature)).unwrap();
+    scan_root(&fx.library, &fx.root).await.unwrap();
+    assert!(fx
+        .library
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .all(|entry| entry.extra_type.is_none()));
+}
+
+#[tokio::test]
+async fn scoped_scan_accounts_for_duplicate_movies_in_other_roots() {
+    let fx = fixture("scoped-sibling-extras").await;
+    let roots = [
+        MediaRoot {
+            label: "local".into(),
+            path: fx.root.join("a"),
+            asset_type: MediaRootAssetType::Movies,
+        },
+        MediaRoot {
+            label: "archive".into(),
+            path: fx.root.join("b"),
+            asset_type: MediaRootAssetType::Movies,
+        },
+    ];
+    let movie = "Film (2024)/Film.mkv";
+    let clip = "Film - Trailer (2024)/clip.mkv";
+    write(&roots[0].path, movie, b"first copy");
+    write(&roots[0].path, clip, b"trailer");
+    write(&roots[1].path, movie, b"second copy");
+    scan_roots(&fx.library, &roots, None).await.unwrap();
+    scan_roots_scoped(&fx.library, &roots[..1], true, None)
+        .await
+        .unwrap();
+    let entries = fx.library.list().await.unwrap();
+    assert!(find(&entries, &format!("local/{clip}"))
+        .extra_type
+        .is_none());
 }
 
 #[tokio::test]

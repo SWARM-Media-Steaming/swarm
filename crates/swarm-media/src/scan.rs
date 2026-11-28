@@ -471,8 +471,27 @@ async fn scan_roots_scoped_inner(
     // regardless of lexicographic order or whether either file was already
     // known to the catalog.
     let mut movie_parents: HashMap<String, Vec<MovieParentCandidate>> = HashMap::new();
+    let mut sibling_parents = SiblingMovieParents::default();
+    let non_movie_overrides = library.paths_overridden_to_non_movies().await?;
+    // Roots outside this scan can still contain another copy of the feature.
+    // Include their known movies when testing uniqueness, without rescanning
+    // or updating those roots.
+    if multi_root_namespace {
+        for path in library.available_feature_paths().await? {
+            if !entry_in_completed_scope(&path) {
+                if let Some((_, under_root)) = path.split_once('/') {
+                    if let Some(classified) =
+                        classify_for_asset_type(under_root, MediaRootAssetType::Movies)
+                    {
+                        sibling_parents.insert(&path, under_root, &classified);
+                    }
+                }
+            }
+        }
+    }
     let mut parent_cursor = String::new();
     loop {
+        check_cancelled(cancel.as_deref())?;
         let files = library.scan_manifest_page(scan_id, &parent_cursor, 256).await?;
         if files.is_empty() {
             break;
@@ -488,6 +507,13 @@ async fn scan_roots_scoped_inner(
                 continue;
             };
             if classified.kind == MediaKind::Movie && classified.extra_kind.is_none() {
+                if !non_movie_overrides.contains(&file.relative_path) {
+                    sibling_parents.insert(
+                        &file.relative_path,
+                        &file.relative_under_root,
+                        &classified,
+                    );
+                }
                 movie_parents
                     .entry(parent_dir(&file.relative_path).to_string())
                     .or_default()
@@ -533,7 +559,7 @@ async fn scan_roots_scoped_inner(
                 }
             }
             let known = library.known_entry_by_path(&relative).await?;
-            let extra_metadata = classified
+            let mut extra_metadata = classified
                 .as_ref()
                 .filter(|entry| {
                     entry.extra_kind.is_some()
@@ -555,6 +581,31 @@ async fn scan_roots_scoped_inner(
                     relative_path: entry.extra_relative_path.clone(),
                     category_path: entry.extra_category_path.clone(),
                 });
+            let sibling_folder = classified.as_ref().is_some_and(|entry| {
+                entry.kind == MediaKind::Movie && entry.extra_category_path.is_none()
+            }) && classify::dated_movie_folder(&file.relative_under_root)
+                .is_some_and(|(title, _)| title.contains(" - "));
+            if sibling_folder
+                && !non_movie_overrides.contains(&relative)
+                && extra_metadata
+                    .as_ref()
+                    .is_none_or(|extra| extra.parent_entry_key.is_none())
+            {
+                if let Some((parent, extra)) = sibling_parents.resolve(
+                    &relative,
+                    &file.relative_under_root,
+                    multi_root_namespace,
+                ) {
+                    extra_metadata = Some(ExtraMetadata {
+                        parent_entry_key: Some(entry_key::entry_key(parent)),
+                        extra_type: Some(extra.kind.slug().to_string()),
+                        title: Some(extra.title),
+                        // These files are outside the parent's movie directory.
+                        // Clients use the full catalog path for their location.
+                        ..ExtraMetadata::default()
+                    });
+                }
+            }
             let mut comprehensive_fingerprint = None;
             if let Some(known_entry) = known.as_ref() {
                 if known_entry.size == file.size && known_entry.modified_time == file.modified_time {
@@ -578,7 +629,9 @@ async fn scan_roots_scoped_inner(
                         true
                     };
                     if content_matches {
-                        let metadata_changed = if let Some(metadata) = &extra_metadata {
+                        let metadata_changed = if extra_metadata.is_some() || sibling_folder {
+                            let empty = ExtraMetadata::default();
+                            let metadata = extra_metadata.as_ref().unwrap_or(&empty);
                             library
                                 .update_extra_metadata(
                                     &entry_key::entry_key(&relative),
@@ -951,7 +1004,7 @@ struct MovieParentCandidate {
     year: Option<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ExtraMetadata {
     parent_entry_key: Option<String>,
     extra_type: Option<String>,
@@ -962,6 +1015,79 @@ struct ExtraMetadata {
 
 fn parent_dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+#[derive(Default)]
+struct SiblingMovieParents(HashMap<(String, u32), Vec<String>>);
+
+impl SiblingMovieParents {
+    fn insert(&mut self, path: &str, under_root: &str, movie: &classify::Classified) {
+        let folder = classify::dated_movie_folder(under_root);
+        // A bonus file can reuse its feature's basename. For a dashed,
+        // dated directory, use the complete folder title as its identity.
+        let file_key = movie
+            .year
+            .filter(|_| folder.is_none_or(|(title, _)| !title.contains(" - ")))
+            .map(|year| (classify::movie_title_key(&movie.title), year));
+        let folder_key = folder
+            .filter(|&(_, year)| movie.year == Some(year))
+            .map(|(title, year)| (classify::movie_title_key(title), year));
+        if let Some(key) = file_key.filter(|key| Some(key) != folder_key.as_ref()) {
+            self.0.entry(key).or_default().push(path.to_string());
+        }
+        if let Some(key) = folder_key {
+            self.0.entry(key).or_default().push(path.to_string());
+        }
+    }
+
+    fn find(&self, path: &str, under_root: &str) -> Option<(&str, classify::SiblingMovieExtra)> {
+        let clip_dir = parent_dir(path);
+        let sibling_dir = parent_dir(clip_dir);
+        let mut matched = None;
+        for extra in classify::sibling_movie_extras(under_root) {
+            let title = classify::movie_title_key(&extra.parent_title);
+            let candidates = self.0.get(&(title.clone(), extra.year)).or_else(|| {
+                // Some libraries add this edition label to the clips only.
+                let title = title.strip_suffix(" unrated")?;
+                self.0.get(&(title.to_string(), extra.year))
+            });
+            let Some(candidates) = candidates else {
+                continue;
+            };
+            let mut candidates = candidates
+                .iter()
+                .filter(|candidate| parent_dir(candidate) != clip_dir);
+            let Some(candidate) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_some() || matched.is_some() {
+                return None;
+            }
+            matched = Some((candidate.as_str(), extra));
+        }
+        matched.filter(|(candidate, _)| {
+            let movie_dir = parent_dir(candidate);
+            movie_dir == sibling_dir || parent_dir(movie_dir) == sibling_dir
+        })
+    }
+
+    fn resolve(
+        &self,
+        path: &str,
+        under_root: &str,
+        namespaced: bool,
+    ) -> Option<(&str, classify::SiblingMovieExtra)> {
+        let (parent, extra) = self.find(path, under_root)?;
+        let parent_under_root = if namespaced {
+            parent.split_once('/')?.1
+        } else {
+            parent
+        };
+        // Never link an extra to another clip that would itself be hidden.
+        self.find(parent, parent_under_root)
+            .is_none()
+            .then_some((parent, extra))
+    }
 }
 
 fn resolve_movie_parent(

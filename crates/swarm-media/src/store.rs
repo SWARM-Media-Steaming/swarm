@@ -1535,6 +1535,26 @@ impl Library {
         Ok(rows.into_iter().map(EntryRecord::from).collect())
     }
 
+    /// Movie paths that can affect sibling-extra resolution during a scoped scan.
+    pub(crate) async fn available_feature_paths(&self) -> sqlx::Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT relative_path FROM library_entries \
+             WHERE available = 1 AND kind = 'movie' AND extra_type IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub(crate) async fn paths_overridden_to_non_movies(&self) -> sqlx::Result<HashSet<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT relative_path FROM library_entries WHERE kind_overridden = 1 AND kind <> 'movie'",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect())
+    }
+
     /// Durable results for the cleanup planner's conservative movie-year
     /// lookup. Positive matches are effectively immutable; unresolved and
     /// ambiguous results expire after seven days so TMDb corrections can
@@ -2932,11 +2952,12 @@ impl Library {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let mut report = ReclassifyReport::default();
         let rows: Vec<ReclassifyRow> = sqlx::query_as(
             "SELECT entry_key, relative_path, kind, show_title, season, episode, artist, album, track_number, kind_overridden, \
-             extra_type, extra_title, extra_relative_path, extra_category_path \
+             extra_type, extra_title, extra_relative_path, extra_category_path, parent_entry_key \
              FROM library_entries WHERE available = 1",
         )
         .fetch_all(&self.pool)
@@ -2957,6 +2978,7 @@ impl Library {
             old_extra_title,
             old_extra_relative_path,
             old_extra_category_path,
+            old_parent_entry_key,
         ) in rows
         {
             // A manually-reclassified entry (see `set_manual_kind`) must
@@ -2982,6 +3004,28 @@ impl Library {
             let new_season = classified.season.map(i64::from);
             let new_episode = classified.episode.map(i64::from);
             let new_track_number = classified.track_number.map(i64::from);
+            // Sibling links are resolved by the scanner against the library
+            // snapshot. The path-only repair that runs after a scan has no
+            // such context and must preserve that result for movie rows.
+            let sibling_extra = classified.kind == MediaKind::Movie
+                && old_kind == "movie"
+                && old_parent_entry_key.is_some()
+                && old_extra_type.is_some()
+                && old_extra_relative_path.is_none()
+                && old_extra_category_path.is_none()
+                && classified.extra_category_path.is_none()
+                && crate::classify::dated_movie_folder(&path_under_root)
+                    .is_some_and(|(title, _)| title.contains(" - "));
+            let (new_extra_type, new_extra_title) = if sibling_extra {
+                (old_extra_type.as_deref(), old_extra_title.as_deref())
+            } else {
+                (classified.extra_kind, classified.extra_title.as_deref())
+            };
+            let new_extra_relative_path = if sibling_extra {
+                None
+            } else {
+                classified.extra_relative_path.as_deref()
+            };
             if new_kind == old_kind
                 && classified.show_title == old_show_title
                 && new_season == old_season
@@ -2989,9 +3033,9 @@ impl Library {
                 && classified.artist == old_artist
                 && classified.album == old_album
                 && new_track_number == old_track_number
-                && classified.extra_kind == old_extra_type.as_deref()
-                && classified.extra_title == old_extra_title
-                && classified.extra_relative_path == old_extra_relative_path
+                && new_extra_type == old_extra_type.as_deref()
+                && new_extra_title == old_extra_title.as_deref()
+                && new_extra_relative_path == old_extra_relative_path.as_deref()
                 && classified.extra_category_path == old_extra_category_path
             {
                 report.unchanged += 1;
@@ -3015,9 +3059,9 @@ impl Library {
             .bind(new_episode)
             .bind(classified.year.map(i64::from))
             .bind(&new_kind)
-            .bind(classified.extra_kind)
-            .bind(&classified.extra_title)
-            .bind(&classified.extra_relative_path)
+            .bind(new_extra_type)
+            .bind(new_extra_title)
+            .bind(new_extra_relative_path)
             .bind(&classified.extra_category_path)
             .bind(&entry_key)
             .execute(&self.pool)

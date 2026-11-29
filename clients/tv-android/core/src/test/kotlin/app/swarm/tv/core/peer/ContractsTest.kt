@@ -111,6 +111,16 @@ class ContractsTest {
     }
 
     @Test
+    fun `catalog entry decodes added_at_ms and defaults it to null`() {
+        // Shape matches serde_json output for swarm_core::peer::CatalogEntry
+        // (see swarm-contract-fixtures): snake_case key, omitted when None.
+        val json = """{"entry_key":"k","fingerprint":"f","kind":"movie","title":"M","size":1,"added_at_ms":1700000000000}"""
+        assertEquals(1_700_000_000_000L, SwarmJson.decodeFromString<CatalogEntry>(json).addedAtMs)
+        val legacy = """{"entry_key":"k","fingerprint":"f","kind":"movie","title":"M","size":1}"""
+        assertNull(SwarmJson.decodeFromString<CatalogEntry>(legacy).addedAtMs)
+    }
+
+    @Test
     fun `byte range from_to matches serde's externally tagged shape`() {
         val expected = """{"path":"/media/030fe19c72f2665e6efd018a","range":{"from_to":{"start":1024,"end":null}}}"""
         val request = PeerRequest(path = "/media/030fe19c72f2665e6efd018a", range = ByteRange.FromTo(start = 1024, end = null))

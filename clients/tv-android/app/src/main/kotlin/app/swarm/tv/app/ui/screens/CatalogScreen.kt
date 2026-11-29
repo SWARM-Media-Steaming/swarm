@@ -306,7 +306,11 @@ internal fun CatalogScreen(
     val topBarFocusRequester = remember { FocusRequester() }
     // Where DOWN from the top bar lands: the category tile row's entry tile.
     val categoryEntryFocusRequester = remember { FocusRequester() }
-    val catalogListState = rememberLazyListState()
+    // Keyed on the tab: switching Movies/Shows/Music always opens the new
+    // page scrolled to the top (Continue Watching first), instead of keeping
+    // the previous tab's scroll position. Returning from a detail screen
+    // keeps the same tab, so the remembered-title restore path still works.
+    val catalogListState = remember(kindFilter) { LazyListState() }
     // Hoisted (rather than owned by GenreFilteredGrid) so the top bar can
     // scroll the picked-category grid back to its first row before focusing
     // into it. Keyed like the tile row: each pick starts a fresh grid at the top.
@@ -617,6 +621,37 @@ internal fun CatalogScreen(
                             }
                         }
 
+                        // "Recently Added", newest first, from the server's
+                        // date-added field. Hidden while searching/filtering
+                        // (like the quick-access rows) and hidden entirely
+                        // when the server doesn't send the field yet — only
+                        // one kind is ever non-empty here because `filtered`
+                        // is already scoped to the selected tab.
+                        val showRecent = !searchActive && genreFilter == null
+                        val recentMovies = remember(movies, showRecent) {
+                            if (!showRecent) emptyList()
+                            else movies.filter { it.entry.addedAtMs != null }
+                                .sortedByDescending { it.entry.addedAtMs }
+                        }
+                        val recentShows = remember(shows, showRecent) {
+                            if (!showRecent) emptyList()
+                            else shows.mapNotNull { show ->
+                                val newest = show.seasons.flatMap { it.episodes }
+                                    .mapNotNull { it.entry.addedAtMs }.maxOrNull()
+                                    ?: return@mapNotNull null
+                                show to newest
+                            }.sortedByDescending { it.second }.map { it.first }
+                        }
+                        val recentArtists = remember(artists, showRecent) {
+                            if (!showRecent) emptyList()
+                            else artists.mapNotNull { artist ->
+                                val newest = artist.albums.flatMap { it.tracks }
+                                    .mapNotNull { it.entry.addedAtMs }.maxOrNull()
+                                    ?: return@mapNotNull null
+                                artist to newest
+                            }.sortedByDescending { it.second }.map { it.first }
+                        }
+
                         // Netflix-style "Top picks in <genre>" sub-shelves, one per
                         // kind — only while browsing unfiltered-by-genre (once a
                         // genre is actually picked via the Genre button, `filtered`
@@ -697,6 +732,12 @@ internal fun CatalogScreen(
                             if (continueWatching.isNotEmpty()) nextSectionIndex++
                             val watchlistSectionIndex = nextSectionIndex.takeIf { watchlist.isNotEmpty() }
                             if (watchlist.isNotEmpty()) nextSectionIndex++
+                            val recentMoviesSectionIndex = nextSectionIndex.takeIf { recentMovies.isNotEmpty() }
+                            if (recentMovies.isNotEmpty()) nextSectionIndex++
+                            val recentShowsSectionIndex = nextSectionIndex.takeIf { recentShows.isNotEmpty() }
+                            if (recentShows.isNotEmpty()) nextSectionIndex++
+                            val recentArtistsSectionIndex = nextSectionIndex.takeIf { recentArtists.isNotEmpty() }
+                            if (recentArtists.isNotEmpty()) nextSectionIndex++
                             val movieSectionIndex = nextSectionIndex.takeIf { movies.isNotEmpty() }
                             if (movies.isNotEmpty()) nextSectionIndex++
                             nextSectionIndex += movieGenreShelves.size
@@ -719,6 +760,19 @@ internal fun CatalogScreen(
                                 // visible content card.
                             }
                             val restoringSelection = restoreSectionIndex != null
+                            // Watch state / watchlist can arrive after the
+                            // catalog: the new rows land above the viewport
+                            // while the rating-sorted shelf sits at the top.
+                            // While focus is still on the top bar (nothing
+                            // restored, user hasn't moved into the content),
+                            // pull the list back to the top so Continue
+                            // Watching / Watchlist are visible.
+                            val quickAccessRows = (if (continueWatching.isNotEmpty()) 1 else 0) +
+                                (if (watchlist.isNotEmpty()) 1 else 0)
+                            LaunchedEffect(quickAccessRows) {
+                                if (restoringSelection || !topBarHasFocus || quickAccessRows == 0) return@LaunchedEffect
+                                runCatching { catalogListState.scrollToItem(0) }
+                            }
 
                             // A genre is selected: swap the Netflix-style
                             // horizontal shelves for the same full-grid "Browse
@@ -821,10 +875,29 @@ internal fun CatalogScreen(
                                             )
                                         }
                                     }
-                                    if (movies.isNotEmpty()) {
-                                        item {
+                                    if (recentMovies.isNotEmpty()) {
+                                        item(key = "recently-added-movies") {
                                             MovieRow(
-                                                "Movies", movies, artworkUrl, onOpenMovie,
+                                                "Recently Added", recentMovies, artworkUrl, onOpenMovie,
+                                                onOpenShelf = { title, rowMovies -> onOpenMovieShelf(title, rowMovies, false) },
+                                                isTopLevel = true,
+                                                restoreFocusIndex = null,
+                                                isDefaultFocusRow = false,
+                                                isLiked = isLiked,
+                                                requestInitialFocus = automaticInitialFocusEnabled,
+                                                preview = preview,
+                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
+                                                onPreviewFocusChanged = previewFocusChanged,
+                                                onPreviewFinished = previewFinished,
+                                                rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
+                                                browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                            )
+                                        }
+                                    }
+                                    if (movies.isNotEmpty()) {
+                                        item(key = "top-rated-movies") {
+                                            MovieRow(
+                                                "Top Rated", movies, artworkUrl, onOpenMovie,
                                                 onOpenShelf = { title, rowMovies -> onOpenMovieShelf(title, rowMovies, false) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = movieRestoreIndex,
@@ -859,10 +932,29 @@ internal fun CatalogScreen(
                                             onPreviewFinished = previewFinished,
                                         )
                                     }
-                                    if (shows.isNotEmpty()) {
-                                        item {
+                                    if (recentShows.isNotEmpty()) {
+                                        item(key = "recently-added-shows") {
                                             ShowShelfRow(
-                                                "Shows", shows, artworkUrl,
+                                                "Recently Added", recentShows, artworkUrl,
+                                                onOpenShowShelf = { title, rowShows -> onOpenShowShelf(title, rowShows, false) },
+                                                onOpenShow = { onOpenShow(it, null) },
+                                                isTopLevel = true,
+                                                restoreFocusIndex = null,
+                                                isDefaultFocusRow = false,
+                                                requestInitialFocus = automaticInitialFocusEnabled,
+                                                preview = preview,
+                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
+                                                onPreviewFocusChanged = previewFocusChanged,
+                                                onPreviewFinished = previewFinished,
+                                                rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
+                                                browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                            )
+                                        }
+                                    }
+                                    if (shows.isNotEmpty()) {
+                                        item(key = "top-rated-shows") {
+                                            ShowShelfRow(
+                                                "Top Rated", shows, artworkUrl,
                                                 onOpenShowShelf = { title, rowShows -> onOpenShowShelf(title, rowShows, false) },
                                                 onOpenShow = { onOpenShow(it, null) },
                                                 isTopLevel = true,
@@ -896,10 +988,29 @@ internal fun CatalogScreen(
                                             onPreviewFinished = previewFinished,
                                         )
                                     }
-                                    if (artists.isNotEmpty()) {
-                                        item {
+                                    if (recentArtists.isNotEmpty()) {
+                                        item(key = "recently-added-music") {
                                             ArtistShelfRow(
-                                                "Music", artists, artworkUrl, artistPhotoUrl,
+                                                "Recently Added", recentArtists, artworkUrl, artistPhotoUrl,
+                                                onOpenArtistShelf = { title, rowArtists -> onOpenArtistShelf(title, rowArtists, false) },
+                                                onOpenArtist = { onOpenArtist(it, null) },
+                                                isTopLevel = true,
+                                                restoreFocusIndex = null,
+                                                isDefaultFocusRow = false,
+                                                requestInitialFocus = automaticInitialFocusEnabled,
+                                                preview = preview,
+                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
+                                                onPreviewFocusChanged = previewFocusChanged,
+                                                onPreviewFinished = previewFinished,
+                                                rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
+                                                browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                            )
+                                        }
+                                    }
+                                    if (artists.isNotEmpty()) {
+                                        item(key = "top-rated-music") {
+                                            ArtistShelfRow(
+                                                "Top Rated", artists, artworkUrl, artistPhotoUrl,
                                                 onOpenArtistShelf = { title, rowArtists -> onOpenArtistShelf(title, rowArtists, false) },
                                                 onOpenArtist = { onOpenArtist(it, null) },
                                                 isTopLevel = true,
@@ -1731,6 +1842,10 @@ private fun MovieRow(
     expandedPreviewEntryKey: String?,
     onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
     onPreviewFinished: (String) -> Unit,
+    // Lets a second same-kind shelf (Recently Added) reuse this row without
+    // duplicating the top-level UAT tags the instrumented suite navigates by.
+    rowTestTag: String? = null,
+    browseAllTestTag: String = UatTestTags.BROWSE_ALL_MOVIES,
 ) {
     val visibleMovies = remember(movies) { movies.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = movies.size > MAX_SHELF_ITEMS
@@ -1745,7 +1860,7 @@ private fun MovieRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = if (isTopLevel) Modifier.testTag(UatTestTags.SHELF_MOVIES) else Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MOVIES.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         // contentPadding, not just the Column's own outer padding: tv-material3's
@@ -1779,7 +1894,7 @@ private fun MovieRow(
                 item(key = "browse-all", contentType = "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenShelf(title, movies) },
-                        testTag = UatTestTags.BROWSE_ALL_MOVIES,
+                        testTag = browseAllTestTag,
                         focusRequester = focusRequester.takeIf { targetIndex == visibleMovies.size },
                     )
                 }
@@ -1805,6 +1920,10 @@ private fun ShowShelfRow(
     expandedPreviewEntryKey: String?,
     onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
     onPreviewFinished: (String) -> Unit,
+    // Lets a second same-kind shelf (Recently Added) reuse this row without
+    // duplicating the top-level UAT tags the instrumented suite navigates by.
+    rowTestTag: String? = null,
+    browseAllTestTag: String = UatTestTags.BROWSE_ALL_SHOWS,
 ) {
     val visibleShows = remember(shows) { shows.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = shows.size > MAX_SHELF_ITEMS
@@ -1829,7 +1948,7 @@ private fun ShowShelfRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = if (isTopLevel) Modifier.testTag(UatTestTags.SHELF_SHOWS) else Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_SHOWS.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -1857,7 +1976,7 @@ private fun ShowShelfRow(
                 item(key = "browse-all", contentType = "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenShowShelf(title, shows) },
-                        testTag = UatTestTags.BROWSE_ALL_SHOWS,
+                        testTag = browseAllTestTag,
                         focusRequester = focusRequester.takeIf { targetIndex == visibleShows.size },
                     )
                 }
@@ -1884,6 +2003,10 @@ private fun ArtistShelfRow(
     expandedPreviewEntryKey: String?,
     onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
     onPreviewFinished: (String) -> Unit,
+    // Lets a second same-kind shelf (Recently Added) reuse this row without
+    // duplicating the top-level UAT tags the instrumented suite navigates by.
+    rowTestTag: String? = null,
+    browseAllTestTag: String = UatTestTags.BROWSE_ALL_MUSIC,
 ) {
     val visibleArtists = remember(artists) { artists.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = artists.size > MAX_SHELF_ITEMS
@@ -1906,7 +2029,7 @@ private fun ArtistShelfRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = if (isTopLevel) Modifier.testTag(UatTestTags.SHELF_MUSIC) else Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MUSIC.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -1939,7 +2062,7 @@ private fun ArtistShelfRow(
                 item(key = "browse-all", contentType = "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenArtistShelf(title, artists) },
-                        testTag = UatTestTags.BROWSE_ALL_MUSIC,
+                        testTag = browseAllTestTag,
                         focusRequester = focusRequester.takeIf { targetIndex == visibleArtists.size },
                     )
                 }

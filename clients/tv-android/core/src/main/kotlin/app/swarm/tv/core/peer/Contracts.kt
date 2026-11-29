@@ -114,6 +114,11 @@ data class CatalogEntry(
     val communityRating: Double? = null,
     /** Provider vote count behind [communityRating]. */
     val communityRatingVotes: Long? = null,
+    /** First-seen timestamp (unix millis), stable across rescans. Null when the
+     * server indexed this entry before recording date-added; clients hide
+     * "Recently Added" when no entry carries it. Mirrors
+     * `swarm-core::peer::CatalogEntry::added_at_ms`. */
+    val addedAtMs: Long? = null,
     /** Number of distinct devices that currently have this liked — see [LikeToggle]. */
     val likeCount: Int = 0,
     /** IntroDB markers; retained for every supported kind even though today's player consumes intros. */

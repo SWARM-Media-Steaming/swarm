@@ -14,6 +14,8 @@ object UatTestTags {
     const val SHELF_MOVIES = "uat_shelf_movies"
     const val SHELF_SHOWS = "uat_shelf_shows"
     const val SHELF_MUSIC = "uat_shelf_music"
+    // One Recently Added shelf is visible at a time (the selected tab's kind).
+    const val SHELF_RECENTLY_ADDED = "uat_shelf_recently_added"
     const val ROW_CONTINUE_WATCHING = "uat_row_continue_watching"
     const val ROW_WATCHLIST = "uat_row_watchlist"
 
@@ -41,6 +43,7 @@ object UatTestTags {
     const val BROWSE_ALL_MOVIES = "uat_browse_all_movies"
     const val BROWSE_ALL_SHOWS = "uat_browse_all_shows"
     const val BROWSE_ALL_MUSIC = "uat_browse_all_music"
+    const val BROWSE_ALL_RECENTLY_ADDED = "uat_browse_all_recently_added"
     const val BROWSE_ALL_TITLE = "uat_browse_all_title"
     const val GRID_MOVIE_PREFIX = "uat_grid_movie_"
     const val GRID_SHOW_PREFIX = "uat_grid_show_"

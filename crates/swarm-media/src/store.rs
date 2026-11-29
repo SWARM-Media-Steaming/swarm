@@ -86,6 +86,11 @@ pub struct EntryRecord {
     pub extra_relative_path: Option<String>,
     /// Optional nested/category directory path below the movie directory.
     pub extra_category_path: Option<String>,
+    /// First-seen timestamp (unix millis) — set once when the entry is first
+    /// indexed, preserved across rescans and metadata re-scrapes. Drives the
+    /// clients' "Recently Added" rows. `None` only for rows read from a
+    /// database that predates the column and hasn't been backfilled yet.
+    pub added_at_ms: Option<i64>,
 }
 
 /// Bump whenever a successful online scrape begins populating new durable
@@ -545,9 +550,19 @@ impl Library {
             ("extra_title", "TEXT"),
             ("extra_relative_path", "TEXT"),
             ("extra_category_path", "TEXT"),
+            ("added_at_ms", "INTEGER"),
         ] {
             ensure_column(&pool, "library_entries", column, ddl_type).await?;
         }
+        // Backfill pre-existing libraries: the file's modified time is the
+        // best available proxy for when the title was first added, so older
+        // rows don't all share one migration date in "Recently Added".
+        sqlx::query(
+            "UPDATE library_entries SET added_at_ms = modified_time * 1000 \
+             WHERE added_at_ms IS NULL",
+        )
+        .execute(&pool)
+        .await?;
         for (column, ddl_type) in [("tmdb_id", "INTEGER"), ("skip_segments_json", "TEXT")] {
             ensure_column(&pool, "asset_metadata_history", column, ddl_type).await?;
         }
@@ -1022,8 +1037,8 @@ impl Library {
                 (entry_key, relative_path, kind, title, size, modified_time, fingerprint,
                  artist, album, track_number, show_title, season, episode,
                  duration_secs, video_json, audio_json, year, parent_entry_key, extra_type,
-                 extra_title, extra_relative_path, extra_category_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 extra_title, extra_relative_path, extra_category_path, added_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(entry_key) DO UPDATE SET
                 relative_path = excluded.relative_path, kind = excluded.kind, title = excluded.title,
                 size = excluded.size, modified_time = excluded.modified_time, fingerprint = excluded.fingerprint,
@@ -1034,6 +1049,7 @@ impl Library {
                 parent_entry_key = excluded.parent_entry_key, extra_type = excluded.extra_type,
                 extra_title = excluded.extra_title, extra_relative_path = excluded.extra_relative_path,
                 extra_category_path = excluded.extra_category_path,
+                added_at_ms = COALESCE(library_entries.added_at_ms, excluded.added_at_ms),
                 available = 1, missing_scan_count = 0, missing_since_ms = NULL, missing_confirmed = 0
             "#,
         )
@@ -1059,6 +1075,7 @@ impl Library {
         .bind(&record.extra_title)
         .bind(&record.extra_relative_path)
         .bind(&record.extra_category_path)
+        .bind(record.added_at_ms)
         .execute(&self.pool)
         .await?;
         sqlx::query(
@@ -3409,7 +3426,7 @@ const ENTRY_SELECT: &str =
      track_number, show_title, season, episode, duration_secs, video_json, audio_json, \
      scraped_title, episode_title, genres_json, artwork_version, year, cast_json, overview, rating, \
      community_rating, community_rating_votes, parent_entry_key, extra_type, extra_title, \
-     extra_relative_path, extra_category_path FROM library_entries";
+     extra_relative_path, extra_category_path, added_at_ms FROM library_entries";
 
 #[derive(sqlx::FromRow)]
 struct EntryRow {
@@ -3444,6 +3461,7 @@ struct EntryRow {
     extra_title: Option<String>,
     extra_relative_path: Option<String>,
     extra_category_path: Option<String>,
+    added_at_ms: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -3545,6 +3563,7 @@ impl From<EntryRow> for EntryRecord {
             extra_title: row.extra_title,
             extra_relative_path: row.extra_relative_path,
             extra_category_path: row.extra_category_path,
+            added_at_ms: row.added_at_ms,
         }
     }
 }
@@ -3666,6 +3685,7 @@ impl EntryRecord {
             // that never consume playback markers.
             skip_segments: Vec::new(),
             relative_path: Some(self.relative_path.clone()),
+            added_at_ms: self.added_at_ms,
             parent_entry_key: self.parent_entry_key.clone(),
             extra_type: self.extra_type.clone(),
             extra_title: self.extra_title.clone(),

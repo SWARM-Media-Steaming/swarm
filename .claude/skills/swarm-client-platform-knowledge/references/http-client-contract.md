@@ -70,6 +70,12 @@ such as `Movie - Gag Reel (2020)` when the library has exactly one matching feat
 it. These extras have a catalog `relative_path` and may omit `extra_relative_path` because
 they live outside the feature's folder.
 
+Catalog entries carry an optional `added_at_ms` (unix millis) — the first-seen
+timestamp, stable across rescans and metadata re-scrapes, backfilled from the
+file's modified time for libraries indexed before the field existed. Clients
+show a newest-first "Recently Added" row from it and hide the row when the
+field is missing (older server). It is omitted from the JSON when unknown.
+
 ### `PlaybackPreferences` → `PlaybackPlan`
 
 Request:

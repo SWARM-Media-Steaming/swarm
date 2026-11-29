@@ -495,6 +495,7 @@ fn from_catalog_projects_scraped_title_and_lowercased_genres() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     let li = LibraryItem::from_catalog(&entry);
     assert_eq!(li.title, "Galaxy Quest");

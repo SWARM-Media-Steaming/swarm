@@ -390,6 +390,11 @@ pub struct CatalogEntry {
     pub extra_relative_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_category_path: Option<String>,
+    /// First-seen timestamp (unix millis) — stable across rescans. `None`
+    /// for entries indexed by older servers; newer clients hide the
+    /// "Recently Added" row when it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at_ms: Option<i64>,
 }
 
 /// One TMDb credits-list entry, capped to roughly the first ten (billing
@@ -589,6 +594,7 @@ mod tests {
                 extra_title: None,
                 extra_relative_path: None,
                 extra_category_path: None,
+                added_at_ms: None,
             }],
             removed: vec![],
             reset: false,
@@ -598,6 +604,37 @@ mod tests {
             serde_json::from_str::<CatalogManifest>(&json).unwrap(),
             manifest
         );
+    }
+
+    #[test]
+    fn added_at_ms_is_optional_and_backward_compatible() {
+        // Entries written by older servers carry no date-added: they must
+        // still deserialize, with `None` so clients hide "Recently Added".
+        let legacy = serde_json::json!({
+            "entry_key": "k",
+            "fingerprint": "fp",
+            "kind": "movie",
+            "title": "Old",
+            "size": 1,
+        });
+        let entry: CatalogEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(entry.added_at_ms, None);
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(!json.contains("added_at_ms"));
+
+        // ...while a stamped entry round-trips its value.
+        let stamped = serde_json::json!({
+            "entry_key": "k",
+            "fingerprint": "fp",
+            "kind": "movie",
+            "title": "New",
+            "size": 1,
+            "added_at_ms": 1_700_000_000_000i64,
+        });
+        let entry: CatalogEntry = serde_json::from_value(stamped).unwrap();
+        assert_eq!(entry.added_at_ms, Some(1_700_000_000_000));
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains("added_at_ms"));
     }
 
     #[test]

@@ -235,7 +235,7 @@ sealed class UiState {
         val loading: Boolean = true,
         val error: String? = null,
     ) : UiState()
-    /** Music: Music row or a genre sub-shelf -> here (grouped) -> [ArtistAlbums]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Music". */
+    /** Music: Top Rated/Recently Added row or a genre sub-shelf -> here (grouped) -> [ArtistAlbums]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Music". */
     data class ArtistShelf(val catalog: Catalog, val artists: List<ArtistGroup>, val title: String, val scopedToGenre: Boolean = false) : UiState()
     /** One artist's albums; [AlbumScreen] handles focus between albums and tracks locally.
      * [genreScope] is inherited from a genre Browse All shelf so catalog
@@ -251,7 +251,7 @@ sealed class UiState {
         val initialAlbum: String? = null,
         val genreScope: String? = null,
     ) : UiState()
-    /** Movies: Movies row or a genre sub-shelf -> here ("Browse all") -> [MovieDetail]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Movies". */
+    /** Movies: Top Rated/Recently Added row or a genre sub-shelf -> here ("Browse all") -> [MovieDetail]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Movies". */
     data class MovieShelf(val catalog: Catalog, val movies: List<MergedEntry>, val title: String, val scopedToGenre: Boolean = false) : UiState()
     /** Movies: Movies row or [MovieShelf] -> here (detail before play) -> [Player]. [previous] is whichever of those it was opened from, so Back returns to the right one — same reasoning as [Player.previous]. */
     data class MovieDetail(
@@ -259,7 +259,7 @@ sealed class UiState {
         val entry: MergedEntry,
         val extras: List<MergedEntry> = emptyList(),
     ) : UiState()
-    /** Shows: Shows row or a genre sub-shelf -> here (grouped) -> [ShowSeasons]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Shows". */
+    /** Shows: Top Rated/Recently Added row or a genre sub-shelf -> here (grouped) -> [ShowSeasons]. [title] is the originating shelf name shown at the top of the grid (#353). [scopedToGenre] keeps a live catalog delta on that genre even when the name collides with "Shows". */
     data class ShowShelf(val catalog: Catalog, val shows: List<ShowGroup>, val title: String, val scopedToGenre: Boolean = false) : UiState()
     /** One show's seasons; [SeasonScreen] shows them as a two-pane season list + episode list (#495). [selectedSeason] is non-null while focus is in the episode pane.
      * [genreScope] is inherited from a genre Browse All shelf so catalog

@@ -11,9 +11,9 @@ import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.catalog.ShowGroup
 
-internal const val BROWSE_ALL_MOVIES_TITLE = "Movies"
-internal const val BROWSE_ALL_SHOWS_TITLE = "Shows"
-internal const val BROWSE_ALL_MUSIC_TITLE = "Music"
+internal const val BROWSE_ALL_MOVIES_TITLE = "Top Rated"
+internal const val BROWSE_ALL_SHOWS_TITLE = "Top Rated"
+internal const val BROWSE_ALL_MUSIC_TITLE = "Top Rated"
 
 /**
  * Narrows a catalog to the genre that originated a nested browse screen.
@@ -27,9 +27,9 @@ internal fun entriesForGenreScope(entries: List<MergedEntry>, genreScope: String
 
 /**
  * Rebuild a genre-scoped Browse All grid. [title] is the clicked shelf's
- * genre name, which may spell the same as the top-level Movies/Shows/Music
- * headings — those strings are not reserved, so membership is always the
- * genre match, never "the whole kind."
+ * genre name, which may spell the same as a kind name ("Movies"/"Shows"/
+ * "Music") or the top-level "Top Rated" heading — those strings are not
+ * reserved, so membership is always the genre match, never "the whole kind."
  */
 internal fun moviesForBrowseAll(entries: List<MergedEntry>, title: String): List<MergedEntry> =
     if (title.isBlank()) emptyList()

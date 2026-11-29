@@ -116,6 +116,7 @@ async fn transcription_queue_resumes_segments_and_cascades_with_media() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     fx.library.upsert(&entry).await.unwrap();
     assert_eq!(
@@ -237,6 +238,7 @@ fn movie_entry(entry_key: &str, relative_path: &str, fingerprint: &str) -> Entry
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     }
 }
 
@@ -1777,6 +1779,7 @@ async fn reclassify_all_repairs_stale_bonus_content_and_leaves_correct_entries_u
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     fx.library.upsert(&wrong_entry).await.unwrap();
     // upsert() deliberately never writes scrape/artwork columns (a rescan
@@ -1839,6 +1842,7 @@ async fn reclassify_all_repairs_stale_bonus_content_and_leaves_correct_entries_u
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     fx.library.upsert(&correct_entry).await.unwrap();
     fx.library
@@ -1949,6 +1953,7 @@ async fn reclassify_all_repairs_a_track_whose_only_wrong_fields_are_artist_and_a
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     fx.library.upsert(&wrong_entry).await.unwrap();
     fx.library
@@ -2334,4 +2339,140 @@ async fn unavailable_rows_are_listed_so_a_readable_file_can_be_restored_without_
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn added_at_ms_is_stable_across_rescan_upserts_and_reaches_the_catalog() {
+    let fx = fixture("added-at-ms-stable").await;
+    let record = EntryRecord {
+        entry_key: "0123456789abcdef01234567".into(),
+        relative_path: "movies/example.mp4".into(),
+        kind: MediaKind::Movie,
+        title: "Example".into(),
+        size: 100,
+        modified_time: 1_700_000_000,
+        fingerprint: "media-fingerprint".into(),
+        artist: None,
+        album: None,
+        track_number: None,
+        show_title: None,
+        season: None,
+        episode: None,
+        year: None,
+        duration_secs: None,
+        video: None,
+        audio: None,
+        scraped_title: None,
+        episode_title: None,
+        genres: Vec::new(),
+        artwork_version: 0,
+        cast: Vec::new(),
+        overview: None,
+        rating: None,
+        community_rating: None,
+        community_rating_votes: None,
+        parent_entry_key: None,
+        extra_type: None,
+        extra_title: None,
+        extra_relative_path: None,
+        extra_category_path: None,
+        added_at_ms: Some(1_700_000_000_000),
+    };
+    fx.library.upsert(&record).await.unwrap();
+
+    // A rescan re-derives the timestamp from the file, but the stored
+    // first-seen value must win — "Recently Added" must not move on every
+    // rescan or metadata re-scrape.
+    let mut rescanned = record;
+    rescanned.added_at_ms = Some(1_800_000_000_000);
+    fx.library.upsert(&rescanned).await.unwrap();
+
+    let stored = fx
+        .library
+        .get("0123456789abcdef01234567")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.added_at_ms, Some(1_700_000_000_000));
+    assert_eq!(stored.to_catalog_entry().added_at_ms, Some(1_700_000_000_000));
+}
+
+#[tokio::test]
+async fn added_at_ms_backfills_from_file_mtime_on_reopen() {
+    let base = std::env::temp_dir().join(format!("swarm-lib-added-backfill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let db_path = base.join("library.sqlite");
+    let library = Library::open(db_path.to_str().unwrap()).await.unwrap();
+    // A row from before the column existed (NULL): the open-time backfill
+    // stamps the file's modified time instead of one shared migration date.
+    library
+        .upsert(&EntryRecord {
+            entry_key: "0123456789abcdef01234567".into(),
+            relative_path: "movies/example.mp4".into(),
+            kind: MediaKind::Movie,
+            title: "Example".into(),
+            size: 100,
+            modified_time: 1_700_000_000,
+            fingerprint: "media-fingerprint".into(),
+            artist: None,
+            album: None,
+            track_number: None,
+            show_title: None,
+            season: None,
+            episode: None,
+            year: None,
+            duration_secs: None,
+            video: None,
+            audio: None,
+            scraped_title: None,
+            episode_title: None,
+            genres: Vec::new(),
+            artwork_version: 0,
+            cast: Vec::new(),
+            overview: None,
+            rating: None,
+            community_rating: None,
+            community_rating_votes: None,
+            parent_entry_key: None,
+            extra_type: None,
+            extra_title: None,
+            extra_relative_path: None,
+            extra_category_path: None,
+            added_at_ms: None,
+        })
+        .await
+        .unwrap();
+    drop(library);
+
+    let library = Library::open(db_path.to_str().unwrap()).await.unwrap();
+    let stored = library
+        .get("0123456789abcdef01234567")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.added_at_ms, Some(1_700_000_000_000));
+}
+
+#[tokio::test]
+async fn scan_stamps_added_at_ms_from_the_files_own_mtime() {
+    let fx = fixture("added-at-ms-scan").await;
+    write(&fx.root, "movies/Heat (1995)/Heat.1995.mkv", &vec![1u8; 4096]);
+    scan_root(&fx.library, &fx.root).await.unwrap();
+
+    let entries = fx.library.list().await.unwrap();
+    assert_eq!(entries.len(), 1);
+    let mtime = std::fs::metadata(fx.root.join("movies/Heat (1995)/Heat.1995.mkv"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // Same derivation the scanner uses: no shared "scanned now" date.
+    assert_eq!(entries[0].added_at_ms, Some(mtime * 1000));
+    assert_eq!(
+        entries[0].to_catalog_entry().added_at_ms,
+        Some(mtime * 1000)
+    );
 }

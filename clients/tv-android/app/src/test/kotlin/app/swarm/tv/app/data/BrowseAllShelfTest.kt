@@ -61,7 +61,7 @@ class BrowseAllShelfTest {
     @Test
     fun `genre named Movies still filters to that genre`() {
         val entries = listOf(movie("a", "Movies"), movie("b", "Comedy"))
-        assertEquals(listOf("a"), moviesForBrowseAll(entries, BROWSE_ALL_MOVIES_TITLE).map { it.fingerprint })
+        assertEquals(listOf("a"), moviesForBrowseAll(entries, "Movies").map { it.fingerprint })
     }
 
     @Test
@@ -73,7 +73,7 @@ class BrowseAllShelfTest {
     @Test
     fun `genre named Shows still filters to that genre`() {
         val entries = listOf(episode("e1", "Wire", "Shows"), episode("e2", "Friends", "Comedy"))
-        assertEquals(listOf("Wire"), showsForBrowseAll(entries, BROWSE_ALL_SHOWS_TITLE).map { it.show })
+        assertEquals(listOf("Wire"), showsForBrowseAll(entries, "Shows").map { it.show })
     }
 
     @Test
@@ -104,7 +104,7 @@ class BrowseAllShelfTest {
     @Test
     fun `genre named Music still filters to that genre`() {
         val entries = listOf(track("t1", "A", "Music"), track("t2", "B", "Jazz"))
-        assertEquals(listOf("A"), artistsForBrowseAll(entries, BROWSE_ALL_MUSIC_TITLE).map { it.artist })
+        assertEquals(listOf("A"), artistsForBrowseAll(entries, "Music").map { it.artist })
     }
 
     @Test
@@ -117,6 +117,13 @@ class BrowseAllShelfTest {
         val artists = artistsForBrowseAll(entries, "Rock")
         assertEquals(listOf("A"), artists.map { it.artist })
         assertEquals(listOf("t1"), artists.single().albums.single().tracks.map { it.fingerprint })
+    }
+
+    @Test
+    fun `top level rows share the Top Rated title`() {
+        assertEquals("Top Rated", BROWSE_ALL_MOVIES_TITLE)
+        assertEquals("Top Rated", BROWSE_ALL_SHOWS_TITLE)
+        assertEquals("Top Rated", BROWSE_ALL_MUSIC_TITLE)
     }
 
     @Test

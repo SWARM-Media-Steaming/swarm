@@ -2463,6 +2463,31 @@
         "servers": []
       },
       "timeoutSeconds": 1500
+    },
+    {
+      "command": [
+        "python3",
+        "tests/adversarial/test_issue_527_recent_row_initial_focus.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-527-recent-row-focus",
+      "name": "Adversarial: issue #527 Recently Added initial-focus order",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_527_recent_row_initial_focus.py",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ],
   "version": 1

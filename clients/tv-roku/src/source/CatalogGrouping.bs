@@ -4,14 +4,62 @@
 ' swarm-client-platform-knowledge/references/state-model.md.
 namespace Swarm.CatalogGrouping
 
+    ' Provider community score, or -1 when the server sent none -- unscored
+    ' entries sort after every scored one on the "Top Rated" shelves.
+    function RatingOf(entry as object) as dynamic
+        if entry <> invalid and entry.community_rating <> invalid and entry.community_rating >= 0
+            return entry.community_rating
+        end if
+        return -1
+    end function
+
+    ' Stable insertion sort, highest score first. Equal scores keep their
+    ' incoming order, so ties stay deterministic without a second key.
+    function SortByScoresDesc(items as object, scores as object) as object
+        decorated = []
+        i = 0
+        for each item in items
+            decorated.Push({ item: item, score: scores[i] })
+            i = i + 1
+        end for
+        for i = 1 to decorated.Count() - 1
+            current = decorated[i]
+            j = i - 1
+            while j >= 0 and decorated[j].score < current.score
+                decorated[j + 1] = decorated[j]
+                j = j - 1
+            end while
+            decorated[j + 1] = current
+        end for
+        result = []
+        for each d in decorated
+            result.Push(d.item)
+        end for
+        return result
+    end function
+
+    ' Highest community score across a show's episodes / an artist's tracks.
+    function MaxEntryRating(entries as object) as dynamic
+        best = -1
+        for each e in entries
+            score = RatingOf(e)
+            if score > best
+                best = score
+            end if
+        end for
+        return best
+    end function
+
     function Movies(entries as object) as object
         movies = []
+        scores = []
         for each e in entries
             if e.kind = "movie" and (e.extra_type = invalid or e.extra_type = "")
                 movies.Push(e)
+                scores.Push(RatingOf(e))
             end if
         end for
-        return movies
+        return SortByScoresDesc(movies, scores)
     end function
 
     ' Returns [{ title, episodes: [entries...] }], insertion-ordered by
@@ -34,13 +82,15 @@ namespace Swarm.CatalogGrouping
             end if
         end for
         result = []
+        scores = []
         for each key in order
             group = byTitle[key]
             if HasPreviewSeason(group.episodes)
                 result.Push(group)
+                scores.Push(MaxEntryRating(group.episodes))
             end if
         end for
-        return result
+        return SortByScoresDesc(result, scores)
     end function
 
     ' Numbered season (> 0) with a numbered episode (> 0). Season 0 is the
@@ -114,10 +164,13 @@ namespace Swarm.CatalogGrouping
             end if
         end for
         result = []
+        scores = []
         for each key in order
-            result.Push(byArtist[key])
+            group = byArtist[key]
+            result.Push(group)
+            scores.Push(MaxEntryRating(group.tracks))
         end for
-        return result
+        return SortByScoresDesc(result, scores)
     end function
 
     ' Groups a show's episodes by season number (nulls become "Unnumbered",

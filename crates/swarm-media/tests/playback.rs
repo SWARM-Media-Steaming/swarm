@@ -79,6 +79,7 @@ async fn music_playback_preparation_handles_unicode_normalized_smb_paths() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
     library
@@ -197,6 +198,7 @@ async fn transient_missing_file_still_negotiates_playback_once_it_appears() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
 
@@ -314,6 +316,7 @@ async fn playback_negotiation_returns_a_budgeted_direct_session_with_range_suppo
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
     let subtitle_path = root.join("subtitles").join("example.vtt");
@@ -522,6 +525,7 @@ async fn stop_releases_the_reservation_so_a_retry_no_longer_needs_the_idle_timeo
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
 
@@ -663,6 +667,7 @@ async fn dropping_a_stream_body_early_still_releases_the_session() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
 
@@ -816,6 +821,7 @@ async fn direct_play_sessions_are_not_limited_by_max_sessions() {
             extra_title: None,
             extra_relative_path: None,
             extra_category_path: None,
+            added_at_ms: None,
         };
         library.upsert(&entry).await.unwrap();
         entry_keys.push(entry_key);
@@ -940,6 +946,7 @@ async fn external_srt_sidecar_is_offered_and_served_as_webvtt() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     library.upsert(&entry).await.unwrap();
     library

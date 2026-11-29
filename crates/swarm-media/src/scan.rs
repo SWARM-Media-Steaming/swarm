@@ -713,6 +713,10 @@ async fn scan_roots_scoped_inner(
                     .unwrap_or(classified.title),
                 size: file.size,
                 modified_time: file.modified_time,
+                // First-seen value for a genuinely new entry; the file's
+                // mtime is the best available proxy. The upsert preserves a
+                // stored value, so rescans never move it.
+                added_at_ms: Some(file.modified_time.saturating_mul(1000)),
                 fingerprint: fp,
                 artist: tag
                     .as_ref()

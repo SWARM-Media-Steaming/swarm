@@ -2136,6 +2136,7 @@ mod catalog_delta_tests {
             extra_title: None,
             extra_relative_path: None,
             extra_category_path: None,
+            added_at_ms: None,
         }
     }
 

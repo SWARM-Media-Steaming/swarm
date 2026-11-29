@@ -57,6 +57,7 @@ fn sample_entry(entry_key: &str, relative_path: &str) -> EntryRecord {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     }
 }
 

@@ -62,7 +62,7 @@ Routes:
 | `/media/{entry_key}` | file bytes | legacy/unnegotiated direct play; globally upload-paced |
 | `/hls/{session_id}/master.m3u8` | multivariant playlist | ladder pruned by client limits and remaining server upload |
 | `/hls/{session_id}/{rendition}/{file}` | playlist/fMP4 bytes | four-second CMAF/fMP4 HLS; resume offset was supplied during `/play` |
-| `/errors/report` | empty (204) | request carries a client problem report for server-side triage |
+| `/errors/report` | empty (204) | request carries a client problem report for server-side triage; an `Artwork`-category report with an `entry_key` additionally triggers a targeted background re-scrape of that asset plus its show/album siblings for missing metadata and artwork (new art/metadata surfaces on TVs through the normal `/catalog/changes` feed and versioned `/art/*` URLs) |
 | `/notifications/{device_id}` | `ClientResolutionNotification[]` | resolved reports for that client that have not been dismissed |
 | `/notifications/{device_id}/{error_id}/dismiss` | empty (204) | acknowledges and dismisses one resolved-problem notification |
 | `/likes/toggle` | empty (204) | request carries an idempotent desired like state |

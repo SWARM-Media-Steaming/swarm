@@ -6,6 +6,7 @@
 //! from the library row (derived from the scanned relative path under the
 //! media root) — never from request input.
 
+use crate::adhoc::{is_artwork_problem_report, run_adhoc_artwork_refresh};
 use crate::artwork_cache::{ArtworkCacheEventKind, ArtworkCacheMonitor, ArtworkCacheSnapshot};
 use crate::bandwidth::BandwidthMeter;
 use crate::range::{content_type, resolve, ResolvedRange};
@@ -13,6 +14,7 @@ use crate::recommend::{
     recommend, DiscoveryMode, EraPreference, KindPreference, LibraryItem, Mood, ScoringWeights,
 };
 use crate::roots::{RootResolver, SharedRootResolver};
+use crate::scrape::ScrapeConfig;
 use crate::store::{ArtworkKind, Library};
 use crate::transcode::{
     hls_content_type, SessionRateLimiter, TranscodeConfig, TranscodeError, TranscodeManager,
@@ -25,7 +27,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::BufWriter;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -49,6 +51,18 @@ pub struct MediaService {
     client_names: std::sync::RwLock<HashMap<String, String>>,
     catalog_snapshots: std::sync::Mutex<VecDeque<CatalogSnapshot>>,
     bandwidth: Arc<BandwidthMeter>,
+    /// TMDb-backed adhoc refresh for TV artwork problem reports (see
+    /// [`crate::adhoc`]). Set from the desktop server's stored settings —
+    /// `None` until a key exists, in which case reports are still persisted
+    /// for triage but no provider re-scrape runs.
+    adhoc_scrape_config: std::sync::RwLock<Option<ScrapeConfig>>,
+    /// Best-effort guard so a burst of artwork reports doesn't stack
+    /// overlapping show-wide re-scrapes against the same library.
+    adhoc_refresh_running: Arc<AtomicBool>,
+    /// How many adhoc refreshes have been spawned — observability for tests
+    /// and logs (a report that should trigger one but doesn't is otherwise
+    /// indistinguishable from a triage-only category).
+    adhoc_refresh_spawns: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -464,11 +478,67 @@ impl MediaService {
             client_names: std::sync::RwLock::new(HashMap::new()),
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
+            adhoc_scrape_config: std::sync::RwLock::new(None),
+            adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
+            adhoc_refresh_spawns: AtomicU64::new(0),
         }
     }
 
     pub fn set_artwork_disk_cache_enabled(&self, enabled: bool) {
         self.artwork_cache_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Points the adhoc artwork-report refresh ([`crate::adhoc`]) at the
+    /// server's stored TMDb key. `None` disables provider re-scrapes (artwork
+    /// reports are still persisted for triage).
+    pub fn set_adhoc_scrape_config(&self, config: Option<ScrapeConfig>) {
+        *self.adhoc_scrape_config.write().unwrap() = config;
+    }
+
+    /// Spawns so far (see `adhoc_refresh_spawns`).
+    pub fn adhoc_refresh_spawn_count(&self) -> u64 {
+        self.adhoc_refresh_spawns.load(Ordering::Relaxed)
+    }
+
+    /// Best-effort kickoff for an artwork problem report: persists nothing
+    /// itself, just spawns [`run_adhoc_artwork_refresh`] for the reported
+    /// asset when one isn't already running. Never blocks or fails the
+    /// `/errors/report` round trip.
+    fn spawn_adhoc_artwork_refresh(&self, report: &swarm_core::peer::ClientErrorReport) {
+        if !is_artwork_problem_report(report) {
+            return;
+        }
+        let Some(entry_key) = report.entry_key.clone() else {
+            return;
+        };
+        let config = self.adhoc_scrape_config.read().unwrap().clone();
+        let Some(config) = config else {
+            tracing::info!(
+                entry_key,
+                "artwork problem reported but no scrape key configured; \
+                 report kept for triage with no adhoc refresh"
+            );
+            return;
+        };
+        if self
+            .adhoc_refresh_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            tracing::info!(
+                entry_key,
+                "artwork problem reported while an adhoc refresh is already running; skipping"
+            );
+            return;
+        }
+        let library = Arc::clone(&self.library);
+        let roots = self.roots.clone();
+        let running = Arc::clone(&self.adhoc_refresh_running);
+        self.adhoc_refresh_spawns.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            run_adhoc_artwork_refresh(&library, &roots, &config, &entry_key).await;
+            running.store(false, Ordering::Release);
+        });
     }
 
     pub async fn artwork_cache_snapshot(&self) -> ArtworkCacheSnapshot {
@@ -937,7 +1007,13 @@ impl MediaService {
             return status(400);
         }
         match self.library.record_client_error(report).await {
-            Ok(()) => status(204),
+            Ok(()) => {
+                // Artwork reports additionally refresh the asset (and its
+                // show/album siblings) in the background; every other
+                // category is triage-only.
+                self.spawn_adhoc_artwork_refresh(report);
+                status(204)
+            }
             Err(_) => status(500),
         }
     }

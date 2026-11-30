@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use swarm_core::entry_key::is_valid_entry_key;
 use swarm_core::peer::{
@@ -63,6 +63,13 @@ pub struct MediaService {
     /// and logs (a report that should trigger one but doesn't is otherwise
     /// indistinguishable from a triage-only category).
     adhoc_refresh_spawns: AtomicU64,
+    /// Abuse guard: when each asset was last refreshed (`ADHOC_ENTRY_COOLDOWN`)
+    /// and when any refresh last spawned (`ADHOC_MIN_SPAWN_INTERVAL`), so a
+    /// faulty or hostile client replaying artwork reports can't turn one
+    /// report category into an unbounded provider-scrape loop. Reports are
+    /// still persisted for triage either way.
+    adhoc_last_spawn: std::sync::Mutex<Option<Instant>>,
+    adhoc_last_entry_spawn: std::sync::Mutex<HashMap<String, Instant>>,
 }
 
 #[derive(Clone)]
@@ -73,6 +80,13 @@ struct CatalogSnapshot {
 
 const CATALOG_SNAPSHOT_HISTORY: usize = 16;
 const CATALOG_CHANGE_WAIT: Duration = Duration::from_secs(20);
+/// Minimum gap between two adhoc artwork-report refresh spawns. A burst of
+/// reports (retry loop, double-tap, hostile replay) still persists every
+/// report for triage, but only the first starts provider work.
+pub const ADHOC_MIN_SPAWN_INTERVAL: Duration = Duration::from_secs(60);
+/// Per-asset revisit gap: re-reporting the same entry inside this window is
+/// triage-only, since the earlier refresh already covered it.
+pub const ADHOC_ENTRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 /// Re-check interval while a `/catalog/changes` request is parked. Each
 /// check rebuilds the whole catalog snapshot (`Library::catalog_snapshot`
 /// hashes every entry), so this is deliberately not sub-second: one browsing
@@ -481,6 +495,8 @@ impl MediaService {
             adhoc_scrape_config: std::sync::RwLock::new(None),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_refresh_spawns: AtomicU64::new(0),
+            adhoc_last_spawn: std::sync::Mutex::new(None),
+            adhoc_last_entry_spawn: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -502,8 +518,8 @@ impl MediaService {
 
     /// Best-effort kickoff for an artwork problem report: persists nothing
     /// itself, just spawns [`run_adhoc_artwork_refresh`] for the reported
-    /// asset when one isn't already running. Never blocks or fails the
-    /// `/errors/report` round trip.
+    /// asset when one isn't already running and neither throttle has fired.
+    /// Never blocks or fails the `/errors/report` round trip.
     fn spawn_adhoc_artwork_refresh(&self, report: &swarm_core::peer::ClientErrorReport) {
         if !is_artwork_problem_report(report) {
             return;
@@ -520,6 +536,39 @@ impl MediaService {
             );
             return;
         };
+        let now = Instant::now();
+        let throttled_globally = match *self.adhoc_last_spawn.lock().unwrap() {
+            Some(last) => now.duration_since(last) < ADHOC_MIN_SPAWN_INTERVAL,
+            None => false,
+        };
+        if throttled_globally {
+            tracing::info!(
+                entry_key,
+                "artwork problem reported inside the global adhoc throttle window; \
+                 report kept for triage with no new refresh"
+            );
+            return;
+        }
+        {
+            let mut entries = self.adhoc_last_entry_spawn.lock().unwrap();
+            let cooling_down = match entries.get(&entry_key) {
+                Some(last) => now.duration_since(*last) < ADHOC_ENTRY_COOLDOWN,
+                None => false,
+            };
+            if cooling_down {
+                tracing::info!(
+                    entry_key,
+                    "artwork problem re-reported inside the per-asset adhoc cooldown; \
+                     report kept for triage with no new refresh"
+                );
+                return;
+            }
+            // Bound the table while holding the lock: distinct forged keys
+            // must not grow it without limit.
+            entries.retain(|_, at| now.duration_since(*at) < ADHOC_ENTRY_COOLDOWN);
+            entries.insert(entry_key.clone(), now);
+        }
+        *self.adhoc_last_spawn.lock().unwrap() = Some(now);
         if self
             .adhoc_refresh_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

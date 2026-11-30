@@ -228,3 +228,77 @@ async fn artwork_report_without_scrape_key_is_triage_only() {
     assert_eq!(row.scraped_title, None);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Abuse guard (issue #531): replaying the same artwork report — a stuck
+/// retry loop or a hostile client hammering `/errors/report` — must not
+/// stack provider scrapes. Every repeat is still persisted for triage, but
+/// only the first spawns a refresh.
+#[tokio::test]
+async fn repeat_artwork_report_for_same_entry_spawns_once() {
+    let (service, library, entry_key, root) = scanned_service("repeat").await;
+    service.set_adhoc_scrape_config(Some(unreachable_config()));
+
+    for _ in 0..5 {
+        let resolved = service.resolve(&report_request(artwork_report(&entry_key))).await;
+        assert_eq!(resolved.header.status, 204);
+    }
+    assert_eq!(library.client_error_count().await.unwrap(), 5);
+    assert_eq!(service.adhoc_refresh_spawn_count(), 1);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+async fn scanned_two_movie_service(
+    tag: &str,
+) -> (MediaService, Arc<Library>, Vec<String>, std::path::PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "swarm-adhoc-{tag}-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    for (title, file) in [
+        ("Heat (1995)", "Heat.1995.mkv"),
+        ("Aliens (1986)", "Aliens.1986.mkv"),
+    ] {
+        std::fs::create_dir_all(root.join(format!("movies/{title}"))).unwrap();
+        std::fs::write(root.join(format!("movies/{title}/{file}")), vec![0u8; 10]).unwrap();
+    }
+    let library = Arc::new(
+        Library::open(root.join("library.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    scan_root(&library, &root).await.unwrap();
+    let mut keys: Vec<String> = library
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.entry_key)
+        .collect();
+    keys.sort();
+    assert_eq!(keys.len(), 2);
+    let service = MediaService::new(library.clone(), root.clone());
+    (service, library, keys, root)
+}
+
+/// Abuse guard (issue #531): a burst of artwork reports across *different*
+/// assets must not spawn back-to-back show-wide scrapes either — the global
+/// throttle holds the burst to one refresh while every report is kept.
+#[tokio::test]
+async fn rapid_reports_for_different_entries_spawn_once() {
+    let (service, library, keys, root) = scanned_two_movie_service("burst").await;
+    service.set_adhoc_scrape_config(Some(unreachable_config()));
+
+    for key in &keys {
+        let resolved = service.resolve(&report_request(artwork_report(key))).await;
+        assert_eq!(resolved.header.status, 204);
+    }
+    assert_eq!(library.client_error_count().await.unwrap(), 2);
+    assert_eq!(service.adhoc_refresh_spawn_count(), 1);
+    std::fs::remove_dir_all(&root).ok();
+}

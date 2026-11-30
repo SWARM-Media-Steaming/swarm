@@ -147,6 +147,10 @@ const INFO_TOPICS = {
     icon: "bi-shield-lock", title: "App permissions",
     body: "SWARM needs two kinds of one-time macOS access: folder access, to read the media folders you add as library locations (including network shares and removable drives), and local network access, so Fire TV and Android TV apps can find and pair with this server. Both are normally requested once during first-run setup. macOS remembers your answer for good, so SWARM never has to ask again — unless you revoke it yourself. Use the buttons here to jump straight to the right System Settings pane, whether you're granting access for the first time or fixing a \"Don't Allow\" answered by mistake.",
   },
+  "local-credits": {
+    icon: "bi-skip-end-fill", title: "End credits detection",
+    body: "SWARM looks at the last 10 minutes of each episode on this computer to find where the end credits start, so Up next can appear then instead of at the very end of the file. It pauses while someone is streaming or while the library is being scanned, and it picks up where it left off after a restart. When TheIntroDB already has a credits marker, that one is used. A marker found here only fills the gap. Progress stays on the Media tab.",
+  },
   "local-subtitles": {
     icon: "bi-badge-cc-fill", title: "Local subtitle generation",
     body: "SWARM can generate English subtitles locally with Whisper. The first run downloads and verifies a compact model of about 142 MB. Processing can take roughly as long as the video—or considerably longer on older CPUs—and uses sustained CPU. SWARM always pauses this work during library scans, and by default also pauses while anyone is streaming. Work is saved in ten-minute sections and resumes after disabling, closing, or restarting the app. Each generated subtitle is saved next to its source file, named after it with a \"-whisper-english-subtitles.vtt\" suffix, so it travels with the media. Use a movie or episode's Manage panel to generate a subtitle for just that one item, or turn on bulk generation here for the whole library — optionally skipping anything that already has a subtitle.",

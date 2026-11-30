@@ -23,6 +23,14 @@ let allCategories = []; // every distinct genre/category currently in use — re
 let groupRescrapeRunning = false;
 const KIND_FILTER_LABELS = { all: "Filter: all kinds", movie: "Filter: Movies", episode: "Filter: Shows", track: "Filter: Music" };
 
+function formatCreditsClock(startMs) {
+  if (startMs == null || startMs < 0) return "";
+  const total = Math.floor(startMs / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return ` (${minutes}:${seconds})`;
+}
+
 function formatBytes(bytes) {
   if (!bytes) return "0 MB";
   return `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB`;
@@ -73,6 +81,43 @@ async function refreshTranscriptionProgress() {
 }
 
 setInterval(refreshTranscriptionProgress, 1000);
+
+async function refreshCreditsDetectionProgress() {
+  const fill = document.getElementById("creditsDetectionProgressFill");
+  if (!fill) return;
+  try {
+    const status = await invoke("get_credits_detection_status");
+    const done = (status.completed || 0) + (status.failed || 0);
+    const total = done + (status.queued || 0) + (status.analyzing || 0);
+    let percent = 0;
+    if (total > 0) {
+      const partial = status.phase === "analyzing" ? 0.5 : 0;
+      percent = (done + partial) / total * 100;
+    } else if (status.phase === "idle") {
+      percent = 100;
+    }
+    percent = Math.max(0, Math.min(100, percent));
+    fill.style.width = `${percent}%`;
+    document.getElementById("creditsDetectionProgressPercent").textContent = `${Math.round(percent)}%`;
+    document.getElementById("creditsDetectionProgressText").textContent = status.message || "";
+    let counts = "";
+    if (status.current_title) {
+      counts = status.current_title;
+    } else if (total > 0) {
+      counts = `${status.completed} complete · ${status.queued} queued${status.failed ? ` · ${status.failed} failed` : ""}`;
+    }
+    if (status.compared > 0) {
+      counts = `${counts}${counts ? " · " : ""}${status.agreed}/${status.compared} agree with TheIntroDB`;
+    }
+    document.getElementById("creditsDetectionProgressCounts").textContent = counts;
+    document.getElementById("creditsDetectionProgress").classList.toggle("transcription-progress-active", status.phase === "analyzing");
+  } catch (_) {
+    document.getElementById("creditsDetectionProgressText").textContent = "Credits detection status will appear when the media server is ready.";
+    document.getElementById("creditsDetectionProgressCounts").textContent = "";
+  }
+}
+
+setInterval(refreshCreditsDetectionProgress, 1000);
 
 // ---- permanent asset deletion ---------------------------------------------
 
@@ -208,7 +253,7 @@ function hasUsefulMetadata(entry) {
 }
 
 async function refreshMedia() {
-  await Promise.all([refreshLibrary(), refreshTranscriptionProgress()]);
+  await Promise.all([refreshLibrary(), refreshTranscriptionProgress(), refreshCreditsDetectionProgress()]);
 }
 
 async function refreshLibrary() {
@@ -784,6 +829,15 @@ async function populateAssetChecklist(entry) {
       addTriState(`TheIntroDB skip markers (${detail.introdb_segment_count})`, "have");
     } else {
       addTriState("TheIntroDB skip markers — none published", "na");
+    }
+    const creditsSource = detail.credits_source || "none";
+    const creditsClock = formatCreditsClock(detail.credits_start_ms);
+    if (creditsSource === "introdb") {
+      addTriState(`End credits — TheIntroDB${creditsClock}`, "have");
+    } else if (creditsSource === "local") {
+      addTriState(`End credits — detected on this server${creditsClock}`, "have");
+    } else {
+      addTriState("End credits marker", "missing");
     }
   }
 

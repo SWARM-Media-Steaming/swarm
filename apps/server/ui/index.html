@@ -343,6 +343,17 @@
           <span id="transcriptionProgressCounts" class="muted"></span>
         </div>
       </div>
+      <div id="creditsDetectionProgress" class="transcription-progress" aria-live="polite">
+        <div class="transcription-progress-head">
+          <span class="info-trigger" data-info="local-credits" tabindex="0" role="button"><i class="bi bi-skip-end-fill heading-icon"></i> End credits detection <i class="bi bi-info-circle info-affordance"></i></span>
+          <span id="creditsDetectionProgressPercent" class="muted">0%</span>
+        </div>
+        <div class="progress-bar"><div id="creditsDetectionProgressFill" class="progress-bar-fill"></div></div>
+        <div class="transcription-progress-copy">
+          <span id="creditsDetectionProgressText" class="muted">Loading status…</span>
+          <span id="creditsDetectionProgressCounts" class="muted"></span>
+        </div>
+      </div>
       <div id="libraryMaintenanceProgress" class="library-maintenance-progress d-none" aria-live="polite">
         <div class="library-maintenance-progress-head">
           <span id="libraryMaintenanceProgressStage">Preparing library update…</span>

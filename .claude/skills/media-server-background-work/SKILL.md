@@ -82,6 +82,14 @@ default-off desktop preference. Music provider work remains grouped once per
 artist/album, and its not-found/failure issues must continue through the
 server notification path.
 
+## Local credits detection
+
+End-credits detection is the same durable queue as transcription, with two differences. There is no model download and no settings toggle: the worker always runs, and it pauses while anyone is streaming or while a library scan holds `scan_active`. The artifact is a row in `local_credits_markers`, not a file beside the video, so the sidecar filename rules do not apply.
+
+The job analyzes only the last 10 minutes (`blackdetect` and `silencedetect` via ffmpeg, plus an optional `fpcalc` tail fingerprint compared with other episodes of the same season). TheIntroDB still wins when it already published a credits start. A local marker is published only when it falls in the same end window the TV clients use. Record `introdb_checked_at_ms` on every TheIntroDB lookup; "Only scrape missing data" re-queries a result with no credits marker after about 30 days, and a never-looked-up episode or movie once it has a TMDb match, without rewriting the rest of the metadata.
+
+Dashboard progress stays on the Media tab, outside the library re-render, polled about once a second, with an `INFO_TOPICS` entry `local-credits`. The Media detail checklist says whether the credits marker came from TheIntroDB, this server, or neither.
+
 ## Install optional models safely
 
 Do not ask users to install a transcription executable. Link `whisper.cpp`

@@ -278,4 +278,202 @@ namespace Swarm.CatalogGrouping
         return "Season " + season.ToStr()
     end function
 
+    ' The episode after current, matching CatalogGrouping.kt nextEpisode:
+    ' next in the same season, else the first episode of the next season.
+    ' Seasons are numeric order with unnumbered last. Episodes with no
+    ' number sort after numbered ones, then by title. Shows that share a
+    ' scraped_title majority are one show, including across season boundaries.
+    function NextEpisode(current as object, entries as object) as dynamic
+        if current = invalid or entries = invalid or current.kind <> "episode"
+            return invalid
+        end if
+        episodes = []
+        for each e in entries
+            if e <> invalid and e.kind = "episode"
+                episodes.Push(e)
+            end if
+        end for
+        canonical = CanonicalShowKeys(episodes)
+        groupKey = CanonicalGroupKey(current, canonical)
+        mine = []
+        for each e in episodes
+            if CanonicalGroupKey(e, canonical) = groupKey
+                mine.Push(e)
+            end if
+        end for
+        seasons = SortedSeasonGroups(mine)
+        seasonIndex = -1
+        episodeIndex = -1
+        for i = 0 to seasons.Count() - 1
+            eps = seasons[i].episodes
+            for j = 0 to eps.Count() - 1
+                if seasonIndex < 0 and eps[j].fingerprint <> invalid and eps[j].fingerprint = current.fingerprint
+                    seasonIndex = i
+                    episodeIndex = j
+                end if
+            end for
+        end for
+        if seasonIndex < 0 or episodeIndex < 0
+            return invalid
+        end if
+        eps = seasons[seasonIndex].episodes
+        if episodeIndex + 1 < eps.Count()
+            return eps[episodeIndex + 1]
+        end if
+        if seasonIndex + 1 < seasons.Count()
+            nextEps = seasons[seasonIndex + 1].episodes
+            if nextEps.Count() > 0
+                return nextEps[0]
+            end if
+        end if
+        return invalid
+    end function
+
+    function ShowNameOf(e as object) as string
+        if e.show_title <> invalid and e.show_title <> ""
+            return e.show_title
+        end if
+        return "Unknown Show"
+    end function
+
+    function CanonicalShowKeys(episodes as object) as object
+        countsByShow = {}
+        for each e in episodes
+            scraped = ""
+            if e.scraped_title <> invalid
+                scraped = e.scraped_title
+            end if
+            if scraped <> ""
+                showKey = ShowNameOf(e)
+                if not countsByShow.DoesExist(showKey)
+                    countsByShow[showKey] = {}
+                end if
+                bucket = countsByShow[showKey]
+                n = 0
+                if bucket.DoesExist(scraped)
+                    n = bucket[scraped]
+                end if
+                bucket[scraped] = n + 1
+                countsByShow[showKey] = bucket
+            end if
+        end for
+        canonical = {}
+        for each showKey in countsByShow.Keys()
+            bucket = countsByShow[showKey]
+            bestName = ""
+            bestCount = -1
+            for each name in bucket.Keys()
+                count = bucket[name]
+                if count > bestCount
+                    bestCount = count
+                    bestName = name
+                end if
+            end for
+            canonical[showKey] = bestName
+        end for
+        return canonical
+    end function
+
+    function CanonicalGroupKey(e as object, canonical as object) as string
+        raw = ShowNameOf(e)
+        if canonical.DoesExist(raw)
+            return canonical[raw]
+        end if
+        return raw
+    end function
+
+    function SortedSeasonGroups(episodes as object) as object
+        bySeason = {}
+        order = []
+        for each e in episodes
+            key = SeasonSortKey(e.season)
+            if not bySeason.DoesExist(key)
+                bySeason[key] = { season: e.season, episodes: [], sortKey: key }
+                order.Push(key)
+            end if
+            bySeason[key].episodes.Push(e)
+        end for
+        groups = []
+        for each key in order
+            groups.Push(bySeason[key])
+        end for
+        for i = 1 to groups.Count() - 1
+            current = groups[i]
+            j = i - 1
+            while j >= 0 and SeasonKeyAfter(groups[j].sortKey, current.sortKey)
+                groups[j + 1] = groups[j]
+                j = j - 1
+            end while
+            groups[j + 1] = current
+        end for
+        for each group in groups
+            group.episodes = SortedEpisodes(group.episodes)
+        end for
+        return groups
+    end function
+
+    ' "null" sorts after every numbered season. Numbered keys are zero-padded
+    ' so a string compare matches numeric order, including season 0.
+    function SeasonSortKey(season as dynamic) as string
+        if season = invalid
+            return "null"
+        end if
+        number = Int(season)
+        if number < 0
+            number = 0
+        end if
+        text = number.ToStr()
+        while Len(text) < 8
+            text = "0" + text
+        end while
+        return "n" + text
+    end function
+
+    function SeasonKeyAfter(left as string, right as string) as boolean
+        if left = "null" and right <> "null"
+            return true
+        end if
+        if right = "null"
+            return false
+        end if
+        return left > right
+    end function
+
+    function SortedEpisodes(episodes as object) as object
+        sorted = []
+        for each e in episodes
+            sorted.Push(e)
+        end for
+        for i = 1 to sorted.Count() - 1
+            current = sorted[i]
+            j = i - 1
+            while j >= 0 and EpisodeAfter(sorted[j], current)
+                sorted[j + 1] = sorted[j]
+                j = j - 1
+            end while
+            sorted[j + 1] = current
+        end for
+        return sorted
+    end function
+
+    function EpisodeAfter(left as object, right as object) as boolean
+        leftMissing = left.episode = invalid
+        rightMissing = right.episode = invalid
+        if leftMissing <> rightMissing
+            return leftMissing
+        end if
+        if not leftMissing and Int(left.episode) <> Int(right.episode)
+            return Int(left.episode) > Int(right.episode)
+        end if
+        leftTitle = ""
+        rightTitle = ""
+        if left.title <> invalid
+            leftTitle = LCase(left.title)
+        end if
+        if right.title <> invalid
+            rightTitle = LCase(right.title)
+        end if
+        return leftTitle > rightTitle
+    end function
+
 end namespace

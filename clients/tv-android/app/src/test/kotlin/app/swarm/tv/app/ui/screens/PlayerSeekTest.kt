@@ -46,6 +46,29 @@ class PlayerSeekTest {
     }
 
     @Test
+    fun `open-ended credits pop up next only inside the ending window`() {
+        // Loki S1E1: credits at 48:22 of a 52:00 episode, open-ended.
+        val loki = SkipSegment(SkipSegmentKind.CREDITS, startMs = 2_902_042L, endMs = null)
+        val duration = 3_120_000L
+        assertEquals(loki, creditsUpNextSegment(listOf(loki), 2_902_042L, duration))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_041L, duration))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), duration, duration))
+
+        val hour = 3_600_000L
+        val early = SkipSegment(SkipSegmentKind.CREDITS, startMs = 1_200_000L, endMs = null)
+        val afterEnd = SkipSegment(SkipSegmentKind.CREDITS, startMs = hour + 1_000L, endMs = null)
+        assertEquals(null, creditsUpNextSegment(listOf(early), 1_200_000L, hour))
+        assertEquals(null, creditsUpNextSegment(listOf(afterEnd), hour - 1_000L, hour))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_042L, 0L))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_042L, C.TIME_UNSET))
+
+        val closed = SkipSegment(SkipSegmentKind.CREDITS, startMs = 3_100_000L, endMs = 3_400_000L)
+        assertEquals(closed, creditsUpNextSegment(listOf(closed), 3_100_000L, hour))
+        assertEquals(null, activeSkipSegment(listOf(loki), 2_902_042L, SkipSegmentKind.CREDITS))
+        assertEquals(null, nextPostCreditsOffer(listOf(loki), 2_902_042L, duration, true, null, null))
+    }
+
+    @Test
     fun `intro may begin with episode but must have a skip target`() {
         val openingIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = null, endMs = 15_000L)
         val openEndedIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = 10_000L, endMs = null)

@@ -18,14 +18,15 @@
  * last-watched position.
  *
  * Continue/autoplay: when [hasNext] is true, the same "Up next" overlay can
- * appear two ways (#80). If the episode's IntroDB markers include a CREDITS
- * segment, the overlay pops as soon as playback enters it — mirroring how
- * streaming apps offer the next episode while credits roll instead of over a
- * dead black frame — and Cancel/Back there just dismisses the overlay so
- * credits keep playing underneath. Otherwise (no credits marker, or the
- * viewer already dismissed that early offer) it falls back to appearing when
- * playback reaches `Player.STATE_ENDED` naturally, where Cancel/Back instead
- * exits through [onBack] since there is nothing left to keep watching. Either
+ * appear two ways (#80, #536). If the episode's credits marker — including
+ * an open-ended one that runs to the end of the file — starts inside the
+ * last ten minutes and past halfway, the overlay pops as soon as playback
+ * enters it. A marker that starts after the file or far earlier is ignored.
+ * Cancel/Back there just dismisses the overlay so credits keep playing
+ * underneath. Otherwise (no trusted credits marker, or the viewer already
+ * dismissed that early offer) it falls back to appearing when playback
+ * reaches `Player.STATE_ENDED` naturally, where Cancel/Back instead exits
+ * through [onBack] since there is nothing left to keep watching. Either
  * way, "Play now" behaves the same. Manual-exit resume/position-save is
  * untouched by any of this — [onDispose] always fires the same report
  * regardless of which path led to disposal.
@@ -214,6 +215,40 @@ internal fun activeSkipSegment(segments: List<SkipSegment>, positionMs: Long, ki
 
 internal fun activeIntroSegment(segments: List<SkipSegment>, positionMs: Long): SkipSegment? =
     activeSkipSegment(segments, positionMs, SkipSegmentKind.INTRO)
+
+/** How close to the end a credits start must fall before it may pop Up next.
+ * Keep in sync with `swarm_media::credits::CREDITS_TAIL_WINDOW_MS`. */
+internal const val CREDITS_UP_NEXT_TAIL_MS = 10 * 60 * 1000L
+
+/** Earliest media time at which a credits start is trusted. `null` when the
+ * duration is unknown — Up next then waits for the real end of the file. */
+internal fun creditsWindowStartMs(durationMs: Long): Long? {
+    if (durationMs <= 0L) return null
+    val half = durationMs / 2
+    val tail = (durationMs - CREDITS_UP_NEXT_TAIL_MS).coerceAtLeast(0L)
+    return maxOf(half, tail)
+}
+
+/**
+ * CREDITS marker that should pop Up next and show the "Credits" label.
+ * Open-ended markers (`endMs == null`) run to [durationMs]. Skip intro and
+ * the movie "Skip credits" offer stay on [activeSkipSegment], which still
+ * requires a real end to jump to.
+ */
+internal fun creditsUpNextSegment(
+    segments: List<SkipSegment>,
+    positionMs: Long,
+    durationMs: Long,
+): SkipSegment? {
+    val earliest = creditsWindowStartMs(durationMs) ?: return null
+    return segments.firstOrNull { segment ->
+        if (segment.kind != SkipSegmentKind.CREDITS) return@firstOrNull false
+        val start = segment.startMs ?: return@firstOrNull false
+        if (start < 0L || start >= durationMs || start < earliest) return@firstOrNull false
+        val end = segment.endMs ?: durationMs
+        end > start && positionMs >= start && positionMs < end
+    }
+}
 
 /**
  * Next value for the on-surface "Skip intro" offer, given the live playhead.
@@ -1087,10 +1122,12 @@ fun PlayerScreen(
             // continue prompt) is up, and on identity against
             // dismissedCreditsSegment so cancelling the offer doesn't
             // re-trigger it on the very next poll of the same segment.
+            val position = controllerPlayer.currentPosition
+            val durationMs = controllerPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            val creditsNow = creditsUpNextSegment(entry.entry.skipSegments, position, durationMs)
             if (entry.entry.kind == MediaKind.EPISODE && hasNext && segmentsVisible) {
-                val credits = activeSkipSegment(entry.entry.skipSegments, controllerPlayer.currentPosition, SkipSegmentKind.CREDITS)
-                if (credits != null && credits != dismissedCreditsSegment) {
-                    continuePromptCreditsSegment = credits
+                if (creditsNow != null && creditsNow != dismissedCreditsSegment) {
+                    continuePromptCreditsSegment = creditsNow
                     showContinuePrompt = true
                     onPreloadNext()
                 }
@@ -1098,10 +1135,9 @@ fun PlayerScreen(
             sectionLabel = if (!segmentsVisible) {
                 null
             } else {
-                val position = controllerPlayer.currentPosition
                 when {
                     activeSkipSegment(entry.entry.skipSegments, position, SkipSegmentKind.RECAP) != null -> "Recap"
-                    activeSkipSegment(entry.entry.skipSegments, position, SkipSegmentKind.CREDITS) != null -> "Credits"
+                    creditsNow != null -> "Credits"
                     else -> null
                 }
             }

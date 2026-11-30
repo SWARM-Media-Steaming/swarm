@@ -1186,6 +1186,13 @@ impl ServerCore {
         self.service.set_artwork_disk_cache_enabled(enabled);
     }
 
+    /// Points the adhoc TV-artwork-report refresh at the server's stored
+    /// TMDb key (`None` disables provider re-scrapes; reports are still
+    /// persisted for triage either way).
+    pub fn set_adhoc_scrape_config(&self, config: Option<ScrapeConfig>) {
+        self.service.set_adhoc_scrape_config(config);
+    }
+
     /// Scrape metadata/artwork for entries that don't have any yet. Rejects
     /// a concurrent call rather than racing two bulk jobs against the same
     /// library (the Drone's module-level-lock discipline). `progress_tx`,

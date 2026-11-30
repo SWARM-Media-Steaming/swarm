@@ -322,6 +322,14 @@ impl AppState {
                 let core = ServerCore::start(config).await.map_err(|e| e.to_string())?;
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
                 core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
+                // Lets TV "Report a problem → Artwork" reports trigger a
+                // targeted provider re-scrape (see swarm_media::adhoc).
+                core.set_adhoc_scrape_config(settings.tmdb_api_key.clone().map(|tmdb_api_key| {
+                    ScrapeConfig {
+                        tmdb_api_key: Some(tmdb_api_key),
+                        ..Default::default()
+                    }
+                }));
                 core.set_local_transcription_enabled(settings.local_transcription_enabled);
                 core.set_transcription_pause_while_streaming(settings.transcription_pause_while_streaming);
                 core.set_transcription_skip_if_subtitles_exist(settings.transcription_skip_if_subtitles_exist);
@@ -1933,7 +1941,11 @@ async fn remove_media_root<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-async fn set_tmdb_api_key<R: tauri::Runtime>(app: tauri::AppHandle<R>, key: String) -> Result<(), String> {
+async fn set_tmdb_api_key<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    key: String,
+) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
     let mut settings: Settings = settings::load(&dir);
     settings.tmdb_api_key = if key.trim().is_empty() {
@@ -1941,7 +1953,18 @@ async fn set_tmdb_api_key<R: tauri::Runtime>(app: tauri::AppHandle<R>, key: Stri
     } else {
         Some(key.trim().to_string())
     };
-    settings::save(&dir, &settings).map_err(|e| e.to_string())
+    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    // Keep the adhoc artwork-report refresh pointed at the current key
+    // without requiring a restart (see swarm_media::adhoc).
+    if let Some(core) = state.core.get() {
+        core.set_adhoc_scrape_config(settings.tmdb_api_key.clone().map(|tmdb_api_key| {
+            ScrapeConfig {
+                tmdb_api_key: Some(tmdb_api_key),
+                ..Default::default()
+            }
+        }));
+    }
+    Ok(())
 }
 
 #[tauri::command]

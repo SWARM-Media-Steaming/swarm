@@ -26,6 +26,7 @@
 //!   plus current-session discovery intent and device history, returning
 //!   ranked picks with short human reasons.
 
+pub mod adhoc;
 pub mod artwork_cache;
 pub mod bandwidth;
 pub mod classify;

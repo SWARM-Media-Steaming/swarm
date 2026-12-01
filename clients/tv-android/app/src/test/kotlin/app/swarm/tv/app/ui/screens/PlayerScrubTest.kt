@@ -69,6 +69,41 @@ class PlayerScrubTest {
     }
 
     @Test
+    fun `pause bar shows the scrub target while a seek is pending`() {
+        assertEquals(
+            90_000L,
+            pauseBarDisplayedPositionMs(playerPositionMs = 60_000L, scrubPositionMs = 90_000L, scrubbing = true),
+        )
+        assertEquals(
+            60_000L,
+            pauseBarDisplayedPositionMs(playerPositionMs = 60_000L, scrubPositionMs = 90_000L, scrubbing = false),
+        )
+        assertEquals(
+            0L,
+            pauseBarDisplayedPositionMs(playerPositionMs = -1L, scrubPositionMs = -5L, scrubbing = false),
+        )
+    }
+
+    @Test
+    fun `pause transport click does not double-step a key that just applied`() {
+        assertTrue(pauseTransportPressShouldSeek(event = null, nowMs = 1_000L, lastAppliedEventTimeMs = null))
+        assertFalse(
+            pauseTransportPressShouldSeek(
+                event = null,
+                nowMs = 1_000L,
+                lastAppliedEventTimeMs = 1_000L - SCRUB_REPEAT_INTERVAL_MS + 1L,
+            ),
+        )
+        assertTrue(
+            pauseTransportPressShouldSeek(
+                event = null,
+                nowMs = 1_000L,
+                lastAppliedEventTimeMs = 1_000L - SCRUB_REPEAT_INTERVAL_MS,
+            ),
+        )
+    }
+
+    @Test
     fun `playback clock uses hours only when needed`() {
         assertEquals("0:00", formatPlaybackClock(0L))
         assertEquals("0:00", formatPlaybackClock(-5_000L))

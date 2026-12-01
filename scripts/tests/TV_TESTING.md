@@ -243,8 +243,8 @@ already-adb-connected Amazon device > full LAN scan fan-out.
 | `MovieDetailLikeUatTest` | Movie detail screen fields; Like round-trips through the "Liked only" filter |
 | `MovieWatchlistUatTest` | Watchlist add/remove round-trip, toasts, Watchlist row |
 | `MovieProblemReportUatTest` | Report-a-problem → choose a category → dismiss; and the server-resolve round-trip |
-| `MoviePlaybackPauseUatTest` | Movie playback, FF/RW, pause overlay fields, resume, no Next Episode button |
-| `ShowPlaybackPauseUatTest` | Episode playback, pause overlay, Next Episode button |
+| `MoviePlaybackPauseUatTest` | Movie playback, FF/RW, pause overlay fields, icon resume on the playback bar, no Next Episode button |
+| `ShowPlaybackPauseUatTest` | Episode playback, pause overlay, icon-only Next Episode button |
 | `ShowSeasonsEpisodesWatchlistUatTest` | Season/episode structure, show watchlist round-trip |
 | `MusicPlaybackUatTest` | Artist → album → track browsing, per-track Like, shuffle/skip, mini-player |
 | `NavigationSearchPersistenceUatTest` | Pure D-pad traversal; focus/back-stack restoration; title search, no-results/clear, combined filters, alphabetical Browse All; Like/watchlist persistence across a fresh Activity |

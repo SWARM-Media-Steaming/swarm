@@ -259,15 +259,19 @@ physical Back for free via `BackHandler`.
 Conventional action buttons everywhere use
 `ui/components/SwarmButtonColors.kt`'s `swarmActionButtonColors()`: white at
 rest with dark navy text, cyan when D-pad focused, and hot accent while
-pressed. Do not reproduce `ButtonDefaults.colors` at call sites. Selected
-shuffle/like/tab state is communicated in the label or weight rather than by
-breaking this palette. `SelectableChip` and number-pad keys are distinct
-semantic controls and intentionally retain their own selected/keypad styling.
+pressed. Do not reproduce `ButtonDefaults.colors` at call sites. Pause-screen
+transport icons, dropdown pills, and Report a problem use
+`swarmQuietButtonColors()`: the same focus and press colors, with a translucent
+rest state so the paused frame stays visible. Selected shuffle/like/tab state
+is communicated in the label or weight rather than by breaking this palette.
+`SelectableChip` and number-pad keys are distinct semantic controls and
+intentionally retain their own selected/keypad styling.
 
-Media3 owns movie/show transport controls rather than Compose. Keep
-`applySwarmPlaybackControlColors` in `PlayerScreen` aligned with the shared
-sequence by applying a stateful white/cyan/hot tint to its native image
-buttons.
+While video is playing, Media3 owns the on-surface transport controls rather
+than Compose. Keep `applySwarmPlaybackControlColors` in `PlayerScreen` aligned
+with the shared sequence by applying a stateful white/cyan/hot tint to its
+native image buttons. The pause overlay is the exception (#537): its playback
+bar is Compose (see below) and still seeks through the same coalesced path.
 
 Music has two distinct exits: physical Back minimizes the active session, and
 the visible **Close** button stops it. Do not add a visible Minimize button;
@@ -284,12 +288,14 @@ release the previous player before negotiating another stream.
 ## Rewind/fast-forward scrubbing (#498)
 
 Every rewind/fast-forward input — D-pad left/right on the bare playing
-surface, the remote's dedicated transport keys, and Media3's native
-controller buttons — moves by `PLAYBACK_SEEK_STEP_MS` (15 s). Holding a
+surface, the remote's dedicated transport keys, Media3's native
+controller buttons, and the pause overlay's rewind/fast-forward buttons —
+moves by `PLAYBACK_SEEK_STEP_MS` (15 s). Holding a
 button keeps stepping 15 s per key-repeat, paced by
 `SCRUB_REPEAT_INTERVAL_MS` so Android's ~50 ms repeat cannot fly through a
 whole movie. Every step must still go through `coalescedSeekTargetMs` and
 the single quiet-window commit (#443) — never call `seekTo` per press.
+Pause-bar seeks must not start playback; Resume is the play control.
 
 While a burst is pending, `PlayerScrub.kt`'s `SeekScrubOverlay` shows the
 target on a bottom timeline bar (elapsed / remaining) and lingers
@@ -403,10 +409,35 @@ Add a third entry point the same way (a new private call into
 `reportClientError` with a distinct `message`) rather than overloading
 either existing function with a new meaning.
 
-## Pause overlay pickers and recommendation focus (#497)
+## Pause overlay (#537) and pickers (#497)
+
+The pause scrim stays translucent so the paused frame shows through, darker
+toward the left (title) and the bottom (controls). Do not go back to a
+near-opaque black plate.
+
+Top to bottom, in one screen without scrolling:
+
+1. Title block: "Paused", title, episode line, metadata, genres, cast,
+   one-line synopsis. Keep the existing pause test tags on those lines.
+2. A flexible gap, then the playback bar: icon rewind, elapsed time,
+   timeline, remaining time, icon fast-forward, then — to the right of the
+   bar — icon-only Next Episode (episodes that have one) and icon-only
+   Resume. Resume uses `swarmActionButtonColors` and is the focused control
+   when the overlay opens (`PAUSE_RESUME_BUTTON`). Next Episode stays
+   `PAUSE_NEXT_EPISODE_BUTTON` and is absent for movies. Neither button
+   shows a text label. Rewind and fast-forward step 15 s through
+   `seekFromPause` / `coalescedSeekTargetMs` and do not resume.
+3. A compact row under the bar: Audio Boost, Audio language, Subtitles
+   (quiet dropdown pills, current value still the button text so "Off"
+   stays the collapsed Audio Boost label), then "Report a problem"
+   (`PAUSE_REPORT_PROBLEM_BUTTON`). The report control only opens the
+   picker. It stays outside the `hasNextEpisode` branch and is not limited
+   to movies.
+4. "More like this" last. Down from the controls reaches it; Down from a
+   poster does not leave the shelf.
 
 - Audio Boost, Audio language, and Subtitles on the pause overlay are
-  `PauseDropdown`s, not rows of chips: one full-width button showing the
+  `PauseDropdown`s, not rows of chips: one button showing the
   current value. OK opens a focusable, height-bounded scrolling popup with
   focus on the current choice. The popup opens below the button when it
   fits and can open above it near the bottom of the window. Choosing an
@@ -415,7 +446,8 @@ either existing function with a new meaning.
   unavailability through the button's accessibility state. Use the same
   dropdown for any new multi-value pause setting. Option test tags
   (`*_OPTION_PREFIX + index`) only exist while the dropdown is open, so UAT
-  tests must select the picker tag first.
+  tests must select the picker tag first. The collapsed pill uses
+  `swarmQuietButtonColors`; the open list stays high-contrast `SelectableChip`s.
 - Feed the dropdown `PauseDropdownOption(label, value, isSelected)` values
   (`PauseDropdownOptions.kt`); a row hands back its own `value`, never an
   index, so a track list that changes while open cannot apply the wrong

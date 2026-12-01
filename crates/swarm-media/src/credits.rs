@@ -114,9 +114,31 @@ pub fn merge_skip_segments(
     merged
 }
 
-/// Choose a credits start from the tail analysis. Chromaprint (the same
-/// credits music across a season) wins over a black run, which wins over
-/// silence. Anything outside the sanity window is dropped.
+/// A black run that ends this close to the end of the file is the credits
+/// roll running out the episode, not an act break.
+pub const CREDITS_ROLL_END_SLACK_MS: u64 = 30_000;
+
+/// A black run at least this long is a credits card, not an act-break fade.
+/// Ad-supported shows fade to black for a second or two at every act break.
+pub const CREDITS_ROLL_MIN_MS: u64 = 10_000;
+
+/// A silence ending this close to the file end is the trailing hush after
+/// the credits, not the gap before them.
+const TRAILING_SILENCE_SLACK_MS: u64 = 5_000;
+
+/// Choose a credits start from the tail analysis.
+///
+/// Order of trust:
+/// 1. Chromaprint: the same credits music across a season.
+/// 2. A long black run that lasts until the file ends: the credits roll.
+/// 3. Any other long black run (a credits card before a post-credits scene).
+/// 4. The *latest* short black fade, then the latest silence gap.
+///
+/// Ad-supported shows fade to black at every act break, and the last act
+/// break often sits inside the trusted end window. Short fades are
+/// ambiguous, so the picker errs late: popping Up next a little late is
+/// the old end-of-file behavior, popping it minutes early interrupts the
+/// episode. Anything outside the sanity window is dropped.
 pub fn pick_credits_start(
     duration_ms: u64,
     black: &[TailInterval],
@@ -128,19 +150,37 @@ pub fn pick_credits_start(
             return Some((start, CreditsMethod::Chromaprint));
         }
     }
-    let mut black_starts: Vec<u64> = black
+    let black_runs: Vec<&TailInterval> = black
         .iter()
         .filter(|interval| interval.end_ms.saturating_sub(interval.start_ms) >= 1_000)
-        .map(|interval| interval.start_ms)
-        .filter(|start| credits_start_accepted(*start, duration_ms))
+        .filter(|interval| credits_start_accepted(interval.start_ms, duration_ms))
         .collect();
-    black_starts.sort_unstable();
-    if let Some(start) = black_starts.first().copied() {
+    let is_long = |interval: &TailInterval| {
+        interval.end_ms.saturating_sub(interval.start_ms) >= CREDITS_ROLL_MIN_MS
+    };
+    let runs_to_end = |interval: &TailInterval| {
+        interval.end_ms.saturating_add(CREDITS_ROLL_END_SLACK_MS) >= duration_ms
+    };
+    let credits_roll = black_runs
+        .iter()
+        .filter(|interval| is_long(interval) && runs_to_end(interval))
+        .map(|interval| interval.start_ms)
+        .min();
+    let credits_card = black_runs
+        .iter()
+        .filter(|interval| is_long(interval))
+        .map(|interval| interval.start_ms)
+        .min();
+    let last_fade = black_runs.iter().map(|interval| interval.start_ms).max();
+    if let Some(start) = credits_roll.or(credits_card).or(last_fade) {
         return Some((start, CreditsMethod::BlackDetect));
     }
-    let mut silence_starts: Vec<u64> = silence
+    silence
         .iter()
         .filter(|interval| interval.end_ms.saturating_sub(interval.start_ms) >= 400)
+        .filter(|interval| {
+            interval.end_ms.saturating_add(TRAILING_SILENCE_SLACK_MS) < duration_ms
+        })
         .filter_map(|interval| {
             if credits_start_accepted(interval.end_ms, duration_ms) {
                 Some(interval.end_ms)
@@ -150,11 +190,7 @@ pub fn pick_credits_start(
                 None
             }
         })
-        .collect();
-    silence_starts.sort_unstable();
-    silence_starts
-        .first()
-        .copied()
+        .max()
         .map(|start| (start, CreditsMethod::SilenceDetect))
 }
 
@@ -395,6 +431,64 @@ mod tests {
         let (start, method) =
             pick_credits_start(duration, &early_black, &[], Some(theme)).unwrap();
         assert_eq!((start, method), (theme, CreditsMethod::Chromaprint));
+    }
+
+    #[test]
+    fn act_break_fade_inside_the_window_loses_to_the_credits_roll() {
+        // 45-minute drama: 1.2 s act-break fade at 37:30, credits over
+        // black from 43:20 to the end.
+        let duration = 45 * 60 * 1000;
+        let act_break = (37 * 60 + 30) * 1000;
+        let credits_start = (43 * 60 + 20) * 1000;
+        let black = [
+            TailInterval {
+                start_ms: act_break,
+                end_ms: act_break + 1_200,
+            },
+            TailInterval {
+                start_ms: credits_start,
+                end_ms: duration - 40,
+            },
+        ];
+        assert_eq!(
+            pick_credits_start(duration, &black, &[], None),
+            Some((credits_start, CreditsMethod::BlackDetect))
+        );
+        // Only short fades: the later one wins, so Up next errs late.
+        let fades = [
+            TailInterval {
+                start_ms: act_break,
+                end_ms: act_break + 1_200,
+            },
+            TailInterval {
+                start_ms: credits_start,
+                end_ms: credits_start + 1_500,
+            },
+        ];
+        assert_eq!(
+            pick_credits_start(duration, &fades, &[], None),
+            Some((credits_start, CreditsMethod::BlackDetect))
+        );
+        // Act-break silence then the gap before the theme; trailing hush
+        // at the very end is ignored.
+        let silence = [
+            TailInterval {
+                start_ms: act_break,
+                end_ms: act_break + 800,
+            },
+            TailInterval {
+                start_ms: credits_start - 600,
+                end_ms: credits_start,
+            },
+            TailInterval {
+                start_ms: duration - 2_000,
+                end_ms: duration - 100,
+            },
+        ];
+        assert_eq!(
+            pick_credits_start(duration, &[], &silence, None),
+            Some((credits_start, CreditsMethod::SilenceDetect))
+        );
     }
 
     #[test]

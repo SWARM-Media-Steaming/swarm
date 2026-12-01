@@ -118,6 +118,10 @@ Two navigation surfaces get **more than one Back tier**, and both must be reprod
   surface buffering through the same lightweight toast/notification mechanism used for
   other transient status, so the picture never visibly "goes away" just because the network
   blipped.
+- During playback, "Buffering" is the **only** toast the player itself raises (#542).
+  Adaptive quality changes — stepping the bitrate down to stop buffering, or back up once
+  the network recovers — stay silent (log them for diagnostics if useful); never toast
+  "Lowering/raising video quality".
 - Every list/grid needs an explicit, worded empty state ("No shows in the catalog yet.",
   "No matches for the current search/filter.") — never a bare blank area a user might read
   as "still loading" or "broken."

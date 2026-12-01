@@ -271,6 +271,10 @@ sealed class UiState {
         val show: ShowGroup,
         val selectedSeason: SeasonGroup? = null,
         val genreScope: String? = null,
+        /** Episode to focus when this screen opens: the one just played, or
+         * the one paused when the viewer pressed the pause screen's Seasons
+         * button. Null focuses the season's first episode. */
+        val focusEpisodeFingerprint: String? = null,
     ) : UiState()
     data class Player(
         val url: String,
@@ -346,6 +350,37 @@ private fun UiState.embeddedCatalog(): UiState.Catalog? = when (this) {
     is UiState.Buzz -> catalog
     is UiState.ShowSeasons -> catalog
     else -> null
+}
+
+/** Where the pause screen's Seasons button goes for [player]: the paused
+ * episode's show, on the season holding it, with it focused. The show is
+ * found by the episode itself rather than by title, since show names are
+ * canonicalized when grouped. Null (no button) for anything that is not an
+ * episode of a browsable show. */
+internal fun showSeasonsTarget(player: UiState.Player): UiState.ShowSeasons? {
+    if (player.entry.entry.kind != MediaKind.EPISODE) return null
+    val fingerprint = player.entry.fingerprint
+    fun SeasonGroup.holdsPausedEpisode() = episodes.any { it.fingerprint == fingerprint }
+    val origin = player.previous
+    if (origin is UiState.ShowSeasons) {
+        val season = origin.show.seasons.firstOrNull { it.holdsPausedEpisode() }
+        if (season != null) {
+            return origin.copy(selectedSeason = season, focusEpisodeFingerprint = fingerprint)
+        }
+    }
+    val catalog = origin.embeddedCatalog() ?: return null
+    val shows = CatalogGrouping.browsableShows(catalog.entries)
+    val show = shows.firstOrNull { show -> show.seasons.any { it.holdsPausedEpisode() } } ?: return null
+    return UiState.ShowSeasons(
+        // Back from seasons returns to the shelf/catalog the viewer came
+        // from, or the catalog for any other origin (Buzz, Watchlist...).
+        previous = if (origin is UiState.Catalog || origin is UiState.ShowShelf) origin else catalog,
+        catalog = catalog,
+        shows = shows,
+        show = show,
+        selectedSeason = show.seasons.first { it.holdsPausedEpisode() },
+        focusEpisodeFingerprint = fingerprint,
+    )
 }
 
 /** The originating Browse All genre remains the playback queue boundary. */
@@ -3033,6 +3068,16 @@ class SwarmViewModel(
             // returns focus to its track list (#160).
             val resolvedPrevious = if (entry.entry.kind == MediaKind.TRACK && cleanedPrevious is UiState.ArtistAlbums) {
                 cleanedPrevious.copy(initialAlbum = entry.entry.album ?: cleanedPrevious.initialAlbum)
+            } else if (entry.entry.kind == MediaKind.EPISODE && cleanedPrevious is UiState.ShowSeasons) {
+                // Same for shows: Back (or the pause screen's Seasons button)
+                // lands on the episode that was playing, including one reached
+                // by autoplay into the next season.
+                cleanedPrevious.copy(
+                    selectedSeason = cleanedPrevious.show.seasons.firstOrNull { season ->
+                        season.episodes.any { it.fingerprint == fingerprint }
+                    } ?: cleanedPrevious.selectedSeason,
+                    focusEpisodeFingerprint = fingerprint,
+                )
             } else {
                 cleanedPrevious
             }
@@ -3498,6 +3543,16 @@ class SwarmViewModel(
     fun backFromShowShelf() {
         val current = _state.value
         if (current is UiState.ShowShelf) _state.value = current.catalog
+    }
+
+    /** The pause screen's Seasons button: stops playback (the position is
+     * saved as on any exit) and opens the paused episode's show on its season
+     * with that episode focused. */
+    fun showSeasonsFromPause() {
+        val current = _state.value as? UiState.Player ?: return
+        val target = showSeasonsTarget(current) ?: return
+        stopPlayback()
+        _state.value = target
     }
 
     fun backFromShowSeasons() {

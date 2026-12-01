@@ -97,6 +97,9 @@ fun SeasonScreen(
     /** Saved per-episode progress: drives each episode thumbnail's progress
      * bar and which season the screen opens on. */
     watchStates: Map<String, WatchState> = emptyMap(),
+    /** Episode to focus on open (with [selectedSeason] set to its season):
+     * the episode just played or paused. Null focuses the first episode. */
+    focusEpisodeFingerprint: String? = null,
 ) {
     val seasons = remember(show) { seasonPaneOrder(show.seasons) }
     val sections = remember(seasons) {
@@ -111,7 +114,7 @@ fun SeasonScreen(
                 ?: defaultSeason(show, watchStates)?.let(::seasonKey),
         )
     }
-    var lastFocusedEpisodeFingerprint by remember(show.show) { mutableStateOf<String?>(null) }
+    var lastFocusedEpisodeFingerprint by remember(show.show) { mutableStateOf(focusEpisodeFingerprint) }
     val displayedIndex = seasons.indexOfFirst { seasonKey(it) == highlightedKey }.coerceAtLeast(0)
     val displayedSection = sections.getOrNull(displayedIndex)
     val displayed = displayedSection?.season

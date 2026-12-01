@@ -900,6 +900,9 @@ fun PlayerScreen(
     onPlaybackBuffering: () -> Unit,
     onPlaybackQualityReduced: () -> Unit,
     onReportProblem: (MergedEntry, ProblemReportCategory) -> Unit,
+    /** Pause screen's Seasons button: back to the show's seasons with the
+     * paused episode focused. Null hides the button (movies, unbrowsable). */
+    onShowSeasons: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audioLanguagePreferences = remember(context) {
@@ -1783,6 +1786,7 @@ fun PlayerScreen(
                 },
                 onSelectSubtitleTrack = { choice -> selectSubtitleTrack(player, choice) },
                 onReportProblem = onReportProblem,
+                onShowSeasons = onShowSeasons,
             )
         }
 
@@ -2057,6 +2061,7 @@ private fun PauseOverlay(
     onSelectAudioTrack: (TrackChoice) -> Unit,
     onSelectSubtitleTrack: (TrackChoice) -> Unit,
     onReportProblem: (MergedEntry, ProblemReportCategory) -> Unit,
+    onShowSeasons: (() -> Unit)?,
 ) {
     var showProblemPicker by remember(entry.fingerprint) { mutableStateOf(false) }
     val resumeFocusRequester = remember { FocusRequester() }
@@ -2228,6 +2233,25 @@ private fun PauseOverlay(
                         testTag = UatTestTags.PAUSE_SUBTITLE_TRACK_PICKER,
                         optionTagPrefix = UatTestTags.PAUSE_SUBTITLE_OPTION_PREFIX,
                     )
+                    if (onShowSeasons != null) {
+                        // Leaves playback for the show's seasons with the
+                        // paused episode focused; same quiet icon style.
+                        Button(
+                            onClick = onShowSeasons,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag(UatTestTags.PAUSE_SEASONS_BUTTON)
+                                .semantics { contentDescription = "Seasons" },
+                            contentPadding = PaddingValues(0.dp),
+                            colors = swarmQuietButtonColors(),
+                            border = swarmQuietButtonBorder(CircleShape),
+                            shape = ButtonDefaults.shape(shape = CircleShape),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                PausePickerGlyph(PausePickerIcon.Seasons)
+                            }
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
                     Button(
                         onClick = { showProblemPicker = true },
@@ -2541,7 +2565,7 @@ private fun TrackPickerBlock(
     )
 }
 
-private enum class PausePickerIcon { AudioBoost, AudioLanguage, Subtitles }
+private enum class PausePickerIcon { AudioBoost, AudioLanguage, Subtitles, Seasons }
 
 /**
  * An icon-only pause-screen picker (issue #497, reworked for #537): a round
@@ -2719,6 +2743,13 @@ private fun PausePickerGlyph(icon: PausePickerIcon) {
                 drawLine(color, Offset(w * 0.22f, h * 0.48f), Offset(w * 0.46f, h * 0.48f), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(color, Offset(w * 0.56f, h * 0.48f), Offset(w * 0.78f, h * 0.48f), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(color, Offset(w * 0.22f, h * 0.66f), Offset(w * 0.62f, h * 0.66f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+            }
+            PausePickerIcon.Seasons -> {
+                // An episode list: three bulleted rows.
+                for (y in listOf(0.22f, 0.50f, 0.78f)) {
+                    drawCircle(color, radius = w * 0.07f, center = Offset(w * 0.14f, h * y))
+                    drawLine(color, Offset(w * 0.34f, h * y), Offset(w * 0.92f, h * y), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                }
             }
         }
     }

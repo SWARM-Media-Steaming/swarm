@@ -448,7 +448,12 @@ Top to bottom, in one screen without scrolling:
    `seekFromPause` / `coalescedSeekTargetMs` and do not resume.
 3. A compact row under the bar: Audio Boost, Audio language, Subtitles
    as icon-only round buttons (speaker with waves, speech bubble, captioned
-   screen — no heading or value text), then "Report a problem"
+   screen — no heading or value text), then, for an episode of a browsable
+   show, an icon-only Seasons button (bulleted list,
+   `PAUSE_SEASONS_BUTTON`). Seasons stops playback (position saved as on
+   any exit) and opens the show on the paused episode's season with that
+   episode focused (`showSeasonsTarget`, `ShowSeasons.focusEpisodeFingerprint`);
+   Back from there returns to where the viewer came from. Then "Report a problem"
    (`PAUSE_REPORT_PROBLEM_BUTTON`). The report control only opens the
    picker. It stays outside the `hasNextEpisode` branch and is not limited
    to movies.

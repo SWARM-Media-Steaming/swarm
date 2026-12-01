@@ -50,6 +50,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import app.swarm.tv.app.data.AndroidCapabilityProbe
+import app.swarm.tv.app.data.showSeasonsTarget
 import app.swarm.tv.app.data.AndroidCatalogCache
 import app.swarm.tv.app.data.AndroidConnectionStore
 import app.swarm.tv.app.data.AndroidClientNotificationStore
@@ -371,6 +372,7 @@ class MainActivity : ComponentActivity() {
                         episodeArtworkUrl = viewModel::episodeArtworkUrl,
                         backdropUrl = viewModel::backdropUrl,
                         onReportProblem = viewModel::reportAssetProblem,
+                        onShowSeasonsFromPause = viewModel::showSeasonsFromPause,
                         onSavePlaybackPosition = viewModel::savePlaybackPosition,
                         onRecoverExpiredPlaybackSession = viewModel::recoverExpiredPlaybackSession,
                         onServerOffline = viewModel::reportServerOffline,
@@ -533,6 +535,7 @@ private fun SwarmApp(
     episodeArtworkUrl: (MergedEntry) -> String?,
     backdropUrl: (MergedEntry) -> String?,
     onReportProblem: (MergedEntry, ProblemReportCategory) -> Unit,
+    onShowSeasonsFromPause: () -> Unit,
     onSavePlaybackPosition: (entry: MergedEntry, positionSecs: Double, durationSecs: Double) -> Unit,
     onRecoverExpiredPlaybackSession: (sessionId: String, positionSecs: Double, context: String?) -> Unit,
     onServerOffline: (sessionId: String, context: String?) -> Unit,
@@ -1150,6 +1153,7 @@ private fun SwarmApp(
                     onToggleWatchlist = { onToggleShowWatchlist(state.show) },
                     onResume = resumeTarget?.let { episode -> { onPlay(episode) } },
                     watchStates = watchStates,
+                    focusEpisodeFingerprint = state.focusEpisodeFingerprint,
                 )
             }
             is UiState.Player ->
@@ -1227,6 +1231,13 @@ private fun SwarmApp(
                         onPlaybackBuffering = onPlaybackBuffering,
                         onPlaybackQualityReduced = onPlaybackQualityReduced,
                         onReportProblem = onReportProblem,
+                        // Only for an episode of a browsable show; otherwise
+                        // the pause screen shows no Seasons button.
+                        onShowSeasons = if (remember(state) { showSeasonsTarget(state) != null }) {
+                            onShowSeasonsFromPause
+                        } else {
+                            null
+                        },
                     )
                 }
         }

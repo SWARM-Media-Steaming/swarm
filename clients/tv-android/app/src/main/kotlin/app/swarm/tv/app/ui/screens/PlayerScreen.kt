@@ -1173,7 +1173,6 @@ fun PlayerScreen(
     // or timeout until playback reaches another intro marker.
     LaunchedEffect(player, entry.fingerprint) {
         while (true) {
-            playbackPositionMs = controllerPlayer.currentPosition.coerceAtLeast(0L)
             val segmentsVisible = !isLoading && !showPauseOverlay && !showContinuePrompt
             // Intentionally NOT gated on segmentsVisible: startup rebuffering
             // must not wipe a still-valid "Skip intro" offer (#102). The
@@ -1228,6 +1227,15 @@ fun PlayerScreen(
                     else -> null
                 }
             }
+            delay(INTRO_POSITION_POLL_MS)
+        }
+    }
+    // Samples the playhead for the pause screen's playback bar. Kept out of
+    // the skip-marker loop above so the bar's position never feeds into the
+    // intro, credits, or Up next decisions made there.
+    LaunchedEffect(controllerPlayer, sessionId) {
+        while (true) {
+            playbackPositionMs = controllerPlayer.currentPosition.coerceAtLeast(0L)
             delay(INTRO_POSITION_POLL_MS)
         }
     }

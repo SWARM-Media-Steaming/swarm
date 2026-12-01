@@ -121,6 +121,10 @@ object UatTestTags {
     const val PAUSE_RESUME_BUTTON = "uat_pause_resume_button"
     const val PAUSE_NEXT_EPISODE_BUTTON = "uat_pause_next_episode_button"
     const val PAUSE_REPORT_PROBLEM_BUTTON = "uat_pause_report_problem_button"
+    // Pause playback bar (#537): icon rewind / fast-forward and the timeline.
+    const val PAUSE_REWIND_BUTTON = "uat_pause_rewind_button"
+    const val PAUSE_FAST_FORWARD_BUTTON = "uat_pause_fast_forward_button"
+    const val PAUSE_PLAYBACK_BAR = "uat_pause_playback_bar"
     const val PAUSE_AUDIO_OPTION_PREFIX = "uat_pause_audio_option_"
     const val PAUSE_SUBTITLE_OPTION_PREFIX = "uat_pause_subtitle_option_"
     const val PAUSE_AUDIO_BOOST_PICKER = "uat_pause_audio_boost_picker"

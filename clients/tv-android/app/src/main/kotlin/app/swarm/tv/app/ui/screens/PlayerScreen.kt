@@ -54,9 +54,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,8 +77,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -140,8 +143,17 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
@@ -153,6 +165,7 @@ import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.components.SelectableChip
 import app.swarm.tv.app.ui.components.ProblemReportPicker
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
+import app.swarm.tv.app.ui.components.swarmQuietButtonColors
 import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmAccentHot
@@ -569,6 +582,30 @@ internal fun coalescedSeekTargetMs(
 ): Long {
     val target = ((pendingTargetMs ?: currentPositionMs) + deltaMs).coerceAtLeast(0L)
     return if (durationMs != null && durationMs > 0L) target.coerceAtMost(durationMs) else target
+}
+
+/** Position drawn on the pause-screen playback bar. While a rewind or
+ * fast-forward burst is in flight, show the pending target immediately
+ * instead of the playhead the player has not seeked to yet. */
+internal fun pauseBarDisplayedPositionMs(
+    playerPositionMs: Long,
+    scrubPositionMs: Long,
+    scrubbing: Boolean,
+): Long = (if (scrubbing) scrubPositionMs else playerPositionMs).coerceAtLeast(0L)
+
+/** Whether a pause-bar rewind/fast-forward activation should step.
+ * A hardware key uses the playing-surface repeat pace. A click with no key
+ * (the button's onClick, including the first D-pad Center) is dropped when
+ * a key for that same press was just applied, so one press cannot seek twice. */
+internal fun pauseTransportPressShouldSeek(
+    event: KeyEvent?,
+    nowMs: Long,
+    lastAppliedEventTimeMs: Long?,
+): Boolean {
+    if (event != null) {
+        return shouldApplySeekStep(event.repeatCount, event.eventTime, lastAppliedEventTimeMs)
+    }
+    return lastAppliedEventTimeMs == null || nowMs - lastAppliedEventTimeMs >= SCRUB_REPEAT_INTERVAL_MS
 }
 
 /** Delays an offline report until a retryable load failure actually exhausts
@@ -1097,6 +1134,24 @@ fun PlayerScreen(
         scrubOverlayVisible = true
         seekRequestGeneration += 1L
     }
+    // Pause-screen rewind/fast-forward uses the same 15s coalesced seek as
+    // the playing surface. Seeking does not resume playback.
+    fun seekFromPause(deltaMs: Long, event: KeyEvent?) {
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if (!pauseTransportPressShouldSeek(event, nowMs, lastSeekStepEventTimeMs)) return
+        lastSeekStepEventTimeMs = event?.eventTime ?: nowMs
+        queueSeekTarget(
+            coalescedSeekTargetMs(
+                pendingSeekTargetMs,
+                controllerPlayer.currentPosition,
+                deltaMs,
+                knownDurationMs(),
+            ),
+        )
+    }
+    var playbackPositionMs by remember(sessionId) {
+        mutableStateOf(controllerPlayer.currentPosition.coerceAtLeast(0L))
+    }
     // Decodes a scene preview for the latest scrub target. collectLatest
     // drops targets the viewer has already scrubbed past, so a held button
     // shows the most recent frame the decoder could keep up with.
@@ -1116,6 +1171,7 @@ fun PlayerScreen(
     // or timeout until playback reaches another intro marker.
     LaunchedEffect(player, entry.fingerprint) {
         while (true) {
+            playbackPositionMs = controllerPlayer.currentPosition.coerceAtLeast(0L)
             val segmentsVisible = !isLoading && !showPauseOverlay && !showContinuePrompt
             // Intentionally NOT gated on segmentsVisible: startup rebuffering
             // must not wipe a still-valid "Skip intro" offer (#102). The
@@ -1695,6 +1751,13 @@ fun PlayerScreen(
                 },
                 subtitleTracks = trackAvailability.subtitleTracks,
                 hasNextEpisode = hasNext && entry.entry.kind == MediaKind.EPISODE,
+                positionMs = pauseBarDisplayedPositionMs(
+                    playerPositionMs = playbackPositionMs,
+                    scrubPositionMs = scrubPositionMs,
+                    scrubbing = pendingSeekTargetMs != null || scrubOverlayVisible,
+                ),
+                durationMs = knownDurationMs(),
+                onSeekBy = ::seekFromPause,
                 onResume = player::play,
                 onNextEpisode = onContinue,
                 onPlayRecommendation = onPlayRecommendation,
@@ -1972,6 +2035,9 @@ private fun PauseOverlay(
     audioBoostStatus: String,
     onAudioBoostLevel: (Int) -> Unit,
     hasNextEpisode: Boolean,
+    positionMs: Long,
+    durationMs: Long?,
+    onSeekBy: (Long, KeyEvent?) -> Unit,
     onResume: () -> Unit,
     onNextEpisode: () -> Unit,
     onPlayRecommendation: (MergedEntry) -> Unit,
@@ -1997,17 +2063,30 @@ private fun PauseOverlay(
         media.video?.height?.takeIf { it > 0 }?.let { "${it}p" },
     )
 
-    Box(
-        modifier = Modifier.fillMaxSize().background(
-            Brush.horizontalGradient(
-                listOf(Color.Black.copy(alpha = 0.96f), Color.Black.copy(alpha = 0.90f), Color.Black.copy(alpha = 0.82f)),
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Light scrim so the paused frame stays visible and slightly out of
+        // focus. Darker on the left (title) and along the bottom (controls).
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    listOf(Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.22f), Color.Transparent),
+                ),
             ),
-        ),
-    ) {
+        )
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.42f to Color.Transparent,
+                    1.0f to Color.Black.copy(alpha = 0.78f),
+                ),
+            ),
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 44.dp, vertical = 28.dp)
+                .padding(horizontal = 44.dp, vertical = 16.dp)
                 // The report picker is modal, so its dimmed pause controls must
                 // not be reachable after the last picker option. Only override
                 // canFocus while it is open: these properties cascade onto every
@@ -2016,104 +2095,105 @@ private fun PauseOverlay(
                 // (issue #497).
                 .focusProperties { if (showProblemPicker) canFocus = false },
         ) {
-            Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                Text(
+                    "Paused",
+                    color = SwarmAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag(UatTestTags.PAUSE_LABEL),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    title,
+                    color = SwarmText,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(UatTestTags.PAUSE_TITLE),
+                )
+                episodeNumberLabel(entry)?.let { episodeLabel ->
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        "Paused",
-                        color = SwarmAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.testTag(UatTestTags.PAUSE_LABEL),
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        title,
+                        episodeLabel,
                         color = SwarmText,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 2,
-                        modifier = Modifier.testTag(UatTestTags.PAUSE_TITLE),
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    episodeNumberLabel(entry)?.let { episodeLabel ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(episodeLabel, color = SwarmText, fontSize = 15.sp, maxLines = 1)
-                    }
-                    if (metadata.isNotEmpty()) {
-                        Spacer(Modifier.height(7.dp))
-                        Text(
-                            metadata.joinToString("  •  "),
-                            color = SwarmMuted,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            modifier = Modifier.testTag(UatTestTags.PAUSE_METADATA),
-                        )
-                    }
-                    if (media.genres.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            media.genres.take(4).joinToString("  •  "),
-                            color = SwarmAccent,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            modifier = Modifier.testTag(UatTestTags.PAUSE_GENRES),
-                        )
-                    }
-                    if (media.cast.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Cast: ${media.cast.take(5).joinToString { it.name }}",
-                            color = SwarmMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag(UatTestTags.PAUSE_CAST),
-                        )
-                    }
-                    media.overview?.takeIf(String::isNotBlank)?.let { overview ->
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            overview,
-                            color = SwarmMuted,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            maxLines = 3,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag(UatTestTags.PAUSE_DESCRIPTION),
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onResume,
-                            modifier = Modifier.focusRequester(resumeFocusRequester)
-                                .testTag(UatTestTags.PAUSE_RESUME_BUTTON),
-                            colors = swarmActionButtonColors(),
-                        ) {
-                            Text("▶  Resume", color = Color(0xFF04263A), fontWeight = FontWeight.Bold)
-                        }
-                        if (hasNextEpisode) {
-                            Button(
-                                onClick = onNextEpisode,
-                                colors = swarmActionButtonColors(),
-                                modifier = Modifier.testTag(UatTestTags.PAUSE_NEXT_EPISODE_BUTTON),
-                            ) {
-                                Text("Next Episode  ⏭", color = Color(0xFF04263A), fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Button(
-                            onClick = { showProblemPicker = true },
-                            colors = swarmActionButtonColors(),
-                            modifier = Modifier.testTag(UatTestTags.PAUSE_REPORT_PROBLEM_BUTTON),
-                        ) {
-                            Text("Report a problem", fontWeight = FontWeight.Bold)
-                        }
-                    }
                 }
-                // Keep the closed controls reachable on shorter viewports.
-                // Expanded menus have their own window and scroll independently.
-                Column(modifier = Modifier.width(PausePickerWidth).verticalScroll(rememberScrollState())) {
-                    AudioBoostPicker(audioBoostLevel, audioBoostStatus, onAudioBoostLevel)
-                    Spacer(Modifier.height(18.dp))
+                if (metadata.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        metadata.joinToString("  •  "),
+                        color = SwarmMuted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(UatTestTags.PAUSE_METADATA),
+                    )
+                }
+                if (media.genres.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        media.genres.take(4).joinToString("  •  "),
+                        color = SwarmAccent,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(UatTestTags.PAUSE_GENRES),
+                    )
+                }
+                if (media.cast.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "Cast: ${media.cast.take(5).joinToString { it.name }}",
+                        color = SwarmMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(UatTestTags.PAUSE_CAST),
+                    )
+                }
+                media.overview?.takeIf(String::isNotBlank)?.let { overview ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        overview,
+                        color = SwarmMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(UatTestTags.PAUSE_DESCRIPTION),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                PausePlaybackBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    hasNextEpisode = hasNextEpisode,
+                    resumeFocusRequester = resumeFocusRequester,
+                    onResume = onResume,
+                    onNextEpisode = onNextEpisode,
+                    onSeekBy = onSeekBy,
+                    resumeTag = UatTestTags.PAUSE_RESUME_BUTTON,
+                    // The tag stays inside this if so a movie (no next episode)
+                    // still reports a problem — the report button is not nested
+                    // under the next-episode branch (#354).
+                    nextEpisodeTag = if (hasNextEpisode) {
+                        UatTestTags.PAUSE_NEXT_EPISODE_BUTTON
+                    } else {
+                        ""
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AudioBoostPicker(audioBoostLevel, audioBoostStatus, onAudioBoostLevel, Modifier.width(188.dp))
                     TrackPickerBlock(
                         heading = "Audio language",
                         choices = audioTracks,
@@ -2121,8 +2201,8 @@ private fun PauseOverlay(
                         onSelect = onSelectAudioTrack,
                         testTag = UatTestTags.PAUSE_AUDIO_TRACK_PICKER,
                         optionTagPrefix = UatTestTags.PAUSE_AUDIO_OPTION_PREFIX,
+                        modifier = Modifier.width(188.dp),
                     )
-                    Spacer(Modifier.height(18.dp))
                     TrackPickerBlock(
                         heading = "Subtitles",
                         choices = subtitleTracks,
@@ -2130,7 +2210,18 @@ private fun PauseOverlay(
                         onSelect = onSelectSubtitleTrack,
                         testTag = UatTestTags.PAUSE_SUBTITLE_TRACK_PICKER,
                         optionTagPrefix = UatTestTags.PAUSE_SUBTITLE_OPTION_PREFIX,
+                        modifier = Modifier.width(188.dp),
                     )
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = { showProblemPicker = true },
+                        colors = swarmQuietButtonColors(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        shape = ButtonDefaults.shape(shape = RoundedCornerShape(18.dp)),
+                        modifier = Modifier.testTag(UatTestTags.PAUSE_REPORT_PROBLEM_BUTTON),
+                    ) {
+                        Text("Report a problem", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                    }
                 }
             }
 
@@ -2168,8 +2259,216 @@ private fun PauseOverlay(
     }
 }
 
+/** Playback row on the pause screen: rewind, timeline, fast-forward, then
+ * icon-only next episode (episodes only) and resume. Resume is the control
+ * [resumeFocusRequester] lands on when the overlay opens. */
 @Composable
-private fun AudioBoostPicker(level: Int, status: String, onSelect: (Int) -> Unit) {
+private fun PausePlaybackBar(
+    positionMs: Long,
+    durationMs: Long?,
+    hasNextEpisode: Boolean,
+    resumeFocusRequester: FocusRequester,
+    onResume: () -> Unit,
+    onNextEpisode: () -> Unit,
+    onSeekBy: (Long, KeyEvent?) -> Unit,
+    resumeTag: String,
+    nextEpisodeTag: String,
+) {
+    val fraction = scrubProgressFraction(positionMs, durationMs)
+    val elapsed = formatPlaybackClock(positionMs)
+    val remaining = durationMs?.takeIf { it > 0L }?.let { duration ->
+        "-" + formatPlaybackClock((duration - positionMs.coerceIn(0L, duration)).coerceAtLeast(0L))
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PauseSeekButton(
+            icon = PauseTransportIcon.Rewind,
+            contentDescription = "Rewind",
+            onSeek = { event -> onSeekBy(-PLAYBACK_SEEK_STEP_MS, event) },
+            modifier = Modifier.testTag(UatTestTags.PAUSE_REWIND_BUTTON),
+        )
+        Text(
+            elapsed,
+            color = SwarmText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Start,
+            maxLines = 1,
+            modifier = Modifier.width(78.dp),
+        )
+        PauseTimeline(fraction = fraction, modifier = Modifier.weight(1f))
+        if (remaining != null) {
+            Text(
+                remaining,
+                color = SwarmMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(86.dp),
+            )
+        }
+        PauseSeekButton(
+            icon = PauseTransportIcon.FastForward,
+            contentDescription = "Fast forward",
+            onSeek = { event -> onSeekBy(PLAYBACK_SEEK_STEP_MS, event) },
+            modifier = Modifier.testTag(UatTestTags.PAUSE_FAST_FORWARD_BUTTON),
+        )
+        if (hasNextEpisode) {
+            PauseIconButton(
+                icon = PauseTransportIcon.Next,
+                contentDescription = "Next episode",
+                onClick = onNextEpisode,
+                modifier = Modifier.testTag(nextEpisodeTag),
+            )
+        }
+        PauseIconButton(
+            icon = PauseTransportIcon.Play,
+            contentDescription = "Resume",
+            onClick = onResume,
+            emphasized = true,
+            modifier = Modifier.focusRequester(resumeFocusRequester).testTag(resumeTag),
+        )
+    }
+}
+
+@Composable
+private fun PauseTimeline(fraction: Float?, modifier: Modifier = Modifier) {
+    BoxWithConstraints(
+        modifier = modifier.height(14.dp).testTag(UatTestTags.PAUSE_PLAYBACK_BAR),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(SwarmBorder),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fraction ?: 0f)
+                    .background(SwarmAccent),
+            )
+        }
+        if (fraction != null) {
+            Box(
+                modifier = Modifier
+                    .offset(x = (maxWidth * fraction - 6.dp).coerceIn(0.dp, (maxWidth - 12.dp).coerceAtLeast(0.dp)))
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(SwarmText),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PauseSeekButton(
+    icon: PauseTransportIcon,
+    contentDescription: String,
+    onSeek: (KeyEvent?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    PauseIconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = { onSeek(null) },
+        modifier = modifier.onPreviewKeyEvent { event ->
+            val native = event.nativeKeyEvent
+            if (native.action != KeyEvent.ACTION_DOWN || native.repeatCount == 0) return@onPreviewKeyEvent false
+            if (!isPauseSelectKey(native.keyCode)) return@onPreviewKeyEvent false
+            onSeek(native)
+            true
+        },
+    )
+}
+
+private enum class PauseTransportIcon { Rewind, Play, FastForward, Next }
+
+@Composable
+private fun PauseIconButton(
+    icon: PauseTransportIcon,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    emphasized: Boolean = false,
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .size(if (emphasized) 48.dp else 40.dp)
+            .semantics { this.contentDescription = contentDescription },
+        contentPadding = PaddingValues(0.dp),
+        colors = if (emphasized) swarmActionButtonColors() else swarmQuietButtonColors(),
+        shape = ButtonDefaults.shape(shape = CircleShape),
+    ) {
+        PauseTransportGlyph(icon)
+    }
+}
+
+/** Drawn shapes, not font glyphs, so rewind and fast-forward stay visible on
+ * Fire TV fonts that do not include those characters. The color follows the
+ * button's content color, including the focused and pressed states. */
+@Composable
+private fun PauseTransportGlyph(icon: PauseTransportIcon) {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(18.dp)) {
+        val width = size.width
+        val height = size.height
+        fun triangle(pointingLeft: Boolean, start: Float, end: Float) {
+            val path = Path().apply {
+                if (pointingLeft) {
+                    moveTo(end, 0f)
+                    lineTo(start, height / 2f)
+                    lineTo(end, height)
+                } else {
+                    moveTo(start, 0f)
+                    lineTo(end, height / 2f)
+                    lineTo(start, height)
+                }
+                close()
+            }
+            drawPath(path, color)
+        }
+        when (icon) {
+            PauseTransportIcon.Play -> triangle(pointingLeft = false, start = width * 0.28f, end = width * 0.82f)
+            PauseTransportIcon.Rewind -> {
+                triangle(pointingLeft = true, start = width * 0.06f, end = width * 0.48f)
+                triangle(pointingLeft = true, start = width * 0.48f, end = width * 0.90f)
+            }
+            PauseTransportIcon.FastForward -> {
+                triangle(pointingLeft = false, start = width * 0.10f, end = width * 0.52f)
+                triangle(pointingLeft = false, start = width * 0.52f, end = width * 0.94f)
+            }
+            PauseTransportIcon.Next -> {
+                triangle(pointingLeft = false, start = width * 0.08f, end = width * 0.62f)
+                drawRect(
+                    color = color,
+                    topLeft = Offset(width * 0.72f, height * 0.08f),
+                    size = Size(width * 0.16f, height * 0.84f),
+                )
+            }
+        }
+    }
+}
+
+private fun isPauseSelectKey(keyCode: Int): Boolean =
+    keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+        keyCode == KeyEvent.KEYCODE_ENTER ||
+        keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+@Composable
+private fun AudioBoostPicker(
+    level: Int,
+    status: String,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     PauseDropdown(
         heading = "Audio Boost",
         options = audioBoostDropdownOptions(AndroidAudioBoostStore.LEVELS, level),
@@ -2177,7 +2476,8 @@ private fun AudioBoostPicker(level: Int, status: String, onSelect: (Int) -> Unit
         onSelect = onSelect,
         testTag = UatTestTags.PAUSE_AUDIO_BOOST_PICKER,
         optionTagPrefix = UatTestTags.PAUSE_AUDIO_BOOST_OPTION_PREFIX,
-        modifier = Modifier.semantics {
+        modifier = modifier,
+        buttonModifier = Modifier.semantics {
             if (status.startsWith("Unavailable")) stateDescription = status
         },
     )
@@ -2191,6 +2491,7 @@ private fun TrackPickerBlock(
     onSelect: (TrackChoice) -> Unit,
     testTag: String? = null,
     optionTagPrefix: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     PauseDropdown(
         heading = heading,
@@ -2199,6 +2500,7 @@ private fun TrackPickerBlock(
         onSelect = onSelect,
         testTag = testTag,
         optionTagPrefix = optionTagPrefix,
+        modifier = modifier,
     )
 }
 
@@ -2224,12 +2526,27 @@ private fun <T> PauseDropdown(
     testTag: String? = null,
     optionTagPrefix: String? = null,
     modifier: Modifier = Modifier,
+    buttonModifier: Modifier = Modifier,
 ) {
-    Text(heading, color = SwarmMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(5.dp))
+    Column(modifier) {
+    Text(
+        heading,
+        color = SwarmMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Spacer(Modifier.height(2.dp))
     if (options.isEmpty()) {
-        Text(emptyLabel, color = SwarmText, fontSize = 13.sp, modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier)
-        return
+        Text(
+            emptyLabel,
+            color = SwarmText,
+            fontSize = 13.sp,
+            maxLines = 1,
+            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
+        )
+        return@Column
     }
     var expanded by remember { mutableStateOf(false) }
     val buttonFocus = remember { FocusRequester() }
@@ -2241,13 +2558,25 @@ private fun <T> PauseDropdown(
     }
 
     Box(Modifier.fillMaxWidth()) {
-        SelectableChip(
-            pauseDropdownButtonLabel(options, expanded, emptyLabel),
-            isSelected = false,
+        Button(
             onClick = { expanded = true },
-            focusRequester = buttonFocus,
-            modifier = modifier.fillMaxWidth().then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-        )
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(buttonFocus)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .then(buttonModifier),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            colors = swarmQuietButtonColors(),
+            shape = ButtonDefaults.shape(shape = RoundedCornerShape(18.dp)),
+        ) {
+            Text(
+                pauseDropdownButtonLabel(options, expanded, emptyLabel),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (expanded) {
             Popup(
                 popupPositionProvider = PauseDropdownPosition,
@@ -2278,6 +2607,7 @@ private fun <T> PauseDropdown(
                 LaunchedEffect(Unit) { selectedFocus.requestFocus() }
             }
         }
+    }
     }
 }
 

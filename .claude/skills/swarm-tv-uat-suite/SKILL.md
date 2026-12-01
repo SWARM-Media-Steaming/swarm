@@ -46,8 +46,8 @@ that specified it.
 | `MovieDetailLikeUatTest` | 7, 8 | A random movie's detail screen has box art, year, genres, cast, description, Play/Like/Watchlist/Report-a-problem buttons; Like round-trips through the "Liked only" filter |
 | `MovieWatchlistUatTest` | 9 | Watchlist add/remove round-trips, including the toast copy and the Watchlist genre row |
 | `MovieProblemReportUatTest` | 10, 11 | Report-a-problem → toast → notification inbox → dismiss; and the server-resolve round-trip (see below) |
-| `MoviePlaybackPauseUatTest` | 12 | Movie playback: play, fast-forward, rewind, pause overlay fields (asserts the aggregate rating shown, not free-text "reviews" — see Known deviations below), resume, settings, back-navigation stack |
-| `ShowPlaybackPauseUatTest` | 13 | Same pause-overlay checks for an episode, plus the Next Episode button (present and functional — unlike the movie case) |
+| `MoviePlaybackPauseUatTest` | 12 | Movie playback: play, fast-forward, rewind, pause overlay fields (asserts the aggregate rating shown, not free-text "reviews" — see Known deviations below), icon resume on the playback bar, settings, back-navigation stack |
+| `ShowPlaybackPauseUatTest` | 13 | Same pause-overlay checks for an episode, plus the icon-only Next Episode button (present and functional — unlike the movie case) |
 | `ShowSeasonsEpisodesWatchlistUatTest` | 14 | Season list and episode counts, Up at Watchlist stays in the season pane, watchlist round-trip, episode rows with distinct keys |
 | `MusicPlaybackUatTest` | 15 | Artist → album → track browsing, Left from a directly focused track returns to its album and Right restores the track, per-track like round-trip through the filter, shuffle/skip/pause/resume, mini-player reopen/close |
 | `NavigationSearchPersistenceUatTest` | Navigation/search/persistence | Pure remote navigation and focus restoration; search, empty results, clear, combined filters, Browse All ordering; likes/watchlist surviving a fresh Activity and ViewModel |
@@ -155,6 +155,9 @@ conversation changes the frozen scenario contract. Then:
 - **A movie's pause overlay correctly has no Next Episode button** (the app
   only shows it for `kind == EPISODE`). Scenario 12 asserts its absence;
   scenario 13 (a show/episode) asserts its presence and that it works.
+  Resume and Next Episode are icon buttons on the playback bar (`PAUSE_RESUME_BUTTON`,
+  `PAUSE_NEXT_EPISODE_BUTTON`), not text labels. Rewind and fast-forward are
+  `PAUSE_REWIND_BUTTON` and `PAUSE_FAST_FORWARD_BUTTON`. Select them by tag.
 - **"Favorites" and "Liked only" are the same feature** — there's no
   separate Favorites tab. Scenario 16 asserts the "Liked only" toggle.
 - **Watchlist and continue-watching have no SQLite backing anywhere**

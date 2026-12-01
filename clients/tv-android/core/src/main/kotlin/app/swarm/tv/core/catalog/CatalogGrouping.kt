@@ -186,23 +186,43 @@ object CatalogGrouping {
     }
 
     /**
-     * The episode after [current] in the same show: next episode in the
-     * same season if one exists, else episode 1 of the next season, else
-     * null (end of the show, or [current] isn't a known episode of a known
-     * show in [shows] — e.g. it was removed from the catalog mid-playback).
+     * True for a real, numbered episode of a numbered season — the only
+     * thing "next episode"/autoplay may ever move to (#541). Season 0
+     * (Specials), the unnumbered-season bucket, episodes with no number,
+     * and bonus content (`extraType` set: featurettes, deleted scenes...)
+     * all stay browsable in their own Season-screen sections but are never
+     * part of the play-through sequence. Same rule as [previewSeasons].
+     */
+    fun isSequentialEpisode(e: MergedEntry): Boolean =
+        e.entry.kind == MediaKind.EPISODE &&
+            e.entry.extraType == null &&
+            (e.entry.season ?: 0) > 0 &&
+            (e.entry.episode ?: 0) > 0
+
+    /**
+     * The episode after [current] in the same show: next real episode in
+     * the same season if one exists, else the first real episode of the
+     * next real season, else null (end of the show, [current] is itself a
+     * special/extra/unnumbered file, or [current] isn't a known episode of
+     * a known show in [shows] — e.g. it was removed from the catalog
+     * mid-playback). Only [isSequentialEpisode] entries are ever returned,
+     * so play-through never lands on Specials, featurettes or other bonus
+     * content (#541).
      * Finds [current]'s show by scanning for its fingerprint rather than by
      * name equality against `showNameOf(current)` — [shows]' own key may be
      * a merged canonical name (see [canonicalShowKeys]) that no longer
      * equals the raw path-derived show title on [current].
      */
     fun nextEpisode(current: MergedEntry, shows: List<ShowGroup>): MergedEntry? {
+        if (!isSequentialEpisode(current)) return null
         val show = shows.find { g -> g.seasons.any { s -> s.episodes.any { it.fingerprint == current.fingerprint } } } ?: return null
-        val seasonIndex = show.seasons.indexOfFirst { it.season == current.entry.season }
-        if (seasonIndex == -1) return null
-        val episodeIndex = show.seasons[seasonIndex].episodes.indexOfFirst { it.fingerprint == current.fingerprint }
-        if (episodeIndex == -1) return null
-        show.seasons[seasonIndex].episodes.getOrNull(episodeIndex + 1)?.let { return it }
-        return show.seasons.getOrNull(seasonIndex + 1)?.episodes?.firstOrNull()
+        val sequence = show.seasons
+            .filter { (it.season ?: 0) > 0 }
+            .sortedBy { it.season }
+            .flatMap { season -> season.episodes.filter(::isSequentialEpisode) }
+        val index = sequence.indexOfFirst { it.fingerprint == current.fingerprint }
+        if (index == -1) return null
+        return sequence.getOrNull(index + 1)
     }
 
     /**

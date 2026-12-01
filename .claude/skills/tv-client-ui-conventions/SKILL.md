@@ -27,6 +27,16 @@ Always reference the named `Swarm*` constants (`SwarmBackground`,
 hand-picked hex literal — a literal that happens to look fine in
 isolation is how a screen quietly drifts off-palette.
 
+## Custom-drawn content inside a TV `Button`: use tv-material3's `LocalContentColor`
+
+A `Canvas`/drawn glyph inside a tv-material3 `Button` must read
+`androidx.tv.material3.LocalContentColor`. The phone-Material
+`androidx.compose.material3.LocalContentColor` has the same name, auto-imports
+just as easily, and is never set by a TV `Button`, so it reads its default
+(black). Confirmed live: every pause-screen glyph was black on the dark quiet
+buttons and stayed black when focused, while the white Resume button hid the
+bug.
+
 ## tv-material3 `Button`: the focused/pressed state trap
 
 `ButtonDefaults.colors(...)` takes *separate* params per interaction
@@ -296,7 +306,10 @@ button keeps stepping 15 s per key-repeat, paced by
 `SCRUB_REPEAT_INTERVAL_MS` so Android's ~50 ms repeat cannot fly through a
 whole movie. Every step must still go through `coalescedSeekTargetMs` and
 the single quiet-window commit (#443) — never call `seekTo` per press.
-Pause-bar seeks must not start playback; Resume is the play control.
+Pause-bar seeks must not start playback; Resume is the play control. That
+includes a seek past the transcoded HLS window: `FullDurationPlayer` reads
+`playWhenReady` before pausing and passes it to `seekPlayback(..., startPaused)`,
+so the re-negotiated stream reopens on the pause screen.
 
 While a burst is pending, `PlayerScrub.kt`'s `SeekScrubOverlay` shows the
 target on a bottom timeline bar (elapsed / remaining) and lingers

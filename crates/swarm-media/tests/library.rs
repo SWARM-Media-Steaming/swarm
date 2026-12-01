@@ -2568,3 +2568,87 @@ async fn scan_stamps_added_at_ms_from_the_files_own_mtime() {
         Some(mtime * 1000)
     );
 }
+
+/// Background jobs write constantly (introdb bookkeeping, credits job rows).
+/// None of that is visible to a TV, so it must not throw away the cached
+/// catalog: before `catalog_revision`, every such commit forced each TV
+/// request to rebuild the whole catalog, which starved the pool (Dec 2026).
+#[tokio::test]
+async fn background_bookkeeping_keeps_the_cached_catalog() {
+    let fx = fixture("catalog-revision-bookkeeping").await;
+    let entry = movie_entry("0123456789abcdef0123cafe", "movies/heat.mkv", "heat-fp");
+    fx.library.upsert(&entry).await.unwrap();
+    let (thumbprint, first) = fx.library.catalog_snapshot_shared().await.unwrap();
+    let revision = fx.library.catalog_revision().await.unwrap();
+
+    fx.library
+        .set_introdb_checked_at_ms(&entry.entry_key, Some(1_800_000_000_000))
+        .await
+        .unwrap();
+    fx.library.enqueue_credits_detection().await.unwrap();
+
+    assert_eq!(fx.library.catalog_revision().await.unwrap(), revision);
+    let (same_thumbprint, cached) = fx.library.catalog_snapshot_shared().await.unwrap();
+    assert_eq!(same_thumbprint, thumbprint);
+    assert!(Arc::ptr_eq(&first, &cached), "a bookkeeping write rebuilt the catalog");
+}
+
+/// Every change a TV can see still reaches it: an edited field, a like, and a
+/// removed entry each move the revision and show up in the next snapshot.
+#[tokio::test]
+async fn visible_changes_still_refresh_the_catalog() {
+    let fx = fixture("catalog-revision-visible").await;
+    let entry = movie_entry("0123456789abcdef0123beef", "movies/ronin.mkv", "ronin-fp");
+    fx.library.upsert(&entry).await.unwrap();
+    let (before, _) = fx.library.catalog_snapshot_shared().await.unwrap();
+
+    fx.library
+        .set_overview(&entry.entry_key, "A heist goes wrong.")
+        .await
+        .unwrap();
+    let (after_overview, catalog) = fx.library.catalog_snapshot_shared().await.unwrap();
+    assert_ne!(after_overview, before);
+    assert_eq!(catalog[0].overview.as_deref(), Some("A heist goes wrong."));
+
+    fx.library
+        .set_like(&entry.entry_key, "tv-1", "Living room", true)
+        .await
+        .unwrap();
+    let (after_like, catalog) = fx.library.catalog_snapshot_shared().await.unwrap();
+    assert_ne!(after_like, after_overview);
+    assert_eq!(catalog[0].like_count, 1);
+
+    fx.library.remove_by_path(&entry.relative_path).await.unwrap();
+    let (_, catalog) = fx.library.catalog_snapshot_shared().await.unwrap();
+    assert!(catalog.is_empty());
+}
+
+/// Several TVs asking at once after a change get one shared rebuild, not one
+/// rebuild each holding a pooled connection.
+#[tokio::test]
+async fn concurrent_callers_share_one_catalog_rebuild() {
+    let fx = fixture("catalog-revision-single-flight").await;
+    for index in 0..400 {
+        let entry = movie_entry(
+            &format!("{index:024x}"),
+            &format!("movies/film-{index:04}.mkv"),
+            &format!("fp-{index}"),
+        );
+        fx.library.upsert(&entry).await.unwrap();
+    }
+    fx.library.catalog_snapshot_shared().await.unwrap();
+    fx.library
+        .set_overview(&format!("{:024x}", 7), "Changed.")
+        .await
+        .unwrap();
+
+    let results = futures_util::future::join_all(
+        (0..8).map(|_| fx.library.catalog_snapshot_shared()),
+    )
+    .await;
+    let first = &results[0].as_ref().unwrap().1;
+    assert_eq!(first.len(), 400);
+    for result in &results {
+        assert!(Arc::ptr_eq(first, &result.as_ref().unwrap().1), "callers rebuilt separately");
+    }
+}

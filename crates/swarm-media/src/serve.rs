@@ -87,13 +87,12 @@ pub const ADHOC_MIN_SPAWN_INTERVAL: Duration = Duration::from_secs(60);
 /// Per-asset revisit gap: re-reporting the same entry inside this window is
 /// triage-only, since the earlier refresh already covered it.
 pub const ADHOC_ENTRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// Re-check interval while a `/catalog/changes` request is parked. Each
-/// check rebuilds the whole catalog snapshot (`Library::catalog_snapshot`
-/// hashes every entry), so this is deliberately not sub-second: one browsing
-/// TV would otherwise pin a snapshot rebuild loop on the server for the full
-/// wait window, multiplied by every connected client. One second keeps the
-/// "updates show up on their own within a second or two" feel the feed is
-/// for without that cost.
+/// Re-check interval while a `/catalog/changes` request is parked. A check
+/// while nothing a TV can see has changed is one single-row read on the
+/// library's dedicated revision connection plus an `Arc` clone
+/// (`Library::catalog_snapshot_shared`); a real change triggers one shared
+/// rebuild however many TVs are waiting. One second keeps the "updates show
+/// up on their own within a second or two" feel the feed is for.
 const CATALOG_CHANGE_POLL: Duration = Duration::from_secs(1);
 
 const ARTWORK_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -882,7 +881,7 @@ impl MediaService {
     ) -> Result<BuzzResponse, BuzzError> {
         let (_, entries) = self
             .library
-            .catalog_snapshot()
+            .catalog_snapshot_shared()
             .await
             .map_err(|_| BuzzError::Database)?;
         let history = self
@@ -946,12 +945,12 @@ impl MediaService {
     }
 
     async fn thumbprint(&self) -> Resolved {
-        match self.library.catalog_snapshot().await {
-            Ok((thumbprint, entries)) => json_response(
+        match self.library.catalog_summary().await {
+            Ok((thumbprint, entry_count)) => json_response(
                 200,
                 &CatalogThumbprint {
                     thumbprint,
-                    entry_count: entries.len() as u64,
+                    entry_count,
                 },
             ),
             _ => status(500),
@@ -990,12 +989,13 @@ impl MediaService {
         };
         let deadline = tokio::time::Instant::now() + CATALOG_CHANGE_WAIT;
         loop {
-            let Ok((thumbprint, entries)) = self.library.catalog_snapshot().await else {
+            let Ok((thumbprint, entries)) = self.library.catalog_snapshot_shared().await else {
                 return status(500);
             };
             if thumbprint != since {
                 let previous = self.catalog_snapshot(since);
                 self.remember_catalog_snapshot(&thumbprint, &entries);
+                let entries = entries.as_ref().clone();
                 let manifest = match previous {
                     Some(previous) => catalog_delta(previous, thumbprint, entries),
                     None => CatalogManifest {

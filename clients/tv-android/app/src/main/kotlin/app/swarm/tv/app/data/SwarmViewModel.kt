@@ -2494,7 +2494,10 @@ class SwarmViewModel(
      * position yet. A fresh authenticated HLS session starts ffmpeg at the
      * requested point, so the seek is not limited by the current buffer.
      */
-    fun seekPlayback(positionSecs: Double) {
+    /** Re-negotiates the stream at [positionSecs] (a seek outside the HLS
+     * window). [startPaused] reopens it on the pause screen when the viewer
+     * was paused: seeking never resumes playback, only Resume does. */
+    fun seekPlayback(positionSecs: Double, startPaused: Boolean = false) {
         val current = _state.value as? UiState.Player ?: return
         val catalog = current.previous.embeddedCatalog() ?: return
         val duration = current.mediaDurationSecs?.takeIf { it.isFinite() && it > 0.0 }
@@ -2509,6 +2512,7 @@ class SwarmViewModel(
             previousScreen = current.previous,
             replaceSession = current,
             startPositionSecsOverride = target,
+            startPaused = startPaused,
         )
     }
 

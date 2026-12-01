@@ -415,22 +415,72 @@ fn unix_time_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The last built TV catalog, keyed by the `catalog_revision` it was built at.
+/// Entries sit behind an `Arc` so the hot paths (the `/catalog/changes`
+/// long-poll re-checking every second, the thumbprint endpoint, the
+/// dashboard status) share one copy instead of cloning ~13k entries per call.
+struct CatalogCache {
+    revision: i64,
+    thumbprint: String,
+    entries: std::sync::Arc<Vec<CatalogEntry>>,
+}
+
+/// `library_entries` columns whose value reaches a TV through
+/// `catalog_snapshot`. An UPDATE that changes none of them (scan bookkeeping
+/// such as `missing_scan_count`, `introdb_checked_at_ms`, `scrape_version`)
+/// leaves the catalog revision alone, so background work no longer throws
+/// away the cached catalog. `catalog_columns_cover_entry_select` keeps this
+/// in step with `ENTRY_SELECT`.
+const CATALOG_COLUMNS: &[&str] = &[
+    "entry_key",
+    "relative_path",
+    "kind",
+    "title",
+    "size",
+    "modified_time",
+    "fingerprint",
+    "artist",
+    "album",
+    "track_number",
+    "show_title",
+    "season",
+    "episode",
+    "duration_secs",
+    "video_json",
+    "audio_json",
+    "scraped_title",
+    "episode_title",
+    "genres_json",
+    "artwork_version",
+    "year",
+    "cast_json",
+    "overview",
+    "rating",
+    "community_rating",
+    "community_rating_votes",
+    "parent_entry_key",
+    "extra_type",
+    "extra_title",
+    "extra_relative_path",
+    "extra_category_path",
+    "added_at_ms",
+    "available",
+    "skip_segments_json",
+];
+
 pub struct Library {
     pool: SqlitePool,
-    /// `(data_version, thumbprint, entries)` from the last `catalog_snapshot`
-    /// build. `PRAGMA data_version` is SQLite's own free-standing counter —
-    /// it bumps the instant any commit lands on this database file, from any
-    /// connection, so keying the cache on it can never serve stale data
-    /// after a real write, only skip rebuilding when nothing has changed.
-    /// See `catalog_snapshot`'s doc comment for why this exists.
-    catalog_cache: Mutex<Option<(i64, String, Vec<CatalogEntry>)>>,
-    /// One dedicated, never-pooled connection for reading `data_version`.
-    /// Each physical connection in `pool` (up to 4) keeps its own
-    /// independent, lazily-refreshed view of that counter, so two calls
-    /// through the pool can observe it go e.g. 4 then 3 then 4 for the exact
-    /// same on-disk state — not the monotonic, cross-connection-consistent
-    /// signal the doc comment above assumes. Always reading it from this one
-    /// connection instead gives a single coherent, genuinely monotonic view.
+    /// See [`CatalogCache`] and `catalog_snapshot_shared`.
+    catalog_cache: Mutex<Option<CatalogCache>>,
+    /// Held while the catalog is rebuilt, so a burst of callers that all find
+    /// the cache stale wait for one rebuild instead of each running the four
+    /// whole-library queries at once. Without it, a few TVs plus the
+    /// dashboard could hold every pooled connection rebuilding the same
+    /// catalog, starving everything else for tens of seconds (Dec 2026).
+    catalog_rebuild: tokio::sync::Mutex<()>,
+    /// One dedicated, never-pooled connection for reading the catalog
+    /// revision. Checking for a change then never waits behind the pool, which
+    /// is what keeps a cache hit cheap even while background jobs are busy.
     version_conn: tokio::sync::Mutex<sqlx::SqliteConnection>,
 }
 
@@ -724,9 +774,11 @@ impl Library {
         )
         .execute(&pool)
         .await?;
+        install_catalog_revision_triggers(&pool).await?;
         Ok(Self {
             pool,
             catalog_cache: Mutex::new(None),
+            catalog_rebuild: tokio::sync::Mutex::new(()),
             version_conn: tokio::sync::Mutex::new(version_conn),
         })
     }
@@ -2859,26 +2911,65 @@ impl Library {
     /// with no idle time; observed pegging 200-300% CPU for days with the
     /// library never actually changing underneath it.
     ///
-    /// `PRAGMA data_version` is SQLite's own change counter for the database
-    /// file: it bumps on every commit from any connection, so it's a cheap,
-    /// always-correct guard for "did anything change since the last build" —
-    /// unlike a time-based cache, it can never serve stale data past a real
-    /// write (at worst it over-invalidates on a write to an unrelated
-    /// table), so a repeat call while nothing has changed reuses the cached
-    /// build instead of redoing all of that work.
+    /// The cache was first keyed on `PRAGMA data_version`, which never serves
+    /// stale data but bumps on *every* commit. With credits detection, scans
+    /// or transcription writing job rows, it was stale on nearly every call,
+    /// and each TV request rebuilt the catalog in parallel: the Dec 2026
+    /// outage where pool waits hit ~30s and TVs timed out into a reconnect
+    /// loop. It is now keyed on `catalog_revision`, which triggers bump only
+    /// for changes a TV can see, and rebuilds are single-flight.
+    ///
+    /// Callers that only need the thumbprint, the count, or read-only access
+    /// should use `catalog_summary`/`catalog_snapshot_shared`; this copies.
     pub async fn catalog_snapshot(&self) -> sqlx::Result<(String, Vec<CatalogEntry>)> {
-        let version: i64 = {
-            let mut conn = self.version_conn.lock().await;
-            sqlx::query_scalar("PRAGMA data_version")
-                .fetch_one(&mut *conn)
-                .await?
-        };
-        if let Some((cached_version, thumbprint, entries)) =
-            self.catalog_cache.lock().unwrap().as_ref()
-        {
-            if *cached_version == version {
-                return Ok((thumbprint.clone(), entries.clone()));
-            }
+        let (thumbprint, entries) = self.catalog_snapshot_shared().await?;
+        Ok((thumbprint, entries.as_ref().clone()))
+    }
+
+    /// The catalog's thumbprint and entry count, without copying the entries.
+    pub async fn catalog_summary(&self) -> sqlx::Result<(String, u64)> {
+        let (thumbprint, entries) = self.catalog_snapshot_shared().await?;
+        Ok((thumbprint, entries.len() as u64))
+    }
+
+    /// Counter the catalog triggers bump on every change a TV could see (see
+    /// `install_catalog_revision_triggers`). Read on its own connection, so
+    /// asking "did anything change?" never waits for the pool.
+    pub async fn catalog_revision(&self) -> sqlx::Result<i64> {
+        let mut conn = self.version_conn.lock().await;
+        sqlx::query_scalar("SELECT revision FROM catalog_revision WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+    }
+
+    fn cached_catalog(
+        &self,
+        revision: i64,
+    ) -> Option<(String, std::sync::Arc<Vec<CatalogEntry>>)> {
+        self.catalog_cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|cache| cache.revision == revision)
+            .map(|cache| (cache.thumbprint.clone(), std::sync::Arc::clone(&cache.entries)))
+    }
+
+    /// `catalog_snapshot` without the copy: a cache hit costs one tiny query
+    /// on a dedicated connection plus an `Arc` clone. Only one caller rebuilds
+    /// at a time; the rest wait and reuse its result.
+    pub async fn catalog_snapshot_shared(
+        &self,
+    ) -> sqlx::Result<(String, std::sync::Arc<Vec<CatalogEntry>>)> {
+        if let Some(hit) = self.cached_catalog(self.catalog_revision().await?) {
+            return Ok(hit);
+        }
+        let _rebuilding = self.catalog_rebuild.lock().await;
+        // Read the revision before the queries: a write landing mid-build
+        // leaves the cache stamped older than the database, so the next
+        // caller rebuilds instead of being served something stale.
+        let revision = self.catalog_revision().await?;
+        if let Some(hit) = self.cached_catalog(revision) {
+            return Ok(hit);
         }
 
         let entries = self.list().await?;
@@ -2911,13 +3002,17 @@ impl Library {
             digest.update(b"\n");
         }
         let thumbprint = hex::encode(digest.finalize());
-        *self.catalog_cache.lock().unwrap() =
-            Some((version, thumbprint.clone(), catalog_entries.clone()));
-        Ok((thumbprint, catalog_entries))
+        let entries = std::sync::Arc::new(catalog_entries);
+        *self.catalog_cache.lock().unwrap() = Some(CatalogCache {
+            revision,
+            thumbprint: thumbprint.clone(),
+            entries: std::sync::Arc::clone(&entries),
+        });
+        Ok((thumbprint, entries))
     }
 
     pub async fn thumbprint(&self) -> sqlx::Result<String> {
-        self.catalog_snapshot()
+        self.catalog_summary()
             .await
             .map(|(thumbprint, _)| thumbprint)
     }
@@ -4013,6 +4108,52 @@ async fn ensure_column(
     Ok(())
 }
 
+/// Keeps `catalog_revision.revision` counting real changes to what a TV sees:
+/// any insert/delete on the three tables `catalog_snapshot` reads, and any
+/// `library_entries` update that changes a [`CATALOG_COLUMNS`] value.
+///
+/// This replaces keying the catalog cache on `PRAGMA data_version`, which
+/// bumps on every commit to the file. Background jobs (credits detection,
+/// transcription, scans) commit constantly, so the cache was almost always
+/// stale while they ran and every TV request rebuilt the whole catalog. Being
+/// triggers, this catches every writer, including ones that never go
+/// through `Library`. The triggers are recreated on each open so a change to
+/// `CATALOG_COLUMNS` takes effect on the next start.
+async fn install_catalog_revision_triggers(pool: &SqlitePool) -> sqlx::Result<()> {
+    const BUMP: &str = "UPDATE catalog_revision SET revision = revision + 1 WHERE id = 1;";
+    let changed = CATALOG_COLUMNS
+        .iter()
+        .map(|column| format!("OLD.{column} IS NOT NEW.{column}"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let mut statements = vec![
+        "CREATE TABLE IF NOT EXISTS catalog_revision (\
+            id INTEGER PRIMARY KEY CHECK (id = 1), \
+            revision INTEGER NOT NULL)"
+            .to_owned(),
+        "INSERT OR IGNORE INTO catalog_revision (id, revision) VALUES (1, 0)".to_owned(),
+    ];
+    for table in ["library_entries", "entry_likes", "local_credits_markers"] {
+        for event in ["INSERT", "DELETE", "UPDATE"] {
+            let name = format!("catalog_revision_{table}_{}", event.to_lowercase());
+            let when = if table == "library_entries" && event == "UPDATE" {
+                format!(" WHEN {changed}")
+            } else {
+                String::new()
+            };
+            statements.push(format!("DROP TRIGGER IF EXISTS {name}"));
+            statements.push(format!(
+                "CREATE TRIGGER {name} AFTER {event} ON {table} FOR EACH ROW{when} BEGIN {BUMP} END"
+            ));
+        }
+    }
+    let mut transaction = pool.begin().await?;
+    for statement in statements {
+        sqlx::query(&statement).execute(&mut *transaction).await?;
+    }
+    transaction.commit().await
+}
+
 const ENTRY_SELECT: &str =
     "SELECT entry_key, relative_path, kind, title, size, modified_time, fingerprint, artist, album, \
      track_number, show_title, season, episode, duration_secs, video_json, audio_json, \
@@ -4460,5 +4601,27 @@ mod corrected_title_tests {
             .as_deref(),
             Some("Revenge Is the Nuts")
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_revision_tests {
+    use super::*;
+
+    /// A column added to what TVs receive must also bump the catalog revision,
+    /// or the cached catalog would keep serving the old value.
+    #[test]
+    fn catalog_columns_cover_entry_select() {
+        let selected = ENTRY_SELECT
+            .trim_start_matches("SELECT ")
+            .split(" FROM ")
+            .next()
+            .unwrap();
+        for column in selected.split(',').map(str::trim) {
+            assert!(
+                CATALOG_COLUMNS.contains(&column),
+                "{column} is sent to TVs but missing from CATALOG_COLUMNS"
+            );
+        }
     }
 }

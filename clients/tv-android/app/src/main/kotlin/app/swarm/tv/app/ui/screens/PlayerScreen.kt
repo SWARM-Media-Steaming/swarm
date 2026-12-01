@@ -77,7 +77,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.border
@@ -143,6 +142,7 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.Border
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
+import androidx.tv.material3.LocalContentColor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -890,7 +890,10 @@ fun PlayerScreen(
     onContinue: () -> Unit,
     onPlayRecommendation: (MergedEntry) -> Unit,
     onPreloadNext: () -> Unit,
-    onSeekOutsideBuffer: (positionSecs: Double) -> Unit,
+    /** Restarts the stream at a seek target the current HLS window does not
+     * contain. `startPaused` is true when the viewer was paused, so a pause-
+     * screen rewind/fast-forward does not resume playback. */
+    onSeekOutsideBuffer: (positionSecs: Double, startPaused: Boolean) -> Unit,
     onPlaybackSessionExpired: (positionSecs: Double, context: String?) -> Unit,
     onServerOffline: (context: String?) -> Unit,
     onPlaybackRuntimeError: (message: String, context: String?) -> Unit,
@@ -1104,7 +1107,7 @@ fun PlayerScreen(
                 ?.let { (it * 1000.0).toLong() },
             positionOffsetMs = (positionOffsetSecs * 1000.0).toLong(),
             restartOutsideAvailableWindow = playbackMode == PlaybackMode.HLS,
-            onRestartAt = { positionMs -> onSeekOutsideBuffer(positionMs / 1000.0) },
+            onRestartAt = { positionMs, startPaused -> onSeekOutsideBuffer(positionMs / 1000.0, startPaused) },
         )
     }
     // Commits the coalesced skip target with a single real seekTo only once
@@ -2432,7 +2435,10 @@ private fun PauseIconButton(
 
 /** Drawn shapes, not font glyphs, so rewind and fast-forward stay visible on
  * Fire TV fonts that do not include those characters. The color follows the
- * button's content color, including the focused and pressed states. */
+ * button's content color, including the focused and pressed states. That
+ * color is tv-material3's `LocalContentColor`, which its `Button` provides;
+ * the phone-Material `LocalContentColor` is never set here and reads black,
+ * which left these glyphs black on the dark quiet buttons. */
 @Composable
 private fun PauseTransportGlyph(icon: PauseTransportIcon) {
     val color = LocalContentColor.current
@@ -2774,7 +2780,8 @@ private class FullDurationPlayer(
     private val catalogDurationMs: Long?,
     private val positionOffsetMs: Long,
     private val restartOutsideAvailableWindow: Boolean,
-    private val onRestartAt: (Long) -> Unit,
+    /** (target position ms, start the new stream paused). */
+    private val onRestartAt: (Long, Boolean) -> Unit,
 ) : ForwardingPlayer(delegate) {
     private var restartRequested = false
 
@@ -2858,8 +2865,12 @@ private class FullDurationPlayer(
         if (restartOutsideAvailableWindow && outsideAvailableWindow) {
             if (!restartRequested) {
                 restartRequested = true
+                // Read before pause(): a seek from the pause screen must
+                // reopen paused, or rewind/fast-forward past the transcoded
+                // window would resume playback. Only Resume plays.
+                val wasPaused = !playWhenReady
                 pause()
-                onRestartAt(target)
+                onRestartAt(target, wasPaused)
             }
             return
         }

@@ -213,9 +213,14 @@ that can run for hours or days. Its static markup lives in `index.html` above
 destroying the progress node. Do not inject long-running status into a
 container whose `.innerHTML` is rebuilt by search, filters, or navigation.
 
-`media.js` polls `get_transcription_status` once per second and updates only
-text, width, and active classes. Its catch is deliberately silent because a
-background poll must not produce a toast every second during startup or a
+`media.js` polls `get_transcription_status` (and the credits panel's status)
+through `pollMediaProgress`: every 2s, only while the Media tab and the window
+are visible, and never while the previous call is still waiting. A fixed 1s
+timer with no in-flight guard piled requests onto a backed-up server database
+(Dec 2026); use the same helper for any new progress poll. Opening the tab
+refreshes immediately, so nothing waits for the first tick. The poll updates
+only text, width, and active classes. Its catch is deliberately silent because
+a background poll must not produce a toast on every tick during startup or a
 transient IPC failure. User-initiated operations still toast every failure.
 Represent disabled, download, verify, transcribe, playback-paused, idle, and
 failed states in the same always-present panel. Combine durable checkpoint

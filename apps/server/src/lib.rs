@@ -1072,6 +1072,9 @@ impl ServerCore {
     }
 
     pub async fn status(&self) -> Result<ServerStatus, ServerError> {
+        // From the shared catalog cache: the dashboard polls this, and a
+        // whole-table COUNT(*) per poll competed with TV requests for the pool.
+        let (thumbprint, entry_count) = self.library.catalog_summary().await?;
         Ok(ServerStatus {
             fingerprint: self.identity.fingerprint.clone(),
             media_roots: self
@@ -1081,8 +1084,8 @@ impl ServerCore {
                 .map(|root| format!("{}: {}", root.label, root.path.display()))
                 .collect(),
             listen_addr: self.listen_addr.to_string(),
-            entry_count: self.library.entry_count().await?,
-            thumbprint: self.library.thumbprint().await?,
+            entry_count,
+            thumbprint,
             streaming_upload_budget_bps: self.service.transcode_manager().usable_upload_bps(),
             streaming_upload_budget_enabled: self
                 .service

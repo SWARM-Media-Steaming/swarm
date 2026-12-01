@@ -41,6 +41,31 @@ function displayEntryTitle(entry) {
   return entry.scraped_title || entry.title || "Untitled";
 }
 
+// The two progress panels below live on the Media tab, so poll only while it
+// is the visible tab and the window itself is showing, and never start a poll
+// while the previous one is still waiting. A fixed 1s timer with no in-flight
+// guard kept firing while the server's database was backed up (Dec 2026), so
+// each slow answer gained more requests queued behind it.
+const MEDIA_PROGRESS_POLL_MS = 2000;
+
+function mediaTabVisible() {
+  const panel = document.getElementById("tabPanel-media");
+  return !document.hidden && !!panel && !panel.classList.contains("d-none");
+}
+
+function pollMediaProgress(refresh) {
+  let inFlight = false;
+  return setInterval(async () => {
+    if (inFlight || !mediaTabVisible()) return;
+    inFlight = true;
+    try {
+      await refresh();
+    } finally {
+      inFlight = false;
+    }
+  }, MEDIA_PROGRESS_POLL_MS);
+}
+
 // This panel deliberately lives outside renderMediaTab(), so browsing,
 // searching, or rebuilding the library never interrupts its updates.
 async function refreshTranscriptionProgress() {
@@ -80,7 +105,7 @@ async function refreshTranscriptionProgress() {
   }
 }
 
-setInterval(refreshTranscriptionProgress, 1000);
+pollMediaProgress(refreshTranscriptionProgress);
 
 async function refreshCreditsDetectionProgress() {
   const fill = document.getElementById("creditsDetectionProgressFill");
@@ -117,7 +142,7 @@ async function refreshCreditsDetectionProgress() {
   }
 }
 
-setInterval(refreshCreditsDetectionProgress, 1000);
+pollMediaProgress(refreshCreditsDetectionProgress);
 
 // ---- permanent asset deletion ---------------------------------------------
 

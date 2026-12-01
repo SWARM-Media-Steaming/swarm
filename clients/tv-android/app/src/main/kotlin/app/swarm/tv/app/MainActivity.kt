@@ -525,7 +525,7 @@ private fun SwarmApp(
     onCancelPlaybackPreparation: () -> Unit,
     onResumePreparingPlayback: () -> Unit,
     onPreloadNextEpisode: (String) -> Unit,
-    onSeekPlayback: (Double) -> Unit,
+    onSeekPlayback: (positionSecs: Double, startPaused: Boolean) -> Unit,
     onStopPlayback: () -> Unit,
     onBackToDashboard: () -> Unit,
     artworkUrl: (MergedEntry) -> String?,

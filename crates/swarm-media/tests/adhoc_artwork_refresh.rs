@@ -9,7 +9,7 @@ use swarm_core::peer::{ClientErrorReport, PeerRequest};
 use swarm_media::scan::scan_root;
 use swarm_media::scrape::ScrapeConfig;
 use swarm_media::serve::MediaService;
-use swarm_media::store::Library;
+use swarm_media::store::{ArtworkRefreshEnqueue, Library};
 
 fn report_request(report: ClientErrorReport) -> PeerRequest {
     PeerRequest {
@@ -141,17 +141,20 @@ async fn artwork_report_triggers_background_rescrape_of_reported_asset() {
     // The report itself is persisted for triage regardless of refresh outcome.
     assert_eq!(library.client_error_count().await.unwrap(), 1);
 
-    // The refresh runs on a spawned task: poll until TMDb data lands.
-    let mut updated = None;
+    // The refresh runs on the queue worker. Wait for the title to leave the
+    // queue, which happens only after the whole refresh (metadata *and*
+    // artwork) is done. Polling for the title alone raced the artwork save.
+    let mut finished = false;
     for _ in 0..200 {
-        let row = library.get(&entry_key).await.unwrap().unwrap();
-        if row.scraped_title.is_some() {
-            updated = Some(row);
+        if library.artwork_refresh_queue_len().await.unwrap() == 0 {
+            finished = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let updated = updated.expect("adhoc refresh never populated scraped metadata");
+    assert!(finished, "adhoc refresh never finished");
+    let updated = library.get(&entry_key).await.unwrap().unwrap();
+    assert!(updated.scraped_title.is_some(), "adhoc refresh never populated scraped metadata");
     assert_eq!(updated.scraped_title.as_deref(), Some("Heat"));
     assert!(
         updated.artwork_version > before.artwork_version,
@@ -178,6 +181,23 @@ fn unreachable_config() -> ScrapeConfig {
     }
 }
 
+/// Waits (up to 5 s) for the queue worker to have started `count` refreshes.
+async fn wait_for_refreshes(service: &MediaService, library: &Library, count: u64) {
+    let started = std::time::Instant::now();
+    for _ in 0..100 {
+        if service.adhoc_refresh_spawn_count() >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!(
+        "expected {count} adhoc refreshes, saw {} after {:?} with {} still queued",
+        service.adhoc_refresh_spawn_count(),
+        started.elapsed(),
+        library.artwork_refresh_queue_len().await.unwrap(),
+    );
+}
+
 #[tokio::test]
 async fn artwork_report_spawns_refresh_when_key_configured() {
     let (service, library, entry_key, root) = scanned_service("spawn").await;
@@ -185,8 +205,8 @@ async fn artwork_report_spawns_refresh_when_key_configured() {
 
     let resolved = service.resolve(&report_request(artwork_report(&entry_key))).await;
     assert_eq!(resolved.header.status, 204);
-    // Spawned synchronously inside /errors/report handling — no wait needed.
-    assert_eq!(service.adhoc_refresh_spawn_count(), 1);
+    // Queued by /errors/report and picked up by the background worker.
+    wait_for_refreshes(&service, &library, 1).await;
 
     // The unreachable provider fails the background attempt closed: the
     // report is kept and the entry is left exactly as it was.
@@ -231,8 +251,9 @@ async fn artwork_report_without_scrape_key_is_triage_only() {
 
 /// Abuse guard (issue #531): replaying the same artwork report — a stuck
 /// retry loop or a hostile client hammering `/errors/report` — must not
-/// stack provider scrapes. Every repeat is still persisted for triage, but
-/// only the first spawns a refresh.
+/// stack provider scrapes. Every repeat is still persisted for triage; the
+/// title is refreshed once, and a repeat after that waits out the per-title
+/// cooldown in the queue (at most one waiting row) rather than running again.
 #[tokio::test]
 async fn repeat_artwork_report_for_same_entry_spawns_once() {
     let (service, library, entry_key, root) = scanned_service("repeat").await;
@@ -243,7 +264,10 @@ async fn repeat_artwork_report_for_same_entry_spawns_once() {
         assert_eq!(resolved.header.status, 204);
     }
     assert_eq!(library.client_error_count().await.unwrap(), 5);
+    wait_for_refreshes(&service, &library, 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(service.adhoc_refresh_spawn_count(), 1);
+    assert!(library.artwork_refresh_queue_len().await.unwrap() <= 1);
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -286,11 +310,11 @@ async fn scanned_two_movie_service(
     (service, library, keys, root)
 }
 
-/// Abuse guard (issue #531): a burst of artwork reports across *different*
-/// assets must not spawn back-to-back show-wide scrapes either — the global
-/// throttle holds the burst to one refresh while every report is kept.
+/// Reports for different titles a moment apart are all refreshed, one at a
+/// time. The old global 60-second throttle dropped the second one (Dec 2026:
+/// Spider-Man refreshed, The Rock 55 s later silently didn't).
 #[tokio::test]
-async fn rapid_reports_for_different_entries_spawn_once() {
+async fn rapid_reports_for_different_entries_are_all_refreshed() {
     let (service, library, keys, root) = scanned_two_movie_service("burst").await;
     service.set_adhoc_scrape_config(Some(unreachable_config()));
 
@@ -299,6 +323,72 @@ async fn rapid_reports_for_different_entries_spawn_once() {
         assert_eq!(resolved.header.status, 204);
     }
     assert_eq!(library.client_error_count().await.unwrap(), 2);
-    assert_eq!(service.adhoc_refresh_spawn_count(), 1);
+    wait_for_refreshes(&service, &library, 2).await;
+    for _ in 0..100 {
+        if library.artwork_refresh_queue_len().await.unwrap() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(library.artwork_refresh_queue_len().await.unwrap(), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The queue lives in SQLite, so a title queued before a restart is refreshed
+/// once the server comes back and loads its scrape key.
+#[tokio::test]
+async fn queued_refresh_survives_a_restart() {
+    let (_old_service, library, entry_key, root) = scanned_service("restart").await;
+    let queued = library
+        .enqueue_artwork_refresh(&entry_key, 1_000, 60_000, 100)
+        .await
+        .unwrap();
+    assert_eq!(queued, ArtworkRefreshEnqueue::Queued { run_after_ms: 1_000 });
+
+    let restarted = MediaService::new(library.clone(), root.clone());
+    restarted.set_adhoc_scrape_config(Some(unreachable_config()));
+    wait_for_refreshes(&restarted, &library, 1).await;
+    for _ in 0..100 {
+        if library.artwork_refresh_queue_len().await.unwrap() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(library.artwork_refresh_queue_len().await.unwrap(), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A title refreshed recently waits for its cooldown instead of being dropped;
+/// a title already waiting is not added twice; unknown keys and a full queue
+/// are refused.
+#[tokio::test]
+async fn queue_applies_cooldown_dedupe_and_limits() {
+    let (_service, library, keys, root) = scanned_two_movie_service("queue-rules").await;
+    let (first, second) = (&keys[0], &keys[1]);
+    let cooldown = 30 * 60 * 1000;
+
+    library.finish_artwork_refresh(first, 10_000).await.unwrap();
+    assert_eq!(
+        library.enqueue_artwork_refresh(first, 20_000, cooldown, 100).await.unwrap(),
+        ArtworkRefreshEnqueue::Queued { run_after_ms: 10_000 + cooldown },
+    );
+    assert_eq!(library.next_due_artwork_refresh(20_000).await.unwrap(), None);
+    assert_eq!(
+        library.next_due_artwork_refresh(10_000 + cooldown).await.unwrap().as_deref(),
+        Some(first.as_str()),
+    );
+    assert_eq!(
+        library.enqueue_artwork_refresh(first, 21_000, cooldown, 100).await.unwrap(),
+        ArtworkRefreshEnqueue::AlreadyQueued,
+    );
+    assert_eq!(
+        library.enqueue_artwork_refresh("not-a-real-entry", 21_000, cooldown, 100).await.unwrap(),
+        ArtworkRefreshEnqueue::UnknownEntry,
+    );
+    assert_eq!(
+        library.enqueue_artwork_refresh(second, 21_000, cooldown, 1).await.unwrap(),
+        ArtworkRefreshEnqueue::QueueFull,
+    );
+    assert_eq!(library.artwork_refresh_queue_len().await.unwrap(), 1);
     std::fs::remove_dir_all(&root).ok();
 }

@@ -774,6 +774,25 @@ impl Library {
         )
         .execute(&pool)
         .await?;
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS artwork_refresh_queue (
+                entry_key TEXT PRIMARY KEY
+                    REFERENCES library_entries(entry_key) ON DELETE CASCADE,
+                queued_at_ms INTEGER NOT NULL,
+                run_after_ms INTEGER NOT NULL CHECK (run_after_ms >= queued_at_ms)
+            );
+            CREATE INDEX IF NOT EXISTS idx_artwork_refresh_queue_due
+                ON artwork_refresh_queue(run_after_ms, queued_at_ms);
+            CREATE TABLE IF NOT EXISTS artwork_refresh_history (
+                entry_key TEXT PRIMARY KEY
+                    REFERENCES library_entries(entry_key) ON DELETE CASCADE,
+                refreshed_at_ms INTEGER NOT NULL
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await?;
         install_catalog_revision_triggers(&pool).await?;
         Ok(Self {
             pool,
@@ -3017,6 +3036,108 @@ impl Library {
             .map(|(thumbprint, _)| thumbprint)
     }
 
+    /// Adds an artwork problem report's asset to the durable refresh queue
+    /// (see `MediaService`'s adhoc worker). A title already waiting is not
+    /// added twice. A title refreshed less than `cooldown_ms` ago waits until
+    /// the cooldown ends instead of being dropped. Unknown entry keys and a
+    /// full queue are refused, which is what bounds a client replaying or
+    /// forging reports.
+    pub async fn enqueue_artwork_refresh(
+        &self,
+        entry_key: &str,
+        now_ms: i64,
+        cooldown_ms: i64,
+        max_queued: i64,
+    ) -> sqlx::Result<ArtworkRefreshEnqueue> {
+        // One statement, not read-then-write in a transaction: a deferred
+        // transaction that reads and then writes fails with SQLITE_BUSY
+        // (busy_timeout does not help) when the queue worker commits in
+        // between, which dropped real reports in testing.
+        let queued: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO artwork_refresh_queue (entry_key, queued_at_ms, run_after_ms) \
+             SELECT ?1, ?2, MAX(?2, COALESCE( \
+                 (SELECT refreshed_at_ms + ?3 FROM artwork_refresh_history WHERE entry_key = ?1), \
+                 ?2)) \
+             WHERE EXISTS (SELECT 1 FROM library_entries WHERE entry_key = ?1) \
+               AND NOT EXISTS (SELECT 1 FROM artwork_refresh_queue WHERE entry_key = ?1) \
+               AND (SELECT COUNT(*) FROM artwork_refresh_queue) < ?4 \
+             RETURNING run_after_ms",
+        )
+        .bind(entry_key)
+        .bind(now_ms)
+        .bind(cooldown_ms)
+        .bind(max_queued)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(run_after_ms) = queued {
+            return Ok(ArtworkRefreshEnqueue::Queued { run_after_ms });
+        }
+        // Not inserted: work out why, for the log. These reads are only
+        // descriptive, so a change in between does no harm.
+        let known: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM library_entries WHERE entry_key = ?")
+                .bind(entry_key)
+                .fetch_optional(&self.pool)
+                .await?;
+        if known.is_none() {
+            return Ok(ArtworkRefreshEnqueue::UnknownEntry);
+        }
+        let waiting: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM artwork_refresh_queue WHERE entry_key = ?")
+                .bind(entry_key)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(if waiting.is_some() {
+            ArtworkRefreshEnqueue::AlreadyQueued
+        } else {
+            ArtworkRefreshEnqueue::QueueFull
+        })
+    }
+
+    /// The oldest queued title whose cooldown has ended, if any.
+    pub async fn next_due_artwork_refresh(&self, now_ms: i64) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT entry_key FROM artwork_refresh_queue WHERE run_after_ms <= ? \
+             ORDER BY queued_at_ms, entry_key LIMIT 1",
+        )
+        .bind(now_ms)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// When the next queued title becomes due, or `None` for an empty queue.
+    pub async fn next_artwork_refresh_due_at(&self) -> sqlx::Result<Option<i64>> {
+        sqlx::query_scalar("SELECT MIN(run_after_ms) FROM artwork_refresh_queue")
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Removes a title from the queue after its refresh ran (whether or not
+    /// the provider found anything) and starts its cooldown.
+    pub async fn finish_artwork_refresh(&self, entry_key: &str, now_ms: i64) -> sqlx::Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("DELETE FROM artwork_refresh_queue WHERE entry_key = ?")
+            .bind(entry_key)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "INSERT INTO artwork_refresh_history (entry_key, refreshed_at_ms) VALUES (?, ?) \
+             ON CONFLICT(entry_key) DO UPDATE SET refreshed_at_ms = excluded.refreshed_at_ms",
+        )
+        .bind(entry_key)
+        .bind(now_ms)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
+    pub async fn artwork_refresh_queue_len(&self) -> sqlx::Result<u64> {
+        let length: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artwork_refresh_queue")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(length as u64)
+    }
+
     pub async fn entry_count(&self) -> sqlx::Result<u64> {
         let (count,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM library_entries WHERE available = 1")
@@ -4076,6 +4197,17 @@ impl Library {
             .map(|(entry_key, count)| (entry_key, count as u32))
             .collect())
     }
+}
+
+/// What happened to an artwork problem report's asset in
+/// [`Library::enqueue_artwork_refresh`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkRefreshEnqueue {
+    /// Added; runs once `run_after_ms` (unix ms) has passed.
+    Queued { run_after_ms: i64 },
+    AlreadyQueued,
+    UnknownEntry,
+    QueueFull,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]

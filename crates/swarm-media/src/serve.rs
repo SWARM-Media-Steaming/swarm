@@ -15,7 +15,7 @@ use crate::recommend::{
 };
 use crate::roots::{RootResolver, SharedRootResolver};
 use crate::scrape::ScrapeConfig;
-use crate::store::{ArtworkKind, Library};
+use crate::store::{ArtworkKind, ArtworkRefreshEnqueue, Library};
 use crate::transcode::{
     hls_content_type, SessionRateLimiter, TranscodeConfig, TranscodeError, TranscodeManager,
 };
@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use swarm_core::entry_key::is_valid_entry_key;
 use swarm_core::peer::{
@@ -55,21 +55,17 @@ pub struct MediaService {
     /// [`crate::adhoc`]). Set from the desktop server's stored settings —
     /// `None` until a key exists, in which case reports are still persisted
     /// for triage but no provider re-scrape runs.
-    adhoc_scrape_config: std::sync::RwLock<Option<ScrapeConfig>>,
-    /// Best-effort guard so a burst of artwork reports doesn't stack
-    /// overlapping show-wide re-scrapes against the same library.
+    adhoc_scrape_config: Arc<std::sync::RwLock<Option<ScrapeConfig>>>,
+    /// True while the queue worker task is alive. Artwork reports go into the
+    /// durable `artwork_refresh_queue` table, and one worker runs them one at
+    /// a time, so refreshes never overlap or stack up.
     adhoc_refresh_running: Arc<AtomicBool>,
-    /// How many adhoc refreshes have been spawned — observability for tests
-    /// and logs (a report that should trigger one but doesn't is otherwise
+    /// Wakes a worker that is sleeping until a queued title's cooldown ends.
+    adhoc_wake: Arc<tokio::sync::Notify>,
+    /// How many adhoc refreshes have started — observability for tests and
+    /// logs (a report that should trigger one but doesn't is otherwise
     /// indistinguishable from a triage-only category).
-    adhoc_refresh_spawns: AtomicU64,
-    /// Abuse guard: when each asset was last refreshed (`ADHOC_ENTRY_COOLDOWN`)
-    /// and when any refresh last spawned (`ADHOC_MIN_SPAWN_INTERVAL`), so a
-    /// faulty or hostile client replaying artwork reports can't turn one
-    /// report category into an unbounded provider-scrape loop. Reports are
-    /// still persisted for triage either way.
-    adhoc_last_spawn: std::sync::Mutex<Option<Instant>>,
-    adhoc_last_entry_spawn: std::sync::Mutex<HashMap<String, Instant>>,
+    adhoc_refresh_spawns: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -80,13 +76,16 @@ struct CatalogSnapshot {
 
 const CATALOG_SNAPSHOT_HISTORY: usize = 16;
 const CATALOG_CHANGE_WAIT: Duration = Duration::from_secs(20);
-/// Minimum gap between two adhoc artwork-report refresh spawns. A burst of
-/// reports (retry loop, double-tap, hostile replay) still persists every
-/// report for triage, but only the first starts provider work.
-pub const ADHOC_MIN_SPAWN_INTERVAL: Duration = Duration::from_secs(60);
-/// Per-asset revisit gap: re-reporting the same entry inside this window is
-/// triage-only, since the earlier refresh already covered it.
+/// Per-asset revisit gap. Re-reporting a title refreshed less than this long
+/// ago queues it to run once the gap ends, rather than immediately: a re-run
+/// right away almost always gets the same provider answer, and it stops a
+/// retrying client from refreshing one title in a loop.
 pub const ADHOC_ENTRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+/// Most titles the artwork refresh queue holds. Replaces the old global
+/// 60-second throttle (which dropped real reports) as the bound on a client
+/// replaying or forging artwork reports; a refused report is still kept for
+/// triage.
+pub const ADHOC_QUEUE_LIMIT: i64 = 100;
 /// Re-check interval while a `/catalog/changes` request is parked. A check
 /// while nothing a TV can see has changed is one single-row read on the
 /// library's dedicated revision connection plus an `Arc` clone
@@ -109,6 +108,91 @@ fn unix_seconds() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn unix_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The one task that works through `artwork_refresh_queue`, a title at a
+/// time, oldest first. It sleeps until the next cooldown ends (or a new
+/// report wakes it) and exits when the queue is empty or no scrape key is set.
+struct AdhocRefreshWorker {
+    library: Arc<Library>,
+    roots: SharedRootResolver,
+    config: Arc<std::sync::RwLock<Option<ScrapeConfig>>>,
+    running: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
+    spawns: Arc<AtomicU64>,
+}
+
+impl AdhocRefreshWorker {
+    async fn run(self) {
+        loop {
+            self.drain().await;
+            self.running.store(false, Ordering::Release);
+            // A report queued between drain()'s last look and the store above
+            // saw the worker as running and did not start one. Pick it up.
+            let pending = matches!(self.library.next_artwork_refresh_due_at().await, Ok(Some(_)));
+            if !pending
+                || self.config.read().unwrap().is_none()
+                || self
+                    .running
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    async fn drain(&self) {
+        loop {
+            let Some(config) = self.config.read().unwrap().clone() else {
+                return;
+            };
+            let now = unix_millis();
+            match self.library.next_due_artwork_refresh(now).await {
+                Ok(Some(entry_key)) => {
+                    self.spawns.fetch_add(1, Ordering::Relaxed);
+                    run_adhoc_artwork_refresh(&self.library, &self.roots, &config, &entry_key)
+                        .await;
+                    // Finished whether or not the provider found anything, so
+                    // a title the provider can't match isn't retried forever.
+                    if let Err(error) = self
+                        .library
+                        .finish_artwork_refresh(&entry_key, unix_millis())
+                        .await
+                    {
+                        tracing::warn!(entry_key, %error, "could not record artwork refresh");
+                        return;
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not read artwork refresh queue");
+                    return;
+                }
+            }
+            let due_at = match self.library.next_artwork_refresh_due_at().await {
+                Ok(Some(due_at)) => due_at,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read artwork refresh queue");
+                    return;
+                }
+            };
+            let wait = Duration::from_millis(due_at.saturating_sub(now).max(0) as u64);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.wake.notified() => {}
+            }
+        }
+    }
 }
 
 fn seed_from(value: &str) -> u64 {
@@ -491,11 +575,10 @@ impl MediaService {
             client_names: std::sync::RwLock::new(HashMap::new()),
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
-            adhoc_scrape_config: std::sync::RwLock::new(None),
+            adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
-            adhoc_refresh_spawns: AtomicU64::new(0),
-            adhoc_last_spawn: std::sync::Mutex::new(None),
-            adhoc_last_entry_spawn: std::sync::Mutex::new(HashMap::new()),
+            adhoc_wake: Arc::new(tokio::sync::Notify::new()),
+            adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -505,88 +588,96 @@ impl MediaService {
 
     /// Points the adhoc artwork-report refresh ([`crate::adhoc`]) at the
     /// server's stored TMDb key. `None` disables provider re-scrapes (artwork
-    /// reports are still persisted for triage).
+    /// reports are still persisted for triage). Setting a key also starts the
+    /// queue worker, so titles queued before a restart are refreshed.
     pub fn set_adhoc_scrape_config(&self, config: Option<ScrapeConfig>) {
+        let enabled = config.is_some();
         *self.adhoc_scrape_config.write().unwrap() = config;
+        if enabled {
+            self.kick_adhoc_worker();
+        }
     }
 
-    /// Spawns so far (see `adhoc_refresh_spawns`).
+    /// Refreshes started so far (see `adhoc_refresh_spawns`).
     pub fn adhoc_refresh_spawn_count(&self) -> u64 {
         self.adhoc_refresh_spawns.load(Ordering::Relaxed)
     }
 
-    /// Best-effort kickoff for an artwork problem report: persists nothing
-    /// itself, just spawns [`run_adhoc_artwork_refresh`] for the reported
-    /// asset when one isn't already running and neither throttle has fired.
-    /// Never blocks or fails the `/errors/report` round trip.
-    fn spawn_adhoc_artwork_refresh(&self, report: &swarm_core::peer::ClientErrorReport) {
+    /// Queues an artwork problem report's asset for a background refresh.
+    /// Nothing is dropped for arriving too soon: a busy worker, or a title
+    /// still inside [`ADHOC_ENTRY_COOLDOWN`], just means it waits its turn.
+    /// Never fails the `/errors/report` round trip.
+    async fn queue_adhoc_artwork_refresh(&self, report: &swarm_core::peer::ClientErrorReport) {
         if !is_artwork_problem_report(report) {
             return;
         }
-        let Some(entry_key) = report.entry_key.clone() else {
+        let Some(entry_key) = report.entry_key.as_deref() else {
             return;
         };
-        let config = self.adhoc_scrape_config.read().unwrap().clone();
-        let Some(config) = config else {
+        if self.adhoc_scrape_config.read().unwrap().is_none() {
             tracing::info!(
                 entry_key,
                 "artwork problem reported but no scrape key configured; \
                  report kept for triage with no adhoc refresh"
             );
             return;
-        };
-        let now = Instant::now();
-        let throttled_globally = match *self.adhoc_last_spawn.lock().unwrap() {
-            Some(last) => now.duration_since(last) < ADHOC_MIN_SPAWN_INTERVAL,
-            None => false,
-        };
-        if throttled_globally {
-            tracing::info!(
+        }
+        let outcome = self
+            .library
+            .enqueue_artwork_refresh(
                 entry_key,
-                "artwork problem reported inside the global adhoc throttle window; \
-                 report kept for triage with no new refresh"
-            );
+                unix_millis(),
+                ADHOC_ENTRY_COOLDOWN.as_millis() as i64,
+                ADHOC_QUEUE_LIMIT,
+            )
+            .await;
+        match outcome {
+            Ok(ArtworkRefreshEnqueue::Queued { run_after_ms }) => {
+                tracing::info!(entry_key, run_after_ms, "artwork refresh queued");
+                self.kick_adhoc_worker();
+            }
+            Ok(ArtworkRefreshEnqueue::AlreadyQueued) => {
+                tracing::info!(entry_key, "artwork refresh already queued for this title");
+            }
+            Ok(ArtworkRefreshEnqueue::UnknownEntry) => {
+                tracing::info!(entry_key, "artwork problem reported for an unknown entry; not queued");
+            }
+            Ok(ArtworkRefreshEnqueue::QueueFull) => {
+                tracing::warn!(
+                    entry_key,
+                    limit = ADHOC_QUEUE_LIMIT,
+                    "artwork refresh queue is full; report kept for triage but not queued"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(entry_key, %error, "could not queue artwork refresh");
+            }
+        }
+    }
+
+    /// Wakes the queue worker, starting it if it isn't running. Needs a Tokio
+    /// runtime; outside one (a synchronous caller) the next report starts it.
+    fn kick_adhoc_worker(&self) {
+        self.adhoc_wake.notify_one();
+        if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        {
-            let mut entries = self.adhoc_last_entry_spawn.lock().unwrap();
-            let cooling_down = match entries.get(&entry_key) {
-                Some(last) => now.duration_since(*last) < ADHOC_ENTRY_COOLDOWN,
-                None => false,
-            };
-            if cooling_down {
-                tracing::info!(
-                    entry_key,
-                    "artwork problem re-reported inside the per-asset adhoc cooldown; \
-                     report kept for triage with no new refresh"
-                );
-                return;
-            }
-            // Bound the table while holding the lock: distinct forged keys
-            // must not grow it without limit.
-            entries.retain(|_, at| now.duration_since(*at) < ADHOC_ENTRY_COOLDOWN);
-            entries.insert(entry_key.clone(), now);
-        }
-        *self.adhoc_last_spawn.lock().unwrap() = Some(now);
         if self
             .adhoc_refresh_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            tracing::info!(
-                entry_key,
-                "artwork problem reported while an adhoc refresh is already running; skipping"
-            );
             return;
         }
-        let library = Arc::clone(&self.library);
-        let roots = self.roots.clone();
-        let running = Arc::clone(&self.adhoc_refresh_running);
-        self.adhoc_refresh_spawns.fetch_add(1, Ordering::Relaxed);
-        tokio::spawn(async move {
-            run_adhoc_artwork_refresh(&library, &roots, &config, &entry_key).await;
-            running.store(false, Ordering::Release);
-        });
+        let worker = AdhocRefreshWorker {
+            library: Arc::clone(&self.library),
+            roots: self.roots.clone(),
+            config: Arc::clone(&self.adhoc_scrape_config),
+            running: Arc::clone(&self.adhoc_refresh_running),
+            wake: Arc::clone(&self.adhoc_wake),
+            spawns: Arc::clone(&self.adhoc_refresh_spawns),
+        };
+        tokio::spawn(worker.run());
     }
 
     pub async fn artwork_cache_snapshot(&self) -> ArtworkCacheSnapshot {
@@ -1060,7 +1151,7 @@ impl MediaService {
                 // Artwork reports additionally refresh the asset (and its
                 // show/album siblings) in the background; every other
                 // category is triage-only.
-                self.spawn_adhoc_artwork_refresh(report);
+                self.queue_adhoc_artwork_refresh(report).await;
                 status(204)
             }
             Err(_) => status(500),

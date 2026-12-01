@@ -123,6 +123,7 @@ fn direct_play_entry(entry_key: &str, relative_path: &str, size: u64) -> EntryRe
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     }
 }
 
@@ -203,6 +204,7 @@ async fn pair_negotiate_and_range_fetch_media_over_real_http() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     core.library.upsert(&entry).await.unwrap();
     let base_url = format!("http://{}", core.http_media_addr);
@@ -348,6 +350,7 @@ async fn browse_catalog_and_fetch_artwork_over_real_http() {
         extra_title: None,
         extra_relative_path: None,
         extra_category_path: None,
+        added_at_ms: None,
     };
     core.library.upsert(&entry).await.unwrap();
     let mut extra = direct_play_entry(

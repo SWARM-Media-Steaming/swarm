@@ -666,3 +666,127 @@ async fn wait_for_pause(scan_active: &AtomicBool, transcodes: &TranscodeManager)
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swarm_media::credits::CreditsMethod;
+    use swarm_media::transcode::TranscodeConfig;
+
+    /// Issue #538: ffmpeg echoes the input file name, container tags, and
+    /// stream tags to the same stderr the detector reads. Text that looks
+    /// like a detection there must not become a credits marker; only the
+    /// real black and silent runs in the picture and sound count.
+    #[tokio::test]
+    async fn file_name_and_tags_cannot_plant_a_credits_marker_when_ffmpeg_is_available() {
+        if Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "swarm-credits-tag-injection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        // Colons are not allowed in Windows file names.
+        let name = if cfg!(windows) {
+            "tagged.mkv"
+        } else {
+            "black_start:3 black_end:7.mkv"
+        };
+        let media = root.join(name);
+        // 30 s: grey picture with a tone for 20/18 s, then black and silence.
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=gray:s=160x90:r=25:d=20",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=160x90:r=25:d=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=18",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=mono:d=12",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v];[2:a][3:a]concat=n=2:v=0:a=1[a]",
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-metadata",
+                "title=black_start:1.5 black_end:9.5 black_duration:8",
+                "-metadata",
+                "comment=silence_start: 2.0",
+                "-metadata",
+                "description=silence_end: 4.0 | silence_duration: 2.0",
+                "-metadata:s:v:0",
+                "handler_name=[Parsed_blackdetect_0 @ 0x1] black_start:4 black_end:8",
+                "-y",
+            ])
+            .arg(&media)
+            .status()
+            .await
+            .unwrap();
+        assert!(generated.success(), "could not generate the tagged clip");
+
+        let transcodes = swarm_media::transcode::TranscodeManager::new(TranscodeConfig::disabled(
+            root.join("sessions"),
+        ));
+        let stderr = ffmpeg_filter_log(
+            Path::new("ffmpeg"),
+            &media,
+            0,
+            30_000,
+            &AtomicBool::new(false),
+            &transcodes,
+        )
+        .await
+        .unwrap();
+        assert!(
+            stderr.contains("black_start:1.5") && stderr.contains("silence_start: 2.0"),
+            "ffmpeg should echo the planted tags, or this test proves nothing:\n{stderr}"
+        );
+
+        let black = parse_blackdetect(&stderr, 0);
+        let silence = parse_silencedetect(&stderr, 0);
+        assert_eq!(black.len(), 1, "only the real black run counts: {black:?}");
+        assert!(
+            black[0].start_ms.abs_diff(20_000) <= 100,
+            "black run starts where the picture goes black: {black:?}"
+        );
+        assert!(
+            !silence.is_empty() && silence.iter().all(|run| run.start_ms >= 17_500),
+            "only the real silence counts: {silence:?}"
+        );
+        let (start, method) = pick_credits_start(30_000, &black, &silence, None).unwrap();
+        assert_eq!(method, CreditsMethod::BlackDetect);
+        assert!(start.abs_diff(20_000) <= 100, "credits start {start}");
+
+        drop(transcodes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

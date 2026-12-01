@@ -2237,7 +2237,16 @@ private fun PauseOverlay(
                         shape = ButtonDefaults.shape(shape = RoundedCornerShape(18.dp)),
                         modifier = Modifier.testTag(UatTestTags.PAUSE_REPORT_PROBLEM_BUTTON),
                     ) {
-                        Text("Report a problem", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                        // material3 Text doesn't read the tv Button's content color
+                        // (it falls back to black), so pass it explicitly — the same
+                        // color the picker glyphs draw with, including on focus.
+                        Text(
+                            "Report a problem",
+                            color = LocalContentColor.current,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
                     }
                 }
             }

@@ -276,6 +276,98 @@ async fn introdb_segments_are_cached_and_version_the_catalog() {
 }
 
 #[tokio::test]
+async fn local_credits_fill_a_gap_and_never_replace_introdb() {
+    let fx = fixture("local-credits-merge").await;
+    let mut episode = movie_entry(
+        "0123456789abcdef01234567",
+        "shows/svu/s01e01.mp4",
+        "svu-fingerprint",
+    );
+    episode.kind = MediaKind::Episode;
+    episode.show_title = Some("Law & Order: SVU".into());
+    episode.season = Some(1);
+    episode.episode = Some(1);
+    episode.duration_secs = Some(2_700.0);
+    episode.title = "Payback".into();
+    fx.library.upsert(&episode).await.unwrap();
+    let duration_ms = 2_700_000u64;
+    let local_start = 2_400_000u64;
+    fx.library.enqueue_credits_detection().await.unwrap();
+    fx.library
+        .complete_credits_detection(
+            &episode.entry_key,
+            &episode.fingerprint,
+            duration_ms,
+            Some((local_start, "blackdetect", None)),
+        )
+        .await
+        .unwrap();
+
+    let (_, catalog) = fx.library.catalog_snapshot().await.unwrap();
+    assert_eq!(catalog[0].skip_segments.len(), 1);
+    assert_eq!(catalog[0].skip_segments[0].kind, SkipSegmentKind::Credits);
+    assert_eq!(catalog[0].skip_segments[0].start_ms, Some(local_start));
+    assert_eq!(catalog[0].skip_segments[0].end_ms, None);
+    let state = fx
+        .library
+        .credits_marker_state(&episode.entry_key)
+        .await
+        .unwrap();
+    assert_eq!(state.source, "local");
+    assert_eq!(state.start_ms, Some(local_start));
+
+    let introdb = vec![
+        SkipSegment {
+            kind: SkipSegmentKind::Intro,
+            start_ms: Some(0),
+            end_ms: Some(60_000),
+        },
+        SkipSegment {
+            kind: SkipSegmentKind::Credits,
+            start_ms: Some(2_500_000),
+            end_ms: None,
+        },
+    ];
+    fx.library
+        .set_introdb_segments(&episode.entry_key, 2734, &introdb)
+        .await
+        .unwrap();
+    let (_, with_introdb) = fx.library.catalog_snapshot().await.unwrap();
+    assert_eq!(with_introdb[0].skip_segments, introdb);
+    let introdb_state = fx
+        .library
+        .credits_marker_state(&episode.entry_key)
+        .await
+        .unwrap();
+    assert_eq!(introdb_state.source, "introdb");
+
+    fx.library
+        .clear_introdb_segments(&episode.entry_key)
+        .await
+        .unwrap();
+    fx.library
+        .complete_credits_detection(
+            &episode.entry_key,
+            &episode.fingerprint,
+            duration_ms,
+            Some((60_000, "silencedetect", None)),
+        )
+        .await
+        .unwrap();
+    let (_, omitted) = fx.library.catalog_snapshot().await.unwrap();
+    assert!(
+        omitted[0].skip_segments.is_empty(),
+        "a credits start far before the end must not be published"
+    );
+    let none = fx
+        .library
+        .credits_marker_state(&episode.entry_key)
+        .await
+        .unwrap();
+    assert_eq!(none.source, "none");
+}
+
+#[tokio::test]
 async fn introdb_segments_for_reports_scrape_state() {
     let fx = fixture("introdb-segments-for").await;
     let entry = movie_entry(

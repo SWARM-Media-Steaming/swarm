@@ -13,6 +13,7 @@ pub mod reorganize;
 mod state_db;
 mod subtitle_download;
 pub mod transcode_activity;
+pub mod credits_detect;
 pub mod transcription;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -48,6 +49,7 @@ use tokio::sync::Mutex;
 use crate::link::{is_transient_address, AddressWatch, LinkPolicy, SwarmLinkState, SwarmLinkStatus};
 use crate::punch_connect::{respond_to_punch_offer, ReceivedOffer};
 use crate::transcode_activity::{TranscodeActivityMeter, TranscodeActivitySample};
+use crate::credits_detect::{CreditsDetectionManager, CreditsDetectionStatus};
 use crate::transcription::{TranscriptionManager, TranscriptionStatus};
 
 pub use state_db::{HttpMediaDeviceRecord, LocalPeerRecord, ManagedSwarmIdentity, StunLinkRecord};
@@ -185,6 +187,7 @@ pub struct ServerCore {
     http_ca: Option<Arc<swarm_p2p::http_tls::HttpCa>>,
     service: Arc<MediaService>,
     transcription: Arc<TranscriptionManager>,
+    credits_detection: Arc<CreditsDetectionManager>,
     transcode_activity: Arc<TranscodeActivityMeter>,
     data_dir: PathBuf,
     state_db: Arc<state_db::StateDb>,
@@ -406,6 +409,7 @@ impl ServerCore {
             transcode_config.max_upload_bps = measured_bps;
         }
         let ffmpeg_path = transcode_config.ffmpeg_path.clone();
+        let credits_ffmpeg = ffmpeg_path.clone();
         let service = Arc::new(MediaService::with_roots_and_artwork_cache(
             Arc::clone(&library),
             media_roots.clone(),
@@ -465,6 +469,15 @@ impl ServerCore {
             ffmpeg_path,
         )
         .await?;
+        let credits_detection = CreditsDetectionManager::start(
+            Arc::clone(&library),
+            media_roots.clone(),
+            Arc::clone(service.transcode_manager()),
+            Arc::clone(&scan_active),
+            &config.data_dir,
+            credits_ffmpeg,
+        )
+        .await?;
 
         let transcode_activity = TranscodeActivityMeter::start(
             Arc::downgrade(service.transcode_manager()),
@@ -482,6 +495,7 @@ impl ServerCore {
             http_ca,
             service,
             transcription,
+            credits_detection,
             transcode_activity,
             data_dir: config.data_dir,
             state_db,
@@ -1132,6 +1146,10 @@ impl ServerCore {
 
     pub async fn transcription_status(&self) -> Result<TranscriptionStatus, ServerError> {
         Ok(self.transcription.status().await?)
+    }
+
+    pub async fn credits_detection_status(&self) -> Result<CreditsDetectionStatus, ServerError> {
+        Ok(self.credits_detection.status().await?)
     }
 
     /// Targeted, user-triggered subtitle generation for one movie/episode —

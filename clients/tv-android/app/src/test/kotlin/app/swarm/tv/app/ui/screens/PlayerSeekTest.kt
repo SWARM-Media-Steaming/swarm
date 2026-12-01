@@ -46,6 +46,53 @@ class PlayerSeekTest {
     }
 
     @Test
+    fun `open-ended credits pop up next only inside the ending window`() {
+        // Loki S1E1: credits at 48:22 of a 52:00 episode, open-ended.
+        val loki = SkipSegment(SkipSegmentKind.CREDITS, startMs = 2_902_042L, endMs = null)
+        val duration = 3_120_000L
+        assertEquals(loki, creditsUpNextSegment(listOf(loki), 2_902_042L, duration))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_041L, duration))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), duration, duration))
+
+        val hour = 3_600_000L
+        val early = SkipSegment(SkipSegmentKind.CREDITS, startMs = 1_200_000L, endMs = null)
+        val afterEnd = SkipSegment(SkipSegmentKind.CREDITS, startMs = hour + 1_000L, endMs = null)
+        assertEquals(null, creditsUpNextSegment(listOf(early), 1_200_000L, hour))
+        assertEquals(null, creditsUpNextSegment(listOf(afterEnd), hour - 1_000L, hour))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_042L, 0L))
+        assertEquals(null, creditsUpNextSegment(listOf(loki), 2_902_042L, C.TIME_UNSET))
+
+        val closed = SkipSegment(SkipSegmentKind.CREDITS, startMs = 3_100_000L, endMs = 3_400_000L)
+        assertEquals(closed, creditsUpNextSegment(listOf(closed), 3_100_000L, hour))
+        assertEquals(null, activeSkipSegment(listOf(loki), 2_902_042L, SkipSegmentKind.CREDITS))
+        assertEquals(null, nextPostCreditsOffer(listOf(loki), 2_902_042L, duration, true, null, null))
+    }
+
+    @Test
+    fun `credits guard never measures against a growing hls window`() {
+        val hour = 3_600_000L
+        assertEquals(hour, trustedRuntimeMs(hour, 600_000L, nativeIsGrowingHlsWindow = true))
+        assertEquals(hour, trustedRuntimeMs(hour, C.TIME_UNSET, nativeIsGrowingHlsWindow = false))
+        assertEquals(hour, trustedRuntimeMs(null, hour, nativeIsGrowingHlsWindow = false))
+        assertEquals(null, trustedRuntimeMs(null, 600_000L, nativeIsGrowingHlsWindow = true))
+        assertEquals(null, trustedRuntimeMs(null, C.TIME_UNSET, nativeIsGrowingHlsWindow = false))
+        assertEquals(null, trustedRuntimeMs(0L, 0L, nativeIsGrowingHlsWindow = false))
+
+        // No catalog runtime, HLS transcoding ahead of the playhead: a bogus
+        // open-ended marker at 5:00 or 20:00 would pass if the window
+        // (playhead x2, or playhead + buffer) stood in for the runtime.
+        val atFive = SkipSegment(SkipSegmentKind.CREDITS, startMs = 300_000L, endMs = null)
+        val atTwenty = SkipSegment(SkipSegmentKind.CREDITS, startMs = 1_200_000L, endMs = null)
+        assertEquals(atFive, creditsUpNextSegment(listOf(atFive), 300_000L, 600_000L))
+        assertEquals(atTwenty, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, 1_230_000L))
+        val unknown = trustedRuntimeMs(null, 600_000L, nativeIsGrowingHlsWindow = true) ?: 0L
+        assertEquals(null, creditsUpNextSegment(listOf(atFive), 300_000L, unknown))
+        assertEquals(null, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, unknown))
+        // The same markers stay rejected once the catalog runtime is known.
+        assertEquals(null, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, trustedRuntimeMs(hour, 1_230_000L, true)!!))
+    }
+
+    @Test
     fun `intro may begin with episode but must have a skip target`() {
         val openingIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = null, endMs = 15_000L)
         val openEndedIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = 10_000L, endMs = null)

@@ -2488,6 +2488,214 @@
         "servers": []
       },
       "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_536_credits_detection/Cargo.toml",
+        "--test",
+        "issue_536_local_credits_start",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-536-local-credits-start",
+      "name": "Adversarial: issue #536 local credits marker lands on the credits, not an earlier act-break fade",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_536_credits_detection/Cargo.toml",
+          "tests/adversarial/issue_536_credits_detection/tests/issue_536_local_credits_start.rs",
+          "crates/swarm-media/src/credits.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-536-roku-up-next",
+      "name": "Adversarial: issue #536 Roku Up next, Cancel/Back, Play now, and Skip intro executed from the real BrightScript",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js",
+          "tests/adversarial/issue_536_roku/player_harness.js",
+          "tests/adversarial/issue_536_roku/brs_eval.js",
+          "clients/tv-roku/node_modules/brighterscript/package.json",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "tests/adversarial/test_issue_536_fire_tv_credits_poll.py",
+        "up-next"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-536-fire-tv-up-next-poll",
+      "name": "Adversarial: issue #536 Fire TV poll loop pops Up next at Loki's open-ended credits and ignores bogus markers",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_536_fire_tv_credits_poll.py",
+          "tests/adversarial/Issue536CreditsPollDriver.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "tests/adversarial/test_issue_536_fire_tv_credits_poll.py",
+        "label"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-536-fire-tv-credits-label",
+      "name": "Adversarial: issue #536 Fire TV keeps the Credits label on closed credits markers while adding open-ended ones",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_536_fire_tv_credits_poll.py",
+          "tests/adversarial/Issue536CreditsPollDriver.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_536_introdb_episode_refresh/Cargo.toml",
+        "--test",
+        "issue_536_introdb_episode_refresh",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-536-introdb-episode-refresh",
+      "name": "Adversarial: issue #536 Only scrape missing data re-queries stale empty TheIntroDB lookups for episodes without rewriting metadata",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_536_introdb_episode_refresh/Cargo.toml",
+          "tests/adversarial/issue_536_introdb_episode_refresh/tests/issue_536_introdb_episode_refresh.rs",
+          "crates/swarm-media/src/store.rs",
+          "crates/swarm-media/src/scrape/runner.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "tests/adversarial/security/issue_536_credits_guard/test_hls_unknown_duration_guard.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-536-hls-unknown-duration-guard",
+      "name": "Adversarial security: issue #536 Fire TV credits guard must not trust the growing HLS window when the catalog has no duration",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_536_credits_guard/test_hls_unknown_duration_guard.py",
+          "tests/adversarial/security/issue_536_credits_guard/HlsUnknownDurationGuardDriver.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/security/issue_536_credits_guard/test_introdb_cache_validation.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-536-introdb-cache-validation",
+      "name": "Adversarial security: issue #536 stale IntroDB credits without a start are due for refresh",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_536_credits_guard/test_introdb_cache_validation.py",
+          "crates/swarm-media/src/store.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 60
     }
   ],
   "version": 1

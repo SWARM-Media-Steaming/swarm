@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "adversarial-issue-536-introdb-episode-refresh"
+description = "Adversarial UAT for issue #536: Only scrape missing data re-queries a stale empty TheIntroDB lookup for an episode and leaves the rest of its metadata alone."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+swarm-core = { path = "../../../crates/swarm-core" }
+swarm-media = { path = "../../../crates/swarm-media" }
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+serde_json = "1"

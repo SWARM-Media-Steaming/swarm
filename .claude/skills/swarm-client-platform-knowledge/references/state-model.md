@@ -88,6 +88,10 @@ modal, a testing-mode banner (debug builds).
   paused Continue-Watching start) — the viewer already pressed Resume once, so never make
   them press a second Resume on the preparing cover or pause overlay (#496).
 
+## Up next when credits start
+
+Episodes that have a following episode show Up next when playback enters a credits marker, including an open-ended marker (`end_ms` absent) that runs to the end of the file. Trust the marker only when its start is before the media ends, inside the last 10 minutes, and past halfway. A start after the file, or far earlier, is ignored and Up next waits for the real end. Measure the window against the catalog runtime (or a direct-play file's own duration), never against an HLS transcode's growing window; when neither is known, ignore the marker and wait for the end. Cancel or Back during that credits prompt dismisses it and the credits keep playing. At the real end, Cancel or Back leaves playback. Play now and an 8-second countdown both advance. The next episode is the next one in the same season, otherwise the first episode of the next season, using the same order as `CatalogGrouping.nextEpisode` (unnumbered seasons and episodes sort last; shows that share a scraped-title majority are one show). Skip intro, and a movie's Skip credits, still need a marker with a real end.
+
 ## Kid mode
 
 - PIN stored as `SHA-256(salt + pin)`, salt is per-device random bytes generated once at

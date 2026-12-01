@@ -228,11 +228,11 @@ pub async fn run_bulk_scrape(
             );
         }
     }
-    // `force` re-scrapes everything, overwriting whatever's already there —
-    // `scrape_videos`/`scrape_tracks` below always overwrite unconditionally
-    // per entry regardless of prior state, so simply widening which entries
-    // are handed in is the whole difference; no separate "overwrite" branch
-    // needed in the per-entry scraping logic itself.
+    // `force` re-scrapes everything, overwriting whatever's already there.
+    // A non-force run also includes videos whose only gap is a stale or
+    // missing TheIntroDB lookup. Those take a marker-only path inside
+    // `scrape_videos` so titles, artwork, and the rest of the metadata stay
+    // put. Everything else is still overwritten per entry.
     let entries = if force {
         library.list().await?
     } else {
@@ -585,7 +585,8 @@ async fn cache_introdb_segments(
     introdb: &IntroDbClient,
     entry: &EntryRecord,
     tmdb_id: u64,
-) -> sqlx::Result<()> {
+    retry_on_unavailable: bool,
+) -> sqlx::Result<bool> {
     // TheIntroDB's TV identity requires a positive season and episode.
     // Specials/unstructured files cannot be looked up reliably, but an
     // empty cached result still records that no valid query was possible.
@@ -600,9 +601,10 @@ async fn cache_introdb_segments(
         MediaKind::Track => None,
     };
     let Some((season, episode)) = identity else {
-        return library
+        library
             .set_introdb_segments(&entry.entry_key, tmdb_id, &[])
-            .await;
+            .await?;
+        return Ok(true);
     };
     match introdb
         .segments(tmdb_id, season, episode, entry.duration_secs)
@@ -611,11 +613,18 @@ async fn cache_introdb_segments(
         Ok(segments) => {
             library
                 .set_introdb_segments(&entry.entry_key, tmdb_id, &segments)
-                .await
+                .await?;
+            Ok(true)
         }
         Err(IntroDbError::Unavailable(reason)) => {
             tracing::warn!(entry = %entry.entry_key, %reason, "introdb unavailable, will retry next run");
-            library.mark_introdb_retry(&entry.entry_key).await
+            // A full metadata scrape still drops scrape_version so the next
+            // run retries everything. An IntroDB-only refresh must not: that
+            // would rewrite titles and artwork on the following pass.
+            if retry_on_unavailable {
+                library.mark_introdb_retry(&entry.entry_key).await?;
+            }
+            Ok(false)
         }
     }
 }
@@ -663,6 +672,160 @@ fn match_tmdb_episode<'a>(
     match_tmdb_episode_title(&entry.title, entry.season, entry.episode, season)
 }
 
+async fn fetch_scraped_video(
+    tmdb: &TmdbClient,
+    entry: &EntryRecord,
+    tv_cache: &mut HashMap<String, Result<ScrapedVideo, TmdbError>>,
+    tv_season_cache: &mut HashMap<(u64, u32), Result<ScrapedSeason, TmdbError>>,
+) -> Result<ScrapedVideo, TmdbError> {
+    match entry.kind {
+        MediaKind::Movie => search_movie_for_entry(tmdb, entry).await,
+        MediaKind::Episode => {
+            let raw_query = entry
+                .show_title
+                .clone()
+                .unwrap_or_else(|| entry.title.clone());
+            let query = search_query_for(&raw_query);
+            let key = query.to_lowercase();
+            if !tv_cache.contains_key(&key) {
+                let result = tmdb.search_and_fetch_tv(&query).await;
+                tv_cache.insert(key.clone(), result);
+            }
+            match tv_cache.get(&key).expect("just inserted").clone() {
+                Ok(mut scraped) => {
+                    if let Some(season_number) = entry.season {
+                        let season_key = (scraped.tmdb_id, season_number);
+                        let season_result = if let Some(cached) = tv_season_cache.get(&season_key) {
+                            cached.clone()
+                        } else {
+                            let result = tmdb.season_details(scraped.tmdb_id, season_number).await;
+                            tv_season_cache.insert(season_key, result.clone());
+                            result
+                        };
+                        match season_result {
+                            Ok(season) => {
+                                scraped.season_poster_url = season.poster_url.clone();
+                                if let Some(episode) = match_tmdb_episode(entry, &season) {
+                                    scraped.episode_title = Some(episode.title.clone());
+                                    scraped.episode_overview = episode.overview.clone();
+                                    if let Some(still) = &episode.still_url {
+                                        scraped.backdrop_url = Some(still.clone());
+                                    }
+                                }
+                                Ok(scraped)
+                            }
+                            // Some libraries contain specials or custom
+                            // season numbering that TMDB does not. Keep
+                            // the valid show-level match/artwork instead
+                            // of turning that entry into a false no-match.
+                            Err(TmdbError::NotFound) => Ok(scraped),
+                            Err(error) => Err(error),
+                        }
+                    } else {
+                        Ok(scraped)
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
+        MediaKind::Track => unreachable!("videos partition excludes tracks"),
+    }
+}
+
+/// Refresh TheIntroDB only. Titles, artwork, ratings, and the rest of the
+/// scrape result stay as they are. A missing TMDb id is resolved just far
+/// enough to query TheIntroDB, and that id is the only new metadata written.
+#[allow(clippy::too_many_arguments)]
+async fn refresh_introdb_only(
+    library: &Library,
+    tmdb: &TmdbClient,
+    introdb: &IntroDbClient,
+    entry: &EntryRecord,
+    known_tmdb_id: Option<u64>,
+    tv_cache: &mut HashMap<String, Result<ScrapedVideo, TmdbError>>,
+    tv_season_cache: &mut HashMap<(u64, u32), Result<ScrapedSeason, TmdbError>>,
+    report: &mut BulkScrapeReport,
+    progress: Option<&ScrapeProgress>,
+) -> sqlx::Result<()> {
+    let tmdb_id = if let Some(id) = known_tmdb_id {
+        id
+    } else {
+        match fetch_scraped_video(tmdb, entry, tv_cache, tv_season_cache).await {
+            Ok(scraped) => scraped.tmdb_id,
+            Err(TmdbError::NotFound) => {
+                library.mark_introdb_unmatched(&entry.entry_key).await?;
+                report.not_found += 1;
+                let reason = "no match found on TMDb".to_string();
+                report.issues.push(ScrapeIssue {
+                    entry_key: entry.entry_key.clone(),
+                    title: entry.title.clone(),
+                    reason: reason.clone(),
+                    kind: entry.kind,
+                });
+                if let Some(progress) = progress {
+                    progress.issue(
+                        &entry.entry_key,
+                        &entry.title,
+                        ScrapeOutcome::NotFound,
+                        reason,
+                    );
+                }
+                return Ok(());
+            }
+            Err(TmdbError::Unavailable(reason)) => {
+                tracing::warn!(entry = %entry.entry_key, %reason, "tmdb unavailable during introdb refresh");
+                report.failed += 1;
+                report.issues.push(ScrapeIssue {
+                    entry_key: entry.entry_key.clone(),
+                    title: entry.title.clone(),
+                    reason: reason.clone(),
+                    kind: entry.kind,
+                });
+                if let Some(progress) = progress {
+                    progress.issue(
+                        &entry.entry_key,
+                        &entry.title,
+                        ScrapeOutcome::Failed,
+                        reason,
+                    );
+                }
+                return Ok(());
+            }
+        }
+    };
+    let stored = cache_introdb_segments(library, introdb, entry, tmdb_id, false).await?;
+    if stored {
+        report.matched += 1;
+        if let Some(progress) = progress {
+            progress.matched(
+                &entry.entry_key,
+                &entry.title,
+                entry.scraped_title.clone(),
+                entry.genres.clone(),
+                entry.cast.clone(),
+            );
+        }
+    } else {
+        report.failed += 1;
+        let reason = "TheIntroDB was unavailable; the cached lookup will be retried".to_string();
+        report.issues.push(ScrapeIssue {
+            entry_key: entry.entry_key.clone(),
+            title: entry.title.clone(),
+            reason: reason.clone(),
+            kind: entry.kind,
+        });
+        if let Some(progress) = progress {
+            progress.issue(
+                &entry.entry_key,
+                &entry.title,
+                ScrapeOutcome::Failed,
+                reason,
+            );
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn scrape_videos(
     library: &Library,
@@ -705,60 +868,25 @@ async fn scrape_videos(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let outcome = match entry.kind {
-            MediaKind::Movie => search_movie_for_entry(&tmdb, entry).await,
-            MediaKind::Episode => {
-                let raw_query = entry
-                    .show_title
-                    .clone()
-                    .unwrap_or_else(|| entry.title.clone());
-                let query = search_query_for(&raw_query);
-                let key = query.to_lowercase();
-                if !tv_cache.contains_key(&key) {
-                    let result = tmdb.search_and_fetch_tv(&query).await;
-                    tv_cache.insert(key.clone(), result);
-                }
-                match tv_cache.get(&key).expect("just inserted").clone() {
-                    Ok(mut scraped) => {
-                        if let Some(season_number) = entry.season {
-                            let season_key = (scraped.tmdb_id, season_number);
-                            let season_result =
-                                if let Some(cached) = tv_season_cache.get(&season_key) {
-                                    cached.clone()
-                                } else {
-                                    let result =
-                                        tmdb.season_details(scraped.tmdb_id, season_number).await;
-                                    tv_season_cache.insert(season_key, result.clone());
-                                    result
-                                };
-                            match season_result {
-                                Ok(season) => {
-                                    scraped.season_poster_url = season.poster_url.clone();
-                                    if let Some(episode) = match_tmdb_episode(entry, &season) {
-                                        scraped.episode_title = Some(episode.title.clone());
-                                        scraped.episode_overview = episode.overview.clone();
-                                        if let Some(still) = &episode.still_url {
-                                            scraped.backdrop_url = Some(still.clone());
-                                        }
-                                    }
-                                    Ok(scraped)
-                                }
-                                // Some libraries contain specials or custom
-                                // season numbering that TMDB does not. Keep
-                                // the valid show-level match/artwork instead
-                                // of turning that entry into a false no-match.
-                                Err(TmdbError::NotFound) => Ok(scraped),
-                                Err(error) => Err(error),
-                            }
-                        } else {
-                            Ok(scraped)
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
+        if !force {
+            if let Some(target) = library.introdb_only_target(&entry.entry_key).await? {
+                refresh_introdb_only(
+                    library,
+                    &tmdb,
+                    &introdb,
+                    entry,
+                    target.tmdb_id,
+                    &mut tv_cache,
+                    &mut tv_season_cache,
+                    report,
+                    progress,
+                )
+                .await?;
+                continue;
             }
-            MediaKind::Track => unreachable!("videos partition excludes tracks"),
-        };
+        }
+        let outcome =
+            fetch_scraped_video(&tmdb, entry, &mut tv_cache, &mut tv_season_cache).await;
         match outcome {
             Ok(scraped) => {
                 library
@@ -775,7 +903,7 @@ async fn scrape_videos(
                 library
                     .set_episode_title(&entry.entry_key, scraped.episode_title.as_deref())
                     .await?;
-                cache_introdb_segments(library, &introdb, entry, scraped.tmdb_id).await?;
+                cache_introdb_segments(library, &introdb, entry, scraped.tmdb_id, true).await?;
                 if let Some(overview) = scraped
                     .episode_overview
                     .as_deref()
@@ -1488,7 +1616,7 @@ pub async fn scrape_one_video(
     library
         .set_episode_title(&entry.entry_key, scraped.episode_title.as_deref())
         .await?;
-    cache_introdb_segments(library, &introdb, entry, scraped.tmdb_id).await?;
+    cache_introdb_segments(library, &introdb, entry, scraped.tmdb_id, true).await?;
     if let Some(overview) = scraped
         .episode_overview
         .as_deref()
@@ -2429,6 +2557,197 @@ mod tests {
             third.matched, 1,
             "force must re-scrape an already-processed entry"
         );
+        std::fs::remove_dir_all(root.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn missing_data_scrape_refreshes_stale_empty_introdb_without_rewriting_metadata() {
+        let (root, db_path) = fixture_dirs("introdb-stale-refresh");
+        std::fs::create_dir_all(root.join("movies/Heat (1995)")).unwrap();
+        std::fs::write(root.join("movies/Heat (1995)/Heat.1995.mkv"), vec![0u8; 10]).unwrap();
+        let library = Library::open(db_path.to_str().unwrap()).await.unwrap();
+        scan_root(&library, &root).await.unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let movie_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let search_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let introdb_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let introdb_has_credits = std::sync::Arc::new(AtomicBool::new(false));
+        let movie_hits_route = movie_hits.clone();
+        let search_hits_route = search_hits.clone();
+        let introdb_hits_route = introdb_hits.clone();
+        let introdb_flag = introdb_has_credits.clone();
+        let router = Router::new()
+            .route(
+                "/search/movie",
+                get(move || {
+                    let hits = search_hits_route.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({"results": [{"id": 1}]}))
+                    }
+                }),
+            )
+            .route(
+                "/movie/1",
+                get(move || {
+                    let hits = movie_hits_route.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "title": "Heat",
+                            "genres": [{"name": "Crime"}],
+                            "overview": "A complete test record.",
+                            "poster_path": "/poster.jpg",
+                            "backdrop_path": "/backdrop.jpg",
+                            "credits": {"cast": [{"name": "Al Pacino", "character": "Vincent Hanna"}]},
+                            "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "R"}]}]},
+                            "vote_average": 8.3,
+                            "vote_count": 100
+                        }))
+                    }
+                }),
+            )
+            .route("/w342/poster.jpg", get(|| async { [1u8, 2, 3] }))
+            .route("/w1280/backdrop.jpg", get(|| async { [4u8, 5, 6] }))
+            .route(
+                "/media",
+                get(move || {
+                    let hits = introdb_hits_route.clone();
+                    let flag = introdb_flag.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if flag.load(Ordering::SeqCst) {
+                            (
+                                axum::http::StatusCode::OK,
+                                Json(json!({
+                                    "credits": [{"start_ms": 2_902_042, "end_ms": null}]
+                                })),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::NOT_FOUND,
+                                Json(json!({"error": "not found"})),
+                            )
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let config = ScrapeConfig {
+            tmdb_api_key: Some("key".into()),
+            tmdb_api_base: Some(format!("http://{addr}")),
+            tmdb_image_base: Some(format!("http://{addr}")),
+            introdb_api_base: Some(format!("http://{addr}")),
+            ..Default::default()
+        };
+
+        let first = run_bulk_scrape(
+            &library,
+            &resolver(&root),
+            &config,
+            &AtomicBool::new(false),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.matched, 1);
+        assert_eq!(movie_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(introdb_hits.load(Ordering::SeqCst), 1);
+        let entry = library.list().await.unwrap().into_iter().next().unwrap();
+        assert_eq!(entry.scraped_title.as_deref(), Some("Heat"));
+        assert_eq!(entry.overview.as_deref(), Some("A complete test record."));
+        assert!(
+            library.incomplete_scrape().await.unwrap().is_empty(),
+            "a fresh empty TheIntroDB cache is not due again immediately"
+        );
+
+        let second = run_bulk_scrape(
+            &library,
+            &resolver(&root),
+            &config,
+            &AtomicBool::new(false),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second, BulkScrapeReport::default());
+        assert_eq!(movie_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(introdb_hits.load(Ordering::SeqCst), 1);
+
+        let stale_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - crate::store::INTRODB_REFRESH_WINDOW_MS
+            - 1_000;
+        library
+            .set_introdb_checked_at_ms(&entry.entry_key, Some(stale_at))
+            .await
+            .unwrap();
+        introdb_has_credits.store(true, Ordering::SeqCst);
+        let third = run_bulk_scrape(
+            &library,
+            &resolver(&root),
+            &config,
+            &AtomicBool::new(false),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.matched, 1, "stale empty lookup is re-queried");
+        assert_eq!(
+            movie_hits.load(Ordering::SeqCst),
+            1,
+            "TheIntroDB refresh must not re-fetch the movie"
+        );
+        assert_eq!(search_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(introdb_hits.load(Ordering::SeqCst), 2);
+        let refreshed = library.get(&entry.entry_key).await.unwrap().unwrap();
+        assert_eq!(refreshed.scraped_title.as_deref(), Some("Heat"));
+        assert_eq!(
+            refreshed.overview.as_deref(),
+            Some("A complete test record.")
+        );
+        assert_eq!(refreshed.genres, vec!["Crime".to_string()]);
+        assert_eq!(refreshed.community_rating, entry.community_rating);
+        let segments = library
+            .introdb_segments_for(&entry.entry_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(
+            segments[0].kind,
+            swarm_core::peer::SkipSegmentKind::Credits
+        );
+        assert_eq!(segments[0].start_ms, Some(2_902_042));
+        assert_eq!(segments[0].end_ms, None);
+
+        library
+            .forget_introdb_lookup(&entry.entry_key)
+            .await
+            .unwrap();
+        let fourth = run_bulk_scrape(
+            &library,
+            &resolver(&root),
+            &config,
+            &AtomicBool::new(false),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fourth.matched, 1, "a never-recorded lookup is due immediately");
+        assert_eq!(movie_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(introdb_hits.load(Ordering::SeqCst), 3);
+        let kept = library.get(&entry.entry_key).await.unwrap().unwrap();
+        assert_eq!(kept.scraped_title.as_deref(), Some("Heat"));
+        assert_eq!(kept.overview.as_deref(), Some("A complete test record."));
         std::fs::remove_dir_all(root.parent().unwrap()).ok();
     }
 

@@ -260,9 +260,10 @@ Conventional action buttons everywhere use
 `ui/components/SwarmButtonColors.kt`'s `swarmActionButtonColors()`: white at
 rest with dark navy text, cyan when D-pad focused, and hot accent while
 pressed. Do not reproduce `ButtonDefaults.colors` at call sites. Pause-screen
-transport icons, dropdown pills, and Report a problem use
-`swarmQuietButtonColors()`: the same focus and press colors, with a translucent
-rest state so the paused frame stays visible. Selected shuffle/like/tab state
+transport icons, picker icons, and Report a problem use
+`swarmQuietButtonColors()` plus `swarmQuietButtonBorder(shape)`: the same focus
+and press colors, with a mostly opaque dark rest state and a light outline so
+they stay legible over bright paused frames. Selected shuffle/like/tab state
 is communicated in the label or weight rather than by breaking this palette.
 `SelectableChip` and number-pad keys are distinct semantic controls and
 intentionally retain their own selected/keypad styling.
@@ -411,9 +412,11 @@ either existing function with a new meaning.
 
 ## Pause overlay (#537) and pickers (#497)
 
-The pause scrim stays translucent so the paused frame shows through, darker
-toward the left (title) and the bottom (controls). Do not go back to a
-near-opaque black plate.
+The pause scrim lets the paused frame show through but is dark enough for
+text to read on bright scenes (about 0.48 black base, darker toward the left
+title and the bottom controls). The first #537 pass at 0.28 was too light —
+users could not read the text or controls. Do not go lighter than that, and
+do not go back to a near-opaque black plate either.
 
 Top to bottom, in one screen without scrolling:
 
@@ -423,13 +426,16 @@ Top to bottom, in one screen without scrolling:
    timeline, remaining time, icon fast-forward, then — to the right of the
    bar — icon-only Next Episode (episodes that have one) and icon-only
    Resume. Resume uses `swarmActionButtonColors` and is the focused control
-   when the overlay opens (`PAUSE_RESUME_BUTTON`). Next Episode stays
+   when the overlay opens (`PAUSE_RESUME_BUTTON`). Transport glyphs are
+   drawn on a `Canvas` wrapped in a full-size centered `Box` (the TV
+   `Button` content row is start-aligned), and the play triangle is placed
+   so its centroid — not its bounding box — sits on the button's center. Next Episode stays
    `PAUSE_NEXT_EPISODE_BUTTON` and is absent for movies. Neither button
    shows a text label. Rewind and fast-forward step 15 s through
    `seekFromPause` / `coalescedSeekTargetMs` and do not resume.
 3. A compact row under the bar: Audio Boost, Audio language, Subtitles
-   (quiet dropdown pills, current value still the button text so "Off"
-   stays the collapsed Audio Boost label), then "Report a problem"
+   as icon-only round buttons (speaker with waves, speech bubble, captioned
+   screen — no heading or value text), then "Report a problem"
    (`PAUSE_REPORT_PROBLEM_BUTTON`). The report control only opens the
    picker. It stays outside the `hasNextEpisode` branch and is not limited
    to movies.
@@ -437,17 +443,17 @@ Top to bottom, in one screen without scrolling:
    poster does not leave the shelf.
 
 - Audio Boost, Audio language, and Subtitles on the pause overlay are
-  `PauseDropdown`s, not rows of chips: one button showing the
-  current value. OK opens a focusable, height-bounded scrolling popup with
-  focus on the current choice. The popup opens below the button when it
-  fits and can open above it near the bottom of the window. Choosing an
-  option or pressing Back closes it and returns focus to the button.
-  Audio Boost shows its selected level on the button and exposes output
-  unavailability through the button's accessibility state. Use the same
-  dropdown for any new multi-value pause setting. Option test tags
-  (`*_OPTION_PREFIX + index`) only exist while the dropdown is open, so UAT
-  tests must select the picker tag first. The collapsed pill uses
-  `swarmQuietButtonColors`; the open list stays high-contrast `SelectableChip`s.
+  `PauseDropdown`s, not rows of chips: one icon-only button (accessible
+  name = the setting, state description = the current value or the Audio
+  Boost unavailability note). OK opens a centered modal `Dialog` titled
+  with the setting name, holding a height-bounded scrolling list with
+  focus on the current choice. Choosing an option or pressing Back closes
+  it and returns focus to the icon. With no options the icon is disabled.
+  Use the same picker for any new multi-value pause setting. Option test
+  tags (`*_OPTION_PREFIX + index`) only exist while the modal is open, so
+  UAT tests must select the picker tag first. The icon uses
+  `swarmQuietButtonColors`; the modal list stays high-contrast
+  `SelectableChip`s.
 - Feed the dropdown `PauseDropdownOption(label, value, isSelected)` values
   (`PauseDropdownOptions.kt`); a row hands back its own `value`, never an
   index, so a track list that changes while open cannot apply the wrong

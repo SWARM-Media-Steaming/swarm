@@ -314,6 +314,15 @@ def assert_up_next_contract() -> None:
         fail("NextEpisode must walk to the next episode, then the next season")
     if "fingerprint" not in nxt:
         fail("NextEpisode must find the current episode by fingerprint")
+    # Issue #541: Up next / autoplay must only ever move between real
+    # numbered episodes -- never into Specials, unnumbered files or extras.
+    if "not IsSequentialEpisode(current)" not in nxt:
+        fail("NextEpisode must return invalid when the current item is a special/extra")
+    if "IsSequentialEpisode(e)" not in nxt:
+        fail("NextEpisode must exclude specials, unnumbered files and extras from the sequence")
+    sequential = extract_function(grouping, "IsSequentialEpisode")
+    if "extra_type" not in sequential or "IsPreviewEpisode(e)" not in sequential:
+        fail("IsSequentialEpisode must reject extra_type bonus files and non-preview episodes")
 
     player_xml = (ROOT / "clients/tv-roku/src/components/screens/PlayerScreen.xml").read_text()
     player = (ROOT / "clients/tv-roku/src/components/screens/PlayerScreen.bs").read_text()

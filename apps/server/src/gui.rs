@@ -2085,6 +2085,19 @@ async fn get_transcription_status<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn get_credits_detection_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<swarm_server::credits_detect::CreditsDetectionStatus, String> {
+    state
+        .core(&app)
+        .await?
+        .credits_detection_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn set_transcription_skip_if_subtitles_exist<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
@@ -3077,6 +3090,10 @@ struct AssetDetail {
     /// queried and had no accepted data for the asset.
     introdb_checked: bool,
     introdb_segment_count: usize,
+    /// `introdb` when TheIntroDB published a credits start, `local` when only
+    /// this server's detector did, `none` when neither is available.
+    credits_source: String,
+    credits_start_ms: Option<u64>,
     delete_unshared_artwork_count: usize,
     delete_shared_artwork_count: usize,
     delete_subtitle_count: usize,
@@ -3132,6 +3149,11 @@ async fn get_asset_detail<R: tauri::Runtime>(
         .map_err(|e| e.to_string())?;
     let introdb_checked = introdb_segments.is_some();
     let introdb_segment_count = introdb_segments.map_or(0, |s| s.len());
+    let credits = core
+        .library
+        .credits_marker_state(&entry_key)
+        .await
+        .map_err(|e| e.to_string())?;
     let manifest = core
         .library
         .asset_deletion_manifest(&entry_key)
@@ -3152,6 +3174,8 @@ async fn get_asset_detail<R: tauri::Runtime>(
         has_lyrics,
         introdb_checked,
         introdb_segment_count,
+        credits_source: credits.source.to_string(),
+        credits_start_ms: credits.start_ms,
         delete_unshared_artwork_count,
         delete_shared_artwork_count,
         delete_subtitle_count: subtitle_tracks.len(),
@@ -5090,6 +5114,7 @@ fn main() {
             set_transcription_skip_if_subtitles_exist,
             generate_subtitles_for_entry,
             get_transcription_status,
+            get_credits_detection_status,
             generate_mcp_access_token,
             get_status,
             get_bandwidth_history,

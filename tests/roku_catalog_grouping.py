@@ -305,11 +305,50 @@ def run_first_episode_cases() -> None:
     print("ok first-episode-extras-only")
 
 
+def assert_up_next_contract() -> None:
+    grouping = GROUPING.read_text()
+    nxt = extract_function(grouping, "NextEpisode")
+    if "CanonicalShowKeys" not in nxt or "SortedSeasonGroups" not in nxt:
+        fail("NextEpisode must group by scraped-title consensus and sorted seasons")
+    if "episodeIndex + 1" not in nxt or "seasonIndex + 1" not in nxt:
+        fail("NextEpisode must walk to the next episode, then the next season")
+    if "fingerprint" not in nxt:
+        fail("NextEpisode must find the current episode by fingerprint")
+
+    player_xml = (ROOT / "clients/tv-roku/src/components/screens/PlayerScreen.xml").read_text()
+    player = (ROOT / "clients/tv-roku/src/components/screens/PlayerScreen.bs").read_text()
+    if "skip_segments" not in player:
+        fail("PlayerScreen does not read skip_segments")
+    if "CreditsUpNextSegment" not in player or "Swarm.SkipSegments" not in player:
+        fail("PlayerScreen does not use the guarded credits marker")
+    if "Skip intro" not in player or "Skip credits" not in player:
+        fail("PlayerScreen is missing skip intro / skip credits")
+    if "Up next" not in player_xml or "Play now" not in player:
+        fail("PlayerScreen is missing the Up next prompt")
+    if "UpNextCountdownSecs = 8" not in player:
+        fail("Up next countdown must be 8 seconds")
+    if 'm.upNextMode = "credits"' not in player and 'showUpNext("credits")' not in player:
+        fail("Up next must be able to pop during credits and be dismissed")
+    if "hideUpNext(true)" not in player or "teardown()" not in player:
+        fail("Cancel/Back must dismiss a credits prompt and exit at end of media")
+
+    segments = (ROOT / "clients/tv-roku/src/source/SkipSegments.bs").read_text()
+    window = extract_function(segments, "CreditsWindowStartMs")
+    if "600000" not in window or "durationMs / 2" not in window:
+        fail("credits window must be the last 10 minutes and past halfway")
+    guarded = extract_function(segments, "CreditsUpNextSegment")
+    if "end_ms" not in guarded or "durationMs" not in guarded:
+        fail("open-ended credits must run to the media duration")
+    if "startMs >= durationMs" not in guarded and "startMs < durationMs" not in guarded:
+        fail("a credits start at or after the end of the file must be rejected")
+
+
 def main() -> None:
     assert_source_contract()
     run_grouping_cases()
     run_first_episode_cases()
-    print("PASS: Roku Shows() hides 0-season show groups; FirstEpisode skips season 0")
+    assert_up_next_contract()
+    print("PASS: Roku Shows() hides 0-season show groups; FirstEpisode skips season 0; Up next contract holds")
 
 
 if __name__ == "__main__":

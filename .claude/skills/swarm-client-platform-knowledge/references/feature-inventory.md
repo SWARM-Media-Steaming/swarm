@@ -70,8 +70,8 @@ instructions and the same gap list in narrative form.
 | Capability profile sent with negotiation | Real device probe, union-with-baseline | Partial | `Swarm.Capability.Baseline()` is always the static baseline — no real `roDeviceInfo` decode probe yet. Safe by construction (under-advertising only costs an unnecessary server transcode) but not yet optimal |
 | Pause overlay (metadata, cast, recommendations) | Complete | Not implemented | `PlayerScreen` has OK-to-toggle-pause only, no overlay UI |
 | Rewind/fast-forward scrubbing (15 s steps, hold to scrub, timeline bar + scene preview) | Complete | Not implemented | Fire TV (#498): 15 s per press and per paced key-repeat, coalesced into one real seek; bottom timeline bar while scrubbing, with a decoded scene thumbnail for direct play (HLS shows the bar only). A Roku implementation should use the `Video` node's native trick-play bar with the same 15 s step. |
-| Skip intro / recap / credits markers | Complete | Not implemented | Movies also get a "Skip credits" button (#483) while inside a CREDITS marker with a known end before the media ends, seeking to the marker end so a post-credits scene plays. Episodes use the next-episode prompt instead. Roku has none of these markers yet. |
-| "Up next" continue overlay + countdown autoplay | Complete | Not implemented | On finish, `PlayerScreen` just tears down and pops back |
+| Skip intro / recap / credits markers | Complete | Complete | Both clients read `skip_segments`. Skip intro and movie "Skip credits" still need a marker with a real end. The "Credits" / "Recap" labels accept an open-ended credits marker inside the shared end window (last 10 minutes and past halfway, #536). Roku has no separate recap button; Fire TV doesn't either — recap is a label. |
+| "Up next" continue overlay + countdown autoplay | Complete | Partial | Episodes pop the prompt when playback enters a trusted credits marker, including an open-ended one, and otherwise at the real end. Cancel/Back during the credits prompt dismisses it and the credits keep playing; at the real end it exits. Play now and an 8-second countdown advance with the same next-episode order, including the next season. Roku's card has the title and buttons but no next-episode artwork thumbnail. |
 | Next-episode preload | Complete | Not implemented | |
 | Buffering-triggered quality recovery | Complete | Not implemented | |
 | Audio/subtitle track selection | Complete | Not implemented | `PlaybackPlan.subtitles` is parsed by `PlaybackTask` but not yet wired into the `Video` node |
@@ -114,7 +114,7 @@ instructions and the same gap list in narrative form.
 | Exit-confirm modal | Complete | Not implemented | |
 | Keep-awake during active playback only | Complete | Not implemented | No explicit keep-awake call yet (worth checking whether the `Video` node's own playing state already covers this on Roku before adding one) |
 | Two-tier catalog Back (scroll to top bar, then exit) | Complete | N/A | No top bar/search yet in this pass |
-| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Deviation (simplified) | Roku v1's Back always tears down + exits immediately (no pause-first tier, no music-minimize) |
+| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Deviation (simplified) | During ordinary playback Roku's Back still tears down immediately (no pause-first tier, no music-minimize). While the credits Up next prompt is showing, Back dismisses it and the credits keep playing, matching Fire TV; at the real end of the episode, Back exits. |
 
 ## Server/protocol surface consumed by the client
 

@@ -18,14 +18,18 @@
  * last-watched position.
  *
  * Continue/autoplay: when [hasNext] is true, the same "Up next" overlay can
- * appear two ways (#80). If the episode's IntroDB markers include a CREDITS
- * segment, the overlay pops as soon as playback enters it — mirroring how
- * streaming apps offer the next episode while credits roll instead of over a
- * dead black frame — and Cancel/Back there just dismisses the overlay so
- * credits keep playing underneath. Otherwise (no credits marker, or the
- * viewer already dismissed that early offer) it falls back to appearing when
- * playback reaches `Player.STATE_ENDED` naturally, where Cancel/Back instead
- * exits through [onBack] since there is nothing left to keep watching. Either
+ * appear two ways (#80, #536). If the episode's credits marker — including
+ * an open-ended one that runs to the end of the file — starts inside the
+ * last ten minutes and past halfway, the overlay pops as soon as playback
+ * enters it. A marker that starts after the file or far earlier is ignored.
+ * The window is measured against the real runtime (the catalog's, or a
+ * direct-play file's own), never a growing HLS window; with no runtime the
+ * prompt waits for the end.
+ * Cancel/Back there just dismisses the overlay so credits keep playing
+ * underneath. Otherwise (no trusted credits marker, or the viewer already
+ * dismissed that early offer) it falls back to appearing when playback
+ * reaches `Player.STATE_ENDED` naturally, where Cancel/Back instead exits
+ * through [onBack] since there is nothing left to keep watching. Either
  * way, "Play now" behaves the same. Manual-exit resume/position-save is
  * untouched by any of this — [onDispose] always fires the same report
  * regardless of which path led to disposal.
@@ -214,6 +218,57 @@ internal fun activeSkipSegment(segments: List<SkipSegment>, positionMs: Long, ki
 
 internal fun activeIntroSegment(segments: List<SkipSegment>, positionMs: Long): SkipSegment? =
     activeSkipSegment(segments, positionMs, SkipSegmentKind.INTRO)
+
+/** How close to the end a credits start must fall before it may pop Up next.
+ * Keep in sync with `swarm_media::credits::CREDITS_TAIL_WINDOW_MS`. */
+internal const val CREDITS_UP_NEXT_TAIL_MS = 10 * 60 * 1000L
+
+/** Earliest media time at which a credits start is trusted. `null` when the
+ * duration is unknown — Up next then waits for the real end of the file. */
+internal fun creditsWindowStartMs(durationMs: Long): Long? {
+    if (durationMs <= 0L) return null
+    val half = durationMs / 2
+    val tail = (durationMs - CREDITS_UP_NEXT_TAIL_MS).coerceAtLeast(0L)
+    return maxOf(half, tail)
+}
+
+/**
+ * CREDITS marker that should pop Up next and show the "Credits" label.
+ * Open-ended markers (`endMs == null`) run to [durationMs]. Skip intro and
+ * the movie "Skip credits" offer stay on [activeSkipSegment], which still
+ * requires a real end to jump to.
+ */
+internal fun creditsUpNextSegment(
+    segments: List<SkipSegment>,
+    positionMs: Long,
+    durationMs: Long,
+): SkipSegment? {
+    val earliest = creditsWindowStartMs(durationMs) ?: return null
+    return segments.firstOrNull { segment ->
+        if (segment.kind != SkipSegmentKind.CREDITS) return@firstOrNull false
+        val start = segment.startMs ?: return@firstOrNull false
+        if (start < 0L || start >= durationMs || start < earliest) return@firstOrNull false
+        val end = segment.endMs ?: durationMs
+        end > start && positionMs >= start && positionMs < end
+    }
+}
+
+/**
+ * The media's runtime for sanity checks such as the credits Up next window,
+ * or null when it is unknown. The catalog's probed duration wins. Without it,
+ * direct play can use the file's own duration, but an HLS EVENT session
+ * cannot: its native duration is only the window generated so far, which
+ * would let a bogus early credits marker pass the end-of-episode guard.
+ */
+internal fun trustedRuntimeMs(
+    catalogDurationMs: Long?,
+    nativeDurationMs: Long,
+    nativeIsGrowingHlsWindow: Boolean,
+): Long? {
+    if (catalogDurationMs != null && catalogDurationMs > 0L) return catalogDurationMs
+    if (nativeIsGrowingHlsWindow) return null
+    return nativeDurationMs.takeIf { it != C.TIME_UNSET && it > 0L }
+}
 
 /**
  * Next value for the on-surface "Skip intro" offer, given the live playhead.
@@ -1005,7 +1060,7 @@ fun PlayerScreen(
     val controllerPlayer = remember(player, playbackMode, positionOffsetSecs, mediaDurationSecs) {
         FullDurationPlayer(
             delegate = player,
-            fullDurationMs = mediaDurationSecs
+            catalogDurationMs = mediaDurationSecs
                 ?.takeIf { it.isFinite() && it > 0.0 }
                 ?.let { (it * 1000.0).toLong() },
             positionOffsetMs = (positionOffsetSecs * 1000.0).toLong(),
@@ -1035,7 +1090,7 @@ fun PlayerScreen(
         lastSeekStepEventTimeMs = event.eventTime
         return true
     }
-    fun knownDurationMs(): Long? = controllerPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+    fun knownDurationMs(): Long? = controllerPlayer.scrubDurationMs().takeIf { it != C.TIME_UNSET && it > 0L }
     fun queueSeekTarget(target: Long) {
         pendingSeekTargetMs = target
         scrubPositionMs = target
@@ -1087,10 +1142,17 @@ fun PlayerScreen(
             // continue prompt) is up, and on identity against
             // dismissedCreditsSegment so cancelling the offer doesn't
             // re-trigger it on the very next poll of the same segment.
+            // controllerPlayer.duration is the real runtime, or TIME_UNSET
+            // for an HLS session the catalog has no runtime for. It is never
+            // the growing EVENT window, so an unknown runtime gives 0 here,
+            // the guard rejects every marker, and Up next waits for
+            // STATE_ENDED.
+            val position = controllerPlayer.currentPosition
+            val durationMs = controllerPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            val creditsNow = creditsUpNextSegment(entry.entry.skipSegments, position, durationMs)
             if (entry.entry.kind == MediaKind.EPISODE && hasNext && segmentsVisible) {
-                val credits = activeSkipSegment(entry.entry.skipSegments, controllerPlayer.currentPosition, SkipSegmentKind.CREDITS)
-                if (credits != null && credits != dismissedCreditsSegment) {
-                    continuePromptCreditsSegment = credits
+                if (creditsNow != null && creditsNow != dismissedCreditsSegment) {
+                    continuePromptCreditsSegment = creditsNow
                     showContinuePrompt = true
                     onPreloadNext()
                 }
@@ -1098,9 +1160,12 @@ fun PlayerScreen(
             sectionLabel = if (!segmentsVisible) {
                 null
             } else {
-                val position = controllerPlayer.currentPosition
+                // A closed credits marker keeps the label wherever it sits
+                // (a movie's credits before a post-credits scene). An
+                // open-ended one only gets it inside the trusted window.
                 when {
                     activeSkipSegment(entry.entry.skipSegments, position, SkipSegmentKind.RECAP) != null -> "Recap"
+                    creditsNow != null -> "Credits"
                     activeSkipSegment(entry.entry.skipSegments, position, SkipSegmentKind.CREDITS) != null -> "Credits"
                     else -> null
                 }
@@ -1648,7 +1713,7 @@ fun PlayerScreen(
         if (scrubOverlayVisible && !showPauseOverlay && !showContinuePrompt) {
             SeekScrubOverlay(
                 positionMs = scrubPositionMs,
-                durationMs = controllerPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L },
+                durationMs = knownDurationMs(),
                 // The frame is only meaningful before the jump commits; after
                 // it, the real video is already showing that scene.
                 preview = scrubPreview?.takeIf { pendingSeekTargetMs != null },
@@ -2297,14 +2362,32 @@ internal fun shouldRecoverExpiredPlaybackSession(errorCode: Int, responseCode: I
 @androidx.annotation.OptIn(UnstableApi::class)
 private class FullDurationPlayer(
     delegate: Player,
-    private val fullDurationMs: Long?,
+    private val catalogDurationMs: Long?,
     private val positionOffsetMs: Long,
     private val restartOutsideAvailableWindow: Boolean,
     private val onRestartAt: (Long) -> Unit,
 ) : ForwardingPlayer(delegate) {
     private var restartRequested = false
 
-    override fun getDuration(): Long = fullDurationMs ?: super.getDuration()
+    /** The media's real runtime, or null when it is unknown. An HLS EVENT
+     * session without a catalog runtime is unknown: Media3's own duration
+     * there is only the window ffmpeg has generated so far (#536). */
+    private val fullDurationMs: Long?
+        get() = trustedRuntimeMs(
+            catalogDurationMs = catalogDurationMs,
+            nativeDurationMs = super.getDuration(),
+            nativeIsGrowingHlsWindow = restartOutsideAvailableWindow,
+        )
+
+    /** Never the partial HLS window. Anything that sanity-checks untrusted
+     * markers against the runtime (credits Up next, movie Skip credits)
+     * reads this and must see "unknown" rather than the transcode's edge. */
+    override fun getDuration(): Long = fullDurationMs ?: C.TIME_UNSET
+
+    /** Bound for rewind/fast-forward and the scrub bar. Unlike [getDuration]
+     * this keeps the generated window when the runtime is unknown, so held
+     * fast-forward still stops at the transcode's edge. */
+    fun scrubDurationMs(): Long = catalogDurationMs ?: super.getDuration()
 
     override fun getContentDuration(): Long = duration
 
@@ -2317,18 +2400,18 @@ private class FullDurationPlayer(
     override fun getContentBufferedPosition(): Long = absolutePosition(super.getContentBufferedPosition())
 
     override fun getBufferedPercentage(): Int {
-        val duration = fullDurationMs ?: return super.getBufferedPercentage()
+        val duration = catalogDurationMs ?: return super.getBufferedPercentage()
         if (duration <= 0) return 0
         return ((bufferedPosition * 100L) / duration).coerceIn(0L, 100L).toInt()
     }
 
     override fun getCurrentTimeline(): Timeline {
         val timeline = super.getCurrentTimeline()
-        val duration = fullDurationMs ?: return timeline
+        val duration = catalogDurationMs ?: return timeline
         return if (timeline.isEmpty) timeline else FullDurationTimeline(timeline, duration)
     }
 
-    override fun isCurrentMediaItemSeekable(): Boolean = fullDurationMs != null || super.isCurrentMediaItemSeekable
+    override fun isCurrentMediaItemSeekable(): Boolean = catalogDurationMs != null || super.isCurrentMediaItemSeekable
 
     override fun isCurrentMediaItemDynamic(): Boolean = false
 
@@ -2355,7 +2438,7 @@ private class FullDurationPlayer(
                 relativeTarget,
                 availableDuration,
                 positionOffsetMs,
-                fullDurationMs,
+                catalogDurationMs,
             )
             if (localTail != null) {
                 super.seekTo(mediaItemIndex, localTail)
@@ -2394,7 +2477,7 @@ private class FullDurationPlayer(
         if (relativeMs == C.TIME_UNSET) relativeMs else positionOffsetMs + relativeMs
 
     private fun clampToFullDuration(positionMs: Long): Long =
-        fullDurationMs?.let { positionMs.coerceIn(0L, it) } ?: positionMs.coerceAtLeast(0L)
+        catalogDurationMs?.let { positionMs.coerceIn(0L, it) } ?: positionMs.coerceAtLeast(0L)
 }
 
 internal fun shouldRestartHlsPlaybackForSeek(relativeTargetMs: Long, availableDurationMs: Long): Boolean =

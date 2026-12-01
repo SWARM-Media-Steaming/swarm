@@ -1,11 +1,25 @@
 import "pkg:/source/Registry.bs"
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/SkipSegments.bs"
 
 const PositionSaveIntervalSecs = 15
+const UpNextCountdownSecs = 8
 
 sub init()
     m.appState = m.top.appState
     m.video = m.top.findNode("video")
     m.statusLabel = m.top.findNode("statusLabel")
+    m.sectionLabel = m.top.findNode("sectionLabel")
+    m.skipButton = m.top.findNode("skipButton")
+    m.upNextGroup = m.top.findNode("upNextGroup")
+    m.upNextTitle = m.top.findNode("upNextTitle")
+    m.playNowButton = m.top.findNode("playNowButton")
+    m.cancelButton = m.top.findNode("cancelButton")
+    m.upNextTimer = m.top.findNode("upNextTimer")
+    m.skipTimer = m.top.findNode("skipTimer")
+    m.skipButton.buttonWidth = 280
+    m.playNowButton.buttonWidth = 230
+    m.cancelButton.buttonWidth = 180
     m.top.setFocus(true)
 
     m.entry = m.top.screenData.entry
@@ -17,11 +31,21 @@ sub init()
     m.sessionId = ""
     m.lastSaveAt = 0
     m.torndown = false
+    m.upNextMode = ""
+    m.upNextSeconds = UpNextCountdownSecs
+    m.upNextFocus = "play"
+    m.dismissedCreditsStart = invalid
+    m.skipOfferKey = ""
+    m.skipDismissedKey = ""
+    m.nextResolved = false
+    m.resolvedNext = invalid
 
     m.statusLabel.text = "Getting your stream ready..."
 
     m.video.ObserveField("state", "onVideoStateChanged")
     m.video.ObserveField("position", "onPositionChanged")
+    m.upNextTimer.ObserveField("fire", "onUpNextTick")
+    m.skipTimer.ObserveField("fire", "onSkipTimeout")
 
     negotiate()
 end sub
@@ -75,6 +99,7 @@ sub onNegotiateResult()
     m.video.visible = true
     m.statusLabel.text = ""
     m.video.control = "play"
+    m.nextResolved = false
 end sub
 
 function streamFormatForEntry(entry as object) as string
@@ -94,13 +119,21 @@ sub onVideoStateChanged()
     if videoState = "error"
         m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
     else if videoState = "finished"
-        teardown()
+        if resolveNext() <> invalid
+            if m.upNextGroup.visible
+                m.upNextMode = "ended"
+            else
+                showUpNext("ended")
+            end if
+        else
+            teardown()
+        end if
     end if
 end sub
 
 sub onPositionChanged()
     playerPosition = m.video.position
-    if playerPosition = invalid
+    if playerPosition = invalid or m.torndown
         return
     end if
     now = Swarm.Registry.NowSeconds()
@@ -108,7 +141,194 @@ sub onPositionChanged()
         m.lastSaveAt = now
         savePosition(playerPosition)
     end if
+    updateMarkers(playerPosition)
 end sub
+
+sub updateMarkers(playerPositionSecs as float)
+    positionMs = absolutePositionMs(playerPositionSecs)
+    durationMs = mediaDurationMs()
+    segments = m.entry.skip_segments
+    if m.upNextGroup.visible
+        m.sectionLabel.visible = false
+        m.skipButton.visible = false
+        return
+    end if
+
+    label = ""
+    recap = Swarm.SkipSegments.BoundedSegment(segments, positionMs, "recap")
+    credits = Swarm.SkipSegments.CreditsUpNextSegment(segments, positionMs, durationMs)
+    if recap <> invalid
+        label = "Recap"
+    else if credits <> invalid
+        label = "Credits"
+    end if
+    m.sectionLabel.text = label
+    m.sectionLabel.visible = label <> ""
+
+    if m.entry.kind = "episode" and resolveNext() <> invalid and credits <> invalid
+        if m.dismissedCreditsStart = invalid or Int(credits.start_ms) <> m.dismissedCreditsStart
+            showUpNext("credits")
+            return
+        end if
+    end if
+
+    offer = invalid
+    offerKey = ""
+    offerText = ""
+    if m.entry.kind = "episode"
+        intro = Swarm.SkipSegments.BoundedSegment(segments, positionMs, "intro")
+        if intro <> invalid
+            offer = intro
+            offerKey = segmentKey("intro", intro)
+            offerText = "Skip intro"
+        end if
+    else if m.entry.kind = "movie"
+        skipCredits = Swarm.SkipSegments.SkipCreditsSegment(segments, positionMs, durationMs)
+        if skipCredits <> invalid
+            offer = skipCredits
+            offerKey = segmentKey("credits", skipCredits)
+            offerText = "Skip credits"
+        end if
+    end if
+    if offer <> invalid and offerKey <> m.skipDismissedKey
+        if m.skipOfferKey <> offerKey
+            m.skipOfferKey = offerKey
+            m.skipTargetSecs = seekSecondsForEnd(offer)
+            m.skipButton.text = offerText
+            m.skipButton.visible = true
+            m.skipButton.isFocused = true
+            m.skipTimer.control = "stop"
+            m.skipTimer.control = "start"
+        end if
+    else
+        hideSkipOffer(false)
+    end if
+end sub
+
+sub showUpNext(mode as string)
+    nextEntry = resolveNext()
+    if nextEntry = invalid
+        return
+    end if
+    hideSkipOffer(false)
+    m.upNextMode = mode
+    m.upNextSeconds = UpNextCountdownSecs
+    m.upNextFocus = "play"
+    m.upNextTitle.text = episodeLabel(nextEntry)
+    m.playNowButton.text = "Play now (" + m.upNextSeconds.ToStr() + ")"
+    m.upNextGroup.visible = true
+    m.sectionLabel.visible = false
+    updateUpNextFocus()
+    m.upNextTimer.control = "stop"
+    m.upNextTimer.control = "start"
+end sub
+
+sub onUpNextTick()
+    if not m.upNextGroup.visible
+        return
+    end if
+    m.upNextSeconds = m.upNextSeconds - 1
+    if m.upNextSeconds <= 0
+        playNextEpisode()
+        return
+    end if
+    m.playNowButton.text = "Play now (" + m.upNextSeconds.ToStr() + ")"
+end sub
+
+sub onSkipTimeout()
+    hideSkipOffer(true)
+end sub
+
+sub hideSkipOffer(markDismissed as boolean)
+    if markDismissed and m.skipOfferKey <> ""
+        m.skipDismissedKey = m.skipOfferKey
+    end if
+    m.skipOfferKey = ""
+    m.skipButton.visible = false
+    m.skipButton.isFocused = false
+    m.skipTimer.control = "stop"
+end sub
+
+sub hideUpNext(markDismissed as boolean)
+    if markDismissed and m.upNextMode = "credits"
+        credits = activeCredits()
+        if credits <> invalid and credits.start_ms <> invalid
+            m.dismissedCreditsStart = Int(credits.start_ms)
+        end if
+    end if
+    m.upNextMode = ""
+    m.upNextGroup.visible = false
+    m.upNextTimer.control = "stop"
+end sub
+
+function activeCredits() as dynamic
+    if m.video.position = invalid
+        return invalid
+    end if
+    return Swarm.SkipSegments.CreditsUpNextSegment(m.entry.skip_segments, absolutePositionMs(m.video.position), mediaDurationMs())
+end function
+
+sub updateUpNextFocus()
+    m.playNowButton.isFocused = (m.upNextFocus = "play")
+    m.cancelButton.isFocused = (m.upNextFocus = "cancel")
+end sub
+
+function resolveNext() as dynamic
+    if m.nextResolved
+        return m.resolvedNext
+    end if
+    entries = invalid
+    if m.appState <> invalid
+        entries = m.appState.catalogEntries
+    end if
+    m.resolvedNext = Swarm.CatalogGrouping.NextEpisode(m.entry, entries)
+    m.nextResolved = true
+    return m.resolvedNext
+end function
+
+function episodeLabel(entry as object) as string
+    if entry.episode_title <> invalid and entry.episode_title <> ""
+        return entry.episode_title
+    end if
+    if entry.title <> invalid and entry.title <> ""
+        return entry.title
+    end if
+    return "Next episode"
+end function
+
+function segmentKey(prefix as string, segment as object) as string
+    startMs = 0
+    endMs = 0
+    if segment.start_ms <> invalid
+        startMs = Int(segment.start_ms)
+    end if
+    if segment.end_ms <> invalid
+        endMs = Int(segment.end_ms)
+    end if
+    return prefix + ":" + startMs.ToStr() + ":" + endMs.ToStr()
+end function
+
+function seekSecondsForEnd(segment as object) as float
+    if segment.end_ms = invalid
+        return 0.0
+    end if
+    target = (Int(segment.end_ms) / 1000.0) - m.positionOffsetSecs
+    if target < 0.0
+        return 0.0
+    end if
+    return target
+end function
+
+function absolutePositionMs(playerPositionSecs as float) as integer
+    return Int((m.positionOffsetSecs + playerPositionSecs) * 1000.0)
+end function
+
+function mediaDurationMs() as integer
+    if m.entry.duration_secs = invalid or m.entry.duration_secs <= 0
+        return 0
+    end if
+    return Int(m.entry.duration_secs * 1000.0)
+end function
 
 sub savePosition(playerPositionSecs as float)
     if m.entry.fingerprint = invalid
@@ -123,8 +343,42 @@ sub savePosition(playerPositionSecs as float)
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
-    if not press
+    if not press or m.torndown
         return false
+    end if
+    if m.upNextGroup.visible
+        if key = "back"
+            if m.upNextMode = "credits"
+                hideUpNext(true)
+            else
+                teardown()
+            end if
+            return true
+        else if key = "left" or key = "right"
+            if m.upNextFocus = "play"
+                m.upNextFocus = "cancel"
+            else
+                m.upNextFocus = "play"
+            end if
+            updateUpNextFocus()
+            return true
+        else if key = "OK"
+            if m.upNextFocus = "cancel"
+                if m.upNextMode = "credits"
+                    hideUpNext(true)
+                else
+                    teardown()
+                end if
+            else
+                playNextEpisode()
+            end if
+            return true
+        end if
+        return true
+    end if
+    if m.skipButton.visible and (key = "OK" or key = "play")
+        acceptSkipOffer()
+        return true
     end if
     if key = "back"
         teardown()
@@ -134,6 +388,50 @@ function onKeyEvent(key as string, press as boolean) as boolean
         return true
     end if
     return false
+end function
+
+sub acceptSkipOffer()
+    if m.skipTargetSecs <> invalid
+        m.video.seek = m.skipTargetSecs
+    end if
+    hideSkipOffer(true)
+end sub
+
+sub playNextEpisode()
+    nextEntry = resolveNext()
+    if nextEntry = invalid
+        teardown()
+        return
+    end if
+    if m.video.position <> invalid
+        savePosition(m.video.position)
+    end if
+    m.upNextTimer.control = "stop"
+    m.skipTimer.control = "stop"
+    m.upNextGroup.visible = false
+    m.upNextMode = ""
+    m.skipButton.visible = false
+    m.sectionLabel.visible = false
+    m.video.control = "stop"
+    releaseSession()
+    m.entry = nextEntry
+    m.resumePositionSecs = resumePositionSecsFor(nextEntry)
+    m.positionOffsetSecs = 0.0
+    m.dismissedCreditsStart = invalid
+    m.skipOfferKey = ""
+    m.skipDismissedKey = ""
+    m.nextResolved = false
+    m.resolvedNext = invalid
+    m.statusLabel.text = "Getting your stream ready..."
+    negotiate()
+end sub
+
+function resumePositionSecsFor(entry as object) as float
+    saved = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
+    if saved <> invalid and not saved.watched and saved.positionSecs > 0.0
+        return saved.positionSecs
+    end if
+    return 0.0
 end function
 
 sub togglePlayPause()
@@ -149,6 +447,8 @@ sub teardown()
         return
     end if
     m.torndown = true
+    m.upNextTimer.control = "stop"
+    m.skipTimer.control = "stop"
     if m.video.position <> invalid
         savePosition(m.video.position)
     end if

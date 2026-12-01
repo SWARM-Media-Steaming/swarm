@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Video playback -- Roku analogue of PlayerScreen.kt, scoped for this pass
-  to the core loop: negotiate -> play -> periodic resume-position save ->
-  release the session on every exit path. No pause overlay, skip-intro
-  markers, audio/subtitle picker, or "up next" continue prompt yet -- see
+  Video playback -- Roku analogue of PlayerScreen.kt. Core loop plus
+  skip-intro, movie skip-credits, and the Up next prompt (#536). Up next
+  pops when playback enters a guarded credits marker (Cancel/Back dismisses
+  and the credits keep playing) or at the real end of the episode
+  (Cancel/Back exits). There is still no pause overlay or scrub bar -- see
   feature-inventory.md. The exact Video-node/ContentNode field behavior
   here (PlayStart, HttpHeaders, state transitions) has not been verified
   against real hardware -- see platform-notes/roku.md's open items.
@@ -17,5 +18,16 @@
         <Rectangle color="0x000000FF" width="1920" height="1080" />
         <Video id="video" width="1920" height="1080" visible="false" />
         <Label id="statusLabel" translation="[810, 500]" width="300" horizAlign="center" color="0x9FB0C9FF" />
+        <Label id="sectionLabel" translation="[80, 64]" visible="false" color="0xECF6FFFF" />
+        <SwarmButton id="skipButton" translation="[1560, 960]" visible="false" />
+        <Group id="upNextGroup" translation="[1280, 700]" visible="false">
+            <Rectangle id="upNextCard" width="580" height="280" color="0x151F32FF" />
+            <Label id="upNextHeading" translation="[28, 24]" width="520" text="Up next" color="0x9FB0C9FF" />
+            <Label id="upNextTitle" translation="[28, 64]" width="520" height="80" wrap="true" color="0xECF6FFFF" />
+            <SwarmButton id="playNowButton" translation="[28, 180]" />
+            <SwarmButton id="cancelButton" translation="[280, 180]" text="Cancel" />
+        </Group>
+        <Timer id="upNextTimer" repeat="true" duration="1" />
+        <Timer id="skipTimer" repeat="false" duration="10" />
     </children>
 </component>

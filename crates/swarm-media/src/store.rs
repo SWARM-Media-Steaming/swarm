@@ -98,6 +98,98 @@ pub struct EntryRecord {
 /// one-time backfill even though their title/artwork scrape already finished.
 const CURRENT_SCRAPE_VERSION: i64 = 3;
 
+/// How long a TheIntroDB result with no credits marker stays fresh.
+/// "Only scrape missing data" re-queries it after this, and never-looked-up
+/// rows are not subject to the wait.
+pub const INTRODB_REFRESH_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+
+const VIDEO_METADATA_GAP_SQL: &str = "\
+(kind IN ('movie', 'episode') AND (\
+    scraped_title IS NULL OR TRIM(scraped_title) = '' \
+    OR genres_json IS NULL OR genres_json IN ('', '[]', 'null') \
+    OR cast_json IS NULL OR cast_json IN ('', '[]', 'null') \
+    OR overview IS NULL OR TRIM(overview) = '' \
+    OR rating IS NULL OR TRIM(rating) = '' \
+    OR community_rating IS NULL \
+    OR poster_relative_path IS NULL OR TRIM(poster_relative_path) = '' \
+    OR backdrop_relative_path IS NULL OR TRIM(backdrop_relative_path) = '' \
+    OR (kind = 'episode' AND (season_poster_relative_path IS NULL OR TRIM(season_poster_relative_path) = ''))\
+))";
+
+const TRACK_METADATA_GAP_SQL: &str = "\
+(kind = 'track' AND (\
+    genres_json IS NULL OR genres_json IN ('', '[]', 'null') \
+    OR community_rating IS NULL \
+    OR cover_relative_path IS NULL OR TRIM(cover_relative_path) = '' \
+    OR artist_art_relative_path IS NULL OR TRIM(artist_art_relative_path) = ''\
+))";
+
+/// Episodes and movies whose TheIntroDB cache cannot drive Up next.
+/// One `?` placeholder: the checked-at cutoff in unix milliseconds.
+const INTRODB_DUE_SQL: &str = "\
+(kind IN ('movie', 'episode') AND (\
+    tmdb_id IS NOT NULL OR (scraped_title IS NOT NULL AND TRIM(scraped_title) <> '')\
+) AND (\
+    (skip_segments_json IS NULL AND introdb_checked_at_ms IS NULL) \
+    OR (\
+        (skip_segments_json IS NULL OR instr(lower(skip_segments_json), '\"credits\"') = 0) \
+        AND introdb_checked_at_ms IS NOT NULL \
+        AND introdb_checked_at_ms < ?\
+    ) \
+    OR (\
+        skip_segments_json IS NOT NULL \
+        AND introdb_checked_at_ms IS NULL \
+        AND instr(lower(skip_segments_json), '\"credits\"') = 0\
+    )\
+))";
+
+/// Metadata is already complete. Only TheIntroDB should be refreshed, using
+/// the stored TMDb id when there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntroDbOnlyTarget {
+    pub tmdb_id: Option<u64>,
+}
+
+/// `source` is `introdb`, `local`, or `none`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditsMarkerState {
+    pub source: &'static str,
+    pub start_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalCreditsMarker {
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreditsDetectionJob {
+    pub entry_key: String,
+    pub fingerprint: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreditsCheckpoint {
+    pub black_json: String,
+    pub silence_json: String,
+    pub chromaprint_json: Option<String>,
+    pub tail_start_ms: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CreditsQueueStatus {
+    pub queued: u64,
+    pub analyzing: u64,
+    pub completed: u64,
+    pub failed: u64,
+    pub compared: u64,
+    pub agreed: u64,
+}
+
 /// One TMDb credits-list entry, capped to roughly the first ten (billing
 /// order) at scrape time. Same status as `scraped_title`/`genres` — display
 /// overlay only, never a grouping key.
@@ -388,6 +480,43 @@ impl Library {
                 FOREIGN KEY (entry_key) REFERENCES library_entries(entry_key) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_transcription_jobs_status ON transcription_jobs(status, updated_at_ms);
+            CREATE TABLE IF NOT EXISTS credits_detection_jobs (
+                entry_key TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                detector_version INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('queued','analyzing','completed','failed')),
+                error TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (entry_key) REFERENCES library_entries(entry_key) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_credits_detection_jobs_status
+                ON credits_detection_jobs(status, updated_at_ms);
+            CREATE TABLE IF NOT EXISTS credits_detection_checkpoints (
+                entry_key TEXT NOT NULL,
+                segment_index INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL,
+                detector_version INTEGER NOT NULL,
+                black_json TEXT NOT NULL,
+                silence_json TEXT NOT NULL,
+                chromaprint_json TEXT,
+                tail_start_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (entry_key, segment_index),
+                FOREIGN KEY (entry_key) REFERENCES credits_detection_jobs(entry_key) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS local_credits_markers (
+                entry_key TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                detector_version INTEGER NOT NULL,
+                method TEXT NOT NULL,
+                introdb_delta_ms INTEGER,
+                detected_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (entry_key) REFERENCES library_entries(entry_key) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS transcription_segments (
                 entry_key TEXT NOT NULL,
                 segment_index INTEGER NOT NULL,
@@ -541,6 +670,7 @@ impl Library {
             ("episode_title", "TEXT"),
             ("tmdb_id", "INTEGER"),
             ("skip_segments_json", "TEXT"),
+            ("introdb_checked_at_ms", "INTEGER"),
             ("available", "INTEGER NOT NULL DEFAULT 1"),
             ("missing_scan_count", "INTEGER NOT NULL DEFAULT 0"),
             ("missing_since_ms", "INTEGER"),
@@ -2194,10 +2324,12 @@ impl Library {
         let json = serde_json::to_string(segments).unwrap_or_else(|_| "[]".into());
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
-            "UPDATE library_entries SET tmdb_id = ?, skip_segments_json = ? WHERE entry_key = ?",
+            "UPDATE library_entries SET tmdb_id = ?, skip_segments_json = ?, introdb_checked_at_ms = ? \
+             WHERE entry_key = ?",
         )
         .bind(tmdb_id as i64)
         .bind(json)
+        .bind(unix_time_ms())
         .bind(entry_key)
         .execute(&mut *transaction)
         .await?;
@@ -2214,7 +2346,52 @@ impl Library {
     /// Clear stale segment data when TMDb no longer matches the asset.
     pub async fn clear_introdb_segments(&self, entry_key: &str) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE library_entries SET tmdb_id = NULL, skip_segments_json = NULL WHERE entry_key = ?",
+            "UPDATE library_entries SET tmdb_id = NULL, skip_segments_json = NULL, \
+             introdb_checked_at_ms = NULL WHERE entry_key = ?",
+        )
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record that a refresh looked for a TMDb match and did not find one,
+    /// without inventing an empty TheIntroDB cache. The row stays eligible
+    /// again after [`INTRODB_REFRESH_WINDOW_MS`].
+    pub async fn mark_introdb_unmatched(&self, entry_key: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE library_entries SET introdb_checked_at_ms = ? WHERE entry_key = ?",
+        )
+        .bind(unix_time_ms())
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Test and maintenance helper. `None` makes a cached lookup look like it
+    /// predates the timestamp column.
+    pub async fn set_introdb_checked_at_ms(
+        &self,
+        entry_key: &str,
+        checked_at_ms: Option<i64>,
+    ) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE library_entries SET introdb_checked_at_ms = ? WHERE entry_key = ?",
+        )
+        .bind(checked_at_ms)
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Drop the cached lookup but keep the TMDb id, so the next missing-data
+    /// scrape can refresh TheIntroDB without rewriting other metadata.
+    pub async fn forget_introdb_lookup(&self, entry_key: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE library_entries SET skip_segments_json = NULL, introdb_checked_at_ms = NULL \
+             WHERE entry_key = ?",
         )
         .bind(entry_key)
         .execute(&self.pool)
@@ -2271,6 +2448,392 @@ impl Library {
             .map(|json| serde_json::from_str(&json).unwrap_or_default()))
     }
 
+    /// Where the end-credits marker shown to clients came from.
+    pub async fn credits_marker_state(
+        &self,
+        entry_key: &str,
+    ) -> sqlx::Result<CreditsMarkerState> {
+        let introdb = self.introdb_segments_for(entry_key).await?;
+        let duration: Option<(Option<f64>,)> = sqlx::query_as(
+            "SELECT duration_secs FROM library_entries WHERE entry_key = ?",
+        )
+        .bind(entry_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let duration_ms = duration
+            .and_then(|(seconds,)| seconds)
+            .and_then(crate::credits::duration_millis);
+        if let Some(segments) = introdb.as_ref() {
+            if let Some(start) = segments.iter().find_map(|segment| {
+                (segment.kind == swarm_core::peer::SkipSegmentKind::Credits)
+                    .then_some(segment.start_ms)
+                    .flatten()
+            }) {
+                return Ok(CreditsMarkerState {
+                    source: "introdb",
+                    start_ms: Some(start),
+                });
+            }
+        }
+        if let Some(local) = self.local_credits_marker(entry_key).await? {
+            if duration_ms.is_some_and(|duration| {
+                crate::credits::credits_start_accepted(local.start_ms, duration)
+            }) {
+                return Ok(CreditsMarkerState {
+                    source: "local",
+                    start_ms: Some(local.start_ms),
+                });
+            }
+        }
+        Ok(CreditsMarkerState {
+            source: "none",
+            start_ms: None,
+        })
+    }
+
+    pub async fn local_credits_marker(
+        &self,
+        entry_key: &str,
+    ) -> sqlx::Result<Option<LocalCreditsMarker>> {
+        let row: Option<(i64, i64, String)> = sqlx::query_as(
+            "SELECT markers.start_ms, markers.duration_ms, markers.fingerprint \
+             FROM local_credits_markers markers \
+             JOIN library_entries entries ON entries.entry_key = markers.entry_key \
+             WHERE markers.entry_key = ? AND markers.fingerprint = entries.fingerprint \
+               AND markers.detector_version = ?",
+        )
+        .bind(entry_key)
+        .bind(crate::credits::DETECTOR_VERSION)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(start_ms, duration_ms, fingerprint)| LocalCreditsMarker {
+            start_ms: start_ms as u64,
+            duration_ms: duration_ms as u64,
+            fingerprint,
+        }))
+    }
+
+    async fn local_credits_markers(&self) -> sqlx::Result<HashMap<String, SkipSegment>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT markers.entry_key, markers.start_ms \
+             FROM local_credits_markers markers \
+             JOIN library_entries entries ON entries.entry_key = markers.entry_key \
+             WHERE entries.available = 1 AND markers.fingerprint = entries.fingerprint \
+               AND markers.detector_version = ?",
+        )
+        .bind(crate::credits::DETECTOR_VERSION)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(entry_key, start_ms)| {
+                (
+                    entry_key,
+                    SkipSegment {
+                        kind: swarm_core::peer::SkipSegmentKind::Credits,
+                        start_ms: Some(start_ms as u64),
+                        end_ms: None,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    pub async fn enqueue_credits_detection(&self) -> sqlx::Result<u64> {
+        let now = unix_time_ms();
+        let version = crate::credits::DETECTOR_VERSION;
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM local_credits_markers WHERE entry_key IN (\
+                SELECT markers.entry_key FROM local_credits_markers markers \
+                JOIN library_entries entries ON entries.entry_key = markers.entry_key \
+                WHERE markers.fingerprint != entries.fingerprint OR markers.detector_version != ?)",
+        )
+        .bind(version)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "DELETE FROM credits_detection_jobs WHERE entry_key IN (\
+                SELECT jobs.entry_key FROM credits_detection_jobs jobs \
+                JOIN library_entries entries ON entries.entry_key = jobs.entry_key \
+                WHERE jobs.fingerprint != entries.fingerprint OR jobs.detector_version != ?)",
+        )
+        .bind(version)
+        .execute(&mut *transaction)
+        .await?;
+        let inserted = sqlx::query(
+            "INSERT INTO credits_detection_jobs \
+                (entry_key, fingerprint, detector_version, status, created_at_ms, updated_at_ms) \
+             SELECT entries.entry_key, entries.fingerprint, ?, 'queued', ?, ? \
+             FROM library_entries entries \
+             LEFT JOIN credits_detection_jobs jobs ON jobs.entry_key = entries.entry_key \
+             WHERE entries.available = 1 AND entries.kind = 'episode' AND entries.extra_type IS NULL \
+               AND entries.audio_json IS NOT NULL AND entries.duration_secs > 0 \
+               AND jobs.entry_key IS NULL",
+        )
+        .bind(version)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(inserted.rows_affected())
+    }
+
+    pub async fn recover_interrupted_credits_detection(&self) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE credits_detection_jobs SET status = 'queued', error = NULL, updated_at_ms = ? \
+             WHERE status = 'analyzing'",
+        )
+        .bind(unix_time_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn claim_next_credits_detection(&self) -> sqlx::Result<Option<CreditsDetectionJob>> {
+        let mut transaction = self.pool.begin().await?;
+        let row: Option<(String, String, f64)> = sqlx::query_as(
+            "SELECT jobs.entry_key, jobs.fingerprint, entries.duration_secs \
+             FROM credits_detection_jobs jobs \
+             JOIN library_entries entries ON entries.entry_key = jobs.entry_key \
+             WHERE jobs.status = 'queued' AND entries.available = 1 AND entries.duration_secs > 0 \
+             ORDER BY jobs.created_at_ms, jobs.entry_key LIMIT 1",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((entry_key, fingerprint, duration_secs)) = row else {
+            transaction.commit().await?;
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE credits_detection_jobs SET status = 'analyzing', updated_at_ms = ? WHERE entry_key = ?",
+        )
+        .bind(unix_time_ms())
+        .bind(&entry_key)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let duration_ms = crate::credits::duration_millis(duration_secs).unwrap_or(0);
+        if duration_ms == 0 {
+            // The row is already `analyzing`. Leave it failed instead of
+            // returning None, which would strand the job forever.
+            self.fail_credits_detection(&entry_key, "duration is not usable")
+                .await?;
+            return Ok(None);
+        }
+        Ok(Some(CreditsDetectionJob {
+            entry_key,
+            fingerprint,
+            duration_ms,
+        }))
+    }
+
+    pub async fn requeue_credits_detection(&self, entry_key: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE credits_detection_jobs SET status = 'queued', updated_at_ms = ? WHERE entry_key = ?",
+        )
+        .bind(unix_time_ms())
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn fail_credits_detection(&self, entry_key: &str, error: &str) -> sqlx::Result<()> {
+        let error = error.chars().take(300).collect::<String>();
+        sqlx::query(
+            "UPDATE credits_detection_jobs SET status = 'failed', error = ?, updated_at_ms = ? \
+             WHERE entry_key = ?",
+        )
+        .bind(error)
+        .bind(unix_time_ms())
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn store_credits_checkpoint(
+        &self,
+        entry_key: &str,
+        fingerprint: &str,
+        tail_start_ms: u64,
+        duration_ms: u64,
+        black_json: &str,
+        silence_json: &str,
+        chromaprint_json: Option<&str>,
+    ) -> sqlx::Result<()> {
+        sqlx::query(
+            "INSERT INTO credits_detection_checkpoints \
+                (entry_key, segment_index, fingerprint, detector_version, black_json, silence_json, \
+                 chromaprint_json, tail_start_ms, duration_ms, completed_at_ms) \
+             VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(entry_key, segment_index) DO UPDATE SET \
+                fingerprint = excluded.fingerprint, \
+                detector_version = excluded.detector_version, \
+                black_json = excluded.black_json, \
+                silence_json = excluded.silence_json, \
+                chromaprint_json = excluded.chromaprint_json, \
+                tail_start_ms = excluded.tail_start_ms, \
+                duration_ms = excluded.duration_ms, \
+                completed_at_ms = excluded.completed_at_ms",
+        )
+        .bind(entry_key)
+        .bind(fingerprint)
+        .bind(crate::credits::DETECTOR_VERSION)
+        .bind(black_json)
+        .bind(silence_json)
+        .bind(chromaprint_json)
+        .bind(tail_start_ms as i64)
+        .bind(duration_ms as i64)
+        .bind(unix_time_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn credits_checkpoint(
+        &self,
+        entry_key: &str,
+        fingerprint: &str,
+    ) -> sqlx::Result<Option<CreditsCheckpoint>> {
+        let row: Option<(String, String, Option<String>, i64, i64)> = sqlx::query_as(
+            "SELECT black_json, silence_json, chromaprint_json, tail_start_ms, duration_ms \
+             FROM credits_detection_checkpoints \
+             WHERE entry_key = ? AND segment_index = 0 AND fingerprint = ? AND detector_version = ?",
+        )
+        .bind(entry_key)
+        .bind(fingerprint)
+        .bind(crate::credits::DETECTOR_VERSION)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(black_json, silence_json, chromaprint_json, tail_start_ms, duration_ms)| {
+                CreditsCheckpoint {
+                    black_json,
+                    silence_json,
+                    chromaprint_json,
+                    tail_start_ms: tail_start_ms as u64,
+                    duration_ms: duration_ms as u64,
+                }
+            },
+        ))
+    }
+
+    pub async fn season_chromaprints(&self, entry_key: &str) -> sqlx::Result<Vec<Vec<u32>>> {
+        let identity: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT show_title, season FROM library_entries WHERE entry_key = ?",
+        )
+        .bind(entry_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((Some(show), Some(season))) = identity else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkpoints.chromaprint_json \
+             FROM credits_detection_checkpoints checkpoints \
+             JOIN library_entries entries ON entries.entry_key = checkpoints.entry_key \
+             WHERE entries.entry_key != ? AND entries.season = ? \
+               AND lower(entries.show_title) = lower(?) \
+               AND checkpoints.chromaprint_json IS NOT NULL \
+               AND checkpoints.fingerprint = entries.fingerprint \
+               AND checkpoints.detector_version = ?",
+        )
+        .bind(entry_key)
+        .bind(season)
+        .bind(show)
+        .bind(crate::credits::DETECTOR_VERSION)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(json,)| serde_json::from_str(&json).ok())
+            .collect())
+    }
+
+    /// `marker` is `(start_ms, method, introdb_delta_ms)` when the tail
+    /// produced a credits start. `None` still completes the job so the same
+    /// file is not analyzed again until its fingerprint or the detector
+    /// version changes.
+    pub async fn complete_credits_detection(
+        &self,
+        entry_key: &str,
+        fingerprint: &str,
+        duration_ms: u64,
+        marker: Option<(u64, &str, Option<i64>)>,
+    ) -> sqlx::Result<()> {
+        let now = unix_time_ms();
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("DELETE FROM local_credits_markers WHERE entry_key = ?")
+            .bind(entry_key)
+            .execute(&mut *transaction)
+            .await?;
+        if let Some((start_ms, method, delta)) = marker {
+            sqlx::query(
+                "INSERT INTO local_credits_markers \
+                    (entry_key, fingerprint, start_ms, duration_ms, detector_version, method, \
+                     introdb_delta_ms, detected_at_ms) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(entry_key)
+            .bind(fingerprint)
+            .bind(start_ms as i64)
+            .bind(duration_ms as i64)
+            .bind(crate::credits::DETECTOR_VERSION)
+            .bind(method)
+            .bind(delta)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO library_changes (entry_key, operation) VALUES (?, 'upsert') \
+             ON CONFLICT(entry_key) DO UPDATE SET operation = 'upsert'",
+        )
+        .bind(entry_key)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "UPDATE credits_detection_jobs SET status = 'completed', error = NULL, updated_at_ms = ? \
+             WHERE entry_key = ?",
+        )
+        .bind(now)
+        .bind(entry_key)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
+    pub async fn credits_queue_status(&self) -> sqlx::Result<CreditsQueueStatus> {
+        let (queued, analyzing, completed, failed): (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+                COALESCE(SUM(status = 'queued'), 0), \
+                COALESCE(SUM(status = 'analyzing'), 0), \
+                COALESCE(SUM(status = 'completed'), 0), \
+                COALESCE(SUM(status = 'failed'), 0) \
+             FROM credits_detection_jobs",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let (compared, agreed): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(ABS(introdb_delta_ms) <= ?), 0) \
+             FROM local_credits_markers WHERE introdb_delta_ms IS NOT NULL",
+        )
+        .bind(crate::credits::CREDITS_AGREEMENT_MS as i64)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(CreditsQueueStatus {
+            queued: queued as u64,
+            analyzing: analyzing as u64,
+            completed: completed as u64,
+            failed: failed as u64,
+            compared: compared as u64,
+            agreed: agreed as u64,
+        })
+    }
+
     /// The exact catalog payload plus its stable SHA-256 version token.
     ///
     /// This intentionally hashes every client-visible field, including
@@ -2313,15 +2876,21 @@ impl Library {
         let entries = self.list().await?;
         let like_counts = self.like_counts().await?;
         let introdb_segments = self.introdb_segments().await?;
+        let local_credits = self.local_credits_markers().await?;
         let catalog_entries: Vec<CatalogEntry> = entries
             .iter()
             .map(|entry| {
                 let mut catalog_entry = entry.to_catalog_entry();
                 catalog_entry.like_count = like_counts.get(&entry.entry_key).copied().unwrap_or(0);
-                catalog_entry.skip_segments = introdb_segments
+                let introdb = introdb_segments
                     .get(&entry.entry_key)
                     .cloned()
                     .unwrap_or_default();
+                catalog_entry.skip_segments = crate::credits::merge_skip_segments(
+                    introdb,
+                    local_credits.get(&entry.entry_key).cloned(),
+                    entry.duration_secs.and_then(crate::credits::duration_millis),
+                );
                 catalog_entry
             })
             .collect();
@@ -2373,31 +2942,45 @@ impl Library {
     /// results without requiring the destructive "force re-scrape all"
     /// option.
     pub async fn incomplete_scrape(&self) -> sqlx::Result<Vec<EntryRecord>> {
+        let cutoff = unix_time_ms().saturating_sub(INTRODB_REFRESH_WINDOW_MS);
         let rows = sqlx::query_as::<_, EntryRow>(&format!(
             "{ENTRY_SELECT} WHERE available = 1 AND extra_type IS NULL AND (scrape_version < ? \
-             OR (kind IN ('movie', 'episode') AND (\
-                 scraped_title IS NULL OR TRIM(scraped_title) = '' \
-                 OR genres_json IS NULL OR genres_json IN ('', '[]', 'null') \
-                 OR cast_json IS NULL OR cast_json IN ('', '[]', 'null') \
-                 OR overview IS NULL OR TRIM(overview) = '' \
-                 OR rating IS NULL OR TRIM(rating) = '' \
-                 OR community_rating IS NULL \
-                 OR poster_relative_path IS NULL OR TRIM(poster_relative_path) = '' \
-                 OR backdrop_relative_path IS NULL OR TRIM(backdrop_relative_path) = '' \
-                 OR (kind = 'episode' AND (season_poster_relative_path IS NULL OR TRIM(season_poster_relative_path) = ''))\
-             ))) \
-             OR (kind = 'track' AND (\
-                 genres_json IS NULL OR genres_json IN ('', '[]', 'null') \
-                 OR community_rating IS NULL \
-                 OR cover_relative_path IS NULL OR TRIM(cover_relative_path) = '' \
-                 OR artist_art_relative_path IS NULL OR TRIM(artist_art_relative_path) = ''\
-             )) \
+             OR {VIDEO_METADATA_GAP_SQL} \
+             OR {TRACK_METADATA_GAP_SQL} \
+             OR {INTRODB_DUE_SQL}) \
              ORDER BY relative_path"
         ))
         .bind(CURRENT_SCRAPE_VERSION)
+        .bind(cutoff)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(EntryRecord::from).collect())
+    }
+
+    /// A video whose other metadata is already complete and whose only reason
+    /// to be scraped again is a stale or missing TheIntroDB lookup. The
+    /// runner must refresh markers only and leave titles, artwork, and the
+    /// rest of the metadata alone.
+    pub async fn introdb_only_target(
+        &self,
+        entry_key: &str,
+    ) -> sqlx::Result<Option<IntroDbOnlyTarget>> {
+        let cutoff = unix_time_ms().saturating_sub(INTRODB_REFRESH_WINDOW_MS);
+        let row: Option<(Option<i64>,)> = sqlx::query_as(&format!(
+            "SELECT tmdb_id FROM library_entries \
+             WHERE entry_key = ? AND available = 1 AND extra_type IS NULL \
+             AND kind IN ('movie', 'episode') \
+             AND NOT (scrape_version < ? OR {VIDEO_METADATA_GAP_SQL}) \
+             AND {INTRODB_DUE_SQL}"
+        ))
+        .bind(entry_key)
+        .bind(CURRENT_SCRAPE_VERSION)
+        .bind(cutoff)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(tmdb_id,)| IntroDbOnlyTarget {
+            tmdb_id: tmdb_id.and_then(|id| u64::try_from(id).ok()),
+        }))
     }
 
     /// Tracks with enough tag/probe metadata for an exact LRCLIB lookup but
@@ -2913,7 +3496,8 @@ impl Library {
 
         sqlx::query(
             "UPDATE library_entries SET scraped_title = NULL, episode_title = NULL, genres_json = NULL, cast_json = NULL, overview = NULL, \
-             rating = NULL, community_rating = NULL, community_rating_votes = NULL, tmdb_id = NULL, skip_segments_json = NULL, scrape_version = 0, \
+             rating = NULL, community_rating = NULL, community_rating_votes = NULL, tmdb_id = NULL, skip_segments_json = NULL, \
+             introdb_checked_at_ms = NULL, scrape_version = 0, \
              poster_relative_path = NULL, season_poster_relative_path = NULL, backdrop_relative_path = NULL, cover_relative_path = NULL, \
              artist_art_relative_path = NULL, artwork_version = artwork_version + 1 WHERE entry_key = ?",
         )

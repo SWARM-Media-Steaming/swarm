@@ -109,6 +109,18 @@ function invokeStub(command, args) {
       ];
     case "get_media_root_health":
       return testRootHealth;
+    case "get_credits_detection_status":
+      return {
+        phase: "idle",
+        message: "Local credits detection is waiting for episodes.",
+        queued: 0,
+        analyzing: 0,
+        completed: 0,
+        failed: 0,
+        compared: 0,
+        agreed: 0,
+        current_title: null,
+      };
     case "get_transcription_status":
       return {
         enabled: false,
@@ -303,6 +315,12 @@ async function main() {
   }
   if (!document.getElementById("transcriptionProgressText").textContent.includes("disabled")) {
     failures.push("Expected the Media subtitle panel to render the current durable-worker status.");
+  }
+  if (document.getElementById("creditsDetectionProgress").classList.contains("d-none")) {
+    failures.push("Expected local credits detection progress to remain visible on the Media tab.");
+  }
+  if (!document.getElementById("creditsDetectionProgressText").textContent.includes("waiting for episodes")) {
+    failures.push("Expected the Media credits panel to render the current detection status.");
   }
   // Companion regression: style.css's `body.boot-pending` visibility guard
   // (a flash-of-onboarding fix, same "wrong view painted first" family

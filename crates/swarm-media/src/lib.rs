@@ -30,6 +30,7 @@ pub mod adhoc;
 pub mod artwork_cache;
 pub mod bandwidth;
 pub mod classify;
+pub mod credits;
 pub mod plex;
 pub mod probe;
 pub mod range;

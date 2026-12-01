@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "adversarial-issue-536-credits-detection"
+description = "Adversarial UAT for issue #536: a locally detected credits marker must land where the end credits start, not on an earlier act-break fade inside the trusted window."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+swarm-media = { path = "../../../crates/swarm-media" }

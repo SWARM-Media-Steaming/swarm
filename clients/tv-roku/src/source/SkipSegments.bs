@@ -1,0 +1,83 @@
+' Credits / intro marker checks shared with the Fire TV player.
+' Open-ended credits (no end_ms) run to the end of the file and can pop
+' Up next, but only inside the last 10 minutes and past halfway.
+' Keep the window in sync with swarm_media::credits::CREDITS_TAIL_WINDOW_MS
+' and PlayerScreen.kt CREDITS_UP_NEXT_TAIL_MS.
+namespace Swarm.SkipSegments
+
+    function CreditsWindowStartMs(durationMs as integer) as dynamic
+        if durationMs <= 0
+            return invalid
+        end if
+        half = Int(durationMs / 2)
+        tail = durationMs - 600000
+        if tail < 0
+            tail = 0
+        end if
+        if half > tail
+            return half
+        end if
+        return tail
+    end function
+
+    ' CREDITS segment covering positionMs, or invalid. end_ms null means the
+    ' marker runs to durationMs. A start at or after the end, or earlier than
+    ' the window, is ignored.
+    function CreditsUpNextSegment(segments as object, positionMs as integer, durationMs as integer) as dynamic
+        earliest = CreditsWindowStartMs(durationMs)
+        if earliest = invalid or segments = invalid
+            return invalid
+        end if
+        for each segment in segments
+            if segment <> invalid and segment.kind = "credits" and segment.start_ms <> invalid
+                startMs = Int(segment.start_ms)
+                if startMs >= 0 and startMs < durationMs and startMs >= earliest
+                    endMs = durationMs
+                    if segment.end_ms <> invalid
+                        endMs = Int(segment.end_ms)
+                    end if
+                    if endMs > startMs and positionMs >= startMs and positionMs < endMs
+                        return segment
+                    end if
+                end if
+            end if
+        end for
+        return invalid
+    end function
+
+    ' Intro, recap, or any other marker that can be seeked. Open-ended
+    ' markers are ignored because there is no jump target.
+    function BoundedSegment(segments as object, positionMs as integer, kind as string) as dynamic
+        if segments = invalid
+            return invalid
+        end if
+        for each segment in segments
+            if segment <> invalid and segment.kind = kind and segment.end_ms <> invalid
+                startMs = 0
+                if segment.start_ms <> invalid
+                    startMs = Int(segment.start_ms)
+                end if
+                endMs = Int(segment.end_ms)
+                if startMs >= 0 and endMs > startMs and positionMs >= startMs and positionMs < endMs
+                    return segment
+                end if
+            end if
+        end for
+        return invalid
+    end function
+
+    ' Movie "Skip credits" needs a real end more than 5 seconds before the
+    ' file ends. Unknown duration still allows the jump, matching Fire TV.
+    function SkipCreditsSegment(segments as object, positionMs as integer, durationMs as integer) as dynamic
+        segment = BoundedSegment(segments, positionMs, "credits")
+        if segment = invalid
+            return invalid
+        end if
+        endMs = Int(segment.end_ms)
+        if durationMs > 0 and endMs > durationMs - 5000
+            return invalid
+        end if
+        return segment
+    end function
+
+end namespace

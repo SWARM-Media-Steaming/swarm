@@ -4,12 +4,14 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import app.swarm.tv.core.rest.DeviceType
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.rest.SwarmJson
 import java.io.Closeable
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.ArrayDeque
@@ -145,7 +147,7 @@ class LanDiscoveryManager(context: Context) : Closeable {
         fun attribute(name: String): String? = info.attributes[name]?.toString(Charsets.UTF_8)
         val fingerprint = attribute("fingerprint")?.lowercase() ?: return null
         if (fingerprint.length != 64 || fingerprint.any { !it.isDigit() && it !in 'a'..'f' }) return null
-        val host = info.host?.hostAddress ?: return null
+        val host = hostAddress(info) ?: return null
         val peerPort = attribute("peer_port")?.toIntOrNull() ?: info.port
         val pairingPort = attribute("pair_port")?.toIntOrNull() ?: return null
         if (peerPort !in 1..65535 || pairingPort !in 1..65535) return null
@@ -158,6 +160,17 @@ class LanDiscoveryManager(context: Context) : Closeable {
             certFingerprint = fingerprint,
         )
     }
+
+    // NsdServiceInfo.getHostAddresses() only exists on API 34+; Fire TV
+    // devices (API 25-30) must keep using the deprecated getHost().
+    private fun hostAddress(info: NsdServiceInfo): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            info.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+                ?: info.hostAddresses.firstOrNull()?.hostAddress
+        } else {
+            @Suppress("DEPRECATION")
+            info.host?.hostAddress
+        }
 
     private fun publish() {
         _servers.value = resolved.values.sortedBy { it.name.lowercase() }

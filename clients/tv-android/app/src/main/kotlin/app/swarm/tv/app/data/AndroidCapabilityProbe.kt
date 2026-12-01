@@ -19,6 +19,7 @@ import android.hardware.display.DisplayManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
+import android.os.Build
 import android.util.Log
 import android.view.Display
 import app.swarm.tv.core.capability.CapabilityProfile
@@ -152,6 +153,12 @@ class AndroidCapabilityProbe(context: Context) {
     }
 
     private fun displaySupportsHdr(display: Display): Boolean {
+        // Display.Mode.getSupportedHdrTypes() only exists on API 34+; Fire TV
+        // devices (API 25-30) must keep using the deprecated HdrCapabilities path.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return display.mode?.supportedHdrTypes?.isNotEmpty() == true
+        }
+        @Suppress("DEPRECATION")
         val types = display.hdrCapabilities?.supportedHdrTypes ?: return false
         return types.isNotEmpty()
     }

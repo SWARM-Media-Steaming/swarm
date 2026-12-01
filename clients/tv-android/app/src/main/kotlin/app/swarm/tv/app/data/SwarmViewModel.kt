@@ -3148,11 +3148,13 @@ class SwarmViewModel(
         notify("Buffering", ClientNotificationKind.WARNING)
     }
 
-    /** Makes an adaptive downgrade visible instead of asking the viewer to
-     * infer it from a subtle picture change. */
+    /** Records an adaptive downgrade for diagnostics only. Quality changes in
+     * either direction stay silent during playback: the only playback toast
+     * is [reportPlaybackBuffering]'s "Buffering", which tells the viewer the
+     * stream hasn't frozen (#542). */
     fun reportPlaybackQualityReduced() {
         if (_state.value !is UiState.Player) return
-        notify("Lowering video quality to reduce buffering…", ClientNotificationKind.WARNING)
+        Log.i(logTag, "lowered video bitrate cap to reduce buffering")
     }
 
     /**

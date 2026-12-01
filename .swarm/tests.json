@@ -2668,6 +2668,34 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/security/issue_536_credits_guard/test_introdb_cache_validation.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-536-introdb-cache-validation",
+      "name": "Adversarial security: issue #536 stale IntroDB credits without a start are due for refresh",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_536_credits_guard/test_introdb_cache_validation.py",
+          "crates/swarm-media/src/store.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 60
     }
   ],
   "version": 1

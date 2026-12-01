@@ -242,6 +242,50 @@ class CatalogGroupingTest {
     }
 
     @Test
+    fun `nextEpisode skips a season's featurettes and goes to the next season's premiere`() {
+        val entries = listOf(
+            episode("s1e1", "Dexter", 1, 1),
+            episode("s1e2", "Dexter", 1, 2),
+            episode("s1-feat", "Dexter", 1, null, extraType = "featurette", extraTitle = "Making Of"),
+            episode("s1-deleted", "Dexter", 1, 3, extraType = "deletedScene", extraTitle = "Cut"),
+            episode("s2e1", "Dexter", 2, 1),
+        )
+        val shows = CatalogGrouping.groupEpisodesByShowSeason(entries)
+        assertEquals("s2e1", CatalogGrouping.nextEpisode(entries[1], shows)?.fingerprint)
+    }
+
+    @Test
+    fun `nextEpisode never ends on specials, unnumbered files or extras after the last episode`() {
+        val entries = listOf(
+            episode("special", "Dexter", 0, 1),
+            episode("s1e1", "Dexter", 1, 1),
+            episode("s1e2", "Dexter", 1, 2),
+            episode("s1-unnumbered", "Dexter", 1, null),
+            episode("loose", "Dexter", null, null),
+            episode("loose-numbered", "Dexter", null, 3),
+            episode("extras", "Dexter", 0, null, extraType = "featurette"),
+        )
+        val shows = CatalogGrouping.groupEpisodesByShowSeason(entries)
+        assertEquals("s1e2", CatalogGrouping.nextEpisode(entries[1], shows)?.fingerprint)
+        assertNull(CatalogGrouping.nextEpisode(entries[2], shows))
+    }
+
+    @Test
+    fun `nextEpisode does not chain playback from a special or extra`() {
+        val entries = listOf(
+            episode("special1", "Dexter", 0, 1),
+            episode("special2", "Dexter", 0, 2),
+            episode("s1e1", "Dexter", 1, 1),
+            episode("feat", "Dexter", 1, null, extraType = "featurette"),
+            episode("loose", "Dexter", null, null),
+        )
+        val shows = CatalogGrouping.groupEpisodesByShowSeason(entries)
+        for (nonEpisode in listOf(entries[0], entries[1], entries[3], entries[4])) {
+            assertNull(CatalogGrouping.nextEpisode(nonEpisode, shows), nonEpisode.fingerprint)
+        }
+    }
+
+    @Test
     fun `nextEpisode still works across a season boundary for a merged show`() {
         val entries = listOf(
             episode("a1", "Law & Order SVU", 1, 1, scrapedTitle = "Law & Order: SVU"),

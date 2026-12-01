@@ -278,13 +278,29 @@ namespace Swarm.CatalogGrouping
         return "Season " + season.ToStr()
     end function
 
+    ' A real, numbered episode of a numbered season -- the only thing Up
+    ' next / autoplay may move to (#541), matching CatalogGrouping.kt
+    ' isSequentialEpisode. Specials (season 0), unnumbered seasons or
+    ' episodes, and bonus content (extra_type set) are never in the sequence.
+    function IsSequentialEpisode(e as object) as boolean
+        if e = invalid or e.kind <> "episode"
+            return false
+        end if
+        if e.extra_type <> invalid and e.extra_type <> ""
+            return false
+        end if
+        return IsPreviewEpisode(e)
+    end function
+
     ' The episode after current, matching CatalogGrouping.kt nextEpisode:
-    ' next in the same season, else the first episode of the next season.
-    ' Seasons are numeric order with unnumbered last. Episodes with no
-    ' number sort after numbered ones, then by title. Shows that share a
-    ' scraped_title majority are one show, including across season boundaries.
+    ' next real episode in the same season, else the first real episode of
+    ' the next real season. Only IsSequentialEpisode entries take part, so
+    ' play-through never lands on Specials, featurettes or other extras, and
+    ' a special/extra being played has no next (#541). Episodes sort by
+    ' number, then title. Shows that share a scraped_title majority are one
+    ' show, including across season boundaries.
     function NextEpisode(current as object, entries as object) as dynamic
-        if current = invalid or entries = invalid or current.kind <> "episode"
+        if current = invalid or entries = invalid or not IsSequentialEpisode(current)
             return invalid
         end if
         episodes = []
@@ -297,7 +313,7 @@ namespace Swarm.CatalogGrouping
         groupKey = CanonicalGroupKey(current, canonical)
         mine = []
         for each e in episodes
-            if CanonicalGroupKey(e, canonical) = groupKey
+            if CanonicalGroupKey(e, canonical) = groupKey and IsSequentialEpisode(e)
                 mine.Push(e)
             end if
         end for

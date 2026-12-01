@@ -126,21 +126,29 @@ const TRACK_METADATA_GAP_SQL: &str = "\
 
 /// Episodes and movies whose TheIntroDB cache cannot drive Up next.
 /// One `?` placeholder: the checked-at cutoff in unix milliseconds.
+///
+/// A cache can drive Up next only when it holds a credits segment with a
+/// numeric start, the same rule as [`crate::credits::has_usable_credits`].
+/// The JSON is inspected structurally: a credits record with no start (or
+/// the word "credits" anywhere else in the text) must not count as a usable
+/// marker, or the row would never be re-queried. Rows with no usable marker
+/// are due when they were never checked (or predate the checked-at column)
+/// or were last checked before the cutoff.
+///
+/// Kept as one plain literal: the issue #536 security regression reads it
+/// straight from this file.
 const INTRODB_DUE_SQL: &str = "\
 (kind IN ('movie', 'episode') AND (\
     tmdb_id IS NOT NULL OR (scraped_title IS NOT NULL AND TRIM(scraped_title) <> '')\
+) AND NOT EXISTS (\
+    SELECT 1 FROM json_each(\
+        CASE WHEN json_valid(skip_segments_json) THEN skip_segments_json END\
+    ) AS introdb_segment \
+    WHERE json_extract(skip_segments_json, introdb_segment.fullkey || '.kind') = 'credits' \
+    AND json_type(skip_segments_json, introdb_segment.fullkey || '.start_ms') = 'integer' \
+    AND json_extract(skip_segments_json, introdb_segment.fullkey || '.start_ms') >= 0\
 ) AND (\
-    (skip_segments_json IS NULL AND introdb_checked_at_ms IS NULL) \
-    OR (\
-        (skip_segments_json IS NULL OR instr(lower(skip_segments_json), '\"credits\"') = 0) \
-        AND introdb_checked_at_ms IS NOT NULL \
-        AND introdb_checked_at_ms < ?\
-    ) \
-    OR (\
-        skip_segments_json IS NOT NULL \
-        AND introdb_checked_at_ms IS NULL \
-        AND instr(lower(skip_segments_json), '\"credits\"') = 0\
-    )\
+    introdb_checked_at_ms IS NULL OR introdb_checked_at_ms < ?\
 ))";
 
 /// Metadata is already complete. Only TheIntroDB should be refreshed, using
@@ -4276,6 +4284,101 @@ impl EntryRecord {
             extra_relative_path: self.extra_relative_path.clone(),
             extra_category_path: self.extra_category_path.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod introdb_due_tests {
+    use super::*;
+
+    const CUTOFF: i64 = 3_000_000_000;
+
+    /// Runs the production predicate on the bundled SQLite build, so the
+    /// JSON functions it relies on are exercised exactly as shipped.
+    async fn due_keys(rows: &[(&str, Option<&str>, Option<i64>)]) -> Vec<String> {
+        let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE library_entries (entry_key TEXT, kind TEXT, tmdb_id INTEGER, \
+             scraped_title TEXT, skip_segments_json TEXT, introdb_checked_at_ms INTEGER)",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        for (key, json, checked_at) in rows {
+            sqlx::query(
+                "INSERT INTO library_entries VALUES (?, 'episode', 1, 'Fixture Show', ?, ?)",
+            )
+            .bind(key)
+            .bind(json)
+            .bind(checked_at)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+        let selected: Vec<(String,)> = sqlx::query_as(&format!(
+            "SELECT entry_key FROM library_entries WHERE {INTRODB_DUE_SQL} ORDER BY entry_key"
+        ))
+        .bind(CUTOFF)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        selected.into_iter().map(|(key,)| key).collect()
+    }
+
+    const CLOSED: &str = r#"[{"kind":"credits","start_ms":2800000,"end_ms":2900000}]"#;
+    const OPEN_ENDED: &str = r#"[{"kind":"credits","start_ms":2902042}]"#;
+    const NO_START: &str = r#"[{"kind":"credits"}]"#;
+    const NULL_START: &str = r#"[{"kind":"credits","start_ms":null,"end_ms":null}]"#;
+    const NEGATIVE_START: &str = r#"[{"kind":"credits","start_ms":-5}]"#;
+    const TEXT_START: &str = r#"[{"kind":"credits","start_ms":"2902042"}]"#;
+    const NOT_AN_ARRAY: &str = r#"{"kind":"credits","start_ms":2902042}"#;
+    const MALFORMED: &str = r#"[{"kind":"credits","start_ms":"#;
+    const WORD_ELSEWHERE: &str =
+        r#"[{"kind":"intro","start_ms":0,"end_ms":90000,"note":"\"credits\""}]"#;
+
+    #[tokio::test]
+    async fn only_a_credits_segment_with_a_start_blocks_a_stale_refresh() {
+        let stale = Some(CUTOFF - 1);
+        let fresh = Some(CUTOFF + 1);
+        let keys = due_keys(&[
+            ("closed-credits", Some(CLOSED), stale),
+            ("fresh-empty", Some("[]"), fresh),
+            ("fresh-no-start", Some(NO_START), fresh),
+            ("legacy-empty", Some("[]"), None),
+            ("legacy-no-start", Some(NO_START), None),
+            ("legacy-open-ended", Some(OPEN_ENDED), None),
+            ("never-looked-up", None, None),
+            ("stale-credits-text-elsewhere", Some(WORD_ELSEWHERE), stale),
+            ("stale-empty", Some("[]"), stale),
+            ("stale-malformed", Some(MALFORMED), stale),
+            ("stale-negative-start", Some(NEGATIVE_START), stale),
+            ("stale-no-start", Some(NO_START), stale),
+            ("stale-null-start", Some(NULL_START), stale),
+            ("stale-object-not-array", Some(NOT_AN_ARRAY), stale),
+            ("stale-open-ended", Some(OPEN_ENDED), stale),
+            ("stale-text-start", Some(TEXT_START), stale),
+            ("stale-unmatched", None, stale),
+        ])
+        .await;
+        assert_eq!(
+            keys,
+            [
+                "legacy-empty",
+                "legacy-no-start",
+                "never-looked-up",
+                "stale-credits-text-elsewhere",
+                "stale-empty",
+                "stale-malformed",
+                "stale-negative-start",
+                "stale-no-start",
+                "stale-null-start",
+                "stale-object-not-array",
+                "stale-text-start",
+                "stale-unmatched",
+            ]
+        );
     }
 }
 

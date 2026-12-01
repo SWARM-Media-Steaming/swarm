@@ -80,7 +80,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.focus.FocusRequester
@@ -99,16 +105,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
@@ -165,6 +166,7 @@ import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.components.SelectableChip
 import app.swarm.tv.app.ui.components.ProblemReportPicker
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
+import app.swarm.tv.app.ui.components.swarmQuietButtonBorder
 import app.swarm.tv.app.ui.components.swarmQuietButtonColors
 import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.app.ui.theme.SwarmBorder
@@ -2064,13 +2066,15 @@ private fun PauseOverlay(
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Light scrim so the paused frame stays visible and slightly out of
-        // focus. Darker on the left (title) and along the bottom (controls).
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
+        // Scrim: the paused frame still shows through, but dark enough that
+        // the title, controls and pickers read clearly on bright scenes
+        // (#537 follow-up — the first pass at 0.28 washed the text out).
+        // Darker on the left (title) and along the bottom (controls).
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.48f)))
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
-                    listOf(Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.22f), Color.Transparent),
+                    listOf(Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.34f), Color.Black.copy(alpha = 0.12f)),
                 ),
             ),
         )
@@ -2078,8 +2082,8 @@ private fun PauseOverlay(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     0.0f to Color.Transparent,
-                    0.42f to Color.Transparent,
-                    1.0f to Color.Black.copy(alpha = 0.78f),
+                    0.36f to Color.Transparent,
+                    1.0f to Color.Black.copy(alpha = 0.86f),
                 ),
             ),
         )
@@ -2193,29 +2197,31 @@ private fun PauseOverlay(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AudioBoostPicker(audioBoostLevel, audioBoostStatus, onAudioBoostLevel, Modifier.width(188.dp))
+                    // Icon-only pickers; each opens a modal list (#537 follow-up).
+                    AudioBoostPicker(audioBoostLevel, audioBoostStatus, onAudioBoostLevel)
                     TrackPickerBlock(
                         heading = "Audio language",
+                        icon = PausePickerIcon.AudioLanguage,
                         choices = audioTracks,
                         emptyLabel = "None reported",
                         onSelect = onSelectAudioTrack,
                         testTag = UatTestTags.PAUSE_AUDIO_TRACK_PICKER,
                         optionTagPrefix = UatTestTags.PAUSE_AUDIO_OPTION_PREFIX,
-                        modifier = Modifier.width(188.dp),
                     )
                     TrackPickerBlock(
                         heading = "Subtitles",
+                        icon = PausePickerIcon.Subtitles,
                         choices = subtitleTracks,
                         emptyLabel = "None available",
                         onSelect = onSelectSubtitleTrack,
                         testTag = UatTestTags.PAUSE_SUBTITLE_TRACK_PICKER,
                         optionTagPrefix = UatTestTags.PAUSE_SUBTITLE_OPTION_PREFIX,
-                        modifier = Modifier.width(188.dp),
                     )
                     Spacer(Modifier.weight(1f))
                     Button(
                         onClick = { showProblemPicker = true },
                         colors = swarmQuietButtonColors(),
+                        border = swarmQuietButtonBorder(RoundedCornerShape(18.dp)),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         shape = ButtonDefaults.shape(shape = RoundedCornerShape(18.dp)),
                         modifier = Modifier.testTag(UatTestTags.PAUSE_REPORT_PROBLEM_BUTTON),
@@ -2405,9 +2411,14 @@ private fun PauseIconButton(
             .semantics { this.contentDescription = contentDescription },
         contentPadding = PaddingValues(0.dp),
         colors = if (emphasized) swarmActionButtonColors() else swarmQuietButtonColors(),
+        border = if (emphasized) ButtonDefaults.border() else swarmQuietButtonBorder(CircleShape),
         shape = ButtonDefaults.shape(shape = CircleShape),
     ) {
-        PauseTransportGlyph(icon)
+        // The button's content Row starts at the left edge; a full-size
+        // centered box keeps the glyph in the middle of the circle.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PauseTransportGlyph(icon)
+        }
     }
 }
 
@@ -2436,7 +2447,9 @@ private fun PauseTransportGlyph(icon: PauseTransportIcon) {
             drawPath(path, color)
         }
         when (icon) {
-            PauseTransportIcon.Play -> triangle(pointingLeft = false, start = width * 0.28f, end = width * 0.82f)
+            // A right-pointing triangle looks centered when its centroid
+            // (one third of the way from its flat side) sits on the middle.
+            PauseTransportIcon.Play -> triangle(pointingLeft = false, start = width * 0.27f, end = width * 0.96f)
             PauseTransportIcon.Rewind -> {
                 triangle(pointingLeft = true, start = width * 0.06f, end = width * 0.48f)
                 triangle(pointingLeft = true, start = width * 0.48f, end = width * 0.90f)
@@ -2471,21 +2484,21 @@ private fun AudioBoostPicker(
 ) {
     PauseDropdown(
         heading = "Audio Boost",
+        icon = PausePickerIcon.AudioBoost,
         options = audioBoostDropdownOptions(AndroidAudioBoostStore.LEVELS, level),
         emptyLabel = "Off",
         onSelect = onSelect,
         testTag = UatTestTags.PAUSE_AUDIO_BOOST_PICKER,
         optionTagPrefix = UatTestTags.PAUSE_AUDIO_BOOST_OPTION_PREFIX,
         modifier = modifier,
-        buttonModifier = Modifier.semantics {
-            if (status.startsWith("Unavailable")) stateDescription = status
-        },
+        statusNote = status.takeIf { it.startsWith("Unavailable") },
     )
 }
 
 @Composable
 private fun TrackPickerBlock(
     heading: String,
+    icon: PausePickerIcon,
     choices: List<TrackChoice>,
     emptyLabel: String,
     onSelect: (TrackChoice) -> Unit,
@@ -2495,6 +2508,7 @@ private fun TrackPickerBlock(
 ) {
     PauseDropdown(
         heading = heading,
+        icon = icon,
         options = choices.map { PauseDropdownOption(it.label, it, it.isSelected) },
         emptyLabel = emptyLabel,
         onSelect = onSelect,
@@ -2504,12 +2518,16 @@ private fun TrackPickerBlock(
     )
 }
 
+private enum class PausePickerIcon { AudioBoost, AudioLanguage, Subtitles }
+
 /**
- * A D-pad dropdown for the pause overlay (issue #497): one button showing the
- * current value; pressing it opens a focusable popup above the pause
- * content. Choosing an option, or Back, collapses it and returns focus
- * to the button. [testTag] tags the button; options are tagged
- * `optionTagPrefix + index` and only exist while the list is open.
+ * An icon-only pause-screen picker (issue #497, reworked for #537): a round
+ * icon button whose accessible name is [heading] and whose state description
+ * is the current value. Pressing it opens a modal [Dialog] titled [heading]
+ * that lists the options; choosing one, or Back, closes it and returns focus
+ * to the icon. [testTag] tags the icon; options are tagged
+ * `optionTagPrefix + index` and only exist while the modal is open. With no
+ * options the icon is shown disabled and the modal cannot open.
  *
  * Issue #505: a row hands back the option's own [PauseDropdownOption.value]
  * rather than a list index, so a track list that changes while the list is
@@ -2520,74 +2538,78 @@ private fun TrackPickerBlock(
 @Composable
 private fun <T> PauseDropdown(
     heading: String,
+    icon: PausePickerIcon,
     options: List<PauseDropdownOption<T>>,
     emptyLabel: String,
     onSelect: (T) -> Unit,
     testTag: String? = null,
     optionTagPrefix: String? = null,
     modifier: Modifier = Modifier,
-    buttonModifier: Modifier = Modifier,
+    statusNote: String? = null,
 ) {
-    Column(modifier) {
-    Text(
-        heading,
-        color = SwarmMuted,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.height(2.dp))
-    if (options.isEmpty()) {
-        Text(
-            emptyLabel,
-            color = SwarmText,
-            fontSize = 13.sp,
-            maxLines = 1,
-            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
-        )
-        return@Column
-    }
     var expanded by remember { mutableStateOf(false) }
     val buttonFocus = remember { FocusRequester() }
     val selectedFocus = remember { FocusRequester() }
     val selectedIndex = pauseDropdownSelectedIndex(options)
+    val currentValue = options.getOrNull(selectedIndex)
+        ?.let { pauseDropdownDisplayLabel(it.label, emptyLabel) }
+        ?: emptyLabel
     fun dismiss() {
         expanded = false
         buttonFocus.requestFocus()
     }
+    // Close the modal if the list empties underneath it (e.g. tracks reload).
+    if (options.isEmpty() && expanded) expanded = false
 
-    Box(Modifier.fillMaxWidth()) {
-        Button(
-            onClick = { expanded = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(buttonFocus)
-                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                .then(buttonModifier),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            colors = swarmQuietButtonColors(),
-            shape = ButtonDefaults.shape(shape = RoundedCornerShape(18.dp)),
-        ) {
-            Text(
-                pauseDropdownButtonLabel(options, expanded, emptyLabel),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    Button(
+        onClick = { if (options.isNotEmpty()) expanded = true },
+        enabled = options.isNotEmpty(),
+        modifier = modifier
+            .size(40.dp)
+            .focusRequester(buttonFocus)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .semantics {
+                contentDescription = heading
+                stateDescription = statusNote ?: currentValue
+            },
+        contentPadding = PaddingValues(0.dp),
+        colors = swarmQuietButtonColors(),
+        border = swarmQuietButtonBorder(CircleShape),
+        shape = ButtonDefaults.shape(shape = CircleShape),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PausePickerGlyph(icon)
         }
-        if (expanded) {
-            Popup(
-                popupPositionProvider = PauseDropdownPosition,
-                onDismissRequest = ::dismiss,
-                properties = PopupProperties(focusable = true),
+    }
+    if (expanded) {
+        Dialog(
+            onDismissRequest = ::dismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(PausePickerWidth)
+                    .heightIn(max = 340.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SwarmSurface)
+                    .border(1.dp, SwarmBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
+                Text(
+                    heading,
+                    color = SwarmText,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                statusNote?.let { note ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(note, color = SwarmMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(12.dp))
                 Column(
-                    modifier = Modifier.width(PausePickerWidth).heightIn(max = 192.dp)
-                        .background(SwarmSurface, RoundedCornerShape(8.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     for ((index, option) in options.withIndex()) {
@@ -2604,29 +2626,78 @@ private fun <T> PauseDropdown(
                         )
                     }
                 }
-                LaunchedEffect(Unit) { selectedFocus.requestFocus() }
             }
+            LaunchedEffect(Unit) { selectedFocus.requestFocus() }
         }
-    }
     }
 }
 
-private object PauseDropdownPosition : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
-        val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
-        val above = anchorBounds.top - popupContentSize.height
-        val top = when {
-            anchorBounds.bottom <= maxY -> anchorBounds.bottom
-            above >= 0 -> above
-            else -> maxY
+/** Drawn picker icons (speaker with waves, speech bubble, captioned screen)
+ * so they render the same on every Fire TV font. Color follows the button's
+ * content color, including focused and disabled states. */
+@Composable
+private fun PausePickerGlyph(icon: PausePickerIcon) {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (icon) {
+            PausePickerIcon.AudioBoost -> {
+                val speaker = Path().apply {
+                    moveTo(w * 0.06f, h * 0.36f)
+                    lineTo(w * 0.24f, h * 0.36f)
+                    lineTo(w * 0.48f, h * 0.14f)
+                    lineTo(w * 0.48f, h * 0.86f)
+                    lineTo(w * 0.24f, h * 0.64f)
+                    lineTo(w * 0.06f, h * 0.64f)
+                    close()
+                }
+                drawPath(speaker, color)
+                drawArc(
+                    color = color, startAngle = -45f, sweepAngle = 90f, useCenter = false,
+                    topLeft = Offset(w * 0.40f, h * 0.30f), size = Size(w * 0.30f, h * 0.40f), style = stroke,
+                )
+                drawArc(
+                    color = color, startAngle = -50f, sweepAngle = 100f, useCenter = false,
+                    topLeft = Offset(w * 0.38f, h * 0.12f), size = Size(w * 0.56f, h * 0.76f), style = stroke,
+                )
+            }
+            PausePickerIcon.AudioLanguage -> {
+                val bubble = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = w * 0.06f, top = h * 0.10f, right = w * 0.94f, bottom = h * 0.70f,
+                            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
+                        ),
+                    )
+                }
+                drawPath(bubble, color, style = stroke)
+                val tail = Path().apply {
+                    moveTo(w * 0.26f, h * 0.66f)
+                    lineTo(w * 0.24f, h * 0.92f)
+                    lineTo(w * 0.48f, h * 0.68f)
+                }
+                drawPath(tail, color, style = stroke)
+                for (x in listOf(0.32f, 0.50f, 0.68f)) {
+                    drawCircle(color, radius = w * 0.06f, center = Offset(w * x, h * 0.40f))
+                }
+            }
+            PausePickerIcon.Subtitles -> {
+                val frame = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = w * 0.05f, top = h * 0.16f, right = w * 0.95f, bottom = h * 0.84f,
+                            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                        ),
+                    )
+                }
+                drawPath(frame, color, style = stroke)
+                drawLine(color, Offset(w * 0.22f, h * 0.48f), Offset(w * 0.46f, h * 0.48f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.56f, h * 0.48f), Offset(w * 0.78f, h * 0.48f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.22f, h * 0.66f), Offset(w * 0.62f, h * 0.66f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+            }
         }
-        return IntOffset(anchorBounds.left.coerceIn(0, maxX), top.coerceIn(0, maxY))
     }
 }
 

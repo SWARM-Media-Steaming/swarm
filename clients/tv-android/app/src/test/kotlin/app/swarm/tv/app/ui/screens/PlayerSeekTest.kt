@@ -69,6 +69,30 @@ class PlayerSeekTest {
     }
 
     @Test
+    fun `credits guard never measures against a growing hls window`() {
+        val hour = 3_600_000L
+        assertEquals(hour, trustedRuntimeMs(hour, 600_000L, nativeIsGrowingHlsWindow = true))
+        assertEquals(hour, trustedRuntimeMs(hour, C.TIME_UNSET, nativeIsGrowingHlsWindow = false))
+        assertEquals(hour, trustedRuntimeMs(null, hour, nativeIsGrowingHlsWindow = false))
+        assertEquals(null, trustedRuntimeMs(null, 600_000L, nativeIsGrowingHlsWindow = true))
+        assertEquals(null, trustedRuntimeMs(null, C.TIME_UNSET, nativeIsGrowingHlsWindow = false))
+        assertEquals(null, trustedRuntimeMs(0L, 0L, nativeIsGrowingHlsWindow = false))
+
+        // No catalog runtime, HLS transcoding ahead of the playhead: a bogus
+        // open-ended marker at 5:00 or 20:00 would pass if the window
+        // (playhead x2, or playhead + buffer) stood in for the runtime.
+        val atFive = SkipSegment(SkipSegmentKind.CREDITS, startMs = 300_000L, endMs = null)
+        val atTwenty = SkipSegment(SkipSegmentKind.CREDITS, startMs = 1_200_000L, endMs = null)
+        assertEquals(atFive, creditsUpNextSegment(listOf(atFive), 300_000L, 600_000L))
+        assertEquals(atTwenty, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, 1_230_000L))
+        val unknown = trustedRuntimeMs(null, 600_000L, nativeIsGrowingHlsWindow = true) ?: 0L
+        assertEquals(null, creditsUpNextSegment(listOf(atFive), 300_000L, unknown))
+        assertEquals(null, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, unknown))
+        // The same markers stay rejected once the catalog runtime is known.
+        assertEquals(null, creditsUpNextSegment(listOf(atTwenty), 1_200_000L, trustedRuntimeMs(hour, 1_230_000L, true)!!))
+    }
+
+    @Test
     fun `intro may begin with episode but must have a skip target`() {
         val openingIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = null, endMs = 15_000L)
         val openEndedIntro = SkipSegment(SkipSegmentKind.INTRO, startMs = 10_000L, endMs = null)

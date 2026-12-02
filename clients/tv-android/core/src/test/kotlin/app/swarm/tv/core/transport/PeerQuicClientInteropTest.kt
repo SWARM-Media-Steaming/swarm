@@ -474,6 +474,52 @@ class PeerQuicClientInteropTest {
      * survives the close/rebind gap — an open question this environment
      * has no way to test either way, documented rather than assumed away.
      */
+    /**
+     * Regression test for issue #556 against the real Rust (quinn) server:
+     * aborting many partially-read streams on one connection must not starve
+     * it. Each dropped 1 MB response leaves up to a full stream window in
+     * flight; with kwik's stock 2.5 MB connection window the unfixed client
+     * wedged after ~10 aborts and every later request stalled until the 30s
+     * read timeout. The same [peer] connection is reused throughout — no
+     * reconnect — so a starved connection fails the elapsed-time assertion.
+     * (The kwik-server variant of this shape lives in
+     * `KwikFlowControlReclaimTest`; this one proves the fix against the
+     * cross-implementation path the app actually ships.)
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(180)
+    fun `aborting many partially read streams against the real server does not starve the connection`() {
+        val client = TestIdentity.generate("abort-storm-client")
+        val movieBytes = Random.Default.nextBytes(1024 * 1024)
+        val server = startServer(client.fingerprint, movieBytes)
+        val (host, portStr) = server.addr.split(":")
+        val port = portStr.toInt()
+
+        PeerQuicClient.connect(host, port, client.certificate, client.privateKey, server.fingerprint).use { peer ->
+            val manifestBytes = peer.request("/catalog/manifest").body.readBytes()
+            val entryKey = SwarmJson.decodeFromString<CatalogManifest>(manifestBytes.decodeToString())
+                .entries.single().entryKey
+
+            repeat(25) {
+                val response = peer.request("/media/$entryKey")
+                assertEquals(200, response.header.status)
+                // Read a little, let the server fill the stream window
+                // (>= 250 KB in flight), then drop the rest like a seek does.
+                assertEquals(1, response.body.read(ByteArray(1), 0, 1))
+                Thread.sleep(100)
+                response.body.close()
+            }
+
+            val started = System.nanoTime()
+            val follow = peer.request("/media/$entryKey")
+            assertEquals(200, follow.header.status)
+            assertArrayEquals(movieBytes, follow.body.readBytes())
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue(elapsedMs < 10_000, "follow-up request took ${elapsedMs}ms; connection was starved")
+            println("[test] abort storm: 25 aborted 1 MB streams, follow-up ok in ${elapsedMs}ms on the same connection")
+        }
+    }
+
     @Test
     fun `a kwik client can dial from a port a raw socket previously held`() {
         val client = TestIdentity.generate("port-continuity-client")

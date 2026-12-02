@@ -75,6 +75,27 @@ duplicate.
 - Only one `NsdManager.resolveService` call may be in flight at a time — the client
   serializes resolution through a small internal queue.
 
+## kwik quirks that need reflection workarounds
+
+kwik (the pure-JVM QUIC stack) has no public hook for these, so
+`core/.../transport/PeerQuicClient.kt` and `KwikFlowControl.kt` patch them via reflection
+(each step is non-fatal; unsupported kwik versions just keep stock behavior):
+
+- **Read timeout:** kwik waits `Long.MAX_VALUE` for the next stream frame; the client
+  sets `waitForNextFrameTimeout` to `STREAM_READ_TIMEOUT_MS`.
+- **Flow-control leak on aborted streams (issue #556):** closing a response body before
+  reading it to the end (every HLS seek drops segment streams) makes kwik discard the
+  buffered bytes *without* returning their credit to the 2.5 MB connection window, and
+  it removes the stream from its table so the server's in-flight bytes / RESET_STREAM
+  are never accounted either. ~10 dropped streams starve the whole connection until the
+  30s read timeout forces a reconnect ("server has gone offline"). `KwikFlowControlReclaimer`
+  credits the unread bytes at close and re-registers the stream so a later final size is
+  credited too; the connection window is also raised to 64 MB. Upgrading kwik alone does
+  not fix it (0.12.4 has the same `abortReading`). Roku is unaffected: it speaks
+  HTTP(S) over TCP, where closing a response releases its window with the socket.
+  Regression test: `KwikFlowControlReclaimTest` (runs against kwik's own server in the
+  default `:core:test` task).
+
 ## Testing posture
 
 15 instrumented `androidTest/uat/*.kt` scenarios drive the real UI with real D-pad key

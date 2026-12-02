@@ -219,6 +219,7 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
             connectTimeout: Duration = Duration.ofSeconds(5),
             logger: Logger = NullLogger(),
             localSocketPort: Int? = null,
+            connectionWindowBytes: Long = CONNECTION_RECEIVE_WINDOW_BYTES,
         ): PeerQuicClient {
             configureKwikStreamReadTimeout()
             val builder = QuicClientConnection.newBuilder()
@@ -233,6 +234,9 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
             if (localSocketPort != null) {
                 builder.socketFactory(PunchedSocketFactory(localSocketPort))
             }
+            // Defense in depth for the flow-control leak (see KwikFlowControl.kt):
+            // a far larger connection window so residual leaks can't starve a session.
+            raiseKwikConnectionWindow(builder, connectionWindowBytes)
             val connection = builder.build()
             connection.connect()
 
@@ -253,6 +257,9 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
+    /** Returns connection flow-control credit when a response body is closed early (issue #556). */
+    private val flowControl = KwikFlowControlReclaimer()
+
     /**
      * One request, one fresh bidirectional QUIC stream — matches the Rust
      * side's "one request per stream" model (no head-of-line blocking
@@ -269,12 +276,22 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
     ): PeerResponse {
         return try {
             val stream: QuicStream = openBoundedStream(create = { connection.createStream(true) })
-            val requestLine = SwarmJson.encodeToString(PeerRequest(path, range, ifNoneMatch, playback, errorReport, like)) + "\n"
-            stream.outputStream.use { it.write(requestLine.toByteArray(Charsets.UTF_8)) }
+            try {
+                val requestLine = SwarmJson.encodeToString(PeerRequest(path, range, ifNoneMatch, playback, errorReport, like)) + "\n"
+                stream.outputStream.use { it.write(requestLine.toByteArray(Charsets.UTF_8)) }
 
-            val input = stream.inputStream
-            val header = SwarmJson.decodeFromString<PeerResponseHeader>(readHeaderLine(input))
-            PeerResponse(header, BoundedInputStream(input, header.len))
+                val input = stream.inputStream
+                val header = SwarmJson.decodeFromString<PeerResponseHeader>(readHeaderLine(input))
+                PeerResponse(
+                    header,
+                    BoundedInputStream(input, header.len, closer = { flowControl.closeAndReclaim(stream) }),
+                )
+            } catch (error: Throwable) {
+                // The caller never gets a body to close; release the stream
+                // (and the credit of anything already buffered) here.
+                runCatching { flowControl.closeAndReclaim(stream) }
+                throw error
+            }
         } catch (error: IOException) {
             throw error
         } catch (error: RuntimeException) {
@@ -289,6 +306,9 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
             )
         }
     }
+
+    /** Aborted streams still waiting for the peer's final size (tests/diagnostics). */
+    internal fun pendingFlowControlReclaims(): Int = flowControl.pendingCount
 
     override fun close() {
         connection.close()
@@ -318,7 +338,12 @@ private class PunchedSocketFactory(private val port: Int) : DatagramSocketFactor
 }
 
 /** Reads at most `limit` bytes from `delegate`, then always reports EOF. */
-internal class BoundedInputStream(private val delegate: InputStream, private val limit: Long) : InputStream() {
+internal class BoundedInputStream(
+    private val delegate: InputStream,
+    private val limit: Long,
+    /** How to close [delegate]; the QUIC client swaps in a flow-control-reclaiming close. */
+    private val closer: () -> Unit = { delegate.close() },
+) : InputStream() {
     private var remaining = limit
 
     private fun interrupted(error: IOException): IOException = IOException(
@@ -361,6 +386,6 @@ internal class BoundedInputStream(private val delegate: InputStream, private val
     }
 
     override fun close() {
-        delegate.close()
+        closer.invoke()
     }
 }

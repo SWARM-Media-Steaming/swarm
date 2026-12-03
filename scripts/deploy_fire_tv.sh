@@ -321,7 +321,39 @@ for SERIAL in "${SERIALS[@]}"; do
     fi
 
     echo "==> Installing on $SERIAL (in place; add -c/--clean for a fresh uninstall first) ..."
-    ANDROID_SERIAL="$SERIAL" "$GRADLEW" :app:installDebug
+    # Real bug, found live: a TV that already had a build with a higher
+    # versionCode (an older local build, a build from another branch/checkout)
+    # rejected installDebug with INSTALL_FAILED_VERSION_DOWNGRADE. The build
+    # now defaults versionCode to the git height, but a TV can still hold a
+    # higher one, so on that specific failure fall back to `adb install -r -d`
+    # (downgrade allowed for this debuggable APK) — still in place, so the
+    # TV's saved STUN link/swarms/token survive, unlike an uninstall.
+    INSTALL_LOG="$(mktemp -t swarm-fire-tv-install.XXXXXX)"
+    install_status=0
+    ANDROID_SERIAL="$SERIAL" "$GRADLEW" :app:installDebug 2>&1 | tee "$INSTALL_LOG" || install_status=$?
+    if [ "$install_status" -ne 0 ] && grep -Fq "INSTALL_FAILED_VERSION_DOWNGRADE" "$INSTALL_LOG"; then
+        APK_DIR="app/build/outputs/apk/debug"
+        APK=""
+        for abi in $("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r' | tr ',' ' '); do
+            if [ -f "$APK_DIR/app-$abi-debug.apk" ]; then
+                APK="$APK_DIR/app-$abi-debug.apk"
+                break
+            fi
+        done
+        if [ -n "$APK" ]; then
+            echo "==> $SERIAL has a newer versionCode installed; reinstalling in place with downgrade allowed ($(basename "$APK")) ..."
+            install_status=0
+            "$ADB" -s "$SERIAL" install -r -d "$APK" || install_status=$?
+        else
+            echo "No debug APK in $APK_DIR matches $SERIAL's ABIs." >&2
+        fi
+    fi
+    rm -f "$INSTALL_LOG"
+    if [ "$install_status" -ne 0 ]; then
+        echo "Install on $SERIAL failed." >&2
+        FAILED+=("$SERIAL")
+        continue
+    fi
 
     echo "==> Force-stopping any previous run and clearing logcat ..."
     "$ADB" -s "$SERIAL" shell am force-stop "$PACKAGE"

@@ -18,11 +18,21 @@ android {
         minSdk = 25
         targetSdk = 35
         // CI passes -PswarmVersionCode=<git height> / -PswarmVersionName=0.1.<h>
-        // (same monotonic number the server release uses). Local builds fall
-        // back to 1 / 0.1.0-dev for local development builds.
+        // (same monotonic number the server release uses). Local builds also
+        // default to the git height (commit count of HEAD), never a fixed
+        // constant: a fixed low code made `installDebug` fail with
+        // INSTALL_FAILED_VERSION_DOWNGRADE on any TV that already had a build
+        // with a higher code, and the only workaround (uninstall) wipes the
+        // TV's saved pairing/swarms. Falls back to 1 only if git is unavailable.
+        val gitHeight = runCatching {
+            providers.exec {
+                commandLine("git", "rev-list", "--count", "HEAD")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.get().trim().toIntOrNull()
+        }.getOrNull()
         versionCode = (providers.gradleProperty("swarmVersionCode")
             .orElse(providers.environmentVariable("SWARM_VERSION_CODE"))
-            .orNull ?: "1").toInt()
+            .orNull?.toIntOrNull() ?: gitHeight ?: 1)
         versionName = providers.gradleProperty("swarmVersionName")
             .orElse(providers.environmentVariable("SWARM_VERSION_NAME"))
             .orNull ?: "0.1.0-dev"

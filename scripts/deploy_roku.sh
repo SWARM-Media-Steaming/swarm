@@ -80,7 +80,10 @@ scan_for_rokus() {
 }
 
 if [ -z "$TARGET_IP" ]; then
-    mapfile -t RESULTS < <(scan_for_rokus | sort -t. -k4 -n)
+    RESULTS=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && RESULTS+=("$line")
+    done < <(scan_for_rokus | sort -t. -k4 -n)
     if [ "${#RESULTS[@]}" -eq 0 ]; then
         echo "No Roku devices found. Pass an IP directly: ./scripts/deploy_roku.sh <ip>" >&2
         exit 1
@@ -99,10 +102,14 @@ fi
 echo "Target: $TARGET_IP"
 
 ROKU_PASSWORD="${SWARM_ROKU_PASSWORD:-}"
-if [ -z "$ROKU_PASSWORD" ]; then
-    read -rsp "Developer Mode password for $TARGET_IP: " ROKU_PASSWORD
+while [ -z "$ROKU_PASSWORD" ]; do
+    if ! read -rsp "Developer Mode password for $TARGET_IP: " ROKU_PASSWORD; then
+        echo >&2
+        echo "No password supplied — aborting." >&2
+        exit 1
+    fi
     echo
-fi
+done
 
 # ---- build ----
 
@@ -126,22 +133,31 @@ fi
 # ---- sideload ----
 
 echo "Installing on $TARGET_IP..."
-INSTALL_RESPONSE="$(curl -s -u "rokudev:$ROKU_PASSWORD" \
+if ! INSTALL_RAW="$(curl -s --digest -w "\n%{http_code}" -u "rokudev:$ROKU_PASSWORD" \
     -F "mysubmit=Install" \
     -F "archive=@$OUT_ZIP" \
-    "http://$TARGET_IP/plugin_install")"
-
-if echo "$INSTALL_RESPONSE" | grep -qi "Identical to previous version\|Install Success\|updated"; then
-    echo "Installed."
-elif echo "$INSTALL_RESPONSE" | grep -qi "Unauthorized\|401"; then
-    echo "Authorization failed — check the Developer Mode password." >&2
+    "http://$TARGET_IP/plugin_install")"; then
+    echo "Could not reach the installer at $TARGET_IP:80 — is Developer Mode still enabled?" >&2
     exit 1
+fi
+INSTALL_HTTP_CODE="$(echo "$INSTALL_RAW" | tail -n 1)"
+INSTALL_RESPONSE="$(echo "$INSTALL_RAW" | sed '$d')"
+
+if [ "$INSTALL_HTTP_CODE" = "401" ]; then
+    echo "Authorization failed (HTTP 401) — check the Developer Mode password." >&2
+    exit 1
+elif [ "$INSTALL_HTTP_CODE" != "200" ]; then
+    echo "Installer returned HTTP $INSTALL_HTTP_CODE — is Developer Mode still enabled on $TARGET_IP?" >&2
+    exit 1
+elif echo "$INSTALL_RESPONSE" | grep -qi "Identical to previous version\|Install Success\|updated"; then
+    echo "Installed."
 elif echo "$INSTALL_RESPONSE" | grep -qi "Compile Error\|Failure"; then
     echo "The device rejected the package:" >&2
     echo "$INSTALL_RESPONSE" | grep -i -A2 "Compile Error\|Failure" >&2 || true
     exit 1
 else
-    echo "Install request completed (response did not match a known success/failure pattern — verify on-device)." >&2
+    echo "Install returned HTTP 200 but an unrecognized page — verify on-device. First lines:" >&2
+    echo "$INSTALL_RESPONSE" | head -c 1000 >&2
 fi
 
 if [ "$LAUNCH_AFTER" = true ]; then

@@ -51,15 +51,48 @@ namespace Swarm.CatalogGrouping
     end function
 
     function Movies(entries as object) as object
-        movies = []
+        ' NOTE: never name a local after a namespace function (movies,
+        ' seasons, ...) -- BrighterScript mangles both to the same symbol
+        ' and the local silently resolves to the function at runtime.
+        movieList = []
         scores = []
         for each e in entries
             if e.kind = "movie" and (e.extra_type = invalid or e.extra_type = "")
-                movies.Push(e)
+                movieList.Push(e)
                 scores.Push(RatingOf(e))
             end if
         end for
-        return SortByScoresDesc(movies, scores)
+        return SortByScoresDesc(movieList, scores)
+    end function
+
+    ' Top-N movies by community score in one O(n) pass (unscored last,
+    ' stable for ties). SortByScoresDesc is insertion sort -- O(n^2),
+    ' which froze the render thread for seconds on a 13k-entry library;
+    ' callers that only show the first screenful must use this instead.
+    function TopRatedMovies(entries as object, limit as integer) as object
+        best = []
+        bestScores = []
+        for each e in entries
+            if e.kind = "movie" and (e.extra_type = invalid or e.extra_type = "")
+                score = RatingOf(e)
+                if best.Count() < limit
+                    best.Push(e)
+                    bestScores.Push(score)
+                else
+                    worstIdx = 0
+                    for i = 1 to best.Count() - 1
+                        if bestScores[i] < bestScores[worstIdx]
+                            worstIdx = i
+                        end if
+                    end for
+                    if score > bestScores[worstIdx]
+                        best[worstIdx] = e
+                        bestScores[worstIdx] = score
+                    end if
+                end if
+            end if
+        end for
+        return SortByScoresDesc(best, bestScores)
     end function
 
     ' Returns [{ title, episodes: [entries...] }], insertion-ordered by
@@ -173,6 +206,80 @@ namespace Swarm.CatalogGrouping
         return SortByScoresDesc(result, scores)
     end function
 
+    ' Real episodes of a season group (bonus files excluded) --
+    ' matches CatalogGrouping.seasonEpisodes.
+    function SeasonEpisodes(episodes as object) as object
+        result = []
+        for each e in episodes
+            if e.extra_type = invalid or e.extra_type = ""
+                result.Push(e)
+            end if
+        end for
+        return result
+    end function
+
+    ' A season group's bonus content, sorted by slug then title --
+    ' matches CatalogGrouping.seasonExtras.
+    function SeasonExtras(episodes as object) as object
+        result = []
+        for each e in episodes
+            if e.extra_type <> invalid and e.extra_type <> ""
+                result.Push(e)
+            end if
+        end for
+        n = result.Count()
+        for i = 1 to n - 1
+            current = result[i]
+            j = i - 1
+            while j >= 0 and extraSortKey(result[j]) > extraSortKey(current)
+                result[j + 1] = result[j]
+                j = j - 1
+            end while
+            result[j + 1] = current
+        end for
+        return result
+    end function
+
+    function extraSortKey(e as object) as string
+        title = ""
+        if e.extra_title <> invalid
+            title = e.extra_title
+        else if e.title <> invalid
+            title = e.title
+        end if
+        return e.extra_type + "|" + LCase(title)
+    end function
+
+    ' Left-pane order: real seasons ascending, then Specials (0), then
+    ' the unnumbered bucket -- matches seasonPaneOrder.
+    function SeasonPaneOrder(seasonGroups as object) as object
+        result = []
+        for each g in seasonGroups
+            result.Push(g)
+        end for
+        n = result.Count()
+        for i = 1 to n - 1
+            current = result[i]
+            j = i - 1
+            while j >= 0 and seasonRank(result[j]) > seasonRank(current)
+                result[j + 1] = result[j]
+                j = j - 1
+            end while
+            result[j + 1] = current
+        end for
+        return result
+    end function
+
+    function seasonRank(group as object) as integer
+        if group.season = invalid
+            return 2000000
+        end if
+        if group.season = 0
+            return 1000000
+        end if
+        return group.season
+    end function
+
     ' Groups a show's episodes by season number (nulls become "Unnumbered",
     ' 0 becomes "Specials" -- the Plex/Kodi/TheTVDB bonus-content
     ' convention, matching SeasonScreen.kt).
@@ -278,6 +385,205 @@ namespace Swarm.CatalogGrouping
         return "Season " + season.ToStr()
     end function
 
+    ' Genres ranked by asset count within one kind scope (movies scope
+    ' movies, shows scope episodes, music scopes tracks), matching
+    ' CatalogScreen.kt's categories. Ties break alphabetically so the row
+    ' is deterministic.
+    function RankedGenres(entries as object, kind as string) as object
+        counts = {}
+        for each e in entries
+            if e.kind = kind and e.genres <> invalid
+                for each g in e.genres
+                    if counts.DoesExist(g)
+                        counts[g] = counts[g] + 1
+                    else
+                        counts[g] = 1
+                    end if
+                end for
+            end if
+        end for
+        ranked = []
+        for each g in counts
+            ranked.Push({ genre: g, count: counts[g] })
+        end for
+        n = ranked.Count()
+        for i = 1 to n - 1
+            current = ranked[i]
+            j = i - 1
+            while j >= 0 and (ranked[j].count < current.count or (ranked[j].count = current.count and ranked[j].genre > current.genre))
+                ranked[j + 1] = ranked[j]
+                j = j - 1
+            end while
+            ranked[j + 1] = current
+        end for
+        return ranked
+    end function
+
+    function EntryMatchesGenre(e as object, genre as string) as boolean
+        if e = invalid or e.genres = invalid
+            return false
+        end if
+        for each g in e.genres
+            if g = genre
+                return true
+            end if
+        end for
+        return false
+    end function
+
+    function EntryAddedAt(e as object) as dynamic
+        if e = invalid or e.added_at_ms = invalid
+            return invalid
+        end if
+        return e.added_at_ms
+    end function
+
+    ' Newest first by added_at_ms, entries without one excluded --
+    ' matches CatalogScreen.kt's recentMovies (hidden entirely when the
+    ' server omits the field).
+    function RecentMovies(entries as object, limit as integer) as object
+        withDates = []
+        for each e in entries
+            if e.kind = "movie"
+                addedAt = EntryAddedAt(e)
+                if addedAt <> invalid
+                    withDates.Push({ entry: e, addedAt: addedAt })
+                end if
+            end if
+        end for
+        sortByAddedAtDesc(withDates)
+        result = []
+        for i = 0 to withDates.Count() - 1
+            if i >= limit
+                exit for
+            end if
+            result.Push(withDates[i].entry)
+        end for
+        return result
+    end function
+
+    ' Show groups newest first by their newest episode's added_at_ms --
+    ' matches recentShows (max over the show's seasons' episodes).
+    function RecentShows(groups as object, limit as integer) as object
+        withDates = []
+        for each group in groups
+            newest = invalid
+            for each e in group.episodes
+                addedAt = EntryAddedAt(e)
+                if addedAt <> invalid
+                    if newest = invalid or addedAt > newest
+                        newest = addedAt
+                    end if
+                end if
+            end for
+            if newest <> invalid
+                withDates.Push({ group: group, addedAt: newest })
+            end if
+        end for
+        sortByAddedAtDesc(withDates)
+        result = []
+        for i = 0 to withDates.Count() - 1
+            if i >= limit
+                exit for
+            end if
+            result.Push(withDates[i].group)
+        end for
+        return result
+    end function
+
+    ' Artist groups newest first by their newest track's added_at_ms.
+    function RecentArtists(groups as object, limit as integer) as object
+        withDates = []
+        for each group in groups
+            newest = invalid
+            for each t in group.tracks
+                addedAt = EntryAddedAt(t)
+                if addedAt <> invalid
+                    if newest = invalid or addedAt > newest
+                        newest = addedAt
+                    end if
+                end if
+            end for
+            if newest <> invalid
+                withDates.Push({ group: group, addedAt: newest })
+            end if
+        end for
+        sortByAddedAtDesc(withDates)
+        result = []
+        for i = 0 to withDates.Count() - 1
+            if i >= limit
+                exit for
+            end if
+            result.Push(withDates[i].group)
+        end for
+        return result
+    end function
+
+    sub sortByAddedAtDesc(items as object)
+        for i = 1 to items.Count() - 1
+            current = items[i]
+            j = i - 1
+            while j >= 0 and items[j].addedAt < current.addedAt
+                items[j + 1] = items[j]
+                j = j - 1
+            end while
+            items[j + 1] = current
+        end for
+    end sub
+
+    ' Groups an artist's tracks by album (untagged tracks fall back to
+    ' "Unknown Album", matching albumNameOf's UNKNOWN_ALBUM convention),
+    ' insertion-ordered, each album's tracks by track_number with
+    ' unnumbered last.
+    function AlbumsByArtist(tracks as object) as object
+        byAlbum = {}
+        order = []
+        for each t in tracks
+            albumName = t.album
+            if albumName = invalid or albumName = ""
+                albumName = "Unknown Album"
+            end if
+            key = LCase(albumName)
+            if not byAlbum.DoesExist(key)
+                byAlbum[key] = { album: albumName, tracks: [] }
+                order.Push(key)
+            end if
+            byAlbum[key].tracks.Push(t)
+        end for
+        result = []
+        for each key in order
+            group = byAlbum[key]
+            group.tracks = SortTracksByNumber(group.tracks)
+            result.Push(group)
+        end for
+        return result
+    end function
+
+    function SortTracksByNumber(tracks as object) as object
+        result = []
+        for each t in tracks
+            result.Push(t)
+        end for
+        n = result.Count()
+        for i = 1 to n - 1
+            current = result[i]
+            j = i - 1
+            while j >= 0 and trackNum(result[j]) > trackNum(current)
+                result[j + 1] = result[j]
+                j = j - 1
+            end while
+            result[j + 1] = current
+        end for
+        return result
+    end function
+
+    function trackNum(t as object) as integer
+        if t.track_number <> invalid
+            return t.track_number
+        end if
+        return 999999
+    end function
+
     ' A real, numbered episode of a numbered season -- the only thing Up
     ' next / autoplay may move to (#541), matching CatalogGrouping.kt
     ' isSequentialEpisode. Specials (season 0), unnumbered seasons or
@@ -317,11 +623,11 @@ namespace Swarm.CatalogGrouping
                 mine.Push(e)
             end if
         end for
-        seasons = SortedSeasonGroups(mine)
+        seasonGroups = SortedSeasonGroups(mine)
         seasonIndex = -1
         episodeIndex = -1
-        for i = 0 to seasons.Count() - 1
-            eps = seasons[i].episodes
+        for i = 0 to seasonGroups.Count() - 1
+            eps = seasonGroups[i].episodes
             for j = 0 to eps.Count() - 1
                 if seasonIndex < 0 and eps[j].fingerprint <> invalid and eps[j].fingerprint = current.fingerprint
                     seasonIndex = i
@@ -332,12 +638,12 @@ namespace Swarm.CatalogGrouping
         if seasonIndex < 0 or episodeIndex < 0
             return invalid
         end if
-        eps = seasons[seasonIndex].episodes
+        eps = seasonGroups[seasonIndex].episodes
         if episodeIndex + 1 < eps.Count()
             return eps[episodeIndex + 1]
         end if
-        if seasonIndex + 1 < seasons.Count()
-            nextEps = seasons[seasonIndex + 1].episodes
+        if seasonIndex + 1 < seasonGroups.Count()
+            nextEps = seasonGroups[seasonIndex + 1].episodes
             if nextEps.Count() > 0
                 return nextEps[0]
             end if

@@ -1,14 +1,63 @@
 import "pkg:/source/Http.bs"
+import "pkg:/source/CatalogGrouping.bs"
 
 sub init()
     m.top.functionName = "doRun"
 end sub
 
+' Fields the Roku client actually reads, audited across CatalogGrouping,
+' Catalog/MovieDetail/Player screens, Artwork, and Registry watch state.
+' A real library is 10k+ entries; transferring every server field for
+' every entry (plus the grouping copies downstream) blew Roku's channel
+' memory limit and the OS killed the app (EXIT_CHANNEL_MEM_LIMIT_FG,
+' verified on hardware 2026-12-02). Trimming happens here, in the Task
+' thread, before the result crosses to the render thread.
+function trimEntry(e as object) as object
+    t = {}
+    for each key in ["kind", "title", "scraped_title", "year", "genres", "community_rating", "entry_key", "fingerprint", "extra_type", "extra_title", "parent_entry_key", "show_title", "season", "episode", "episode_title", "artist", "album", "track_number", "artwork_etag", "relative_path", "duration_secs", "skip_segments", "added_at_ms", "overview", "cast"]
+        if e.DoesExist(key)
+            t[key] = e[key]
+        end if
+    end for
+    return t
+end function
+
+' All catalog grouping runs here on the Task thread: grouping 13k entries
+' on the render thread froze the UI for many seconds on every browse visit
+' (verified on hardware 2026-12-02 -- back-navigation looked "stuck on
+' loading"). Screens only filter these precomputed views (O(n) scans).
 sub doRun()
+    print "CatalogTask: GET "; m.top.baseUrl; "/catalog/manifest"
     response = Swarm.Http.Get(m.top.baseUrl + "/catalog/manifest", m.top.authToken)
+    print "CatalogTask: status="; response.status; " ok="; response.ok; " jsonInvalid="; (response.json = invalid)
     if not response.ok or response.json = invalid or response.json.entries = invalid
         m.top.result = { ok: false, entries: [], errorMessage: "The media server is not reachable right now." }
         return
     end if
-    m.top.result = { ok: true, entries: response.json.entries, errorMessage: "" }
+    rawEntries = response.json.entries
+    print "CatalogTask: entries="; rawEntries.Count(); " (trimming + grouping)"
+    entries = []
+    for each e in rawEntries
+        entries.Push(trimEntry(e))
+    end for
+    ' Release the untrimmed parse tree before the result transfer copies
+    ' the trimmed one -- both alive at once is the memory peak.
+    response.json.entries = []
+    rawEntries = []
+    showGroups = Swarm.CatalogGrouping.Shows(entries)
+    artistGroups = Swarm.CatalogGrouping.Artists(entries)
+    m.top.result = {
+        ok: true
+        entries: entries
+        moviesTop: Swarm.CatalogGrouping.TopRatedMovies(entries, 10)
+        showGroups: showGroups
+        artistGroups: artistGroups
+        movieGenres: Swarm.CatalogGrouping.RankedGenres(entries, "movie")
+        showGenres: Swarm.CatalogGrouping.RankedGenres(entries, "episode")
+        musicGenres: Swarm.CatalogGrouping.RankedGenres(entries, "track")
+        recentMovies: Swarm.CatalogGrouping.RecentMovies(entries, 10)
+        recentShows: Swarm.CatalogGrouping.RecentShows(showGroups, 10)
+        recentArtists: Swarm.CatalogGrouping.RecentArtists(artistGroups, 10)
+        errorMessage: ""
+    }
 end sub

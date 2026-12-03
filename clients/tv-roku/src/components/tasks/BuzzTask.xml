@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Advances one server-owned Buzz session: GET /buzz?payload=<hex(json)>
+  with the bearer token -- the HTTP form of CatalogSession.buzz().
+  Actions: start / answer / try_again / not_interested / play (back is
+  handled client-side without a request).
+-->
+<component name="BuzzTask" extends="Task">
+    <interface>
+        <field id="baseUrl" type="string" />
+        <field id="authToken" type="string" />
+        <field id="action" type="string" />
+        <field id="sessionId" type="string" />
+        <field id="value" type="string" />
+        <field id="mediaId" type="string" />
+        <field id="buzzResult" type="assocarray" alwaysNotify="true" />
+    </interface>
+</component>

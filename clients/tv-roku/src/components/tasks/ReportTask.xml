@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Posts a user-initiated problem report: POST /errors/report carrying the
+  ClientErrorReport shape (device, entry, category message) -- the Roku
+  analogue of SwarmViewModel.reportAssetProblem.
+-->
+<component name="ReportTask" extends="Task">
+    <interface>
+        <field id="baseUrl" type="string" />
+        <field id="authToken" type="string" />
+        <field id="deviceId" type="string" />
+        <field id="deviceName" type="string" />
+        <field id="entryKey" type="string" />
+        <field id="assetTitle" type="string" />
+        <field id="kind" type="string" />
+        <field id="message" type="string" />
+        <field id="reportResult" type="assocarray" alwaysNotify="true" />
+    </interface>
+</component>

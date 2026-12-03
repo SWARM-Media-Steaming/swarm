@@ -9,7 +9,9 @@ sub doRun()
     baseUrl = m.top.baseUrl
     m.top.pairingState = { status: "requesting" }
 
+    print "PairingTask: POST "; baseUrl; "/pair/begin as "; m.top.deviceName
     beginResponse = Swarm.Http.PostJson(baseUrl + "/pair/begin", { name: m.top.deviceName })
+    print "PairingTask: begin status="; beginResponse.status; " ok="; beginResponse.ok
     if not beginResponse.ok or beginResponse.json = invalid
         m.top.pairingState = { status: "error", errorMessage: "Could not request a pairing code." }
         return

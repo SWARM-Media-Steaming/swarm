@@ -9,7 +9,7 @@
 -->
 <component name="DashboardScreen" extends="Group">
     <interface>
-        <field id="appState" type="node" />
+        <field id="appState" type="node" onChange="onAppStateSet" />
         <field id="screenData" type="assocarray" />
     </interface>
     <children>

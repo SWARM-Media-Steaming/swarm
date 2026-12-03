@@ -5,16 +5,14 @@ sub init()
     m.top.functionName = "doRun"
 end sub
 
-' NOTE: this function's exact roDatagramSocket call shape (Send/Receive
-' arity, whether an explicit multicast-group join is required to receive
-' mDNS responses at all) is the least-verified code in this client -- it
-' has not been exercised against real hardware or a real network. See
-' platform-notes/roku.md's open items. If real-device testing shows
-' responses never arrive, this is the one function to revisit; nothing
-' else in the discovery path depends on its internals. The DNS *parsing*
-' logic it feeds into (Swarm.Mdns.ParseMessage) was independently verified
-' against a hand-built packet before being ported here and is not in
-' question.
+' NOTE: verified on real hardware 2026-12-02 (onn. Roku TV, OS 16.0.4):
+' bind via roSocketAddress + SetAddress, JoinGroup, and 3-arg
+' Send/Receive per Roku's documented ifSocket API -- an earlier draft
+' used a nonexistent SetPort() and crashed the task thread on launch.
+' Discovery now completes cleanly; whether it *finds* a server still
+' needs a run with the media server up. The DNS *parsing* logic it
+' feeds into (Swarm.Mdns.ParseMessage) was independently verified
+' against a hand-built packet before being ported here.
 sub doRun()
     serversByFingerprint = {}
 
@@ -26,31 +24,64 @@ sub doRun()
 
     messagePort = CreateObject("roMessagePort")
     socket.SetMessagePort(messagePort)
+
+    ' roDatagramSocket has no SetPort: bind via an roSocketAddress, join
+    ' the multicast group, and address sends with an roSocketAddress
+    ' (developer.roku.com roDataGramSocket / ifSocket / ifSocketCastOption).
+    socket.SetReuseAddr(true)
+    localAddr = CreateObject("roSocketAddress")
+    localAddr.SetPort(Swarm.Mdns.MulticastPort)
+    if not socket.SetAddress(localAddr)
+        print "MdnsDiscoveryTask: bind to port "; Swarm.Mdns.MulticastPort; " failed, status="; socket.Status()
+    end if
+    groupAddr = CreateObject("roSocketAddress")
+    groupAddr.SetHostName(Swarm.Mdns.MulticastAddress)
+    if not socket.JoinGroup(groupAddr)
+        print "MdnsDiscoveryTask: JoinGroup "; Swarm.Mdns.MulticastAddress; " failed, status="; socket.Status()
+    end if
     socket.NotifyReadable(true)
-    socket.SetPort(Swarm.Mdns.MulticastPort)
 
     query = Swarm.Mdns.BuildQuery()
     multicastPort = Swarm.Mdns.MulticastPort
-    socket.SetSendToAddress(Swarm.Mdns.MulticastAddress + ":" + multicastPort.ToStr())
-    socket.Send(query, query.Count())
+    sendAddr = CreateObject("roSocketAddress")
+    sendAddr.SetAddress(Swarm.Mdns.MulticastAddress + ":" + multicastPort.ToStr())
+    socket.SetSendToAddress(sendAddr)
+    sentBytes = socket.Send(query, 0, query.Count())
+    print "MdnsDiscoveryTask: sent "; sentBytes; " of "; query.Count(); " query bytes, status="; socket.Status()
 
+    ' Accumulate records across the whole window (responders split the
+    ' PTR/SRV/TXT/A set across packets) and re-send the query twice --
+    ' a single multicast query that gets missed means zero responses.
+    discoveryState = Swarm.Mdns.CreateDiscoveryState()
+    queriesLeft = 2
+    nextQueryAt = Swarm.Registry.NowSeconds() + 2
     deadline = Swarm.Registry.NowSeconds() + m.top.listenSeconds
     while Swarm.Registry.NowSeconds() < deadline
+        if queriesLeft > 0 and Swarm.Registry.NowSeconds() >= nextQueryAt
+            socket.Send(query, 0, query.Count())
+            queriesLeft = queriesLeft - 1
+            nextQueryAt = nextQueryAt + 2
+        end if
         remainingMs = (deadline - Swarm.Registry.NowSeconds()) * 1000
         if remainingMs <= 0
             exit while
+        end if
+        if remainingMs > 500
+            remainingMs = 500
         end if
         event = wait(remainingMs, messagePort)
         if type(event) = "roSocketEvent" and socket.IsReadable()
             buffer = CreateObject("roByteArray")
             buffer[4096] = 0
-            received = socket.Receive(buffer, 4096)
+            received = socket.Receive(buffer, 0, 4096)
             if received > 0
                 trimmed = CreateObject("roByteArray")
                 for i = 0 to received - 1
                     trimmed.Push(buffer[i])
                 end for
-                servers = Swarm.Mdns.ParseMessage(trimmed)
+                Swarm.Mdns.AccumulateMessage(discoveryState, trimmed)
+                servers = Swarm.Mdns.ServersFromState(discoveryState)
+                print "MdnsDiscoveryTask: received "; received; " bytes, resolved "; servers.Count(); " server(s) so far"
                 for each server in servers
                     serversByFingerprint[server.fingerprint] = server
                 end for
@@ -58,6 +89,7 @@ sub doRun()
         end if
     end while
 
+    socket.Close()
     results = []
     for each fingerprint in serversByFingerprint
         results.Push(serversByFingerprint[fingerprint])

@@ -1,0 +1,336 @@
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/Artwork.bs"
+import "pkg:/source/Registry.bs"
+
+const AlbumRowH = 64
+const TrackRowH = 64
+
+sub init()
+    m.artistArt = m.top.findNode("artistArt")
+    m.artistName = m.top.findNode("artistName")
+    m.artistMeta = m.top.findNode("artistMeta")
+    m.albumList = m.top.findNode("albumList")
+    m.albumHeading = m.top.findNode("albumHeading")
+    m.trackList = m.top.findNode("trackList")
+
+    m.populated = false
+    m.pane = "albums"
+    m.albumIndex = 0
+    m.albumFirst = 0
+    m.trackIndex = 0
+    m.trackFirstPx = 0
+    m.top.setFocus(true)
+end sub
+
+sub onAppStateSet()
+    m.appState = m.top.appState
+    maybePopulate()
+end sub
+
+sub onScreenDataSet()
+    maybePopulate()
+end sub
+
+sub maybePopulate()
+    if m.populated = true then return
+    if m.top.appState = invalid or m.top.screenData = invalid then return
+    if m.top.screenData.artist = invalid then return
+    m.appState = m.top.appState
+    m.populated = true
+    m.artist = m.top.screenData.artist
+    populate()
+end sub
+
+sub populate()
+    m.albums = Swarm.CatalogGrouping.AlbumsByArtist(m.artist.tracks)
+    if m.albums.Count() = 0
+        m.appState.callFunc("notify", { message: "No playable tracks for this artist.", kind: "warning" })
+        m.appState.callFunc("popScreen", invalid)
+        return
+    end if
+    firstTrack = Swarm.CatalogGrouping.FirstTrack(m.artist.tracks)
+    m.artistArt.authToken = m.appState.authToken
+    if firstTrack <> invalid
+        artUrl = Swarm.Artwork.Artist(m.appState.serverBaseUrl, firstTrack, 320)
+        if artUrl <> invalid
+            m.artistArt.entryUrl = artUrl
+        end if
+    end if
+    m.artistName.text = m.artist.artist
+    albumCount = m.albums.Count()
+    trackCount = m.artist.tracks.Count()
+    m.artistMeta.text = albumCount.ToStr() + " albums  •  " + trackCount.ToStr() + " tracks"
+    m.artistMeta.translation = [106, 70]
+    m.albumList.translation = [0, 130]
+    buildAlbumRows()
+    m.displayAlbum = 0
+    buildTrackRows()
+    applyFocus()
+end sub
+
+sub buildAlbumRows()
+    clearGroup(m.albumList)
+    m.albumRowNodes = []
+    for i = 0 to m.albums.Count() - 1
+        album = m.albums[i]
+        rowGroup = CreateObject("roSGNode", "Group")
+        rowGroup.translation = [0, i * AlbumRowH]
+        ring = CreateObject("roSGNode", "Rectangle")
+        ring.width = 296
+        ring.height = AlbumRowH - 6
+        ring.color = "0x00C2FFFF"
+        ring.visible = false
+        rowGroup.appendChild(ring)
+        fill = CreateObject("roSGNode", "Rectangle")
+        fill.translation = [3, 3]
+        fill.width = 290
+        fill.height = AlbumRowH - 12
+        fill.color = "0x151F32FF"
+        rowGroup.appendChild(fill)
+        titleLabel = CreateObject("roSGNode", "Label")
+        titleLabel.translation = [12, 6]
+        titleLabel.width = 272
+        titleLabel.height = 28
+        titleLabel.color = "0xECF6FFFF"
+        titleLabel.text = album.album
+        rowGroup.appendChild(titleLabel)
+        countLabel = CreateObject("roSGNode", "Label")
+        countLabel.translation = [12, 32]
+        countLabel.width = 272
+        countLabel.height = 20
+        countLabel.color = "0x9FB0C9FF"
+        countLabel.text = album.tracks.Count().ToStr() + " tracks"
+        rowGroup.appendChild(countLabel)
+        m.albumList.appendChild(rowGroup)
+        m.albumRowNodes.Push({ ring: ring, fill: fill })
+    end for
+end sub
+
+sub buildTrackRows()
+    clearGroup(m.trackList)
+    m.trackRowNodes = []
+    if m.displayAlbum >= m.albums.Count()
+        m.displayAlbum = 0
+    end if
+    album = m.albums[m.displayAlbum]
+    m.albumHeading.text = album.album
+    m.albumHeading.translation = [0, 0]
+    y = 40
+    for i = 0 to album.tracks.Count() - 1
+        t = album.tracks[i]
+        rowGroup = CreateObject("roSGNode", "Group")
+        rowGroup.translation = [0, y]
+        ring = CreateObject("roSGNode", "Rectangle")
+        ring.width = 866
+        ring.height = TrackRowH - 8
+        ring.color = "0x00C2FFFF"
+        ring.visible = false
+        rowGroup.appendChild(ring)
+        numLabel = CreateObject("roSGNode", "Label")
+        numLabel.translation = [14, 18]
+        numLabel.width = 50
+        numLabel.height = 28
+        numLabel.color = "0x9FB0C9FF"
+        numLabel.text = trackNumberLabel(t)
+        rowGroup.appendChild(numLabel)
+        titleLabel = CreateObject("roSGNode", "Label")
+        titleLabel.translation = [70, 8]
+        titleLabel.width = 600
+        titleLabel.height = 28
+        titleLabel.color = "0xECF6FFFF"
+        titleLabel.text = trackTitleOf(t)
+        rowGroup.appendChild(titleLabel)
+        durationText = trackDurationLabel(t.duration_secs)
+        if durationText <> invalid
+            durationLabel = CreateObject("roSGNode", "Label")
+            durationLabel.translation = [70, 36]
+            durationLabel.width = 600
+            durationLabel.height = 22
+            durationLabel.color = "0x9FB0C9FF"
+            durationLabel.text = durationText
+            rowGroup.appendChild(durationLabel)
+        end if
+        m.trackList.appendChild(rowGroup)
+        m.trackRowNodes.Push(ring)
+        y = y + TrackRowH
+    end for
+    m.trackContentH = y
+end sub
+
+function trackNumberLabel(t as object) as string
+    if t.track_number <> invalid
+        return t.track_number.ToStr()
+    end if
+    return "-"
+end function
+
+function trackTitleOf(t as object) as string
+    if t.scraped_title <> invalid and t.scraped_title <> ""
+        return t.scraped_title
+    end if
+    return t.title
+end function
+
+function trackDurationLabel(durationSecs as dynamic) as dynamic
+    if durationSecs = invalid or durationSecs <= 0.0
+        return invalid
+    end if
+    totalSeconds = Int(durationSecs)
+    minutes = Int(totalSeconds / 60)
+    seconds = totalSeconds - minutes * 60
+    secondText = seconds.ToStr()
+    if seconds < 10
+        secondText = "0" + secondText
+    end if
+    return minutes.ToStr() + ":" + secondText
+end function
+
+sub clearGroup(group as object)
+    childCount = group.getChildCount()
+    if childCount > 0
+        group.removeChildrenIndex(childCount, 0)
+    end if
+end sub
+
+sub applyFocus()
+    if m.albumIndex < m.albumFirst
+        m.albumFirst = m.albumIndex
+    end if
+    if m.albumIndex >= m.albumFirst + 8
+        m.albumFirst = m.albumIndex - 7
+    end if
+    if m.albumFirst < 0
+        m.albumFirst = 0
+    end if
+    m.albumList.translation = [0, 130 - m.albumFirst * AlbumRowH]
+    for i = 0 to m.albumRowNodes.Count() - 1
+        nodes = m.albumRowNodes[i]
+        nodes.ring.visible = (m.pane = "albums" and i = m.albumIndex)
+        if m.pane = "albums" and i = m.albumIndex
+            nodes.fill.color = "0x2A3A58FF"
+        else if i = m.displayAlbum
+            nodes.fill.color = "0x2A3A58FF"
+        else
+            nodes.fill.color = "0x151F32FF"
+        end if
+    end for
+    for i = 0 to m.trackRowNodes.Count() - 1
+        m.trackRowNodes[i].visible = (m.pane = "tracks" and i = m.trackIndex)
+    end for
+    ensureTrackVisible()
+end sub
+
+sub ensureTrackVisible()
+    album = m.albums[m.displayAlbum]
+    if m.trackIndex < 0
+        m.trackIndex = 0
+    end if
+    if m.trackIndex >= album.tracks.Count()
+        m.trackIndex = album.tracks.Count() - 1
+    end if
+    rowTop = 40 + m.trackIndex * TrackRowH
+    rowBottom = rowTop + TrackRowH
+    if rowTop < m.trackFirstPx + 28
+        m.trackFirstPx = rowTop - 28
+    end if
+    if rowBottom > m.trackFirstPx + 700
+        m.trackFirstPx = rowBottom - 700
+    end if
+    if m.trackFirstPx < 0
+        m.trackFirstPx = 0
+    end if
+    maxPx = m.trackContentH - 672
+    if maxPx < 0
+        maxPx = 0
+    end if
+    if m.trackFirstPx > maxPx
+        m.trackFirstPx = maxPx
+    end if
+    m.trackList.translation = [0, -m.trackFirstPx]
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press
+        return false
+    end if
+    if key = "up"
+        moveVertical(-1)
+        return true
+    else if key = "down"
+        moveVertical(1)
+        return true
+    else if key = "left"
+        if m.pane = "tracks"
+            m.pane = "albums"
+            applyFocus()
+        end if
+        return true
+    else if key = "right"
+        if m.pane = "albums"
+            enterTracks()
+        end if
+        return true
+    else if key = "OK"
+        activateFocused()
+        return true
+    else if key = "back"
+        if m.pane = "tracks"
+            m.pane = "albums"
+            applyFocus()
+            return true
+        end if
+        m.appState.callFunc("popScreen", invalid)
+        return true
+    end if
+    return false
+end function
+
+sub moveVertical(dir as integer)
+    if m.pane = "albums"
+        m.albumIndex = m.albumIndex + dir
+        if m.albumIndex < 0
+            m.albumIndex = 0
+        end if
+        if m.albumIndex >= m.albums.Count()
+            m.albumIndex = m.albums.Count() - 1
+        end if
+        if m.displayAlbum <> m.albumIndex
+            m.displayAlbum = m.albumIndex
+            m.trackIndex = 0
+            m.trackFirstPx = 0
+            buildTrackRows()
+        end if
+    else
+        m.trackIndex = m.trackIndex + dir
+    end if
+    applyFocus()
+end sub
+
+sub enterTracks()
+    m.pane = "tracks"
+    m.displayAlbum = m.albumIndex
+    m.trackIndex = 0
+    m.trackFirstPx = 0
+    buildTrackRows()
+    applyFocus()
+end sub
+
+sub activateFocused()
+    if m.pane = "albums"
+        enterTracks()
+    else
+        album = m.albums[m.displayAlbum]
+        if m.trackIndex < album.tracks.Count()
+            playTrack(album.tracks[m.trackIndex])
+        end if
+    end if
+end sub
+
+sub playTrack(t as object)
+    positionSecs = 0.0
+    saved = Swarm.Registry.GetWatchState(t.fingerprint)
+    if saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0.0
+        positionSecs = saved.positionSecs
+    end if
+    m.appState.callFunc("pushScreen", { screen: "player", data: { entry: t, resumePositionSecs: positionSecs } })
+end sub

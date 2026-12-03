@@ -22,6 +22,6 @@
         <Rectangle id="focusBorder" visible="false" />
         <Rectangle id="placeholder" color="0x1F2A44FF" />
         <Poster id="poster" visible="false" />
-        <Label id="label" wrap="true" maxLines="2" color="0xECF6FFFF" />
+        <Label id="label" wrap="true" maxLines="1" color="0xECF6FFFF" />
     </children>
 </component>

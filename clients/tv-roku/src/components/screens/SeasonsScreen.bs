@@ -1,0 +1,698 @@
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/Artwork.bs"
+import "pkg:/source/Registry.bs"
+
+' Season row height / episode row height in the two panes.
+const SeasonRowH = 56
+const EpisodeRowH = 140
+
+sub init()
+    m.leftPane = m.top.findNode("leftPane")
+    m.showPoster = m.top.findNode("showPoster")
+    m.showTitle = m.top.findNode("showTitle")
+    m.showMeta = m.top.findNode("showMeta")
+    m.paneButtons = m.top.findNode("paneButtons")
+    m.seasonList = m.top.findNode("seasonList")
+    m.episodeList = m.top.findNode("episodeList")
+
+    m.populated = false
+    m.pane = "seasons"
+    ' Left-pane focusables: [{kind:"button",action},{kind:"season",season}]
+    m.leftItems = []
+    m.leftIndex = 0
+    m.seasonFirst = 0
+    ' Right-pane rows (continuous, headers included) + focusable subset.
+    m.epRows = []
+    m.epFocus = []
+    m.epIndex = 0
+    m.epFirstPx = 0
+    m.top.setFocus(true)
+end sub
+
+sub onAppStateSet()
+    m.appState = m.top.appState
+    maybePopulate()
+end sub
+
+sub onScreenDataSet()
+    maybePopulate()
+end sub
+
+sub maybePopulate()
+    if m.populated = true then return
+    if m.top.appState = invalid or m.top.screenData = invalid then return
+    if m.top.screenData.show = invalid then return
+    m.appState = m.top.appState
+    m.populated = true
+    m.show = m.top.screenData.show
+    populate()
+end sub
+
+sub populate()
+    m.seasons = Swarm.CatalogGrouping.SeasonPaneOrder(Swarm.CatalogGrouping.Seasons(m.show.episodes))
+    m.resumeEp = findResumeEpisode()
+
+    firstEp = Swarm.CatalogGrouping.FirstEpisode(m.show.episodes)
+    m.showPoster.authToken = m.appState.authToken
+    if firstEp <> invalid
+        m.showPoster.entryUrl = backdropPosterUrl(firstEp)
+    end if
+    m.showTitle.text = m.show.title
+    m.showMeta.text = showMetaLine()
+    m.showMeta.translation = [106, 80]
+
+    m.paneButtons.translation = [0, 170]
+    m.leftItems = []
+    y = 0
+    if m.resumeEp <> invalid
+        m.leftItems.Push({ kind: "button", action: "resume" })
+        y = addPaneButton("Resume", y)
+    end if
+    m.leftItems.Push({ kind: "button", action: "watchlist" })
+    y = addPaneButton(watchlistLabel(), y)
+    for each seasonGroup in m.seasons
+        m.leftItems.Push({ kind: "season", season: seasonGroup })
+    end for
+    m.leftIndex = defaultLeftIndex()
+    buildSeasonRows()
+    buildEpisodeRows()
+    m.epIndex = defaultEpIndex()
+    ensureEpVisible()
+    applyFocus()
+end sub
+
+function backdropPosterUrl(entry as object) as dynamic
+    url = Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, entry, 400)
+    if url <> invalid
+        return url
+    end if
+    return Swarm.Artwork.Poster(m.appState.serverBaseUrl, entry, 320)
+end function
+
+function showMetaLine() as string
+    realCount = 0
+    year = invalid
+    for each e in m.show.episodes
+        if e.season <> invalid and e.season > 0
+            realCount = realCount + 1
+        end if
+        if e.year <> invalid
+            if year = invalid or e.year < year
+                year = e.year
+            end if
+        end if
+    end for
+    ' Count distinct real seasons, not episodes.
+    seen = {}
+    seasonCount = 0
+    for each g in m.seasons
+        if g.season <> invalid and g.season > 0 and not seen.DoesExist(g.season.ToStr())
+            seen[g.season.ToStr()] = true
+            seasonCount = seasonCount + 1
+        end if
+    end for
+    seasonsText = seasonCount.ToStr() + " Season"
+    if seasonCount <> 1
+        seasonsText = seasonsText + "s"
+    end if
+    if year <> invalid
+        return year.ToStr() + "  •  " + seasonsText
+    end if
+    return seasonsText
+end function
+
+function showWatchlistKey() as string
+    return "show:" + LCase(m.show.title)
+end function
+
+function watchlistLabel() as string
+    if Swarm.Registry.IsWatchlisted(showWatchlistKey())
+        return "Watchlisted"
+    end if
+    return "+ Watchlist"
+end function
+
+function findResumeEpisode() as dynamic
+    best = invalid
+    bestUpdated = -1
+    for each e in m.show.episodes
+        saved = Swarm.Registry.GetWatchState(e.fingerprint)
+        if saved <> invalid and not saved.watched and saved.positionSecs > 0.0
+            updated = -1
+            if saved.updatedAt <> invalid
+                updated = saved.updatedAt
+            end if
+            if updated > bestUpdated
+                bestUpdated = updated
+                best = e
+            end if
+        end if
+    end for
+    return best
+end function
+
+function addPaneButton(text as string, y as integer) as integer
+    btn = CreateObject("roSGNode", "SwarmButton")
+    btn.text = text
+    btn.buttonWidth = 280
+    btn.translation = [0, y]
+    m.paneButtons.appendChild(btn)
+    return y + 52
+end function
+
+function defaultLeftIndex() as integer
+    if m.resumeEp = invalid
+        return m.leftItems.Count() - m.seasons.Count()
+    end if
+    for i = 0 to m.leftItems.Count() - 1
+        item = m.leftItems[i]
+        if item.kind = "season" and seasonContains(item.season, m.resumeEp)
+            return i
+        end if
+    end for
+    return m.leftItems.Count() - m.seasons.Count()
+end function
+
+function seasonContains(seasonGroup as object, episode as object) as boolean
+    for each e in seasonGroup.episodes
+        if e.fingerprint = episode.fingerprint
+            return true
+        end if
+    end for
+    return false
+end function
+
+sub buildSeasonRows()
+    clearGroup(m.seasonList)
+    m.seasonRowNodes = []
+    baseY = 300
+    for i = 0 to m.seasons.Count() - 1
+        seasonGroup = m.seasons[i]
+        rowGroup = CreateObject("roSGNode", "Group")
+        rowGroup.translation = [0, baseY + i * SeasonRowH]
+        bg = CreateObject("roSGNode", "Rectangle")
+        bg.width = 296
+        bg.height = SeasonRowH - 6
+        bg.color = "0x151F32FF"
+        rowGroup.appendChild(bg)
+        ring = CreateObject("roSGNode", "Rectangle")
+        ring.width = 296
+        ring.height = SeasonRowH - 6
+        ring.color = "0x00C2FFFF"
+        ring.visible = false
+        rowGroup.appendChild(ring)
+        fill = CreateObject("roSGNode", "Rectangle")
+        fill.translation = [3, 3]
+        fill.width = 290
+        fill.height = SeasonRowH - 12
+        fill.color = "0x151F32FF"
+        rowGroup.appendChild(fill)
+        titleLabel = CreateObject("roSGNode", "Label")
+        titleLabel.translation = [12, 6]
+        titleLabel.width = 272
+        titleLabel.height = 30
+        titleLabel.text = Swarm.CatalogGrouping.SeasonLabel(seasonGroup.season)
+        titleLabel.color = "0xECF6FFFF"
+        rowGroup.appendChild(titleLabel)
+        countLabel = CreateObject("roSGNode", "Label")
+        countLabel.translation = [12, 30]
+        countLabel.width = 272
+        countLabel.height = 20
+        countLabel.color = "0x9FB0C9FF"
+        eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
+        extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
+        countLabel.text = seasonCountLabel(eps.Count(), extras.Count())
+        rowGroup.appendChild(countLabel)
+        m.seasonList.appendChild(rowGroup)
+        m.seasonRowNodes.Push({ ring: ring, fill: fill })
+    end for
+end sub
+
+function seasonCountLabel(episodeCount as integer, extraCount as integer) as string
+    text = episodeCount.ToStr() + " episode"
+    if episodeCount <> 1
+        text = text + "s"
+    end if
+    if extraCount > 0
+        text = text + ", " + extraCount.ToStr() + " extra"
+        if extraCount <> 1
+            text = text + "s"
+        end if
+    end if
+    return text
+end function
+
+sub clearGroup(group as object)
+    childCount = group.getChildCount()
+    if childCount > 0
+        group.removeChildrenIndex(childCount, 0)
+    end if
+end sub
+
+' Continuous episode list with season headers across all seasons.
+sub buildEpisodeRows()
+    clearGroup(m.episodeList)
+    m.epRows = []
+    m.epFocus = []
+    y = 0
+    for each seasonGroup in m.seasons
+        m.epRows.Push({ type: "header", y: y, season: seasonGroup })
+        y = y + 44
+        for each e in Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
+            m.epRows.Push({ type: "episode", y: y, season: seasonGroup, entry: e })
+            m.epFocus.Push(m.epRows.Count() - 1)
+            y = y + EpisodeRowH
+        end for
+        for each e in Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
+            m.epRows.Push({ type: "extra", y: y, season: seasonGroup, entry: e })
+            m.epFocus.Push(m.epRows.Count() - 1)
+            y = y + EpisodeRowH
+        end for
+    end for
+    m.epContentH = y
+    for each row in m.epRows
+        if row.type = "header"
+            node = buildSectionHeader(row.season, row.y)
+            m.episodeList.appendChild(node)
+            row.node = node
+        else
+            built = buildEpisodeRow(row.entry, row.type, row.y)
+            m.episodeList.appendChild(built.group)
+            row.node = built.group
+            row.ring = built.ring
+        end if
+    end for
+end sub
+
+function buildSectionHeader(seasonGroup as object, y as integer) as object
+    group = CreateObject("roSGNode", "Group")
+    group.translation = [0, y]
+    titleLabel = CreateObject("roSGNode", "Label")
+    titleLabel.text = Swarm.CatalogGrouping.SeasonLabel(seasonGroup.season)
+    titleLabel.color = "0xECF6FFFF"
+    titleLabel.width = 500
+    titleLabel.height = 34
+    group.appendChild(titleLabel)
+    eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
+    extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
+    countLabel = CreateObject("roSGNode", "Label")
+    countLabel.translation = [520, 6]
+    countLabel.width = 330
+    countLabel.height = 24
+    countLabel.color = "0x9FB0C9FF"
+    countLabel.text = seasonCountLabel(eps.Count(), extras.Count())
+    group.appendChild(countLabel)
+    return group
+end function
+
+function buildEpisodeRow(entry as object, rowType as string, y as integer) as object
+    group = CreateObject("roSGNode", "Group")
+    group.translation = [0, y]
+    ring = CreateObject("roSGNode", "Rectangle")
+    ring.width = 866
+    ring.height = EpisodeRowH - 10
+    ring.color = "0x00C2FFFF"
+    ring.visible = false
+    group.appendChild(ring)
+    bg = CreateObject("roSGNode", "Rectangle")
+    bg.translation = [3, 3]
+    bg.width = 860
+    bg.height = EpisodeRowH - 16
+    bg.color = "0x00000000"
+    group.appendChild(bg)
+    ' LandscapeTile fetches bearer-authed art via ArtworkTask -- a bare
+    ' Poster.uri with the remote URL 401s (no Authorization header).
+    thumbTile = CreateObject("roSGNode", "LandscapeTile")
+    thumbTile.translation = [12, 12]
+    thumbTile.tileWidth = 200
+    thumbTile.tileHeight = 112
+    thumbTile.authToken = m.appState.authToken
+    thumbTile.entryUrl = episodeThumbUrl(entry)
+    group.appendChild(thumbTile)
+    progress = episodeProgress(entry)
+    if progress > 0.0
+        track = CreateObject("roSGNode", "Rectangle")
+        track.translation = [12, 112]
+        track.width = 200
+        track.height = 4
+        track.color = "0x3A4A6BFF"
+        group.appendChild(track)
+        barWidth = progress * 200.0
+        if barWidth < 1.0
+            barWidth = 1.0
+        end if
+        bar = CreateObject("roSGNode", "Rectangle")
+        bar.translation = [12, 112]
+        bar.width = barWidth
+        bar.height = 4
+        bar.color = "0x00C2FFFF"
+        group.appendChild(bar)
+    end if
+    if rowType = "extra"
+        kind = extraKindLabel(entry.extra_type)
+        titleText = entry.title
+        if entry.extra_title <> invalid and entry.extra_title <> ""
+            titleText = entry.extra_title
+        end if
+        labelText = kind
+        nameText = titleText
+    else
+        labelText = episodeRowLabel(entry)
+        nameText = entry.title
+        if entry.scraped_title <> invalid and entry.scraped_title <> ""
+            nameText = entry.scraped_title
+        end if
+    end if
+    labelNode = CreateObject("roSGNode", "Label")
+    labelNode.translation = [224, 12]
+    labelNode.width = 630
+    labelNode.height = 22
+    labelNode.color = "0x9FB0C9FF"
+    labelNode.text = labelText
+    group.appendChild(labelNode)
+    titleNode = CreateObject("roSGNode", "Label")
+    titleNode.translation = [224, 36]
+    titleNode.width = 630
+    titleNode.height = 28
+    titleNode.color = "0xECF6FFFF"
+    titleNode.text = nameText
+    group.appendChild(titleNode)
+    if entry.overview <> invalid and entry.overview <> ""
+        overviewNode = CreateObject("roSGNode", "Label")
+        overviewNode.translation = [224, 68]
+        overviewNode.width = 630
+        overviewNode.height = 60
+        overviewNode.wrap = true
+        overviewNode.maxLines = 3
+        overviewNode.color = "0x9FB0C9FF"
+        overviewNode.text = entry.overview
+        group.appendChild(overviewNode)
+    end if
+    return { group: group, ring: ring }
+end function
+
+function extraKindLabel(extraType as dynamic) as string
+    if extraType = "behindTheScenes" then return "Behind the Scenes"
+    if extraType = "deletedScene" then return "Deleted Scene"
+    if extraType = "featurette" then return "Featurette"
+    if extraType = "interview" then return "Interview"
+    if extraType = "scene" then return "Scene"
+    if extraType = "short" then return "Short"
+    if extraType = "trailer" then return "Trailer"
+    return "Other"
+end function
+
+function episodeRowLabel(entry as object) as string
+    numberText = "Episode"
+    if entry.episode <> invalid
+        numberText = "Episode " + entry.episode.ToStr()
+    end if
+    durationText = episodeDurationLabel(entry.duration_secs)
+    if durationText <> invalid
+        return numberText + "  •  " + durationText
+    end if
+    return numberText
+end function
+
+function episodeDurationLabel(durationSecs as dynamic) as dynamic
+    if durationSecs = invalid or durationSecs <= 0.0
+        return invalid
+    end if
+    totalMinutes = Int(durationSecs / 60.0)
+    if totalMinutes < 1
+        return "<1m"
+    end if
+    hours = Int(totalMinutes / 60)
+    minutes = totalMinutes - hours * 60
+    if hours > 0
+        minuteText = minutes.ToStr()
+        if minutes < 10
+            minuteText = "0" + minuteText
+        end if
+        return hours.ToStr() + "h " + minuteText + "m"
+    end if
+    return totalMinutes.ToStr() + "m"
+end function
+
+function episodeThumbUrl(entry as object) as dynamic
+    url = Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, entry, 400)
+    if url <> invalid
+        return url
+    end if
+    return Swarm.Artwork.Poster(m.appState.serverBaseUrl, entry, 320)
+end function
+
+function episodeProgress(entry as object) as float
+    saved = Swarm.Registry.GetWatchState(entry.fingerprint)
+    if saved = invalid
+        return 0.0
+    end if
+    if saved.positionSecs = invalid
+        return 0.0
+    end if
+    if saved.durationSecs = invalid or saved.durationSecs <= 0.0
+        return 0.0
+    end if
+    fraction = saved.positionSecs / saved.durationSecs
+    if fraction < 0.0
+        return 0.0
+    end if
+    if fraction > 1.0
+        return 1.0
+    end if
+    return fraction
+end function
+
+function defaultEpIndex() as integer
+    target = invalid
+    if m.displaySeason <> invalid
+        target = m.displaySeason
+    else if m.seasons.Count() > 0
+        target = m.seasons[0]
+    end if
+    if target = invalid
+        return 0
+    end if
+    for i = 0 to m.epFocus.Count() - 1
+        row = m.epRows[m.epFocus[i]]
+        if row.season.season = target.season
+            return i
+        end if
+    end for
+    return 0
+end function
+
+sub applyFocus()
+    buttonCount = m.leftItems.Count() - m.seasons.Count()
+    for i = 0 to buttonCount - 1
+        btn = m.paneButtons.getChild(i)
+        if btn <> invalid
+            btn.isFocused = (m.pane = "seasons" and m.leftIndex = i)
+        end if
+    end for
+    seasonPos = m.leftIndex - buttonCount
+    if seasonPos < 0
+        seasonPos = 0
+    end if
+    if m.pane = "episodes"
+        seasonPos = seasonIndexOf(m.displaySeason)
+    end if
+    if seasonPos < m.seasonFirst
+        m.seasonFirst = seasonPos
+    end if
+    if seasonPos >= m.seasonFirst + 7
+        m.seasonFirst = seasonPos - 6
+    end if
+    if m.seasonFirst < 0
+        m.seasonFirst = 0
+    end if
+    m.seasonList.translation = [0, -m.seasonFirst * SeasonRowH]
+    for i = 0 to m.seasonRowNodes.Count() - 1
+        nodes = m.seasonRowNodes[i]
+        nodes.ring.visible = (m.pane = "seasons" and m.leftIndex - buttonCount = i)
+        if m.pane = "seasons" and m.leftIndex - buttonCount = i
+            nodes.fill.color = "0x2A3A58FF"
+        else if m.displaySeason <> invalid and m.seasons[i].season = m.displaySeason.season
+            nodes.fill.color = "0x2A3A58FF"
+        else
+            nodes.fill.color = "0x151F32FF"
+        end if
+    end for
+    for i = 0 to m.epFocus.Count() - 1
+        row = m.epRows[m.epFocus[i]]
+        if row.ring <> invalid
+            row.ring.visible = (m.pane = "episodes" and i = m.epIndex)
+        end if
+    end for
+    ensureEpVisible()
+end sub
+
+function seasonIndexOf(seasonGroup as dynamic) as integer
+    if seasonGroup = invalid
+        return 0
+    end if
+    for i = 0 to m.seasons.Count() - 1
+        if m.seasons[i].season = seasonGroup.season
+            return i
+        end if
+    end for
+    return 0
+end function
+
+sub ensureEpVisible()
+    if m.epFocus.Count() = 0
+        return
+    end if
+    if m.epIndex < 0
+        m.epIndex = 0
+    end if
+    if m.epIndex >= m.epFocus.Count()
+        m.epIndex = m.epFocus.Count() - 1
+    end if
+    row = m.epRows[m.epFocus[m.epIndex]]
+    rowTop = row.y
+    rowBottom = rowTop + EpisodeRowH
+    if rowTop < m.epFirstPx + 28
+        m.epFirstPx = rowTop - 28
+    end if
+    if rowBottom > m.epFirstPx + 700
+        m.epFirstPx = rowBottom - 700
+    end if
+    if m.epFirstPx < 0
+        m.epFirstPx = 0
+    end if
+    maxPx = m.epContentH - 672
+    if maxPx < 0
+        maxPx = 0
+    end if
+    if m.epFirstPx > maxPx
+        m.epFirstPx = maxPx
+    end if
+    m.episodeList.translation = [0, -m.epFirstPx]
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press
+        return false
+    end if
+    if key = "up"
+        moveVertical(-1)
+        return true
+    else if key = "down"
+        moveVertical(1)
+        return true
+    else if key = "left"
+        if m.pane = "episodes"
+            m.pane = "seasons"
+            syncLeftToDisplay()
+            applyFocus()
+        end if
+        return true
+    else if key = "right"
+        if m.pane = "seasons"
+            openEpisodesForLeft()
+        end if
+        return true
+    else if key = "OK"
+        activateFocused()
+        return true
+    else if key = "back"
+        if m.pane = "episodes"
+            m.pane = "seasons"
+            syncLeftToDisplay()
+            applyFocus()
+            return true
+        end if
+        m.appState.callFunc("popScreen", invalid)
+        return true
+    end if
+    return false
+end function
+
+sub moveVertical(dir as integer)
+    if m.pane = "seasons"
+        m.leftIndex = m.leftIndex + dir
+        if m.leftIndex < 0
+            m.leftIndex = 0
+        end if
+        if m.leftIndex >= m.leftItems.Count()
+            m.leftIndex = m.leftItems.Count() - 1
+        end if
+    else
+        m.epIndex = m.epIndex + dir
+        if m.epIndex < 0
+            m.epIndex = 0
+        end if
+        if m.epIndex >= m.epFocus.Count()
+            m.epIndex = m.epFocus.Count() - 1
+        end if
+        row = m.epRows[m.epFocus[m.epIndex]]
+        m.displaySeason = row.season
+    end if
+    applyFocus()
+end sub
+
+sub syncLeftToDisplay()
+    buttonCount = m.leftItems.Count() - m.seasons.Count()
+    m.leftIndex = buttonCount + seasonIndexOf(m.displaySeason)
+end sub
+
+sub openEpisodesForLeft()
+    item = m.leftItems[m.leftIndex]
+    if item.kind = "button"
+        if m.displaySeason = invalid and m.seasons.Count() > 0
+            m.displaySeason = m.seasons[0]
+        end if
+    else
+        m.displaySeason = item.season
+    end if
+    m.pane = "episodes"
+    m.epIndex = defaultEpIndex()
+    applyFocus()
+end sub
+
+sub activateFocused()
+    if m.pane = "seasons"
+        item = m.leftItems[m.leftIndex]
+        if item.kind = "button"
+            if item.action = "resume" and m.resumeEp <> invalid
+                playEntry(m.resumeEp)
+            else if item.action = "watchlist"
+                toggleShowWatchlist()
+            end if
+        else
+            m.displaySeason = item.season
+            m.pane = "episodes"
+            m.epIndex = defaultEpIndex()
+            applyFocus()
+        end if
+    else
+        row = m.epRows[m.epFocus[m.epIndex]]
+        playEntry(row.entry)
+    end if
+end sub
+
+sub playEntry(entry as object)
+    positionSecs = 0.0
+    saved = Swarm.Registry.GetWatchState(entry.fingerprint)
+    if saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0.0
+        positionSecs = saved.positionSecs
+    end if
+    m.appState.callFunc("pushScreen", { screen: "player", data: { entry: entry, resumePositionSecs: positionSecs } })
+end sub
+
+sub toggleShowWatchlist()
+    key = showWatchlistKey()
+    newState = not Swarm.Registry.IsWatchlisted(key)
+    Swarm.Registry.SetWatchlisted(key, newState)
+    buttonCount = m.leftItems.Count() - m.seasons.Count()
+    for i = 0 to buttonCount - 1
+        if m.leftItems[i].action = "watchlist"
+            btn = m.paneButtons.getChild(i)
+            if btn <> invalid
+                btn.text = watchlistLabel()
+            end if
+        end if
+    end for
+    applyFocus()
+end sub

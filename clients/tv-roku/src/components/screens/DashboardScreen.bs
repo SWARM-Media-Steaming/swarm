@@ -2,7 +2,6 @@ import "pkg:/source/Registry.bs"
 import "pkg:/source/Theme.bs"
 
 sub init()
-    m.appState = m.top.appState
     m.heading = m.top.findNode("heading")
     m.subheading = m.top.findNode("subheading")
     m.buttonList = m.top.findNode("buttonList")
@@ -18,7 +17,11 @@ sub init()
     m.discovered = []
 
     m.top.setFocus(true)
+end sub
 
+sub onAppStateSet()
+    m.appState = m.top.appState
+    if m.appState = invalid then return
     refreshConnectedState()
     startDiscovery()
 end sub
@@ -34,13 +37,19 @@ end sub
 
 sub startDiscovery()
     m.discoveryTask = CreateObject("roSGNode", "MdnsDiscoveryTask")
-    m.discoveryTask.listenSeconds = 4
+    m.discoveryTask.listenSeconds = 6
     m.discoveryTask.ObserveField("discoveredServers", "onDiscovered")
     m.discoveryTask.control = "RUN"
 end sub
 
 sub onDiscovered()
-    m.discovered = m.discoveryTask.discoveredServers
+    discovered = m.discoveryTask.discoveredServers
+    if discovered = invalid
+        print "DashboardScreen: discovery finished, discoveredServers=invalid"
+    else
+        print "DashboardScreen: discovery finished, count="; discovered.Count()
+        m.discovered = discovered
+    end if
     rebuildButtons()
 end sub
 
@@ -51,6 +60,10 @@ sub rebuildButtons()
     end if
     m.buttons = []
     m.buttonActions = []
+
+    if m.discovered = invalid
+        m.discovered = []
+    end if
 
     y = 0
     connected = (m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "")
@@ -178,6 +191,10 @@ end sub
 
 sub onPairingStateChanged()
     state = m.pairingTask.pairingState
+    if state = invalid
+        print "DashboardScreen: pairing observer fired with invalid state -- ignoring"
+        return
+    end if
     if state.status = "requesting"
         m.pairingStatus.text = "Requesting a pairing code..."
     else if state.status = "waiting"

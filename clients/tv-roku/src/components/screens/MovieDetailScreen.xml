@@ -1,20 +1,36 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Movie detail -- Roku analogue of MovieDetailScreen.kt, scoped for this
-  pass to poster, title, year, genres, and Play/Like/Watchlist actions. No
-  backdrop/cast/overview/report-a-problem yet -- see feature-inventory.md.
+  Movie detail -- Roku analogue of MovieDetailScreen.kt: full-bleed
+  backdrop with a legibility scrim, poster, title/year/genre chips,
+  Play/Like/Watchlist/Report pill row, cast line, overview, playable
+  Extras button row, and a modal report-a-problem picker.
 -->
 <component name="MovieDetailScreen" extends="Group">
     <interface>
-        <field id="appState" type="node" />
-        <field id="screenData" type="assocarray" />
+        <field id="appState" type="node" onChange="onAppStateSet" />
+        <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <PosterTile id="poster" translation="[120, 90]" tileWidth="280" tileHeight="420" />
-        <Label id="title" translation="[440, 100]" width="1200" color="0xECF6FFFF" />
-        <Label id="metaLine" translation="[440, 160]" width="1200" color="0x9FB0C9FF" />
-        <Group id="buttons" translation="[440, 210]" />
-        <Label id="extrasHeading" translation="[440, 290]" width="1200" text="Extras" visible="false" color="0xECF6FFFF" />
-        <Label id="extrasList" translation="[440, 335]" width="1200" height="500" numLines="10" wrap="true" visible="false" color="0x9FB0C9FF" />
+        <Poster id="backdrop" translation="[0,0]" width="1280" height="720" visible="false" />
+        <Rectangle id="scrimLeft" translation="[0,0]" width="560" height="720" color="0x000000E6" visible="false" />
+        <Rectangle id="scrimMid" translation="[560,0]" width="380" height="720" color="0x0000008C" visible="false" />
+        <Rectangle id="scrimRight" translation="[940,0]" width="340" height="720" color="0x00000026" visible="false" />
+        <PosterTile id="poster" translation="[60,60]" tileWidth="170" tileHeight="255" />
+        <Label id="title" translation="[260,60]" width="940" color="0xECF6FFFF" />
+        <Label id="metaLine" translation="[260,112]" width="940" color="0x9FB0C9FF" />
+        <Group id="genreChips" translation="[260,148]" />
+        <Group id="buttons" translation="[260,196]" />
+        <Label id="castHeading" translation="[260,252]" text="Cast" color="0x9FB0C9FF" visible="false" />
+        <Label id="castLine" translation="[260,272]" width="940" color="0xECF6FFFF" visible="false" />
+        <Label id="overview" translation="[60,340]" width="1160" wrap="true" maxLines="5" color="0x9FB0C9FF" visible="false" />
+        <Label id="extrasHeading" translation="[60,500]" width="1160" text="Extras" visible="false" color="0xECF6FFFF" />
+        <Group id="extrasRow" translation="[60,534]" />
+        <Group id="pickerOverlay" visible="false">
+            <Rectangle translation="[0,0]" width="1280" height="720" color="0x000000D8" />
+            <Rectangle translation="[440,150]" width="400" height="420" color="0x151F32FF" />
+            <Label translation="[468,170]" width="344" text="Report a problem" color="0xECF6FFFF" horizAlign="center" />
+            <Label translation="[468,202]" width="344" text="What needs attention?" color="0x9FB0C9FF" horizAlign="center" />
+            <Group id="pickerButtons" translation="[480,250]" />
+        </Group>
     </children>
 </component>

@@ -35,6 +35,11 @@
              row / cross-screen cache reuse doesn't need an interface
              change -- not currently written to. -->
         <field id="catalogEntries" type="array" alwaysNotify="true" />
+        <!-- Session catalog bundle (entries + grouped/sorted views from
+             CatalogTask). BrowseScreen remounts reuse it instead of
+             refetching -- Back navigation otherwise refetched 13k entries
+             and looked stuck on loading. -->
+        <field id="catalogCache" type="assocarray" />
         <field id="catalogLoading" type="boolean" value="true" />
         <field id="catalogThumbprint" type="string" />
         <field id="catalogUnreachable" type="array" />

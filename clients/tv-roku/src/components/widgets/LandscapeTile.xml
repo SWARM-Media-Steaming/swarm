@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Landscape (16:9 backdrop) shelf card for Recently Added rows -- mirrors
+  the Fire TV recently-added cards (art only, no caption). Artwork arrives
+  bearer-authenticated via ArtworkTask into cachefs like PosterTile.
+-->
+<component name="LandscapeTile" extends="Group">
+    <interface>
+        <field id="entryUrl" type="string" onChange="onEntryUrlChanged" />
+        <field id="authToken" type="string" />
+        <field id="tileWidth" type="float" value="200" onChange="render" />
+        <field id="tileHeight" type="float" value="112" onChange="render" />
+        <field id="isFocused" type="boolean" value="false" onChange="render" />
+    </interface>
+    <children>
+        <Rectangle id="focusBorder" visible="false" />
+        <Rectangle id="placeholder" color="0x1F2A44FF" />
+        <Poster id="poster" visible="false" />
+    </children>
+</component>

@@ -1,0 +1,61 @@
+sub init()
+    m.fill = m.top.findNode("fill")
+    m.ring = m.top.findNode("ring")
+    m.edge = m.top.findNode("edge")
+    m.label = m.top.findNode("label")
+    m.icon = m.top.findNode("icon")
+    render()
+end sub
+
+sub render()
+    w = m.top.buttonWidth
+    h = m.top.buttonHeight
+    ' SceneGraph has no rounded-rect or border-only primitive: "ring"
+    ' (focus) and "edge" (permanent subtle border) are slightly larger
+    ' rects drawn first so their edges peek out around the fill.
+    m.edge.translation = [-1, -1]
+    m.edge.width = w + 2
+    m.edge.height = h + 2
+    m.fill.translation = [0, 0]
+    m.fill.width = w
+    m.fill.height = h
+    if m.top.light
+        if m.top.isFocused
+            m.fill.color = "0x00C2FFFF"
+        else
+            m.fill.color = "0xFFFFFFFF"
+        end if
+    else if m.top.isSelected
+        m.fill.color = "0x2A3A58FF"
+    else
+        m.fill.color = "0x151F32FF"
+    end if
+    m.ring.translation = [-3, -3]
+    m.ring.width = w + 6
+    m.ring.height = h + 6
+    m.ring.visible = m.top.isFocused and not m.top.light
+    if m.top.light
+        m.ring.color = "0x00C2FFFF"
+    else
+        m.ring.color = "0x00C2FFFF"
+    end if
+    if m.top.iconUri <> invalid and m.top.iconUri <> ""
+        m.label.visible = false
+        m.icon.visible = true
+        m.icon.uri = m.top.iconUri
+        m.icon.width = 28
+        m.icon.height = 28
+        m.icon.translation = [(w - 28) / 2, (h - 28) / 2]
+    else
+        m.icon.visible = false
+        m.label.visible = true
+        m.label.width = w
+        m.label.height = h
+        m.label.text = m.top.text
+        if m.top.light
+            m.label.color = "0x101828FF"
+        else
+            m.label.color = "0xECF6FFFF"
+        end if
+    end if
+end sub

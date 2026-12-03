@@ -1,0 +1,28 @@
+import "pkg:/source/Http.bs"
+import "pkg:/source/Registry.bs"
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    payload = {
+        device_id: m.top.deviceId
+        device_name: m.top.deviceName
+        message: m.top.message
+        occurred_at_ms: Swarm.Registry.NowSeconds() * 1000
+    }
+    if m.top.entryKey <> invalid and m.top.entryKey <> ""
+        payload.entry_key = m.top.entryKey
+    end if
+    if m.top.assetTitle <> invalid and m.top.assetTitle <> ""
+        payload.asset_title = m.top.assetTitle
+    end if
+    if m.top.kind <> invalid and m.top.kind <> ""
+        payload.kind = m.top.kind
+    end if
+    payload.context = "Roku detail screen"
+    response = Swarm.Http.PostJson(m.top.baseUrl + "/errors/report", payload, m.top.authToken)
+    print "ReportTask: status="; response.status; " ok="; response.ok
+    m.top.reportResult = { ok: response.ok }
+end sub

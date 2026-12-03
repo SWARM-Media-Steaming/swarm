@@ -46,8 +46,11 @@ function screenNameToComponent(screenName as string) as string
     screenMap = {
         loading: "LoadingScreen"
         dashboard: "DashboardScreen"
+        catalog: "BrowseScreen"
         settings: "SettingsScreen"
-        catalog: "CatalogScreen"
+        buzz: "BuzzScreen"
+        seasons: "SeasonsScreen"
+        albums: "AlbumsScreen"
         movieDetail: "MovieDetailScreen"
         player: "PlayerScreen"
     }

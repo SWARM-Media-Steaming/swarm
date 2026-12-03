@@ -795,6 +795,19 @@ async fn resolve_and_respond(
     let status =
         StatusCode::from_u16(resolved.header.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response_headers = HeaderMap::new();
+    // Roku's Video node (direct play) needs an explicit length up front --
+    // a lengthless chunked body makes it buffer until its own connect
+    // timeout fires (verified on hardware 2026-12-02: negotiate 200, then
+    // `state=error ... The connection timed out`). header.len is the exact
+    // body byte count by contract (0 for bodyless statuses), and Fire TV's
+    // loopback proxy already forwards it as Content-Length for the same
+    // reason. Skipped on 304, where a length would describe a body that
+    // must not exist.
+    if resolved.header.status != 304 {
+        if let Ok(value) = resolved.header.len.to_string().parse() {
+            response_headers.insert(header::CONTENT_LENGTH, value);
+        }
+    }
     if let Some(content_type) = resolved.header.content_type.clone() {
         if let Ok(value) = content_type.parse() {
             response_headers.insert(header::CONTENT_TYPE, value);

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Tab / genre-chip / pill button: dark rounded tile with a cyan focus ring,
+  a lighter fill while selected (mirrors CatalogScreen.kt's tab +
+  CategoryRow treatment), an optional centered icon, and a light (white
+  pill, dark text) variant for Ask Buzz.
+-->
+<component name="TabButton" extends="Group">
+    <interface>
+        <field id="text" type="string" value="" onChange="render" />
+        <field id="iconUri" type="string" value="" onChange="render" />
+        <field id="buttonWidth" type="float" value="150" onChange="render" />
+        <field id="buttonHeight" type="float" value="48" onChange="render" />
+        <field id="isFocused" type="boolean" value="false" onChange="render" />
+        <field id="isSelected" type="boolean" value="false" onChange="render" />
+        <field id="light" type="boolean" value="false" onChange="render" />
+    </interface>
+    <children>
+        <Rectangle id="ring" visible="false" color="0x00000000" />
+        <Rectangle id="edge" color="0x3A4A6BFF" />
+        <Rectangle id="fill" color="0x151F32FF" />
+        <Label id="label" horizAlign="center" vertAlign="center" color="0xECF6FFFF" />
+        <Poster id="icon" visible="false" />
+    </children>
+</component>

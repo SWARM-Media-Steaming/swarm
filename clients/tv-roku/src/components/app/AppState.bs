@@ -7,19 +7,26 @@ function pushScreen(params as object) as void
     state = m.top
     state.previousScreen = state.currentScreen
     state.previousScreenData = state.screenData
-    state.currentScreen = params.screen
+    ' screenData MUST be assigned before currentScreen: MainScene reacts
+    ' to currentScreen by mounting the new screen and handing it the
+    ' then-current screenData. In the other order the screen mounts with
+    ' the previous screen's data ({} for the first navigation) and
+    ' data-driven screens crash on their missing entry -- verified on
+    ' hardware 2026-12-02 with MovieDetailScreen freezing the app.
     if params.data <> invalid
         state.screenData = params.data
     else
         state.screenData = {}
     end if
+    state.currentScreen = params.screen
 end function
 
 function popScreen(params = invalid as dynamic) as void
     state = m.top
     if state.previousScreen <> ""
-        state.currentScreen = state.previousScreen
+        ' Same ordering rule as pushScreen: data first, then the screen.
         state.screenData = state.previousScreenData
+        state.currentScreen = state.previousScreen
         state.previousScreen = ""
         state.previousScreenData = {}
     end if

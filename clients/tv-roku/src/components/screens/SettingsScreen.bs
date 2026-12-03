@@ -1,16 +1,19 @@
 sub init()
-    m.appState = m.top.appState
     m.body = m.top.findNode("body")
     m.backButton = m.top.findNode("backButton")
 
+    m.top.setFocus(true)
+end sub
+
+sub onAppStateSet()
+    m.appState = m.top.appState
+    if m.appState = invalid then return
     lines = [
         "Device name: " + m.appState.deviceName
         "Server: " + m.appState.serverName
         "Address: " + m.appState.serverBaseUrl
     ]
     m.body.text = lines.Join(Chr(10))
-
-    m.top.setFocus(true)
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean

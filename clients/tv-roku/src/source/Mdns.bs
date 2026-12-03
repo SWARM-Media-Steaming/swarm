@@ -123,15 +123,17 @@ namespace Swarm.Mdns
         return true
     end function
 
-    ' Parses one raw mDNS UDP payload into zero or more discovered servers.
-    ' A single response may announce multiple instances (PTR records); each
-    ' is only included once its SRV, TXT (with a valid fingerprint), and a
-    ' resolvable A record are all present -- a partial/still-arriving
-    ' announcement is silently skipped rather than surfaced incomplete.
-    function ParseMessage(bytes as object) as object
+    ' Accumulates the records of one raw mDNS payload into `state` (from
+    ' CreateDiscoveryState). Real responders split the PTR/SRV/TXT/A set
+    ' for one instance across several packets as often as they coalesce
+    ' them into one -- verified on hardware 2026-12-02 against macOS's
+    ' responder, where single-packet correlation found the server only
+    ' intermittently. Callers must accumulate for the whole listen window
+    ' and resolve with ServersFromState, not correlate per-packet.
+    sub AccumulateMessage(state as object, bytes as object)
         byteCount = bytes.Count()
         if byteCount < 12
-            return []
+            return
         end if
 
         qdcount = ReadUint16(bytes, 4)
@@ -146,11 +148,6 @@ namespace Swarm.Mdns
             cursor = cursor + 4 ' QTYPE + QCLASS
         end for
 
-        ptrTargets = []
-        srvByName = {}
-        txtByName = {}
-        aByName = {}
-
         totalRecords = ancount + nscount + arcount
         for i = 1 to totalRecords
             nameResult = ReadName(bytes, cursor)
@@ -162,32 +159,42 @@ namespace Swarm.Mdns
 
             if rrType = 12 ' PTR
                 targetResult = ReadName(bytes, rdataOffset)
-                ptrTargets.Push(targetResult.name)
+                state.ptrTargets[targetResult.name] = true
             else if rrType = 33 ' SRV
-                srvByName[recordName] = ReadSrvRecord(bytes, rdataOffset)
+                state.srvByName[recordName] = ReadSrvRecord(bytes, rdataOffset)
             else if rrType = 16 ' TXT
-                txtByName[recordName] = ReadTxtRecord(bytes, rdataOffset, rdLength)
+                state.txtByName[recordName] = ReadTxtRecord(bytes, rdataOffset, rdLength)
             else if rrType = 1 ' A
-                aByName[recordName] = ReadARecord(bytes, rdataOffset)
+                state.aByName[recordName] = ReadARecord(bytes, rdataOffset)
             end if
 
             cursor = rdataOffset + rdLength
         end for
+    end sub
 
+    function CreateDiscoveryState() as object
+        return { ptrTargets: {}, srvByName: {}, txtByName: {}, aByName: {} }
+    end function
+
+    ' Resolves every instance whose SRV, TXT (with a valid fingerprint),
+    ' and a resolvable A record are all present in `state` -- a
+    ' partial/still-arriving announcement is silently skipped rather
+    ' than surfaced incomplete.
+    function ServersFromState(state as object) as object
         servers = []
-        for each instanceName in ptrTargets
+        for each instanceName in state.ptrTargets
             srv = invalid
-            if srvByName.DoesExist(instanceName)
-                srv = srvByName[instanceName]
+            if state.srvByName.DoesExist(instanceName)
+                srv = state.srvByName[instanceName]
             end if
             if srv <> invalid
                 txt = {}
-                if txtByName.DoesExist(instanceName)
-                    txt = txtByName[instanceName]
+                if state.txtByName.DoesExist(instanceName)
+                    txt = state.txtByName[instanceName]
                 end if
                 host = ""
-                if aByName.DoesExist(srv.target)
-                    host = aByName[srv.target]
+                if state.aByName.DoesExist(srv.target)
+                    host = state.aByName[srv.target]
                 end if
                 fingerprint = ""
                 if txt.DoesExist("fingerprint")
@@ -221,6 +228,13 @@ namespace Swarm.Mdns
         return servers
     end function
 
+    ' Single-packet convenience wrapper over the accumulation API above.
+    function ParseMessage(bytes as object) as object
+        state = CreateDiscoveryState()
+        AccumulateMessage(state, bytes)
+        return ServersFromState(state)
+    end function
+
     ' Builds a minimal standards-shaped DNS query packet requesting PTR
     ' records for ServiceName -- sent once per discovery pass; responders
     ' (mdns_sd on the server side) also periodically re-announce
@@ -232,6 +246,7 @@ namespace Swarm.Mdns
         ' QDCOUNT=0x0001, AN/NS/ARCOUNT=0x0000.
         bytes.FromHexString("000000000001000000000000")
         appendName(bytes, ServiceName)
+        bytes.Push(0) ' root terminator ending the QNAME
         bytes.Push(0)
         bytes.Push(12) ' QTYPE = PTR
         bytes.Push(0)

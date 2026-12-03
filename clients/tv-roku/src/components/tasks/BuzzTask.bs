@@ -1,0 +1,57 @@
+import "pkg:/source/Http.bs"
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    payload = { action: m.top.action }
+    if m.top.sessionId <> invalid and m.top.sessionId <> ""
+        payload.session_id = m.top.sessionId
+    end if
+    if m.top.value <> invalid and m.top.value <> ""
+        payload.value = m.top.value
+    end if
+    if m.top.mediaId <> invalid and m.top.mediaId <> ""
+        payload.media_id = m.top.mediaId
+    end if
+    hexBytes = CreateObject("roByteArray")
+    hexBytes.FromAsciiString(FormatJson(payload))
+    url = m.top.baseUrl + "/buzz?payload=" + hexBytes.ToHexString()
+    print "BuzzTask: action="; m.top.action
+    response = Swarm.Http.Get(url, m.top.authToken)
+    if not response.ok or response.json = invalid
+        errorMessage = "Buzz is unavailable."
+        if response.status = 204
+            errorMessage = "Buzz has nothing more to say."
+        end if
+        m.top.buzzResult = { ok: false, errorMessage: errorMessage }
+        return
+    end if
+    json = response.json
+    choices = []
+    if json.choices <> invalid
+        choices = json.choices
+    end if
+    reasons = []
+    if json.reasons <> invalid
+        reasons = json.reasons
+    end if
+    actions = []
+    if json.actions <> invalid
+        actions = json.actions
+    end if
+    m.top.buzzResult = {
+        ok: true
+        response: {
+            sessionId: json.session_id
+            screen: json.screen
+            buzzText: json.buzz_text
+            title: json.title
+            reasons: reasons
+            choices: choices
+            actions: actions
+            mediaId: json.media_id
+        }
+    }
+end sub

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Show seasons/episodes -- Roku analogue of SeasonScreen.kt's two-pane
+  layout: seasons (then Specials, then Unnumbered) on the left, one
+  continuous episode list with season headers on the right. Up/Down stay
+  in the current pane; focusing an episode highlights its season.
+-->
+<component name="SeasonsScreen" extends="Group">
+    <interface>
+        <field id="appState" type="node" onChange="onAppStateSet" />
+        <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
+    </interface>
+    <children>
+        <Group id="leftPane" translation="[40,28]">
+            <PosterTile id="showPoster" translation="[0,0]" tileWidth="96" tileHeight="144" />
+            <Label id="showTitle" translation="[106,0]" width="190" wrap="true" maxLines="2" color="0xECF6FFFF" />
+            <Label id="showMeta" translation="[106,0]" width="190" color="0x9FB0C9FF" />
+            <Group id="paneButtons" translation="[0,0]" />
+            <Group id="seasonList" translation="[0,0]" />
+        </Group>
+        <Group id="rightPane" translation="[370,28]">
+            <Group id="episodeList" translation="[0,0]" />
+        </Group>
+    </children>
+</component>

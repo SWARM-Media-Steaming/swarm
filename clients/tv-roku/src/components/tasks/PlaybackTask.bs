@@ -14,13 +14,23 @@ sub doRun()
 end sub
 
 sub doNegotiate()
+    ' start_position_secs is u64 server-side: a BrightScript float (0.0)
+    ' serializes as `0.0` and axum rejects the body with 422. Truncate to
+    ' whole seconds -- verified on hardware 2026-12-02 (music tracks and
+    ' resumed movies failed intermittently depending on float vs int 0).
+    positionSecs = 0
+    if m.top.startPositionSecs <> invalid and m.top.startPositionSecs > 0
+        positionSecs = Int(m.top.startPositionSecs)
+    end if
     payload = {
         capabilities: Swarm.Capability.Baseline()
-        start_position_secs: m.top.startPositionSecs
+        start_position_secs: positionSecs
         prefer_direct: true
         preview: false
     }
+    print "PlaybackTask: POST "; m.top.baseUrl; "/play/"; m.top.entryKey
     response = Swarm.Http.PostJson(m.top.baseUrl + "/play/" + m.top.entryKey, payload, m.top.authToken)
+    print "PlaybackTask: negotiate status="; response.status; " ok="; response.ok
     if not response.ok or response.json = invalid
         errorMessage = "Could not prepare playback."
         if response.status = 429

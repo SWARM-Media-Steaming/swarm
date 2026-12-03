@@ -1,0 +1,246 @@
+sub init()
+    m.mascot = m.top.findNode("mascot")
+    m.buzzLabel = m.top.findNode("buzzLabel")
+    m.buzzText = m.top.findNode("buzzText")
+    m.buzzTitle = m.top.findNode("buzzTitle")
+    m.buzzReasons = m.top.findNode("buzzReasons")
+    m.buzzError = m.top.findNode("buzzError")
+    m.buzzLoading = m.top.findNode("buzzLoading")
+    m.buttonsGroup = m.top.findNode("buttons")
+
+    m.populated = false
+    m.mode = "mode"
+    m.sessionId = ""
+    m.mediaId = invalid
+    m.choices = []
+    m.actionsList = []
+    m.buttons = []
+    m.focusedIndex = 0
+    m.top.setFocus(true)
+end sub
+
+sub onAppStateSet()
+    m.appState = m.top.appState
+    maybeShow()
+end sub
+
+sub onScreenDataSet()
+    maybeShow()
+end sub
+
+sub maybeShow()
+    if m.populated = true then return
+    if m.top.appState = invalid then return
+    m.appState = m.top.appState
+    m.populated = true
+    showModePicker()
+end sub
+
+' Local mode screen mirroring startBuzz's initial UiState.Buzz.
+sub showModePicker()
+    m.mode = "mode"
+    m.sessionId = ""
+    renderResponse({
+        buzzText: "How should I pick tonight?"
+        title: invalid
+        reasons: []
+        choices: [
+            { id: "find_me_something", label: "Find Me Something" }
+            { id: "surprise_me", label: "Surprise Me" }
+            { id: "buzz_knows_best", label: "Buzz Knows Best" }
+        ]
+        actions: []
+        mediaId: invalid
+    })
+end sub
+
+sub renderResponse(response as object)
+    m.buzzText.text = response.buzzText
+    if response.title <> invalid and response.title <> ""
+        m.buzzTitle.text = response.title
+        m.buzzTitle.visible = true
+    else
+        m.buzzTitle.visible = false
+    end if
+    if response.reasons <> invalid and response.reasons.Count() > 0
+        lines = []
+        for each r in response.reasons
+            lines.Push("• " + r)
+        end for
+        m.buzzReasons.text = lines.Join(Chr(10))
+        m.buzzReasons.visible = true
+        m.reasonLines = lines.Count()
+    else
+        m.buzzReasons.visible = false
+        m.reasonLines = 0
+    end if
+    m.buzzError.visible = false
+    m.buzzLoading.visible = false
+
+    m.choices = response.choices
+    if m.choices = invalid
+        m.choices = []
+    end if
+    m.actionsList = response.actions
+    if m.actionsList = invalid
+        m.actionsList = []
+    end if
+    m.mediaId = response.mediaId
+
+    childCount = m.buttonsGroup.getChildCount()
+    if childCount > 0
+        m.buttonsGroup.removeChildrenIndex(childCount, 0)
+    end if
+    m.buttons = []
+    m.buttonKinds = []
+    m.focusedIndex = 0
+    x = 0
+    for each choice in m.choices
+        x = addButton(choice.label, { kind: "choice", id: choice.id }, x)
+    end for
+    for each action in m.actionsList
+        x = addButton(actionLabel(action), { kind: "action", id: action }, x)
+    end for
+    layout()
+    applyFocus()
+end sub
+
+function actionLabel(action as string) as string
+    return action.Replace("_", " ").ToUpper()
+end function
+
+function addButton(text as string, action as object, x as integer) as integer
+    btn = CreateObject("roSGNode", "SwarmButton")
+    btn.text = text
+    btn.buttonWidth = 260
+    btn.translation = [x, 0]
+    m.buttonsGroup.appendChild(btn)
+    m.buttons.Push(btn)
+    m.buttonKinds.Push(action)
+    return x + 272
+end function
+
+sub layout()
+    y = 300
+    m.buzzTitle.translation = [420, y]
+    if m.buzzTitle.visible
+        y = y + 40
+    end if
+    m.buzzReasons.translation = [420, y]
+    if m.buzzReasons.visible
+        if m.reasonLines = invalid
+            m.reasonLines = 0
+        end if
+        y = y + m.reasonLines * 26 + 12
+    end if
+    m.buzzError.translation = [420, y]
+    if m.buzzError.visible
+        y = y + 30
+    end if
+    m.buzzLoading.translation = [420, y]
+    m.buttonsGroup.translation = [420, y + 24]
+end sub
+
+sub applyFocus()
+    for i = 0 to m.buttons.Count() - 1
+        m.buttons[i].isFocused = (i = m.focusedIndex)
+    end for
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press
+        return false
+    end if
+    if key = "left"
+        if m.focusedIndex > 0
+            m.focusedIndex = m.focusedIndex - 1
+            applyFocus()
+        end if
+        return true
+    else if key = "right"
+        if m.focusedIndex < m.buttons.Count() - 1
+            m.focusedIndex = m.focusedIndex + 1
+            applyFocus()
+        end if
+        return true
+    else if key = "OK"
+        activateFocused()
+        return true
+    else if key = "back"
+        m.appState.callFunc("popScreen", invalid)
+        return true
+    end if
+    return false
+end function
+
+sub activateFocused()
+    if m.focusedIndex >= m.buttonKinds.Count()
+        return
+    end if
+    action = m.buttonKinds[m.focusedIndex]
+    if action.kind = "choice"
+        if m.mode = "mode"
+            sendBuzz("start", "", action.id, invalid)
+        else
+            sendBuzz("answer", m.sessionId, action.id, invalid)
+        end if
+    else if action.id = "back"
+        m.appState.callFunc("popScreen", invalid)
+    else if action.id = "play"
+        playRecommendation()
+    else
+        sendBuzz(action.id, m.sessionId, invalid, m.mediaId)
+    end if
+end sub
+
+sub sendBuzz(action as string, sessionId as string, value as dynamic, mediaId as dynamic)
+    m.buzzLoading.visible = true
+    m.buzzError.visible = false
+    layout()
+    task = CreateObject("roSGNode", "BuzzTask")
+    task.baseUrl = m.appState.serverBaseUrl
+    task.authToken = m.appState.authToken
+    task.action = action
+    task.sessionId = sessionId
+    if value <> invalid
+        task.value = value
+    end if
+    if mediaId <> invalid
+        task.mediaId = mediaId
+    end if
+    task.ObserveField("buzzResult", "onBuzzResult")
+    m.buzzTask = task
+    task.control = "RUN"
+end sub
+
+sub onBuzzResult()
+    result = m.buzzTask.buzzResult
+    if result = invalid
+        return
+    end if
+    if not result.ok
+        m.buzzLoading.visible = false
+        m.buzzError.text = result.errorMessage
+        m.buzzError.visible = true
+        layout()
+        return
+    end if
+    m.mode = "server"
+    response = result.response
+    m.sessionId = response.sessionId
+    renderResponse(response)
+end sub
+
+sub playRecommendation()
+    if m.mediaId = invalid or m.mediaId = ""
+        return
+    end if
+    sendBuzz("play", m.sessionId, invalid, m.mediaId)
+    for each e in m.appState.catalogEntries
+        if e.entry_key = m.mediaId
+            m.appState.callFunc("pushScreen", { screen: "player", data: { entry: e, resumePositionSecs: 0 } })
+            return
+        end if
+    end for
+    m.appState.callFunc("notify", { message: "That title is no longer in the catalog.", kind: "warning" })
+end sub

@@ -1,21 +1,39 @@
-' Thin synchronous roUrlTransfer wrapper. Every call here blocks the
-' calling thread -- correct and required to live inside a Task node's own
-' RUN thread, never on the render thread. See
-' swarm-client-platform-knowledge/references/http-client-contract.md for
-' the wire shapes these calls carry.
+' Thin async roUrlTransfer wrapper. Every call here blocks the calling
+' thread on a message port -- correct and required to live inside a Task
+' node's own RUN thread, never on the render thread.
+'
+' NOTE: roUrlTransfer has no GetResponseCode() (that method lives on the
+' roUrlEvent delivered by the Async* calls). An earlier draft called it
+' after the synchronous GetToString/PostFromString and crashed with
+' "Member function not found" on real hardware (onn. Roku TV, OS 16.0.4),
+' which also left the requesting Task dead mid-flight. All calls here
+' therefore use Async* + wait with an explicit timeout, so a dead server
+' fails the call instead of hanging the Task forever.
+' See swarm-client-platform-knowledge/references/http-client-contract.md
+' for the wire shapes these calls carry.
 namespace Swarm.Http
+
+    const RequestTimeoutMs = 15000
 
     function Get(url as string, authToken = "" as string) as object
         xfer = newTransfer(url, authToken)
-        body = xfer.GetToString()
-        return responseFrom(xfer, body)
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncGetToString()
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port))
     end function
 
     function PostJson(url as string, payload as object, authToken = "" as string) as object
         xfer = newTransfer(url, authToken)
         xfer.AddHeader("Content-Type", "application/json")
-        body = xfer.PostFromString(FormatJson(payload))
-        return responseFrom(xfer, body)
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncPostFromString(FormatJson(payload))
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port))
     end function
 
     ' Range-fetches bytes into a local file -- used by ArtworkTask, never
@@ -24,7 +42,13 @@ namespace Swarm.Http
     ' this wrapper).
     function GetToFile(url as string, authToken as string, localPath as string) as boolean
         xfer = newTransfer(url, authToken)
-        return xfer.GetToFile(localPath) > 0
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncGetToFile(localPath)
+            return false
+        end if
+        result = awaitEvent(port)
+        return result.status >= 200 and result.status < 300
     end function
 
     ' Same as Get/PostJson but validates the server's certificate against a
@@ -36,16 +60,24 @@ namespace Swarm.Http
     function GetPinned(url as string, authToken as string, caFilePath as string) as object
         xfer = newTransfer(url, authToken)
         pin(xfer, caFilePath)
-        body = xfer.GetToString()
-        return responseFrom(xfer, body)
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncGetToString()
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port))
     end function
 
     function PostJsonPinned(url as string, payload as object, authToken as string, caFilePath as string) as object
         xfer = newTransfer(url, authToken)
         pin(xfer, caFilePath)
         xfer.AddHeader("Content-Type", "application/json")
-        body = xfer.PostFromString(FormatJson(payload))
-        return responseFrom(xfer, body)
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncPostFromString(FormatJson(payload))
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port))
     end function
 
     function newTransfer(url as string, authToken as string) as object
@@ -57,6 +89,25 @@ namespace Swarm.Http
         return xfer
     end function
 
+    ' Waits for the transfer's roUrlEvent. status 0 means timeout or
+    ' transport failure -- never a real HTTP status, which is >= 100.
+    function awaitEvent(port as object) as object
+        event = wait(RequestTimeoutMs, port)
+        if event = invalid
+            print "Swarm.Http: transfer timed out after "; RequestTimeoutMs; "ms"
+            return { status: 0, body: invalid }
+        end if
+        if type(event) <> "roUrlEvent"
+            print "Swarm.Http: unexpected event type "; type(event)
+            return { status: 0, body: invalid }
+        end if
+        return { status: event.GetResponseCode(), body: event.GetString() }
+    end function
+
+    function newPort() as object
+        return CreateObject("roMessagePort")
+    end function
+
     sub pin(xfer as object, caFilePath as string)
         xfer.SetCertificatesFile(caFilePath)
         xfer.EnableHostVerification(true)
@@ -64,9 +115,10 @@ namespace Swarm.Http
         xfer.InitClientCertificates()
     end sub
 
-    function responseFrom(xfer as object, body as dynamic) as object
-        code = xfer.GetResponseCode()
-        result = {
+    function responseFrom(result as object) as object
+        code = result.status
+        body = result.body
+        response = {
             status: code
             ok: code >= 200 and code < 300
             body: body
@@ -75,10 +127,10 @@ namespace Swarm.Http
         if body <> invalid and body <> ""
             parsed = ParseJson(body)
             if parsed <> invalid
-                result.json = parsed
+                response.json = parsed
             end if
         end if
-        return result
+        return response
     end function
 
 end namespace

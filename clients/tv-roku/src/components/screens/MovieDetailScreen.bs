@@ -2,15 +2,64 @@ import "pkg:/source/Registry.bs"
 import "pkg:/source/Artwork.bs"
 
 sub init()
-    m.appState = m.top.appState
-    m.entry = m.top.screenData.entry
-
+    m.backdrop = m.top.findNode("backdrop")
+    m.scrimLeft = m.top.findNode("scrimLeft")
+    m.scrimMid = m.top.findNode("scrimMid")
+    m.scrimRight = m.top.findNode("scrimRight")
     m.posterTile = m.top.findNode("poster")
     m.titleLabel = m.top.findNode("title")
     m.metaLine = m.top.findNode("metaLine")
+    m.genreChips = m.top.findNode("genreChips")
     m.buttonsGroup = m.top.findNode("buttons")
+    m.castHeading = m.top.findNode("castHeading")
+    m.castLine = m.top.findNode("castLine")
+    m.overviewLabel = m.top.findNode("overview")
     m.extrasHeading = m.top.findNode("extrasHeading")
-    m.extrasList = m.top.findNode("extrasList")
+    m.extrasRow = m.top.findNode("extrasRow")
+    m.pickerOverlay = m.top.findNode("pickerOverlay")
+    m.pickerButtons = m.top.findNode("pickerButtons")
+
+    m.populated = false
+    m.pickerOpen = false
+    m.focusZone = "buttons"
+    m.focusedIndex = 0
+    m.extraIndex = 0
+    m.extraFirst = 0
+    m.pickerIndex = 0
+    m.top.setFocus(true)
+end sub
+
+sub onAppStateSet()
+    m.appState = m.top.appState
+    maybePopulate()
+end sub
+
+sub onScreenDataSet()
+    maybePopulate()
+end sub
+
+sub maybePopulate()
+    if m.populated = true then return
+    if m.top.appState = invalid or m.top.screenData = invalid then return
+    if m.top.screenData.entry = invalid then return
+    m.appState = m.top.appState
+    m.populated = true
+    m.entry = m.top.screenData.entry
+    populate()
+end sub
+
+sub populate()
+    ' Backdrop art is bearer-authed: fetch to cachefs first (a bare
+    ' Poster.uri with the remote URL 401s without the header).
+    backdropUrl = Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, m.entry, 1280)
+    if backdropUrl <> invalid
+        task = CreateObject("roSGNode", "ArtworkTask")
+        task.url = backdropUrl
+        task.authToken = m.appState.authToken
+        task.ObserveField("localPath", "onBackdropLoaded")
+        m.backdropTask = task
+        task.control = "RUN"
+    end if
 
     m.posterTile.authToken = m.appState.authToken
     m.posterTile.entryUrl = Swarm.Artwork.FullPoster(m.appState.serverBaseUrl, m.entry)
@@ -21,44 +70,27 @@ sub init()
     end if
     m.titleLabel.text = displayTitle
 
-    metaParts = []
     if m.entry.year <> invalid
-        metaParts.Push(m.entry.year.ToStr())
+        m.metaLine.text = m.entry.year.ToStr()
     end if
-    if m.entry.genres <> invalid and m.entry.genres.Count() > 0
-        genreList = ""
-        maxGenres = 4
-        if m.entry.genres.Count() < maxGenres
-            maxGenres = m.entry.genres.Count()
-        end if
-        for i = 0 to maxGenres - 1
-            if genreList <> ""
-                genreList = genreList + ", "
-            end if
-            genreList = genreList + m.entry.genres[i]
-        end for
-        metaParts.Push(genreList)
-    end if
-    m.metaLine.text = metaParts.Join("  •  ")
 
-    extraLines = []
-    for each candidate in m.appState.catalogEntries
-        if candidate.extra_type <> invalid and candidate.parent_entry_key = m.entry.entry_key
-            title = candidate.title
-            if candidate.extra_title <> invalid and candidate.extra_title <> ""
-                title = candidate.extra_title
+    if m.entry.genres <> invalid
+        x = 0
+        for i = 0 to m.entry.genres.Count() - 1
+            if i >= 4
+                exit for
             end if
-            extraLines.Push(extraTypeLabel(candidate.extra_type) + "  •  " + title)
-        end if
-    end for
-    if extraLines.Count() > 0
-        m.extrasHeading.visible = true
-        m.extrasList.text = extraLines.Join(Chr(10))
-        m.extrasList.visible = true
+            chip = CreateObject("roSGNode", "TabButton")
+            chip.text = m.entry.genres[i]
+            chip.buttonWidth = 190
+            chip.buttonHeight = 32
+            chip.translation = [x, 0]
+            m.genreChips.appendChild(chip)
+            x = x + 200
+        end for
     end if
 
     m.watchlistKey = "movie:" + m.entry.fingerprint
-
     m.buttons = []
     m.buttonActions = []
     m.focusedIndex = 0
@@ -66,10 +98,52 @@ sub init()
     x = addButton("Play", "play", x)
     x = addButton(likeLabel(), "like", x)
     x = addButton(watchlistLabel(), "watchlist", x)
+    x = addButton("Report a problem", "report", x)
 
-    m.top.setFocus(true)
+    castNames = castNamesOf(m.entry)
+    if castNames.Count() > 0
+        m.castHeading.visible = true
+        m.castLine.text = castNames.Join("   •   ")
+        m.castLine.visible = true
+    end if
+
+    if m.entry.overview <> invalid and m.entry.overview <> ""
+        m.overviewLabel.text = m.entry.overview
+        m.overviewLabel.visible = true
+    end if
+
+    buildExtras()
     applyFocus()
 end sub
+
+sub onBackdropLoaded()
+    localPath = m.backdropTask.localPath
+    if localPath <> invalid and localPath <> ""
+        m.backdrop.uri = localPath
+        m.backdrop.visible = true
+        m.scrimLeft.visible = true
+        m.scrimMid.visible = true
+        m.scrimRight.visible = true
+    end if
+end sub
+
+function castNamesOf(entry as object) as object
+    names = []
+    if entry.cast = invalid
+        return names
+    end if
+    for each c in entry.cast
+        if GetInterface(c, "ifString") <> invalid
+            names.Push(c)
+        else if c.name <> invalid
+            names.Push(c.name)
+        end if
+        if names.Count() >= 6
+            exit for
+        end if
+    end for
+    return names
+end function
 
 function extraTypeLabel(extraType as dynamic) as string
     if extraType = "behindTheScenes" then return "Behind the Scenes"
@@ -81,6 +155,39 @@ function extraTypeLabel(extraType as dynamic) as string
     if extraType = "trailer" then return "Trailer"
     return "Other"
 end function
+
+sub buildExtras()
+    m.extras = []
+    for each candidate in m.appState.catalogEntries
+        if candidate.extra_type <> invalid and candidate.parent_entry_key = m.entry.entry_key
+            m.extras.Push(candidate)
+        end if
+    end for
+    if m.extras.Count() = 0
+        return
+    end if
+    m.extrasHeading.visible = true
+    m.extraButtons = []
+    x = 0
+    for i = 0 to m.extras.Count() - 1
+        if i >= 10
+            exit for
+        end if
+        extra = m.extras[i]
+        title = extra.title
+        if extra.extra_title <> invalid and extra.extra_title <> ""
+            title = extra.extra_title
+        end if
+        btn = CreateObject("roSGNode", "TabButton")
+        btn.text = extraTypeLabel(extra.extra_type) + "  •  " + title
+        btn.buttonWidth = 300
+        btn.buttonHeight = 40
+        btn.translation = [x, 0]
+        m.extrasRow.appendChild(btn)
+        m.extraButtons.Push(btn)
+        x = x + 312
+    end for
+end sub
 
 function likeLabel() as string
     if Swarm.Registry.IsLiked(m.entry.fingerprint)
@@ -109,23 +216,64 @@ end function
 
 sub applyFocus()
     for i = 0 to m.buttons.Count() - 1
-        m.buttons[i].isFocused = (i = m.focusedIndex)
+        m.buttons[i].isFocused = (m.focusZone = "buttons" and i = m.focusedIndex)
     end for
+    if m.extraButtons <> invalid
+        first = m.extraFirst
+        for i = 0 to m.extraButtons.Count() - 1
+            m.extraButtons[i].isFocused = (m.focusZone = "extras" and i = m.extraIndex)
+        end for
+        m.extrasRow.translation = [60 - first * 312, 534]
+    end if
+    if m.pickerOpen = true
+        for i = 0 to m.pickerButtonNodes.Count() - 1
+            m.pickerButtonNodes[i].isFocused = (i = m.pickerIndex)
+        end for
+    end if
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
     if not press
         return false
     end if
+    print "MovieDetail: key="; key; " zone="; m.focusZone; " picker="; m.pickerOpen
+    if m.pickerOpen = true
+        if key = "up"
+            if m.pickerIndex > 0
+                m.pickerIndex = m.pickerIndex - 1
+                applyFocus()
+            end if
+            return true
+        else if key = "down"
+            if m.pickerIndex < m.pickerButtonNodes.Count() - 1
+                m.pickerIndex = m.pickerIndex + 1
+                applyFocus()
+            end if
+            return true
+        else if key = "OK"
+            submitReport(m.pickerIndex)
+            return true
+        else if key = "back"
+            closePicker()
+            return true
+        end if
+        return true
+    end if
     if key = "right"
-        if m.focusedIndex < m.buttons.Count() - 1
-            m.focusedIndex = m.focusedIndex + 1
+        moveHorizontal(1)
+        return true
+    else if key = "left"
+        moveHorizontal(-1)
+        return true
+    else if key = "up"
+        if m.focusZone = "extras"
+            m.focusZone = "buttons"
             applyFocus()
         end if
         return true
-    else if key = "left"
-        if m.focusedIndex > 0
-            m.focusedIndex = m.focusedIndex - 1
+    else if key = "down"
+        if m.focusZone = "buttons" and m.extraButtons <> invalid and m.extraButtons.Count() > 0
+            m.focusZone = "extras"
             applyFocus()
         end if
         return true
@@ -139,7 +287,39 @@ function onKeyEvent(key as string, press as boolean) as boolean
     return false
 end function
 
+sub moveHorizontal(dir as integer)
+    if m.focusZone = "extras"
+        m.extraIndex = m.extraIndex + dir
+        if m.extraIndex < 0
+            m.extraIndex = 0
+        end if
+        if m.extraIndex >= m.extraButtons.Count()
+            m.extraIndex = m.extraButtons.Count() - 1
+        end if
+        if m.extraIndex < m.extraFirst
+            m.extraFirst = m.extraIndex
+        end if
+        if m.extraIndex >= m.extraFirst + 3
+            m.extraFirst = m.extraIndex - 2
+        end if
+    else
+        m.focusedIndex = m.focusedIndex + dir
+        if m.focusedIndex < 0
+            m.focusedIndex = 0
+        end if
+        if m.focusedIndex >= m.buttons.Count()
+            m.focusedIndex = m.buttons.Count() - 1
+        end if
+    end if
+    applyFocus()
+end sub
+
 sub activateFocusedButton()
+    if m.focusZone = "extras"
+        extra = m.extras[m.extraIndex]
+        m.appState.callFunc("pushScreen", { screen: "player", data: { entry: extra, resumePositionSecs: 0 } })
+        return
+    end if
     action = m.buttonActions[m.focusedIndex]
     if action = "play"
         m.appState.callFunc("pushScreen", { screen: "player", data: { entry: m.entry, resumePositionSecs: resumePositionSecs() } })
@@ -147,6 +327,8 @@ sub activateFocusedButton()
         toggleLike()
     else if action = "watchlist"
         toggleWatchlist()
+    else if action = "report"
+        openPicker()
     end if
 end sub
 
@@ -182,4 +364,64 @@ sub toggleWatchlist()
         message = "Removed from Watchlist."
     end if
     m.appState.callFunc("notify", { message: message, kind: "success" })
+end sub
+
+sub openPicker()
+    m.pickerOpen = true
+    m.pickerIndex = 0
+    m.pickerCategories = ["Playback Video", "Playback Audio", "Artwork", "Content", "Language", "Subtitle"]
+    m.pickerButtonNodes = []
+    y = 0
+    for each category in m.pickerCategories
+        btn = CreateObject("roSGNode", "SwarmButton")
+        btn.text = category
+        btn.buttonWidth = 320
+        btn.translation = [0, y]
+        m.pickerButtons.appendChild(btn)
+        m.pickerButtonNodes.Push(btn)
+        y = y + 56
+    end for
+    m.pickerOverlay.visible = true
+    applyFocus()
+end sub
+
+sub closePicker()
+    m.pickerOpen = false
+    m.pickerOverlay.visible = false
+    childCount = m.pickerButtons.getChildCount()
+    if childCount > 0
+        m.pickerButtons.removeChildrenIndex(childCount, 0)
+    end if
+    m.pickerButtonNodes = []
+    applyFocus()
+end sub
+
+sub submitReport(index as integer)
+    category = m.pickerCategories[index]
+    entryTitle = m.entry.title
+    if m.entry.scraped_title <> invalid and m.entry.scraped_title <> ""
+        entryTitle = m.entry.scraped_title
+    end if
+    task = CreateObject("roSGNode", "ReportTask")
+    task.baseUrl = m.appState.serverBaseUrl
+    task.authToken = m.appState.authToken
+    task.deviceId = m.appState.deviceId
+    task.deviceName = m.appState.deviceName
+    task.entryKey = m.entry.entry_key
+    task.assetTitle = entryTitle
+    task.kind = m.entry.kind
+    task.message = "User reported a " + category + " problem from Roku."
+    task.ObserveField("reportResult", "onReportResult")
+    m.reportTask = task
+    m.reportCategory = category
+    task.control = "RUN"
+    closePicker()
+end sub
+
+sub onReportResult()
+    result = m.reportTask.reportResult
+    if result = invalid
+        return
+    end if
+    m.appState.callFunc("notify", { message: "Problem Report Sent: " + m.reportCategory + " problem report sent.", kind: "success" })
 end sub

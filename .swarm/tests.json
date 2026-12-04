@@ -2757,6 +2757,125 @@
         "servers": []
       },
       "timeoutSeconds": 60
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/test_issue_566_import_version_warning.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-566-import-version-warning",
+      "name": "Adversarial: issue #566 import warns when maker version differs",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_566_import_version_warning.py",
+          "apps/server/ui/details.js",
+          "apps/server/src/gui.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/test_issue_566_restore_replaces_no_merge.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-566-restore-replaces-no-merge",
+      "name": "Adversarial: issue #566 restore replaces everything (no merge)",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_566_restore_replaces_no_merge.py",
+          "apps/server/src/backup.rs",
+          "apps/server/src/bin/swarm_backup.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/test_issue_566_normalize_root_path.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-566-normalize-root-path",
+      "name": "Adversarial: issue #566 root path translation (drive letters, separators, UNC)",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "rustc"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_566_normalize_root_path.py",
+          "apps/server/src/backup.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/test_issue_566_cli_restore_guards.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-566-cli-restore-guards",
+      "name": "Adversarial: issue #566 CLI restore guards (lock, password, safety copy)",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "cargo",
+          "rustc"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_566_cli_restore_guards.py",
+          "apps/server/src/backup.rs",
+          "apps/server/src/bin/swarm_backup.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

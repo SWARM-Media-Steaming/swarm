@@ -2876,6 +2876,94 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/security/test_issue_566_label_remap_entry_keys.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-566-label-remap-entry-keys",
+      "name": "Adversarial-security: issue #566 label remap keeps catalog keys",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/test_issue_566_label_remap_entry_keys.py",
+          "apps/server/src/backup.rs",
+          "apps/server/src/bin/swarm_backup.rs",
+          "crates/swarm-core/src/entry_key.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/security/test_issue_566_retire_stops_serving.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-566-retire-stops-serving",
+      "name": "Adversarial-security: issue #566 retire stops the serving core",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/security/test_issue_566_retire_stops_serving.py",
+          "apps/server/src/gui.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "tests/adversarial/security/test_issue_566_failed_staged_restore_startup.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-566-failed-staged-restore-startup",
+      "name": "Adversarial-security: issue #566 failed staged restore cannot brick startup",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/security/test_issue_566_failed_staged_restore_startup.py",
+          "apps/server/src/gui.rs",
+          "apps/server/src/backup.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ],
   "version": 1

@@ -1249,6 +1249,10 @@ mod tests {
         assert!(health[1].error.is_some());
         // A missing path is "not connected", never a permission problem.
         assert!(!health[1].permission_denied);
+        // A really unmounted/missing root is a hard error, never slow: it
+        // notifies immediately and rescans on recovery without debouncing
+        // (#565, follow-up #567).
+        assert!(!health[1].slow);
         assert_eq!(health[1].network_protocol.as_deref(), Some("SMB"));
 
         std::fs::remove_dir_all(dir).unwrap();

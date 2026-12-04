@@ -111,6 +111,12 @@ pub struct MediaRootHealth {
     /// SMB mount dropped. Reconnecting can't fix this; only a one-time
     /// approval in System Settings can. See GitHub #196.
     pub permission_denied: bool,
+    /// The probe did not prove the root is gone: it either ran past
+    /// `PROBE_TIMEOUT` or refused to start because a previous slow read of
+    /// the same path is still running. A busy SMB share trips this while
+    /// remaining mounted, so callers must not treat it as an outage (#565).
+    #[serde(default)]
+    pub slow: bool,
     pub network_protocol: Option<String>,
 }
 
@@ -126,6 +132,7 @@ pub fn media_root_health(roots: &[MediaRootSetting]) -> Vec<MediaRootHealth> {
                     available: true,
                     error: None,
                     permission_denied: false,
+                    slow: false,
                     network_protocol,
                 },
                 Err(error) => MediaRootHealth {
@@ -133,6 +140,7 @@ pub fn media_root_health(roots: &[MediaRootSetting]) -> Vec<MediaRootHealth> {
                     path: root.path.clone(),
                     available: false,
                     permission_denied: is_permission_denied(&error),
+                    slow: is_slow_probe_error(&error),
                     error: Some(error.to_string()),
                     network_protocol,
                 },
@@ -146,6 +154,14 @@ pub fn media_root_health(roots: &[MediaRootSetting]) -> Vec<MediaRootHealth> {
 /// helper so the GUI's classification and its tests describe the same thing.
 fn is_permission_denied(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// A probe that timed out (or refused to start because an earlier read of
+/// the same path is still running, which only happens after a timeout) says
+/// the share is *slow*, not gone. Both failures are built with
+/// `ErrorKind::TimedOut`, so one kind check covers both (#565).
+pub fn is_slow_probe_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::TimedOut
 }
 
 fn media_root_readable(root: &MediaRootSetting) -> std::io::Result<()> {
@@ -1228,6 +1244,7 @@ mod tests {
         assert!(health[0].available);
         assert_eq!(health[0].error, None);
         assert!(!health[0].permission_denied);
+        assert!(!health[0].slow);
         assert!(!health[1].available);
         assert!(health[1].error.is_some());
         // A missing path is "not connected", never a permission problem.
@@ -1282,6 +1299,32 @@ mod tests {
         assert!(probe_media_root(&dir).is_ok());
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn slow_probe_errors_classify_as_slow_not_gone() {
+        // Both slow failure shapes from `bounded_probe` — a read that ran
+        // past the timeout, and the "still pending" refusal on the next
+        // poll — use `ErrorKind::TimedOut` (#565).
+        let timed_out = std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "reading /Volumes/share/shows took longer than 5 seconds",
+        );
+        assert!(is_slow_probe_error(&timed_out));
+        let pending = std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "an earlier read of /Volumes/share/music is still pending",
+        );
+        assert!(is_slow_probe_error(&pending));
+        // Real outages are never slow: unmounted, missing, or denied.
+        for kind in [
+            std::io::ErrorKind::NotConnected,
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            assert!(!is_slow_probe_error(&std::io::Error::new(kind, "gone")));
+        }
     }
 
     #[test]

@@ -426,15 +426,103 @@ async fn adopt_repaired_mount(
     Ok(Some(persisted.media_roots))
 }
 
+/// A slow probe (timeout / still-pending) only counts as an outage after it
+/// persists: this many consecutive slow polls, or this long since the first
+/// slow poll, whichever comes first. A share that is merely busy with
+/// streaming, transcoding, or a scan trips one or two slow polls and stays
+/// silent; a share that actually went away keeps failing and still notifies
+/// (#565).
+const SLOW_OUTAGE_CONSECUTIVE_POLLS: u32 = 6;
+const SLOW_OUTAGE_GRACE: Duration = Duration::from_secs(60);
+
+/// Per-root slow streak behind the debounce above.
+#[derive(Debug, Default)]
+struct SlowStreak {
+    consecutive: u32,
+    since: Option<Instant>,
+}
+
+impl SlowStreak {
+    /// Record one poll. Returns true when the streak has lasted long enough
+    /// to treat the root as unavailable. A readable poll, or a hard-error
+    /// poll, clears the streak (the hard error is handled immediately by the
+    /// caller, not through this streak).
+    fn observe_slow(&mut self, now: Instant) -> bool {
+        self.consecutive = self.consecutive.saturating_add(1);
+        let since = *self.since.get_or_insert(now);
+        self.consecutive >= SLOW_OUTAGE_CONSECUTIVE_POLLS || now.duration_since(since) >= SLOW_OUTAGE_GRACE
+    }
+
+    /// A readable poll, permission denial, or hard error ends the slow
+    /// episode: the next slow poll starts a fresh streak. Called only when
+    /// an entry already exists, so settled roots never grow the map.
+    fn observe_settled(&mut self) {
+        self.consecutive = 0;
+        self.since = None;
+    }
+}
+
+/// One notification group: every newly-affected root on the same share, so
+/// three roots on `/Volumes/share` produce one notification, not three
+/// (#565). Roots without a saved SMB URL group by their `/Volumes/<name>`
+/// mount point; anything else groups by its own path.
+fn share_group_key(root: &MediaRootSetting) -> String {
+    if let Some(url) = root.reconnect_url.as_deref() {
+        return url.to_string();
+    }
+    if let Some(mount) = settings::volume_mount_point(&root.path) {
+        return format!("mount:{mount}");
+    }
+    format!("path:{}", root.path)
+}
+
+/// Group labels by their share key, preserving first-seen order of groups
+/// and of labels within each group.
+fn group_labels_by_share(
+    labels: &[String],
+    roots: &[MediaRootSetting],
+) -> Vec<(String, Vec<String>)> {
+    let by_label: HashMap<&str, &MediaRootSetting> =
+        roots.iter().map(|root| (root.label.as_str(), root)).collect();
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for label in labels {
+        let key = by_label
+            .get(label.as_str())
+            .map(|root| share_group_key(root))
+            .unwrap_or_else(|| format!("path:{label}"));
+        groups.entry(key.clone()).or_insert_with(|| {
+            order.push(key.clone());
+            Vec::new()
+        });
+        groups.entry(key).or_default().push(label.clone());
+    }
+    order
+        .into_iter()
+        .filter_map(|key| groups.remove(&key).map(|labels| (key, labels)))
+        .collect()
+}
+
 /// Network mounts can remain present under `/Volumes` while every read
 /// fails. Poll the same real-read health check the UI uses. A macOS SMB root
 /// that stays unreadable is remounted automatically by `repair_smb_root`, paced
 /// by `SmbReconnectPolicy` (a grace period, exponential backoff, and a stop
 /// after repeated failures). Every root that was unreadable is rescanned once
 /// it reads again, so changes made while it was away are picked up.
+///
+/// A merely slow share (probe timeouts while the NAS is busy) is neither
+/// notified nor rescanned: slow polls are debounced, and a root that was
+/// only ever slow recovers silently with just its reachable entries
+/// restored (#565).
 fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
     tokio::spawn(async move {
         let mut unavailable = HashSet::<String>::new();
+        // Roots whose outage involved a real (non-slow) read error. A root
+        // that was only ever slow recovers silently: reachable entries are
+        // restored but no rescan runs and no notification posts (#565).
+        let mut hard_outage = HashSet::<String>::new();
+        // Consecutive slow polls per root behind the debounce (#565).
+        let mut slow_streaks = HashMap::<String, SlowStreak>::new();
         let mut reconnect = SmbReconnectPolicy::default();
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         // Default `Burst` replays every tick missed while a slow health check
@@ -466,10 +554,15 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 .map(|root| root.label.as_str())
                 .collect::<HashSet<_>>();
             unavailable.retain(|label| configured_labels.contains(label.as_str()));
+            hard_outage.retain(|label| configured_labels.contains(label.as_str()));
+            slow_streaks.retain(|label, _| configured_labels.contains(label.as_str()));
 
             // A share is readable only when every configured root on it is.
-            // A macOS permission denial is excluded: remounting cannot clear a
-            // TCC grant, so those shares are left for the user to fix.
+            // A merely slow root still counts as readable here: the share is
+            // mounted and busy, not dropped, so no remount is attempted
+            // (#565). A macOS permission denial is excluded: remounting
+            // cannot clear a TCC grant, so those shares are left for the
+            // user to fix.
             let now = Instant::now();
             let mut share_readable = HashMap::<String, bool>::new();
             let mut share_denied = HashSet::<String>::new();
@@ -482,7 +575,7 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     continue;
                 };
                 let readable = share_readable.entry(share.to_string()).or_insert(true);
-                *readable &= status.available;
+                *readable &= status.available || status.slow;
                 if status.permission_denied {
                     share_denied.insert(share.to_string());
                 }
@@ -534,6 +627,8 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                                 // separate recovery rescan redundant.
                                 for moved in &updated {
                                     unavailable.remove(&moved.label);
+                                    hard_outage.remove(&moved.label);
+                                    slow_streaks.remove(&moved.label);
                                 }
                                 if let Err(error) =
                                     core.update_media_roots(to_media_roots(&updated)).await
@@ -609,41 +704,107 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
             }
 
             let mut recovered = Vec::<String>::new();
+            // Newly-affected roots since the last tick, notified once per
+            // share rather than once per root (#565).
+            let mut newly_hard: Vec<String> = Vec::new();
             for (root, status) in roots.iter().zip(&health) {
                 if status.available {
+                    if let Some(streak) = slow_streaks.get_mut(&root.label) {
+                        streak.observe_settled();
+                    }
                     if unavailable.remove(&root.label) {
                         tracing::info!(root = %root.label, path = %root.path, "media root recovered");
                         recovered.push(root.label.clone());
                     }
                     continue;
                 }
-                if unavailable.insert(root.label.clone()) {
+                if status.permission_denied {
                     // A macOS TCC denial is not an outage: reconnecting or
                     // waiting never clears it, so point the user straight at
                     // the one-time System Settings grant instead (#196).
-                    let (title, message) = if status.permission_denied {
+                    // This path is immediate and per-root, unchanged.
+                    if let Some(streak) = slow_streaks.get_mut(&root.label) {
+                        streak.observe_settled();
+                    }
+                    hard_outage.insert(root.label.clone());
+                    if unavailable.insert(root.label.clone()) {
+                        let message = format!(
+                            "macOS is blocking SWARM Server from reading \"{}\" at {}.\n\nGrant access once: open System Settings \u{2192} Privacy & Security \u{2192} Files and Folders (or Full Disk Access), turn on \"SWARM Server\", then press Rescan. macOS remembers this choice.",
+                            root.label, root.path,
+                        );
+                        if let Err(error) = core
+                            .library
+                            .record_server_notification(
+                                "error",
+                                "SWARM needs permission to read a media location",
+                                &message,
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "could not save media-root failure notification");
+                        }
+                    }
+                    continue;
+                }
+                if status.slow {
+                    if unavailable.contains(&root.label) {
+                        // A slow poll during an existing outage changes
+                        // nothing; a hard outage stays hard.
+                        continue;
+                    }
+                    let due = slow_streaks
+                        .entry(root.label.clone())
+                        .or_default()
+                        .observe_slow(now);
+                    if !due {
+                        // Under the threshold: noise, not an outage — no
+                        // notification and no rescan later (#565).
+                        continue;
+                    }
+                    slow_streaks.remove(&root.label);
+                    if unavailable.insert(root.label.clone()) {
+                        newly_hard.push(root.label.clone());
+                    }
+                    continue;
+                }
+                // A real I/O error means the root is actually gone: notify
+                // right away, no debounce.
+                if let Some(streak) = slow_streaks.get_mut(&root.label) {
+                    streak.observe_settled();
+                }
+                hard_outage.insert(root.label.clone());
+                if unavailable.insert(root.label.clone()) {
+                    newly_hard.push(root.label.clone());
+                }
+            }
+            if !newly_hard.is_empty() {
+                let errors: HashMap<&str, &str> = roots
+                    .iter()
+                    .zip(&health)
+                    .map(|(root, status)| {
                         (
-                            "SWARM needs permission to read a media location",
-                            format!(
-                                "macOS is blocking SWARM Server from reading \"{}\" at {}.\n\nGrant access once: open System Settings \u{2192} Privacy & Security \u{2192} Files and Folders (or Full Disk Access), turn on \"SWARM Server\", then press Rescan. macOS remembers this choice.",
-                                root.label, root.path,
-                            ),
+                            root.label.as_str(),
+                            status.error.as_deref().unwrap_or("unknown I/O error"),
                         )
-                    } else {
-                        (
-                            "Media storage unavailable",
-                            format!(
-                                "The media root \"{}\" at {} failed a real directory/file read: {}\n\n{}",
-                                root.label,
-                                root.path,
-                                status.error.as_deref().unwrap_or("unknown I/O error"),
-                                "SWARM retries network shares automatically and rescans this root once it reads again. If it stays unavailable, use Repair SMB in Settings.",
-                            ),
-                        )
-                    };
+                    })
+                    .collect();
+                for (_, labels) in group_labels_by_share(&newly_hard, &roots) {
+                    let details = labels
+                        .iter()
+                        .map(|label| {
+                            let root = roots.iter().find(|root| &root.label == label);
+                            let path = root.map_or("?", |root| root.path.as_str());
+                            let error = errors.get(label.as_str()).copied().unwrap_or("unknown I/O error");
+                            format!("The media root \"{label}\" at {path} failed a real directory/file read: {error}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let message = format!(
+                        "{details}\n\nSWARM retries network shares automatically and rescans this root once it reads again. If it stays unavailable, use Repair SMB in Settings.",
+                    );
                     if let Err(error) = core
                         .library
-                        .record_server_notification("error", title, &message)
+                        .record_server_notification("error", "Media storage unavailable", &message)
                         .await
                     {
                         tracing::warn!(%error, "could not save media-root failure notification");
@@ -651,6 +812,17 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 }
             }
             if !recovered.is_empty() {
+                // Roots that were only ever slow never hid titles behind an
+                // outage: restore their reachable entries and stay silent —
+                // no rescan, no notification (#565).
+                let mut hard_recovered = Vec::<String>::new();
+                for label in recovered {
+                    if hard_outage.remove(&label) {
+                        hard_recovered.push(label);
+                    } else {
+                        tracing::info!(root = %label, "slow-only media root readable again; skipping recovery rescan");
+                    }
+                }
                 // Bring back titles hidden by the outage right away, so
                 // playback and the catalog recover while the full rescan
                 // below (which can take minutes on a large share) runs.
@@ -662,47 +834,49 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     ),
                     Err(error) => tracing::warn!(%error, "could not restore entries after SMB recovery"),
                 }
-                match core
-                    .rescan_roots_by_label(&recovered, false, None)
-                    .await
-                {
-                    Ok(report) => {
-                        let message = format!(
-                            "Recovered and rescanned: {}\n\nResult: +{} added, {} updated, {} removed, {} unchanged.",
-                            recovered.join(", "),
-                            report.added,
-                            report.updated,
-                            report.removed,
-                            report.unchanged,
-                        );
-                        if let Err(error) = core
-                            .library
-                            .record_server_notification(
-                                "success",
-                                "Media storage recovered",
-                                &message,
-                            )
-                            .await
-                        {
-                            tracing::warn!(%error, "could not save media-root recovery notification");
+                if hard_recovered.is_empty() {
+                    continue;
+                }
+                for (_, labels) in group_labels_by_share(&hard_recovered, &roots) {
+                    match core.rescan_roots_by_label(&labels, false, None).await {
+                        Ok(report) => {
+                            let message = format!(
+                                "Recovered and rescanned: {}\n\nResult: +{} added, {} updated, {} removed, {} unchanged.",
+                                labels.join(", "),
+                                report.added,
+                                report.updated,
+                                report.removed,
+                                report.unchanged,
+                            );
+                            if let Err(error) = core
+                                .library
+                                .record_server_notification(
+                                    "success",
+                                    "Media storage recovered",
+                                    &message,
+                                )
+                                .await
+                            {
+                                tracing::warn!(%error, "could not save media-root recovery notification");
+                            }
                         }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "media-root recovery rescan failed");
-                        let message = format!(
-                            "Recovered: {}\n\nThe library rescan could not run: {error}",
-                            recovered.join(", "),
-                        );
-                        if let Err(save_error) = core
-                            .library
-                            .record_server_notification(
-                                "error",
-                                "Media storage recovered, but rescan failed",
-                                &message,
-                            )
-                            .await
-                        {
-                            tracing::warn!(%save_error, "could not save recovery-rescan failure notification");
+                        Err(error) => {
+                            tracing::warn!(%error, "media-root recovery rescan failed");
+                            let message = format!(
+                                "Recovered: {}\n\nThe library rescan could not run: {error}",
+                                labels.join(", "),
+                            );
+                            if let Err(save_error) = core
+                                .library
+                                .record_server_notification(
+                                    "error",
+                                    "Media storage recovered, but rescan failed",
+                                    &message,
+                                )
+                                .await
+                            {
+                                tracing::warn!(%save_error, "could not save recovery-rescan failure notification");
+                            }
                         }
                     }
                 }
@@ -737,6 +911,97 @@ fn auto_library_watch_backoff_ticks(consecutive_incomplete: u32) -> u32 {
     match consecutive_incomplete {
         0 => 0,
         n => (1u32 << (n - 1).min(5)).min(MAX_AUTO_LIBRARY_WATCH_BACKOFF_TICKS),
+    }
+}
+
+#[cfg(test)]
+mod slow_share_debounce_tests {
+    use super::settings::{MediaRootSetting, RootAssetType};
+    use super::{
+        group_labels_by_share, share_group_key, SlowStreak, SLOW_OUTAGE_CONSECUTIVE_POLLS,
+    };
+    use std::time::{Duration, Instant};
+
+    fn root(label: &str, path: &str, url: Option<&str>) -> MediaRootSetting {
+        MediaRootSetting {
+            label: label.to_string(),
+            path: path.to_string(),
+            reconnect_url: url.map(str::to_string),
+            asset_type: RootAssetType::default(),
+        }
+    }
+
+    #[test]
+    fn brief_slowness_never_reaches_the_outage_threshold() {
+        let mut streak = SlowStreak::default();
+        let now = Instant::now();
+        // One or two slow polls on a busy share stay silent (#565).
+        for _ in 0..SLOW_OUTAGE_CONSECUTIVE_POLLS - 1 {
+            assert!(!streak.observe_slow(now));
+        }
+        // The Nth consecutive slow poll trips the outage.
+        assert!(streak.observe_slow(now));
+    }
+
+    #[test]
+    fn a_good_poll_resets_the_slow_streak() {
+        let mut streak = SlowStreak::default();
+        let now = Instant::now();
+        for _ in 0..SLOW_OUTAGE_CONSECUTIVE_POLLS - 1 {
+            assert!(!streak.observe_slow(now));
+        }
+        streak.observe_settled();
+        assert!(!streak.observe_slow(now));
+    }
+
+    #[test]
+    fn a_sustained_slow_share_trips_on_elapsed_time() {
+        let mut streak = SlowStreak::default();
+        let first = Instant::now() - Duration::from_secs(61);
+        assert!(!streak.observe_slow(first));
+        // Only two slow polls, but the streak is older than the grace
+        // period, so the second one counts as an outage.
+        assert!(streak.observe_slow(first + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn sibling_roots_on_one_share_group_into_one_notification() {
+        let roots = vec![
+            root("shows", "/Volumes/share/shows", Some("smb://nas/share")),
+            root("music", "/Volumes/share/music", Some("smb://nas/share")),
+            root("movies", "/Volumes/share/movies", Some("smb://nas/share")),
+            root("local", "/media/local", None),
+        ];
+        let groups = group_labels_by_share(
+            &[
+                "shows".to_string(),
+                "music".to_string(),
+                "movies".to_string(),
+                "local".to_string(),
+            ],
+            &roots,
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0].1,
+            vec![
+                "shows".to_string(),
+                "music".to_string(),
+                "movies".to_string()
+            ]
+        );
+        assert_eq!(groups[1].1, vec!["local".to_string()]);
+    }
+
+    #[test]
+    fn roots_without_a_saved_url_group_by_mount_point() {
+        let roots = vec![
+            root("shows", "/Volumes/share/shows", None),
+            root("music", "/Volumes/share/music", None),
+        ];
+        assert_eq!(share_group_key(&roots[0]), share_group_key(&roots[1]));
+        let groups = group_labels_by_share(&["shows".to_string(), "music".to_string()], &roots);
+        assert_eq!(groups.len(), 1);
     }
 }
 

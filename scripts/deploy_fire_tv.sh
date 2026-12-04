@@ -288,6 +288,12 @@ case "$VARIANT" in
     *) echo "Unknown variant '$VARIANT' (expected debug or uat)." >&2; exit 2 ;;
 esac
 
+# Keep the same build version for every install even if HEAD changes mid-run.
+if [ -z "${SWARM_VERSION_CODE:-}" ]; then
+    swarm_git_height="$(git rev-list --count HEAD 2>/dev/null || true)"
+    [ -z "$swarm_git_height" ] || export SWARM_VERSION_CODE="$swarm_git_height"
+fi
+
 echo "==> Building $VARIANT APK ..."
 BUILD_LOG="$(mktemp -t swarm-fire-tv-build.XXXXXX)"
 build_status=0
@@ -375,16 +381,22 @@ for SERIAL in "${SERIALS[@]}"; do
     fi
 
     if [ "$VARIANT" = "uat" ]; then
-        # Sideloaded installs don't get the baseline profile applied by the
-        # installer on Fire OS, and background dexopt only runs during idle
-        # maintenance. Have ProfileInstaller write the bundled profile now,
-        # then AOT-compile against it so the very next launch is fast.
-        echo "==> Compiling $PACKAGE with its baseline profile (speed-profile) ..."
-        "$ADB" -s "$SERIAL" shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE \
-            "$PACKAGE/androidx.profileinstaller.ProfileInstallReceiver" >/dev/null 2>&1 || true
-        sleep 2
-        "$ADB" -s "$SERIAL" shell cmd package compile -f -m speed-profile "$PACKAGE" || \
-            echo "    (profile compile failed; the app still runs, just JIT-warmed instead of AOT)" >&2
+        # Gradle sends the APK's .dm profile metadata. Some TVs compile it
+        # during install. Fall back to ProfileInstaller when they do not.
+        if "$ADB" -s "$SERIAL" shell dumpsys package dexopt </dev/null 2>/dev/null | tr -d '\r' | awk -v pkg="[$PACKAGE]" '
+            /^  \[[^]]+\][[:space:]]*$/ { in_package = ($1 == pkg); next }
+            in_package && /\[status=speed-profile\]/ { compiled = 1 }
+            END { exit !compiled }
+        '; then
+            echo "==> $PACKAGE already compiled with speed-profile on $SERIAL."
+        else
+            echo "==> Compiling $PACKAGE with its baseline profile (speed-profile) ..."
+            "$ADB" -s "$SERIAL" shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE \
+                "$PACKAGE/androidx.profileinstaller.ProfileInstallReceiver" >/dev/null 2>&1 || true
+            sleep 2
+            "$ADB" -s "$SERIAL" shell cmd package compile -f -m speed-profile "$PACKAGE" || \
+                echo "    (profile compile failed; the app still runs, just JIT-warmed instead of AOT)" >&2
+        fi
     fi
 
     echo "==> Force-stopping any previous run and clearing logcat ..."

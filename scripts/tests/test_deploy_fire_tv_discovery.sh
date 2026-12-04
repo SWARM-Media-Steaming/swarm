@@ -70,6 +70,10 @@ if [ "${1:-}" = "-s" ]; then
                 *) echo "Other TV" ;;
             esac
             ;;
+        "shell dumpsys package dexopt")
+            printf '  [other.app]\n    arm: [status=speed-profile]\n'
+            printf '  [app.swarm.tv]\n    arm: [status=%s]\n' "$FAKE_DEXOPT_STATUS"
+            ;;
         "shell pidof app.swarm.tv ") echo 4242 ;;
         *) exit 0 ;;
     esac
@@ -80,30 +84,35 @@ apply_executable "$fake_sdk/platform-tools/adb"
 cat > "$temporary_dir/gradlew" <<'SCRIPT'
 #!/usr/bin/env bash
 printf 'ANDROID_SERIAL=%s %s\n' "${ANDROID_SERIAL:-}" "$*" >> "$FAKE_GRADLE_LOG"
+printf '%s\n' "$SWARM_VERSION_CODE" >> "$FAKE_GRADLE_LOG.versions"
 SCRIPT
 apply_executable "$temporary_dir/gradlew"
 
 output="$temporary_dir/output"
-unset SWARM_FIRE_TV_VARIANT
-set +e
-FAKE_ADB_LOG="$temporary_dir/adb.log" \
-FAKE_GRADLE_LOG="$temporary_dir/gradle.log" \
-ANDROID_HOME="$fake_sdk" \
-JAVA_HOME="$temporary_dir/java" \
-SWARM_GRADLEW="$temporary_dir/gradlew" \
-SWARM_TV_NAME="Bedroom TV" \
-SWARM_RENDEZVOUS_URL="http://192.168.50.10:8080" \
-PATH="$fake_bin:$PATH" \
-    "$DEPLOY" >"$output" 2>&1 <<'CHOICE'
+unset SWARM_FIRE_TV_VARIANT SWARM_VERSION_CODE
+run_deploy() {
+    if FAKE_ADB_LOG="$temporary_dir/adb.log" \
+        FAKE_GRADLE_LOG="$temporary_dir/gradle.log" \
+        FAKE_DEXOPT_STATUS="$1" \
+        ANDROID_HOME="$fake_sdk" \
+        JAVA_HOME="$temporary_dir/java" \
+        SWARM_GRADLEW="$temporary_dir/gradlew" \
+        SWARM_TV_NAME="Bedroom TV" \
+        SWARM_RENDEZVOUS_URL="http://192.168.50.10:8080" \
+        PATH="$fake_bin:$PATH" \
+        "$DEPLOY" >"$output" 2>&1 <<'CHOICE'
 2
 CHOICE
-deploy_status=$?
-set -e
-if [ "$deploy_status" -ne 0 ]; then
-    cat "$output" >&2
-    exit "$deploy_status"
-fi
+    then
+        return 0
+    else
+        deploy_status=$?
+        cat "$output" >&2
+        return "$deploy_status"
+    fi
+}
 
+run_deploy speed-profile
 grep -Fq 'Found 2 Fire TV(s) on the LAN:' "$output"
 grep -Fq '1) Living Room TV | 192.168.50.20' "$output"
 grep -Fq '2) Bedroom TV (preferred) | 192.168.50.30' "$output"
@@ -113,5 +122,14 @@ if grep -Fq 'ANDROID_SERIAL=192.168.50.20:5555 :app:install' "$temporary_dir/gra
     echo "Deployment ignored the selected LAN option." >&2
     exit 1
 fi
+grep -Fq 'app.swarm.tv already compiled with speed-profile on 192.168.50.30:5555.' "$output"
+if grep -Fq 'shell cmd package compile' "$temporary_dir/adb.log"; then
+    echo "Deployment recompiled an existing speed profile." >&2
+    exit 1
+fi
+
+run_deploy run-from-apk
+grep -Fq -- '-s 192.168.50.30:5555 shell cmd package compile -f -m speed-profile app.swarm.tv' "$temporary_dir/adb.log"
+[ "$(sort -u "$temporary_dir/gradle.log.versions")" = "$(git -C "$REPO_ROOT" rev-list --count HEAD)" ]
 
 echo "Fire TV deployment discovery checks passed."

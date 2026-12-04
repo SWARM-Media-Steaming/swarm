@@ -1,0 +1,29 @@
+[package]
+name = "adversarial-security-issue-562-settings"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "settings_fixture.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "pause_persistence"
+path = "pause_persistence.rs"
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tempfile = "3"
+
+[build-dependencies]
+quote = "1"
+syn = { version = "2", features = ["full"] }

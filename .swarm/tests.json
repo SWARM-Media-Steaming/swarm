@@ -2670,6 +2670,41 @@
     },
     {
       "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "adversarial-security-issue-562-settings",
+        "--test",
+        "pause_persistence"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-562-credits-pause-persistence",
+      "name": "Issue #562: starting subtitles preserves a concurrent credits opt-out on restart",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_562_settings/Cargo.toml",
+          "tests/adversarial/security/issue_562_settings/build.rs",
+          "tests/adversarial/security/issue_562_settings/settings_fixture.rs",
+          "tests/adversarial/security/issue_562_settings/pause_persistence.rs",
+          "apps/server/src/ai.rs",
+          "apps/server/src/gui.rs",
+          "apps/server/src/settings.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
         "python3",
         "tests/adversarial/security/issue_536_credits_guard/test_hls_unknown_duration_guard.py"
       ],

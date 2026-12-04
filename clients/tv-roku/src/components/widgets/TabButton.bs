@@ -1,10 +1,19 @@
+import "pkg:/source/Theme.bs"
+
 sub init()
     m.fill = m.top.findNode("fill")
     m.ring = m.top.findNode("ring")
     m.edge = m.top.findNode("edge")
     m.label = m.top.findNode("label")
     m.icon = m.top.findNode("icon")
+    m.fillShape = Swarm.Theme.ShapeEffect(m.fill)
+    m.edgeShape = Swarm.Theme.ShapeEffect(m.edge)
+    m.ringShape = Swarm.Theme.ShapeEffect(m.ring)
     render()
+end sub
+
+sub setTabTextFont()
+    m.label.font = m.top.textFont
 end sub
 
 sub render()
@@ -19,6 +28,16 @@ sub render()
     m.fill.translation = [0, 0]
     m.fill.width = w
     m.fill.height = h
+    radius = 6
+    if m.top.light or m.top.pill then radius = h / 2
+    if m.top.outlined then radius = 13
+    if m.fillShape <> invalid
+        m.fillShape.borderRadius = [radius]
+        m.edgeShape.borderRadius = [radius + 1]
+        m.ringShape.borderRadius = [radius + 3]
+    end if
+    m.edge.color = "0x3A4A6B88"
+    if m.top.outlined then m.edge.color = "0x00C2FF99"
     if m.top.light
         if m.top.isFocused
             m.fill.color = "0x00C2FFFF"
@@ -26,19 +45,15 @@ sub render()
             m.fill.color = "0xFFFFFFFF"
         end if
     else if m.top.isSelected
-        m.fill.color = "0x2A3A58FF"
+        m.fill.color = "0xFFFFFF33"
     else
-        m.fill.color = "0x151F32FF"
+        m.fill.color = "0x101828FF"
     end if
     m.ring.translation = [-3, -3]
     m.ring.width = w + 6
     m.ring.height = h + 6
     m.ring.visible = m.top.isFocused and not m.top.light
-    if m.top.light
-        m.ring.color = "0x00C2FFFF"
-    else
-        m.ring.color = "0x00C2FFFF"
-    end if
+    m.ring.color = "0x00C2FFFF"
     if m.top.iconUri <> invalid and m.top.iconUri <> ""
         m.label.visible = false
         m.icon.visible = true
@@ -54,8 +69,10 @@ sub render()
         m.label.text = m.top.text
         if m.top.light
             m.label.color = "0x101828FF"
-        else
+        else if m.top.isSelected or m.top.isFocused or m.top.outlined
             m.label.color = "0xECF6FFFF"
+        else
+            m.label.color = "0x9FB0C9FF"
         end if
     end if
 end sub

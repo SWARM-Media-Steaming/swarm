@@ -1,11 +1,20 @@
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Artwork.bs"
+import "pkg:/source/Theme.bs"
 
 sub init()
     m.backdrop = m.top.findNode("backdrop")
     m.scrimLeft = m.top.findNode("scrimLeft")
     m.scrimMid = m.top.findNode("scrimMid")
     m.scrimRight = m.top.findNode("scrimRight")
+    scrim = Swarm.Theme.ShapeEffect(m.scrimLeft)
+    m.hasGradientScrim = scrim <> invalid
+    if m.hasGradientScrim
+        m.scrimLeft.width = 1216
+        scrim.gradientStyle = "linear"
+        scrim.gradientAngle = 90
+        scrim.gradientColors = ["0x000000EB", "0x0000008C", "0x00000026"]
+    end if
     m.posterTile = m.top.findNode("poster")
     m.titleLabel = m.top.findNode("title")
     m.metaLine = m.top.findNode("metaLine")
@@ -82,11 +91,13 @@ sub populate()
             end if
             chip = CreateObject("roSGNode", "TabButton")
             chip.text = m.entry.genres[i]
-            chip.buttonWidth = 190
-            chip.buttonHeight = 32
+            chip.buttonWidth = Len(chip.text) * 10 + 32
+            chip.buttonHeight = 36
+            chip.pill = true
+            chip.isSelected = true
             chip.translation = [x, 0]
             m.genreChips.appendChild(chip)
-            x = x + 200
+            x = x + chip.buttonWidth + 10
         end for
     end if
 
@@ -95,10 +106,10 @@ sub populate()
     m.buttonActions = []
     m.focusedIndex = 0
     x = 0
-    x = addButton("Play", "play", x)
-    x = addButton(likeLabel(), "like", x)
-    x = addButton(watchlistLabel(), "watchlist", x)
-    x = addButton("Report a problem", "report", x)
+    x = addButton("Play", "play", x, 89)
+    x = addButton(likeLabel(), "like", x, 109)
+    x = addButton(watchlistLabel(), "watchlist", x, 165)
+    addButton("Report a problem", "report", x, 185)
 
     castNames = castNamesOf(m.entry)
     if castNames.Count() > 0
@@ -112,6 +123,11 @@ sub populate()
         m.overviewLabel.visible = true
     end if
 
+    m.extrasY = 594
+    if not m.overviewLabel.visible
+        m.extrasHeading.translation = [96, 420]
+        m.extrasY = 460
+    end if
     buildExtras()
     applyFocus()
 end sub
@@ -122,8 +138,8 @@ sub onBackdropLoaded()
         m.backdrop.uri = localPath
         m.backdrop.visible = true
         m.scrimLeft.visible = true
-        m.scrimMid.visible = true
-        m.scrimRight.visible = true
+        m.scrimMid.visible = not m.hasGradientScrim
+        m.scrimRight.visible = not m.hasGradientScrim
     end if
 end sub
 
@@ -203,15 +219,17 @@ function watchlistLabel() as string
     return "+ Watchlist"
 end function
 
-function addButton(text as string, action as string, x as float) as float
+function addButton(text as string, action as string, x as float, buttonSize as integer) as float
     btn = CreateObject("roSGNode", "SwarmButton")
     btn.text = text
-    btn.buttonWidth = 220
+    btn.buttonWidth = buttonSize
+    btn.buttonHeight = 54
+    btn.rounded = true
     btn.translation = [x, 0]
     m.buttonsGroup.appendChild(btn)
     m.buttons.Push(btn)
     m.buttonActions.Push(action)
-    return x + 232
+    return x + buttonSize + 13
 end function
 
 sub applyFocus()
@@ -223,7 +241,7 @@ sub applyFocus()
         for i = 0 to m.extraButtons.Count() - 1
             m.extraButtons[i].isFocused = (m.focusZone = "extras" and i = m.extraIndex)
         end for
-        m.extrasRow.translation = [60 - first * 312, 534]
+        m.extrasRow.translation = [96 - first * 312, m.extrasY]
     end if
     if m.pickerOpen = true
         for i = 0 to m.pickerButtonNodes.Count() - 1

@@ -1,0 +1,31 @@
+import "pkg:/source/Http.bs"
+
+sub init()
+    m.top.functionName = "runSettingsRequest"
+end sub
+
+sub runSettingsRequest()
+    if m.top.requestKind = "health"
+        request = CreateObject("roUrlTransfer")
+        request.SetUrl(m.top.baseUrl + "/health")
+        request.SetCertificatesFile("common:/certs/ca-bundle.crt")
+        port = CreateObject("roMessagePort")
+        request.SetMessagePort(port)
+        ok = false
+        if request.AsyncGetToString()
+            event = wait(10000, port)
+            if type(event) = "roUrlEvent" and event.GetResponseCode() = 200
+                ok = LCase(event.GetString().Trim()) = "ok"
+            end if
+        end if
+        m.top.settingsResult = { ok: ok }
+    else
+        path = m.top.baseUrl + "/notifications/" + m.top.deviceId
+        if m.top.requestKind = "dismiss"
+            response = Swarm.Http.PostJson(path + "/" + m.top.notificationId + "/dismiss", {}, m.top.authToken)
+        else
+            response = Swarm.Http.Get(path, m.top.authToken)
+        end if
+        m.top.settingsResult = { ok: response.ok, notifications: response.json }
+    end if
+end sub

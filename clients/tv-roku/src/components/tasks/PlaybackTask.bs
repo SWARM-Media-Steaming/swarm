@@ -22,11 +22,16 @@ sub doNegotiate()
     if m.top.startPositionSecs <> invalid and m.top.startPositionSecs > 0
         positionSecs = Int(m.top.startPositionSecs)
     end if
+    capabilities = Swarm.Capability.Baseline()
+    if m.top.mediaKind = "track"
+        capabilities.containers.Append(["mp3", "flac", "aac"])
+        capabilities.audio_codecs.Push("flac")
+    end if
     payload = {
-        capabilities: Swarm.Capability.Baseline()
+        capabilities: capabilities
         start_position_secs: positionSecs
         prefer_direct: true
-        preview: false
+        preview: m.top.preview
     }
     print "PlaybackTask: POST "; m.top.baseUrl; "/play/"; m.top.entryKey
     response = Swarm.Http.PostJson(m.top.baseUrl + "/play/" + m.top.entryKey, payload, m.top.authToken)
@@ -43,6 +48,10 @@ sub doNegotiate()
     end if
 
     json = response.json
+    if m.top.cancelRequested
+        Swarm.Http.PostJson(m.top.baseUrl + "/stop/" + json.session_id, {}, m.top.authToken)
+        return
+    end if
     subtitles = []
     if json.subtitles <> invalid
         subtitles = json.subtitles
@@ -54,6 +63,7 @@ sub doNegotiate()
         maxBitrate: json.max_bitrate
         sessionId: json.session_id
         subtitles: subtitles
+        lyrics: json.lyrics
     }
 end sub
 

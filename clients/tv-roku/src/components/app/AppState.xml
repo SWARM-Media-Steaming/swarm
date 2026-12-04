@@ -9,12 +9,8 @@
 -->
 <component name="AppState" extends="Node">
     <interface>
-        <!-- Navigation. previousScreen/previousScreenData form the single-
-             level-at-a-time back chain (mirrors UiState.previous). -->
         <field id="currentScreen" type="string" value="loading" alwaysNotify="true" />
         <field id="screenData" type="assocarray" alwaysNotify="true" />
-        <field id="previousScreen" type="string" />
-        <field id="previousScreenData" type="assocarray" />
 
         <!-- Session / connection (see http-client-contract.md). -->
         <field id="authToken" type="string" />
@@ -53,8 +49,12 @@
              state-model.md's "Playback session & negotiation discipline". -->
         <field id="activeSessionId" type="string" />
         <field id="activeServerBaseUrl" type="string" />
+        <field id="browsePreviewRequest" type="assocarray" alwaysNotify="true" />
+        <field id="musicRequest" type="assocarray" alwaysNotify="true" />
+        <field id="musicDockRequested" type="boolean" alwaysNotify="true" />
 
         <function name="pushScreen" />
+        <function name="replacePlayerWithSeasons" />
         <function name="popScreen" />
         <function name="notify" />
     </interface>

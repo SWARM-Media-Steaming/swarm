@@ -1,25 +1,24 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<!--
-  Artist albums/tracks -- Roku analogue of the Fire TV music browser
-  (#495): albums on the left, the highlighted album's tracks on the
-  right. Up/Down stay in the current pane; Center/Right enters the track
-  list; Left/Back from a track returns to the albums.
--->
 <component name="AlbumsScreen" extends="Group">
     <interface>
         <field id="appState" type="node" onChange="onAppStateSet" />
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <Group id="leftPane" translation="[40,28]">
-            <PosterTile id="artistArt" translation="[0,0]" tileWidth="96" tileHeight="96" />
-            <Label id="artistName" translation="[106,10]" width="190" wrap="true" maxLines="2" color="0xECF6FFFF" />
-            <Label id="artistMeta" translation="[106,0]" width="190" color="0x9FB0C9FF" />
-            <Group id="albumList" translation="[0,0]" />
+        <Group id="leftPane" translation="[85,56]">
+            <PosterTile id="artistArt" tileWidth="96" tileHeight="96" placeholderType="Album" />
+            <Label id="artistName" translation="[114,16]" width="285" wrap="true" maxLines="2" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="artistMeta" translation="[114,57]" width="285" font="font:SmallSystemFont" color="0x9FB0C9FF" />
+            <Group id="albumViewport" translation="[0,124]" clippingRect="[-4,-4,408,514]">
+                <Group id="albumList" />
+            </Group>
         </Group>
-        <Group id="rightPane" translation="[370,28]">
-            <Label id="albumHeading" translation="[0,0]" color="0xECF6FFFF" />
-            <Group id="trackList" translation="[0,0]" />
+        <Group id="rightPane" translation="[522,56]">
+            <Label id="albumHeading" width="584" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="albumTrackCount" translation="[592,4]" width="80" horizAlign="right" font="font:SmallSystemFont" color="0x9FB0C9FF" />
+            <Group id="trackViewport" translation="[0,52]" clippingRect="[-4,-4,680,572]">
+                <Group id="trackList" />
+            </Group>
         </Group>
     </children>
 </component>

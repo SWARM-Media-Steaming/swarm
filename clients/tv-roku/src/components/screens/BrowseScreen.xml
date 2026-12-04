@@ -2,36 +2,41 @@
 <!--
   Tabbed browse -- Roku analogue of CatalogScreen.kt's Netflix-style page:
   top bar (search, Movies/Shows/Music tabs, Ask Buzz, settings), a genre
-  chip row ranked by asset count, a Recently Added landscape row, and a
-  Top Rated portrait row. Tabs are navigation (switching drops the genre
+  chip row ranked by asset count plus Recently Added and Top Rated
+  portrait shelves. Tabs are navigation (switching drops the genre
   filter, focus stays on the tab); genre chips toggle a filter; search is
   submit-only via the native keyboard dialog.
 -->
 <component name="BrowseScreen" extends="Group">
     <interface>
         <field id="appState" type="node" onChange="onAppStateSet" />
+        <function name="applyShelfPreview" />
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <Group id="topBar" translation="[40,16]">
-            <TabButton id="searchBtn" translation="[0,0]" buttonWidth="64" buttonHeight="48" iconUri="pkg:/images/search_icon.png" />
-            <TabButton id="moviesBtn" translation="[72,0]" buttonWidth="130" buttonHeight="48" text="Movies" />
-            <TabButton id="showsBtn" translation="[210,0]" buttonWidth="130" buttonHeight="48" text="Shows" />
-            <TabButton id="musicBtn" translation="[348,0]" buttonWidth="130" buttonHeight="48" text="Music" />
-            <TabButton id="buzzBtn" translation="[994,0]" buttonWidth="150" buttonHeight="48" text="Ask Buzz" light="true" />
-            <Rectangle id="settingsRing" translation="[1149,-3]" width="54" height="54" visible="false" color="0x00C2FFFF" />
-            <Poster id="settingsIcon" translation="[1152,0]" width="48" height="48" uri="pkg:/images/gear_circle.png" />
+        <Group id="catalogViewport" clippingRect="[43, 96, 1194, 595]">
+            <Group id="content">
+                <Group id="genreRow" translation="[59,110]" />
+                <Label id="recentHeader" color="0x9FB0C9FF" font="font:MediumBoldSystemFont" visible="false" text="Recently Added" />
+                <Group id="recentRow" />
+                <Label id="topHeader" color="0x9FB0C9FF" font="font:MediumBoldSystemFont" visible="false" text="Top Rated" />
+                <Group id="topRow" />
+            </Group>
         </Group>
-        <Label id="loadingLabel" translation="[440,330]" width="400" horizAlign="center" color="0x9FB0C9FF" text="Buzzing up your stream..." />
+        <Group id="topBar" translation="[43,29]">
+            <TabButton id="searchBtn" buttonWidth="77" buttonHeight="58" iconUri="pkg:/images/search_icon.png" />
+            <TabButton id="moviesBtn" translation="[88,0]" buttonWidth="117" buttonHeight="58" text="Movies" />
+            <TabButton id="showsBtn" translation="[215,0]" buttonWidth="111" buttonHeight="58" text="Shows" />
+            <TabButton id="musicBtn" translation="[338,0]" buttonWidth="107" buttonHeight="58" text="Music" />
+            <TabButton id="clearSearchBtn" translation="[456,2]" buttonHeight="55" light="true" textFont="font:SmallestSystemFont" visible="false" />
+            <TabButton id="buzzBtn" translation="[1012,2]" buttonWidth="113" buttonHeight="55" text="Ask Buzz" light="true" />
+            <Rectangle id="settingsRing" translation="[1132,-4]" width="67" height="67" visible="false" color="0x00C2FFFF" />
+            <Poster id="settingsIcon" translation="[1136,0]" width="59" height="59" uri="pkg:/images/gear_circle.png" />
+        </Group>
+        <Group id="catalogLoadingArtwork">
+            <Poster uri="pkg:/images/mascot.png" translation="[532,270]" width="216" height="216" loadDisplayMode="scaleToFit" />
+            <Label translation="[400,502]" width="480" horizAlign="center" color="0x9FB0C9FF" text="Buzzing up your stream…" />
+        </Group>
         <Label id="emptyLabel" translation="[60,120]" width="1160" color="0x9FB0C9FF" visible="false" wrap="true" />
-        <Group id="content">
-            <Group id="genreRow" translation="[40,88]" />
-            <Label id="recentHeader" translation="[40,0]" color="0xECF6FFFF" visible="false" text="Recently Added" />
-            <Group id="recentRow" translation="[40,0]" />
-            <Label id="topHeader" translation="[40,0]" color="0xECF6FFFF" visible="false" text="Top Rated" />
-            <Group id="topRow" translation="[40,0]" />
-            <Label id="thirdHeader" translation="[40,0]" color="0xECF6FFFF" visible="false" text="" />
-            <Group id="thirdRow" translation="[40,0]" />
-        </Group>
     </children>
 </component>

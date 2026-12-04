@@ -3,6 +3,7 @@ import "pkg:/source/Theme.bs"
 sub init()
     m.bg = m.top.findNode("bg")
     m.label = m.top.findNode("label")
+    m.buttonIcon = m.top.findNode("buttonIcon")
     render()
 end sub
 
@@ -14,6 +15,12 @@ sub render()
     m.label.width = w
     m.label.height = h
     m.label.text = m.top.text
+    radius = m.top.cornerRadius
+    if m.top.rounded then radius = h / 2
+    if radius > 0 and m.buttonShape = invalid
+        m.buttonShape = Swarm.Theme.ShapeEffect(m.bg)
+    end if
+    if m.buttonShape <> invalid then m.buttonShape.borderRadius = [radius]
 
     if not m.top.isEnabled
         m.bg.color = Swarm.Theme.MutedColor
@@ -24,8 +31,24 @@ sub render()
     else if m.top.isFocused
         m.bg.color = Swarm.Theme.Accent
         m.label.color = Swarm.Theme.OnAccent
+    else if m.top.quiet
+        m.bg.color = "0xECF6FF33"
+        m.label.color = Swarm.Theme.TextColor
     else
         m.bg.color = "0xFFFFFFFF"
         m.label.color = Swarm.Theme.OnAccent
+    end if
+    hasIcon = m.top.iconUri <> ""
+    m.label.visible = not hasIcon
+    m.buttonIcon.visible = hasIcon
+    if hasIcon
+        iconSize = 25
+        if m.top.isFocused then iconSize = 29
+        m.buttonIcon.width = iconSize
+        m.buttonIcon.height = iconSize
+        m.buttonIcon.translation = [(w - iconSize) / 2, (h - iconSize) / 2]
+        m.buttonIcon.uri = m.top.iconUri
+        m.buttonIcon.blendColor = m.label.color
+        m.buttonIcon.audioGuideText = m.top.text
     end if
 end sub

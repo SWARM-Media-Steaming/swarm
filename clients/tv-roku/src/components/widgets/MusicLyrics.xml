@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MusicLyrics" extends="Group">
+    <interface>
+        <field id="lyrics" type="assocarray" onChange="loadLyrics" />
+        <field id="position" type="float" onChange="onLyricsPosition" />
+        <function name="scrollLyrics" />
+    </interface>
+    <children>
+        <Rectangle id="lyricsBackdrop" width="556" height="404" color="0x00000080" />
+        <Label translation="[24,18]" text="Lyrics" color="0xECF6FFFF" font="font:MediumBoldSystemFont" />
+        <Label id="lyricsProvider" translation="[105,24]" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+        <Group id="lyricLines" translation="[24,63]" />
+    </children>
+</component>

@@ -1,0 +1,65 @@
+import "pkg:/source/Registry.bs"
+import "pkg:/source/CatalogCards.bs"
+
+namespace Swarm.QuickAccess
+    function CatalogRows(entries as object, groups as object, kind as string) as object
+        watch = Swarm.Registry.WatchSnapshot()
+        savedList = Swarm.Registry.WatchlistSnapshot()
+        continuing = []
+        watchlist = []
+        if kind = "movie"
+            for each asset in entries
+                if asset.kind = "movie" and (asset.extra_type = invalid or asset.extra_type = "")
+                    saved = watch[asset.fingerprint]
+                    if inProgress(saved)
+                        continuing.Push({ item: asset, representative: asset, saved: saved, updatedAt: saved.updatedAt, title: Swarm.CatalogCards.MediaTitle(asset, kind) })
+                    end if
+                    if savedList.DoesExist("movie:" + asset.fingerprint) and (saved = invalid or not saved.watched)
+                        watchlist.Push({ item: asset, representative: asset, title: Swarm.CatalogCards.MediaTitle(asset, kind) })
+                    end if
+                end if
+            end for
+        else if kind = "show"
+            byEpisode = {}
+            for each saved in watch
+                state = watch[saved]
+                if state.showTitle <> invalid
+                    key = state.showTitle + "/" + state.season.ToStr() + "/" + state.episode.ToStr()
+                    previous = byEpisode[key]
+                    if previous = invalid or state.updatedAt > previous.updatedAt then byEpisode[key] = state
+                end if
+            end for
+            for each show in groups
+                last = invalid
+                hasRegular = false
+                watchedAll = true
+                titleKey = LCase(show.title.Trim())
+                for each asset in show.episodes
+                    saved = watch[asset.fingerprint]
+                    if saved = invalid and asset.season <> invalid and asset.episode <> invalid
+                        saved = byEpisode[titleKey + "/" + asset.season.ToStr() + "/" + asset.episode.ToStr()]
+                    end if
+                    if Swarm.CatalogGrouping.IsSequentialEpisode(asset)
+                        hasRegular = true
+                        if saved = invalid or not saved.watched then watchedAll = false
+                    end if
+                    if inProgress(saved) and (last = invalid or saved.updatedAt > last.updatedAt)
+                        last = { item: asset, representative: asset, saved: saved, updatedAt: saved.updatedAt, title: show.title, show: show }
+                    end if
+                end for
+                if last <> invalid then continuing.Push(last)
+                if savedList.DoesExist("show:" + titleKey) and (not hasRegular or not watchedAll)
+                    representative = Swarm.CatalogGrouping.FirstEpisode(show.episodes)
+                    if representative <> invalid then watchlist.Push({ item: show, representative: representative, title: show.title })
+                end if
+            end for
+        end if
+        continuing.SortBy("updatedAt", "r")
+        watchlist.SortBy("title", "i")
+        return { continuing: continuing, watchlist: watchlist }
+    end function
+
+    function inProgress(saved as dynamic) as boolean
+        return saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0
+    end function
+end namespace

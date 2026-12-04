@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MusicPlayerScreen" extends="Group">
+    <interface>
+        <field id="appState" type="node" onChange="observeMusicRequests" />
+        <field id="expanded" type="boolean" onChange="renderMusicVisibility" />
+        <field id="miniFocused" type="boolean" onChange="renderMusicDockFocus" />
+        <function name="closeMusic" />
+    </interface>
+    <children>
+        <Audio id="musicAudio" />
+        <Group id="musicFullScreen" visible="false">
+            <Rectangle width="1280" height="720" color="0x000000FF" />
+            <Poster id="musicBackdrop" width="1280" height="720" loadDisplayMode="scaleToZoom" visible="false" />
+            <Rectangle id="musicScrim" width="1280" height="720" color="0x000000BB" />
+            <Poster id="musicMascot" uri="pkg:/images/mascot.png" translation="[475,70]" width="330" height="330" loadDisplayMode="scaleToFit" />
+            <PosterTile id="musicCover" translation="[430,44]" tileWidth="420" tileHeight="420" visible="false" />
+            <MusicLyrics id="musicLyrics" translation="[646,49]" visible="false" />
+            <Label id="musicTitle" translation="[64,490]" width="1152" height="47" horizAlign="center" font="font:LargeBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="musicSubtitle" translation="[64,537]" width="1152" horizAlign="center" color="0x9FB0C9FF" />
+            <Label id="musicNext" translation="[64,568]" width="1152" horizAlign="center" font="font:SmallSystemFont" color="0x9FB0C9FF" />
+            <Group id="musicControls" translation="[381,613]">
+                <SwarmButton id="musicShuffle" text="Shuffle off" iconUri="pkg:/images/music/shuffle.png" buttonWidth="78" buttonHeight="54" rounded="true" />
+                <SwarmButton id="musicPrevious" text="Previous" iconUri="pkg:/images/music/previous.png" translation="[88,0]" buttonWidth="78" buttonHeight="54" rounded="true" />
+                <SwarmButton id="musicPlay" text="Play" iconUri="pkg:/images/music/play.png" translation="[176,0]" buttonWidth="78" buttonHeight="54" rounded="true" />
+                <SwarmButton id="musicSkip" text="Next" iconUri="pkg:/images/music/next.png" translation="[264,0]" buttonWidth="78" buttonHeight="54" rounded="true" />
+                <SwarmButton id="musicLike" text="Like" iconUri="pkg:/images/music/like.png" translation="[352,0]" buttonWidth="78" buttonHeight="54" rounded="true" />
+                <SwarmButton id="musicClose" text="Close" iconUri="pkg:/images/music/close.png" translation="[440,0]" buttonWidth="78" buttonHeight="54" rounded="true" />
+            </Group>
+            <Label id="musicStatus" translation="[64,677]" width="1152" horizAlign="center" font="font:SmallSystemFont" color="0x9FB0C9FF" />
+        </Group>
+        <Group id="musicMiniBar" translation="[1090,616]" visible="false">
+            <Rectangle id="musicMiniOutline" translation="[-3,-3]" width="76" height="76" color="0x00C2FFFF" visible="false" />
+            <Rectangle id="musicMiniFill" width="70" height="70" color="0x151F32FF" />
+            <Poster id="musicMiniArt" width="70" height="70" loadDisplayMode="scaleToZoom" />
+            <Poster id="musicMiniStatus" translation="[50,50]" width="16" height="16" uri="pkg:/images/music/pause.png" />
+            <SwarmButton id="musicMiniClose" translation="[81,4]" buttonWidth="62" buttonHeight="62" cornerRadius="12" iconUri="pkg:/images/music/close.png" text="Stop music" />
+        </Group>
+    </children>
+</component>

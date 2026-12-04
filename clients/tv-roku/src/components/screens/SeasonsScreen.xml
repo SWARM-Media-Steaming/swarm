@@ -11,15 +11,17 @@
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <Group id="leftPane" translation="[40,28]">
-            <PosterTile id="showPoster" translation="[0,0]" tileWidth="96" tileHeight="144" />
-            <Label id="showTitle" translation="[106,0]" width="190" wrap="true" maxLines="2" color="0xECF6FFFF" />
-            <Label id="showMeta" translation="[106,0]" width="190" color="0x9FB0C9FF" />
-            <Group id="paneButtons" translation="[0,0]" />
-            <Group id="seasonList" translation="[0,0]" />
+        <Group id="leftPane" translation="[85,56]">
+            <PosterTile id="showPoster" tileWidth="85" tileHeight="128" placeholderType="Show" />
+            <Label id="showTitle" translation="[104,25]" width="296" wrap="true" maxLines="2" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="showMeta" translation="[104,77]" width="296" font="font:SmallSystemFont" color="0x9FB0C9FF" />
+            <Group id="paneButtons" translation="[0,147]" />
+            <Group id="seasonViewport" translation="[0,224]" clippingRect="[-4,-4,408,414]">
+                <Group id="seasonList" />
+            </Group>
         </Group>
-        <Group id="rightPane" translation="[370,28]">
-            <Group id="episodeList" translation="[0,0]" />
+        <Group id="rightPane" translation="[522,56]" clippingRect="[-4,-4,680,628]">
+            <Group id="episodeList" />
         </Group>
     </children>
 </component>

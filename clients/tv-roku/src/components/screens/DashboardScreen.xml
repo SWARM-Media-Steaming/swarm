@@ -10,7 +10,7 @@
 <component name="DashboardScreen" extends="Group">
     <interface>
         <field id="appState" type="node" onChange="onAppStateSet" />
-        <field id="screenData" type="assocarray" />
+        <field id="screenData" type="assocarray" onChange="onDashboardScreenData" />
     </interface>
     <children>
         <Label id="heading" translation="[120, 90]" text="SWARM" color="0x00C2FFFF" />
@@ -20,7 +20,7 @@
         <!-- Pairing overlay -->
         <Group id="pairingOverlay" visible="false">
             <Rectangle color="0x000000D8" width="1920" height="1080" />
-            <Group translation="[810, 380]">
+            <Group translation="[490, 200]">
                 <Rectangle id="pairingCard" width="300" height="320" color="0x151F32FF" />
                 <Label id="pairingTitle" translation="[24, 24]" width="252" text="Pair with this server" color="0xECF6FFFF" />
                 <Label id="pairingBody" translation="[24, 64]" width="252" wrap="true" color="0x9FB0C9FF" text="Enter this code on the media server's SWARM page" />

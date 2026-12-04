@@ -10,6 +10,10 @@
 <component name="SwarmButton" extends="Group">
     <interface>
         <field id="text" type="string" value="" onChange="render" />
+        <field id="iconUri" type="string" value="" onChange="render" />
+        <field id="quiet" type="boolean" value="false" onChange="render" />
+        <field id="rounded" type="boolean" value="false" onChange="render" />
+        <field id="cornerRadius" type="float" value="0" onChange="render" />
         <field id="buttonWidth" type="float" value="220" onChange="render" />
         <field id="buttonHeight" type="float" value="50" onChange="render" />
         <field id="isFocused" type="boolean" value="false" onChange="render" />
@@ -19,5 +23,6 @@
     <children>
         <Rectangle id="bg" />
         <Label id="label" horizAlign="center" vertAlign="center" />
+        <Poster id="buttonIcon" visible="false" />
     </children>
 </component>

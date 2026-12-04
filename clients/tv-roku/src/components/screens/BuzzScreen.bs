@@ -112,39 +112,44 @@ end function
 function addButton(text as string, action as object, x as integer) as integer
     btn = CreateObject("roSGNode", "SwarmButton")
     btn.text = text
-    btn.buttonWidth = 260
+    btn.buttonWidth = 218
+    btn.rounded = true
     btn.translation = [x, 0]
     m.buttonsGroup.appendChild(btn)
     m.buttons.Push(btn)
     m.buttonKinds.Push(action)
-    return x + 272
+    return x + 232
 end function
 
 sub layout()
-    y = 300
-    m.buzzTitle.translation = [420, y]
+    textBounds = m.buzzText.boundingRect()
+    y = 253 + textBounds.height + 14
+    m.buzzTitle.translation = [464, y]
     if m.buzzTitle.visible
         y = y + 40
     end if
-    m.buzzReasons.translation = [420, y]
+    m.buzzReasons.translation = [464, y]
     if m.buzzReasons.visible
         if m.reasonLines = invalid
             m.reasonLines = 0
         end if
         y = y + m.reasonLines * 26 + 12
     end if
-    m.buzzError.translation = [420, y]
+    m.buzzError.translation = [464, y]
     if m.buzzError.visible
         y = y + 30
     end if
-    m.buzzLoading.translation = [420, y]
-    m.buttonsGroup.translation = [420, y + 24]
+    m.buzzLoading.translation = [464, y]
+    m.buttonsGroup.translation = [464, y + 24]
 end sub
 
 sub applyFocus()
     for i = 0 to m.buttons.Count() - 1
         m.buttons[i].isFocused = (i = m.focusedIndex)
     end for
+    firstVisibleButton = m.focusedIndex - 2
+    if firstVisibleButton < 0 then firstVisibleButton = 0
+    m.buttonsGroup.translation = [464 - firstVisibleButton * 232, m.buttonsGroup.translation[1]]
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean

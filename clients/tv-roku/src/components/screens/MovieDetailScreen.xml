@@ -11,20 +11,24 @@
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <Poster id="backdrop" translation="[0,0]" width="1280" height="720" visible="false" />
-        <Rectangle id="scrimLeft" translation="[0,0]" width="560" height="720" color="0x000000E6" visible="false" />
-        <Rectangle id="scrimMid" translation="[560,0]" width="380" height="720" color="0x0000008C" visible="false" />
-        <Rectangle id="scrimRight" translation="[940,0]" width="340" height="720" color="0x00000026" visible="false" />
-        <PosterTile id="poster" translation="[60,60]" tileWidth="170" tileHeight="255" />
-        <Label id="title" translation="[260,60]" width="940" color="0xECF6FFFF" />
-        <Label id="metaLine" translation="[260,112]" width="940" color="0x9FB0C9FF" />
-        <Group id="genreChips" translation="[260,148]" />
-        <Group id="buttons" translation="[260,196]" />
-        <Label id="castHeading" translation="[260,252]" text="Cast" color="0x9FB0C9FF" visible="false" />
-        <Label id="castLine" translation="[260,272]" width="940" color="0xECF6FFFF" visible="false" />
-        <Label id="overview" translation="[60,340]" width="1160" wrap="true" maxLines="5" color="0x9FB0C9FF" visible="false" />
-        <Label id="extrasHeading" translation="[60,500]" width="1160" text="Extras" visible="false" color="0xECF6FFFF" />
-        <Group id="extrasRow" translation="[60,534]" />
+        <Poster id="backdrop" translation="[32,18]" width="1216" height="684" visible="false" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="scrimLeft" translation="[32,18]" width="560" height="684" color="0x000000E6" visible="false" />
+        <Rectangle id="scrimMid" translation="[592,18]" width="380" height="684" color="0x0000008C" visible="false" />
+        <Rectangle id="scrimRight" translation="[972,18]" width="276" height="684" color="0x00000026" visible="false" />
+        <PosterTile id="poster" translation="[96,56]" tileWidth="227" tileHeight="340" placeholderType="Movie" />
+        <Group id="movieInfo" translation="[365,81]">
+            <Label id="title" width="820" wrap="true" maxLines="2" font="font:LargeBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="metaLine" translation="[0,86]" width="820" color="0x9FB0C9FF" />
+            <Group id="genreChips" translation="[0,121]" />
+            <Group id="buttons" translation="[0,172]" />
+            <Label id="castHeading" translation="[0,243]" text="Cast" color="0x9FB0C9FF" font="font:SmallBoldSystemFont" visible="false" />
+            <Label id="castLine" translation="[0,267]" width="820" color="0xECF6FFFF" font="font:SmallSystemFont" visible="false" />
+        </Group>
+        <Label id="overview" translation="[96,420]" width="1088" height="136" wrap="true" maxLines="5" color="0x9FB0C9FF" visible="false" />
+        <Label id="extrasHeading" translation="[96,555]" width="1088" text="Extras" visible="false" color="0xECF6FFFF" font="font:MediumBoldSystemFont" />
+        <Group id="extrasViewport" clippingRect="[90,408,1104,242]">
+            <Group id="extrasRow" translation="[96,594]" />
+        </Group>
         <Group id="pickerOverlay" visible="false">
             <Rectangle translation="[0,0]" width="1280" height="720" color="0x000000D8" />
             <Rectangle translation="[440,150]" width="400" height="420" color="0x151F32FF" />

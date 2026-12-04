@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="SettingsRequestTask" extends="Task">
+    <interface>
+        <field id="requestKind" type="string" />
+        <field id="baseUrl" type="string" />
+        <field id="authToken" type="string" />
+        <field id="deviceId" type="string" />
+        <field id="notificationId" type="string" />
+        <field id="settingsResult" type="assocarray" alwaysNotify="true" />
+    </interface>
+</component>

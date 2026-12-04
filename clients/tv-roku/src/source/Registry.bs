@@ -138,6 +138,14 @@ namespace Swarm.Registry
     ' showTitle/season/episode identity is supplied, falls back to a scan
     ' for the most recently updated entry with a matching identity -- this
     ' is what lets a post-recode fingerprint recover pre-recode progress.
+    function WatchSnapshot() as object
+        return ReadMap(SectionWatch, "entries")
+    end function
+
+    function WatchlistSnapshot() as object
+        return ReadMap(SectionLists, "watchlist")
+    end function
+
     function GetWatchState(fingerprint as string, showTitle = invalid as dynamic, season = invalid as dynamic, episode = invalid as dynamic) as dynamic
         all = ReadMap(SectionWatch, "entries")
         if all.DoesExist(fingerprint)

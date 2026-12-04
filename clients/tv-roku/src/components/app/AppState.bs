@@ -1,12 +1,15 @@
-' AppState's own logic: the one bit of stack-management behavior tightly
-' coupled to its data (pushScreen/popScreen), plus the toast helper. Screens
-' otherwise read/write AppState's plain fields directly.
+' Navigation history and toast dispatch shared by the screens.
+
+sub init()
+    m.navigationHistory = []
+end sub
 
 ' params: { screen: string, data: assocarray (optional) }
 function pushScreen(params as object) as void
     state = m.top
-    state.previousScreen = state.currentScreen
-    state.previousScreenData = state.screenData
+    if state.currentScreen <> "loading"
+        m.navigationHistory.Push({ screen: state.currentScreen, data: state.screenData })
+    end if
     ' screenData MUST be assigned before currentScreen: MainScene reacts
     ' to currentScreen by mounting the new screen and handing it the
     ' then-current screenData. In the other order the screen mounts with
@@ -23,16 +26,24 @@ end function
 
 function popScreen(params = invalid as dynamic) as void
     state = m.top
-    if state.previousScreen <> ""
+    if m.navigationHistory.Count() > 0
+        previous = m.navigationHistory.Pop()
         ' Same ordering rule as pushScreen: data first, then the screen.
-        state.screenData = state.previousScreenData
-        state.currentScreen = state.previousScreen
-        state.previousScreen = ""
-        state.previousScreenData = {}
+        state.screenData = previous.data
+        state.currentScreen = previous.screen
     end if
 end function
 
 ' params: { message: string, kind: "success" | "warning" | "error" }
 function notify(params as object) as void
     m.top.notification = params
+end function
+
+function replacePlayerWithSeasons(data as object) as void
+    if m.navigationHistory.Count() > 0
+        lastScreen = m.navigationHistory.Peek()
+        if lastScreen.screen = "seasons" then m.navigationHistory.Pop()
+    end if
+    m.top.screenData = data
+    m.top.currentScreen = "seasons"
 end function

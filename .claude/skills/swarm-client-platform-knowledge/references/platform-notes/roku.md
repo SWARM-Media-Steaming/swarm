@@ -156,3 +156,19 @@ machinery — it solves a problem (QUIC mTLS peer identity) Roku's transport doe
       measurement, not guesswork.
 - [ ] Confirm the `ArtworkTask` pool keeps a 5-wide scrolling grid populated acceptably;
       revisit the query-token fallback idea only if it doesn't.
+
+## Hardware parity observations
+
+Backyard 55 is the onn. Roku used for the ECP regression suite. The TV
+exposes its location separately from its model-derived device name. The
+Fire TV reference is Michael's 4th TV, operated through ADB to capture
+screen layout and remote behavior.
+
+The real catalog exposes different behavior from compiler-only checks.
+Audio-only HLS yielded media player error `-3` for a tested track. The native
+Audio node advanced through the same FLAC source once the Roku requested
+a supported direct-play container. Treat additional HLS and direct
+formats as separate test cases.
+
+See [TV-RULES.md](../../../../../clients/tv-roku/TV-RULES.md) for scene
+lifecycle, artwork geometry, remote focus, and test setup.

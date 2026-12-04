@@ -1,0 +1,179 @@
+import "pkg:/source/Theme.bs"
+
+sub init()
+    m.previewVideo = m.top.findNode("previewVideo")
+    m.previewOutline = m.top.findNode("previewOutline")
+    Swarm.Theme.RoundCorners(m.previewOutline, 8)
+    m.previewWarmup = m.top.findNode("previewWarmup")
+    m.previewExpand = m.top.findNode("previewExpand")
+    m.previewLimit = m.top.findNode("previewLimit")
+    m.previewTimeout = m.top.findNode("previewTimeout")
+    m.previewWarmup.observeField("fire", "warmFocusedPreview")
+    m.previewExpand.observeField("fire", "allowPreviewExpansion")
+    m.previewLimit.observeField("fire", "freezeFocusedPreview")
+    m.previewTimeout.observeField("fire", "finishFocusedPreview")
+    m.previewVideo.observeField("state", "onBrowseVideoState")
+    m.previewGeneration = 0
+    m.previewSessionId = ""
+    m.previewFrozen = false
+end sub
+
+sub bindPreviewRequests()
+    m.previewState = m.top.appState
+    m.previewState.observeField("browsePreviewRequest", "onPreviewRequest")
+end sub
+
+sub onPreviewRequest()
+    request = m.previewState.browsePreviewRequest
+    if request <> invalid and m.previewRequest <> invalid and request.focusKey = m.previewRequest.focusKey
+        return
+    end if
+    finishFocusedPreview()
+    if request = invalid then return
+    m.previewRequest = request
+    m.previewArmed = false
+    m.previewCanExpand = false
+    m.previewWarmup.control = "start"
+    m.previewExpand.control = "start"
+end sub
+
+sub warmFocusedPreview()
+    if m.previewRequest = invalid then return
+    m.previewArmed = true
+    if m.previewTask <> invalid then return
+    m.previewArmed = false
+    entry = m.previewRequest.entry
+    startAt = 0
+    if entry.duration_secs <> invalid and entry.duration_secs > 30
+        startAt = entry.duration_secs * (0.2 + Rnd(0) * 0.15)
+        if startAt > entry.duration_secs - 30 then startAt = entry.duration_secs - 30
+    end if
+    m.previewTaskGeneration = m.previewGeneration
+    m.previewTask = CreateObject("roSGNode", "PlaybackTask")
+    m.previewTask.baseUrl = m.previewState.serverBaseUrl
+    m.previewTask.authToken = m.previewState.authToken
+    m.previewTask.entryKey = entry.entry_key
+    m.previewTask.startPositionSecs = startAt
+    m.previewTask.preview = true
+    m.previewTask.observeField("negotiateResult", "onPreviewNegotiated")
+    m.previewTask.control = "RUN"
+end sub
+
+sub allowPreviewExpansion()
+    m.previewCanExpand = true
+    startExpandedPreview()
+end sub
+
+sub onPreviewNegotiated()
+    result = m.previewTask.negotiateResult
+    if result = invalid then return
+    baseUrl = m.previewTask.baseUrl
+    authToken = m.previewTask.authToken
+    m.previewTask.unobserveField("negotiateResult")
+    m.previewTask = invalid
+    if m.previewTaskGeneration <> m.previewGeneration
+        if result.ok then releaseBrowsePreview(result.sessionId, baseUrl, authToken)
+        if m.previewArmed then warmFocusedPreview()
+        return
+    end if
+    if not result.ok then return
+    m.previewSessionId = result.sessionId
+    m.previewBaseUrl = baseUrl
+    m.previewAuthToken = authToken
+    content = CreateObject("roSGNode", "ContentNode")
+    content.url = baseUrl + result.path
+    content.streamFormat = "hls"
+    content.HttpHeaders = ["Authorization: Bearer " + authToken]
+    content.VideoDisableUI = true
+    m.previewVideo.content = content
+    m.previewVideo.control = "prebuffer"
+    startExpandedPreview()
+end sub
+
+sub startExpandedPreview()
+    if m.previewRequest = invalid or m.previewSessionId = "" or not m.previewCanExpand then return
+    m.previewCanExpand = false
+    bounds = m.previewRequest.bounds
+    previewWidth = bounds[3] * 16 / 9
+    left = bounds[0]
+    if m.previewRequest.shelfId <> invalid
+        if left + previewWidth > bounds[4] then left = bounds[4] - previewWidth
+    else if m.previewRequest.alignment = "center"
+        left = left + (bounds[2] - previewWidth) / 2
+    else if m.previewRequest.alignment = "end"
+        left = left + bounds[2] - previewWidth
+    end if
+    if left < bounds[5] then left = bounds[5]
+    m.previewLeft = left
+    m.top.translation = [left - 3, bounds[1] - 3]
+    m.previewOutline.width = previewWidth + 6
+    m.previewOutline.height = bounds[3] + 6
+    m.previewVideo.translation = [3, 3]
+    m.previewVideo.width = previewWidth
+    m.previewVideo.height = bounds[3]
+    m.previewTimeout.control = "start"
+    m.previewVideo.control = "play"
+end sub
+
+sub onBrowseVideoState()
+    if m.previewSessionId = "" then return
+    if m.previewVideo.state = "playing" and not m.top.visible
+        if m.previewRequest.shelfId <> invalid
+            bounds = m.previewRequest.bounds
+            m.top.presentation = {
+                shelfId: m.previewRequest.shelfId
+                index: m.previewRequest.shelfIndex
+                shift: m.previewLeft - bounds[0]
+                extraWidth: m.previewVideo.width - bounds[2]
+            }
+        end if
+        m.top.visible = true
+        m.previewVideo.visible = true
+        m.previewTimeout.control = "stop"
+        m.previewLimit.control = "start"
+    else if m.previewVideo.state = "finished" and m.top.visible
+        freezeFocusedPreview()
+    else if m.previewVideo.state = "finished" or m.previewVideo.state = "error"
+        finishFocusedPreview()
+    end if
+end sub
+
+sub freezeFocusedPreview()
+    if m.previewSessionId = "" then return
+    sessionId = m.previewSessionId
+    m.previewSessionId = ""
+    m.previewFrozen = true
+    m.previewVideo.control = "pause"
+    releaseBrowsePreview(sessionId, m.previewBaseUrl, m.previewAuthToken)
+end sub
+
+sub finishFocusedPreview()
+    m.previewGeneration = m.previewGeneration + 1
+    m.previewWarmup.control = "stop"
+    m.previewExpand.control = "stop"
+    m.previewLimit.control = "stop"
+    m.previewTimeout.control = "stop"
+    m.top.visible = false
+    if m.top.presentation <> invalid then m.top.presentation = invalid
+    m.previewVideo.visible = false
+    m.previewRequest = invalid
+    m.previewArmed = false
+    if m.previewFrozen
+        m.previewFrozen = false
+        m.previewVideo.control = "stop"
+    end if
+    if m.previewSessionId = "" then return
+    sessionId = m.previewSessionId
+    m.previewSessionId = ""
+    m.previewVideo.control = "stop"
+    releaseBrowsePreview(sessionId, m.previewBaseUrl, m.previewAuthToken)
+end sub
+
+sub releaseBrowsePreview(sessionId as string, baseUrl as string, token as string)
+    task = CreateObject("roSGNode", "PlaybackTask")
+    task.operation = "stop"
+    task.baseUrl = baseUrl
+    task.authToken = token
+    task.sessionIdToStop = sessionId
+    task.control = "RUN"
+end sub

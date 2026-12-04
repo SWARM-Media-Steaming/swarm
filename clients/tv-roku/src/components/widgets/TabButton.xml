@@ -8,18 +8,21 @@
 <component name="TabButton" extends="Group">
     <interface>
         <field id="text" type="string" value="" onChange="render" />
+        <field id="textFont" type="string" onChange="setTabTextFont" />
         <field id="iconUri" type="string" value="" onChange="render" />
         <field id="buttonWidth" type="float" value="150" onChange="render" />
         <field id="buttonHeight" type="float" value="48" onChange="render" />
         <field id="isFocused" type="boolean" value="false" onChange="render" />
         <field id="isSelected" type="boolean" value="false" onChange="render" />
         <field id="light" type="boolean" value="false" onChange="render" />
+        <field id="pill" type="boolean" value="false" onChange="render" />
+        <field id="outlined" type="boolean" value="false" onChange="render" />
     </interface>
     <children>
         <Rectangle id="ring" visible="false" color="0x00000000" />
         <Rectangle id="edge" color="0x3A4A6BFF" />
         <Rectangle id="fill" color="0x151F32FF" />
-        <Label id="label" horizAlign="center" vertAlign="center" color="0xECF6FFFF" />
+        <Label id="label" horizAlign="center" vertAlign="center" color="0xECF6FFFF" wrap="true" maxLines="2" font="font:SmallSystemFont" />
         <Poster id="icon" visible="false" />
     </children>
 </component>

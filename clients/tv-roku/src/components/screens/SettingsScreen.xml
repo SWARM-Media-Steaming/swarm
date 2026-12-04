@@ -1,18 +1,40 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<!--
-  Settings -- Roku analogue of SwarmSettingsScreen.kt, scoped for this pass
-  to a read-only connection summary. Editing device name/server URL (needs
-  a Keyboard overlay) and Kid Mode are deferred -- see
-  feature-inventory.md.
--->
 <component name="SettingsScreen" extends="Group">
     <interface>
         <field id="appState" type="node" onChange="onAppStateSet" />
         <field id="screenData" type="assocarray" />
     </interface>
     <children>
-        <Label id="heading" translation="[120, 90]" text="Settings" color="0x00C2FFFF" />
-        <Label id="body" translation="[120, 150]" width="1200" wrap="true" color="0x9FB0C9FF" />
-        <SwarmButton id="backButton" translation="[120, 320]" text="Back" buttonWidth="220" isFocused="true" />
+        <Group id="settingsTabs" translation="[75,62]">
+            <TabButton id="generalSettingsTab" buttonWidth="128" buttonHeight="54" text="General" isSelected="true" />
+            <TabButton id="familySettingsTab" translation="[141,0]" buttonWidth="128" buttonHeight="54" text="Family" />
+            <TabButton id="notificationSettingsTab" translation="[282,0]" buttonWidth="170" buttonHeight="54" text="Notifications" />
+            <TabButton id="lanSettingsTab" translation="[465,0]" buttonWidth="153" buttonHeight="54" text="LAN servers" />
+        </Group>
+        <Rectangle id="settingsPanel" translation="[75,137]" width="1130" height="524" color="0x151F32FF" />
+        <Group id="generalSettingsPane">
+            <Label id="connectionHeading" translation="[104,164]" text="Connection" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label translation="[104,219]" text="SWARM server URL" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+            <TabButton id="stunUrlField" translation="[104,249]" buttonWidth="708" buttonHeight="56" />
+            <Label id="stunStatus" translation="[104,310]" width="1060" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+            <Label translation="[104,355]" text="Device name" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+            <TabButton id="deviceNameField" translation="[104,385]" buttonWidth="708" buttonHeight="56" />
+            <Label translation="[104,452]" width="1040" wrap="true" color="0x9FB0C9FF" font="font:SmallSystemFont" text="The device name is stored on this TV. Existing SWARM server entries keep their names." />
+        </Group>
+        <Group id="lanSettingsPane" visible="false">
+            <Label translation="[104,164]" text="LAN servers" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="settingsServerUrl" translation="[104,216]" width="1040" color="0x9FB0C9FF" />
+            <Group id="lanServerRows" translation="[104,263]" />
+        </Group>
+        <Group id="familySettingsPane" visible="false">
+            <Label translation="[104,164]" text="Kid Mode" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="familyStatus" translation="[104,208]" width="1040" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+            <Group id="familyRows" translation="[104,244]" />
+        </Group>
+        <Group id="notificationsSettingsPane" visible="false">
+            <Label translation="[104,164]" text="Resolved problems" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+            <Label id="notificationSummary" translation="[104,216]" width="1040" color="0x9FB0C9FF" wrap="true" />
+            <Group id="notificationRows" translation="[104,280]" />
+        </Group>
     </children>
 </component>

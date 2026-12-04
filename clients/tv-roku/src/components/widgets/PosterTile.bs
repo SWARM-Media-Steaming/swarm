@@ -5,6 +5,16 @@ sub init()
     m.poster = m.top.findNode("poster")
     m.focusBorder = m.top.findNode("focusBorder")
     m.label = m.top.findNode("label")
+    m.placeholderMascot = m.top.findNode("placeholderMascot")
+    m.placeholderLabel = m.top.findNode("placeholderLabel")
+    m.placeholderTitle = m.top.findNode("placeholderTitleLabel")
+    m.posterProgress = m.top.findNode("posterProgress")
+    m.captionFill = m.top.findNode("captionFill")
+    m.captionDetail = m.top.findNode("captionDetailLabel")
+    Swarm.Theme.RoundCorners(m.placeholder, 8)
+    Swarm.Theme.RoundCorners(m.focusBorder, 11)
+    Swarm.Theme.RoundCorners(m.poster, 8)
+    m.poster.observeField("loadStatus", "onPosterTileStatus")
     render()
 end sub
 
@@ -17,20 +27,50 @@ sub render()
     m.poster.height = h
     m.poster.loadWidth = w
     m.poster.loadHeight = h
+    m.posterProgress.translation = [0, h - 5]
+    m.posterProgress.width = w * m.top.progress
+    m.posterProgress.visible = m.top.progress > 0
+    iconSize = h * 0.28
+    m.placeholderMascot.width = iconSize
+    m.placeholderMascot.height = iconSize
+    m.placeholderMascot.translation = [(w - iconSize) / 2, (h - iconSize) / 2]
+    m.placeholderMascot.visible = m.top.placeholderType <> ""
+    m.placeholderLabel.width = w
+    m.placeholderLabel.translation = [0, h - 30]
+    m.placeholderLabel.text = m.top.placeholderType
+    m.placeholderLabel.visible = m.top.placeholderType <> "" and h >= 130
+    m.placeholderTitle.width = w - 16
+    m.placeholderTitle.translation = [8, h - 72]
+    m.placeholderTitle.text = m.top.placeholderTitle
+    m.placeholderTitle.visible = m.top.placeholderTitle <> "" and h >= 145
+
+    hasDetail = m.top.captionDetail <> ""
+    m.captionFill.translation = [0, h]
+    m.captionFill.width = w
+    m.captionFill.height = 88
+    m.captionFill.visible = hasDetail
 
     m.focusBorder.translation = [-4, -4]
     m.focusBorder.width = w + 8
     m.focusBorder.height = h + 8
+    if hasDetail then m.focusBorder.height = h + 96
     m.focusBorder.visible = m.top.isFocused
     m.focusBorder.color = Swarm.Theme.Accent
 
-    m.label.translation = [4, h + 4]
-    m.label.width = w - 8
+    m.label.translation = [12, h + 12]
+    m.label.width = w - 24
     m.label.text = m.top.caption
+    m.captionDetail.translation = [12, h + 55]
+    m.captionDetail.width = w - 24
+    m.captionDetail.text = m.top.captionDetail
 end sub
 
 sub onEntryUrlChanged()
     m.poster.visible = false
+    m.top.artworkReady = false
+    m.top.artworkFailed = false
+    m.top.localArtworkPath = ""
+    if m.artworkTask <> invalid then m.artworkTask.unobserveField("localPath")
     if m.top.entryUrl = invalid or m.top.entryUrl = ""
         return
     end if
@@ -47,5 +87,13 @@ sub onArtworkLoaded()
     if localPath <> invalid and localPath <> ""
         m.poster.uri = localPath
         m.poster.visible = true
+    else if localPath = ""
+        m.top.artworkFailed = true
     end if
+end sub
+
+sub onPosterTileStatus()
+    if m.poster.loadStatus = "ready" then m.top.localArtworkPath = m.poster.uri
+    m.top.artworkReady = m.poster.loadStatus = "ready"
+    if m.poster.loadStatus = "failed" then m.top.artworkFailed = true
 end sub

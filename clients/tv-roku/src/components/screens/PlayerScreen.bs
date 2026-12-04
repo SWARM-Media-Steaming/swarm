@@ -2,6 +2,8 @@ import "pkg:/source/Registry.bs"
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/SkipSegments.bs"
 import "pkg:/source/Artwork.bs"
+import "pkg:/source/Theme.bs"
+import "pkg:/source/CatalogCards.bs"
 
 const PositionSaveIntervalSecs = 15
 const UpNextCountdownSecs = 8
@@ -26,6 +28,28 @@ sub init()
     m.pauseCast = m.top.findNode("pauseCast")
     m.pauseOverview = m.top.findNode("pauseOverview")
     m.pauseButtons = m.top.findNode("pauseButtons")
+    m.pauseOptions = m.top.findNode("pauseOptions")
+    m.pauseBar = m.top.findNode("pauseBar")
+    m.pauseTimeline = m.top.findNode("timelineTrack")
+    m.pauseShelf = m.top.findNode("pauseRecommendations")
+    m.pauseShelfHeading = m.top.findNode("pauseRecommendationHeading")
+    m.pauseSeekTimer = m.top.findNode("pauseSeekTimer")
+    m.pauseSeekTimer.observeField("fire", "applyPausedSeek")
+    m.pausePickerTitle = m.top.findNode("pausePickerTitle")
+    m.pausePickerPrompt = m.top.findNode("pausePickerPrompt")
+    m.originalCaptionMode = m.video.globalCaptionMode
+    leftShade = Swarm.Theme.ShapeEffect(m.top.findNode("pauseLeftScrim"))
+    if leftShade <> invalid
+        leftShade.gradientStyle = "linear"
+        leftShade.gradientAngle = 90
+        leftShade.gradientColors = ["0x000000B8", "0x00000057", "0x0000001F"]
+    end if
+    bottomShade = Swarm.Theme.ShapeEffect(m.top.findNode("pauseBottomScrim"))
+    if bottomShade <> invalid
+        bottomShade.gradientStyle = "linear"
+        bottomShade.gradientAngle = 180
+        bottomShade.gradientColors = ["0x00000000", "0x00000000", "0x000000BE"]
+    end if
     m.elapsedLabel = m.top.findNode("elapsedLabel")
     m.timelineFill = m.top.findNode("timelineFill")
     m.remainingLabel = m.top.findNode("remainingLabel")
@@ -41,9 +65,11 @@ sub init()
     m.top.setFocus(true)
 
     m.positionOffsetSecs = 0.0
+    m.pausedSeekLoading = false
     m.sessionId = ""
     m.lastSaveAt = 0
     m.torndown = false
+    m.playbackFailed = false
     m.upNextMode = ""
     m.upNextSeconds = UpNextCountdownSecs
     m.upNextFocus = "play"
@@ -79,6 +105,7 @@ sub maybePopulate()
     m.appState = m.top.appState
     m.populated = true
     m.entry = m.top.screenData.entry
+    m.startPaused = m.top.screenData.startPaused = true
     m.resumePositionSecs = 0.0
     if m.top.screenData.resumePositionSecs <> invalid
         m.resumePositionSecs = m.top.screenData.resumePositionSecs
@@ -104,12 +131,19 @@ sub onNegotiateResult()
         return
     end if
     if not result.ok
+        if m.torndown then return
         m.statusLabel.text = result.errorMessage
         m.appState.callFunc("notify", { message: result.errorMessage, kind: "error" })
         return
     end if
+    if m.torndown
+        m.sessionId = result.sessionId
+        releaseSession()
+        return
+    end if
 
     m.sessionId = result.sessionId
+    m.playbackMode = result.mode
     m.appState.activeSessionId = result.sessionId
     m.appState.activeServerBaseUrl = m.appState.serverBaseUrl
 
@@ -135,6 +169,15 @@ sub onNegotiateResult()
 
     content.url = fullUrl
     content.HttpHeaders = ["Authorization: Bearer " + m.appState.authToken]
+    subtitles = []
+    for each track in result.subtitles
+        if track.path <> invalid
+            language = track.language
+            if language = invalid then language = "und"
+            subtitles.Push({ TrackName: m.appState.serverBaseUrl + track.path, Language: language, Description: pauseTrackLabel(track.label, language) })
+        end if
+    end for
+    if subtitles.Count() > 0 then content.SubtitleTracks = subtitles
 
     m.video.content = content
     m.video.visible = true
@@ -157,11 +200,22 @@ end function
 
 sub onVideoStateChanged()
     videoState = m.video.state
+    if videoState = "playing" or videoState = "error" then m.pausedSeekLoading = false
     print "PlayerScreen: video state="; videoState; " errorCode="; m.video.errorCode; " errorMsg="; m.video.errorMsg
-    if videoState = "error"
+    if videoState = "playing" and m.startPaused
+        m.startPaused = false
+        m.video.control = "pause"
+        showPauseOverlay()
+    else if videoState = "playing" and m.pauseOpen
+        ' Some HLS seek paths resume despite autoplayAfterSeek=false.
+        m.video.control = "pause"
+    else if videoState = "error"
+        m.playbackFailed = true
         hidePauseOverlay()
+        m.statusLabel.text = "Playback error."
+        releaseSession()
         m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
-    else if videoState = "finished"
+    else if videoState = "finished" and not m.torndown and not m.playbackFailed
         hidePauseOverlay()
         if resolveNext() <> invalid
             if m.upNextGroup.visible
@@ -177,7 +231,7 @@ end sub
 
 sub onPositionChanged()
     playerPosition = m.video.position
-    if playerPosition = invalid or m.torndown
+    if playerPosition = invalid or m.torndown or m.pausedSeekLoading
         return
     end if
     now = Swarm.Registry.NowSeconds()
@@ -450,17 +504,17 @@ function onKeyEvent(key as string, press as boolean) as boolean
         if key = "up"
             if m.pausePickerIndex > 0
                 m.pausePickerIndex = m.pausePickerIndex - 1
-                applyPauseFocus()
+                renderPausePicker()
             end if
             return true
         else if key = "down"
-            if m.pausePickerIndex < m.pausePickerNodes.Count() - 1
+            if m.pausePickerIndex < m.pausePickerItems.Count() - 1
                 m.pausePickerIndex = m.pausePickerIndex + 1
-                applyPauseFocus()
+                renderPausePicker()
             end if
             return true
         else if key = "OK" or key = "play"
-            submitPauseReport(m.pausePickerIndex)
+            choosePausePickerItem()
             return true
         else if key = "back"
             closePausePicker()
@@ -468,30 +522,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
         end if
         return true
     end if
-    if m.pauseOpen
-        if key = "back"
-            teardown()
-            return true
-        else if key = "left"
-            if m.pauseIndex > 0
-                m.pauseIndex = m.pauseIndex - 1
-                applyPauseFocus()
-            end if
-            return true
-        else if key = "right"
-            if m.pauseIndex < m.pauseButtonNodes.Count() - 1
-                m.pauseIndex = m.pauseIndex + 1
-                applyPauseFocus()
-            end if
-            return true
-        else if key = "OK" or key = "play"
-            activatePauseButton()
-            return true
-        else if key = "up" or key = "down"
-            return true
-        end if
-        return true
-    end if
+    if m.pauseOpen then return onPausedKey(key)
     if key = "back"
         if m.video.state = "playing"
             m.video.control = "pause"
@@ -507,11 +538,55 @@ function onKeyEvent(key as string, press as boolean) as boolean
     return false
 end function
 
-sub activatePauseButton()
-    action = m.pauseButtonActions[m.pauseIndex]
+function onPausedKey(key as string) as boolean
+    if key = "back"
+        teardown()
+    else if key = "play"
+        activatePauseButton("resume")
+    else if key = "left" or key = "right"
+        limits = [m.pauseBarActions.Count(), m.pauseOptionActions.Count(), m.pauseRecommendations.Count()]
+        direction = 1
+        if key = "left" then direction = -1
+        nextIndex = m.pauseIndex + direction
+        if nextIndex >= 0 and nextIndex < limits[m.pauseZone] then m.pauseIndex = nextIndex
+        applyPauseFocus()
+    else if key = "up" or key = "down"
+        if key = "up" and m.pauseZone > 0
+            m.pauseZone = m.pauseZone - 1
+            m.pauseIndex = 0
+            if m.pauseZone = 0 then m.pauseIndex = m.pauseBarActions.Count() - 1
+        else if key = "down" and (m.pauseZone = 0 or (m.pauseZone = 1 and m.pauseRecommendations.Count() > 0))
+            m.pauseZone = m.pauseZone + 1
+            m.pauseIndex = 0
+        end if
+        applyPauseFocus()
+    else if key = "rev" or key = "rewind"
+        seekBy(-15.0)
+    else if key = "fwd" or key = "fastforward"
+        seekBy(15.0)
+    else if key = "OK"
+        if m.pauseZone = 0
+            activatePauseButton(m.pauseBarActions[m.pauseIndex])
+        else if m.pauseZone = 1
+            activatePauseButton(m.pauseOptionActions[m.pauseIndex])
+        else
+            startAnotherVideo(m.pauseRecommendations[m.pauseIndex])
+        end if
+    end if
+    return true
+end function
+
+sub activatePauseButton(action as string)
     if action = "resume"
-        m.video.control = "resume"
         hidePauseOverlay()
+        if m.pauseSeekTarget <> invalid
+            applyPausedSeek(true)
+        else if m.pausedSeekLoading
+            m.startPaused = false
+        else
+            m.video.autoplayAfterSeek = true
+            m.video.control = "resume"
+        end if
     else if action = "rewind"
         seekBy(-15.0)
     else if action = "forward"
@@ -520,30 +595,116 @@ sub activatePauseButton()
         playNextEpisode()
     else if action = "report"
         openPausePicker()
+    else if action = "audio" or action = "subtitles"
+        openPauseTracks(action)
+    else if action = "seasons"
+        m.torndown = true
+        m.pauseSeekTimer.control = "stop"
+        m.upNextTimer.control = "stop"
+        m.skipTimer.control = "stop"
+        if m.video.position <> invalid then savePosition(m.video.position)
+        m.video.control = "stop"
+        restorePauseCaptions()
+        releaseSession()
+        m.appState.callFunc("replacePlayerWithSeasons", { show: m.pauseShow, focusEpisodeFingerprint: m.entry.fingerprint })
+    end if
+end sub
+
+sub openPauseTracks(action as string)
+    items = []
+    if action = "audio"
+        title = "Audio language"
+        for each track in m.video.availableAudioTracks
+            items.Push({ value: track.Track, label: pauseTrackLabel(track.Name, track.Language), selected: track.Track = m.video.currentAudioTrack })
+        end for
+    else
+        title = "Subtitles"
+        captionsOff = m.video.suppressCaptions or m.video.globalCaptionMode = "Off"
+        items.Push({ value: "", label: "Off", selected: captionsOff })
+        for each track in m.video.availableSubtitleTracks
+            items.Push({ value: track.TrackName, label: pauseTrackLabel(track.Description, track.Language), selected: not captionsOff and track.TrackName = m.video.currentSubtitleTrack })
+        end for
+    end if
+    if items.Count() > 0 then showPausePicker(title, "", action, items)
+end sub
+
+function pauseTrackLabel(label as dynamic, language as dynamic) as string
+    name = label
+    if name = invalid or name = "" then name = language
+    if name = invalid or name = "" then return "Unknown language"
+    strip = CreateObject("roRegex", "[[:cntrl:]✓▾▴]", "")
+    return Left(strip.ReplaceAll(name, " ").Trim(), 64)
+end function
+
+sub showPausePicker(title as string, prompt as string, kind as string, items as object)
+    m.pausePickerOpen = true
+    m.pausePickerKind = kind
+    m.pausePickerItems = items
+    m.pausePickerTitle.text = title
+    m.pausePickerPrompt.text = prompt
+    m.pausePickerIndex = 0
+    for i = 0 to items.Count() - 1
+        if items[i].selected = true then m.pausePickerIndex = i
+    end for
+    m.pausePicker.visible = true
+    renderPausePicker()
+end sub
+
+sub renderPausePicker()
+    clearVideoNodes(m.pausePickerButtons)
+    m.pausePickerNodes = []
+    m.pausePickerFirst = m.pausePickerIndex - 5
+    if m.pausePickerFirst < 0 then m.pausePickerFirst = 0
+    last = m.pausePickerFirst + 5
+    if last >= m.pausePickerItems.Count() then last = m.pausePickerItems.Count() - 1
+    for i = m.pausePickerFirst to last
+        option = m.pausePickerItems[i]
+        button = CreateObject("roSGNode", "SwarmButton")
+        button.text = option.label
+        if option.selected = true then button.text = "✓ " + button.text
+        button.buttonWidth = 320
+        button.translation = [0, (i - m.pausePickerFirst) * 56]
+        m.pausePickerButtons.appendChild(button)
+        m.pausePickerNodes.Push(button)
+    end for
+    applyPauseFocus()
+end sub
+
+sub choosePausePickerItem()
+    option = m.pausePickerItems[m.pausePickerIndex]
+    if m.pausePickerKind = "report"
+        submitPauseReport(option.value)
+    else if m.pausePickerKind = "audio"
+        m.video.audioTrack = option.value
+        closePausePicker()
+    else
+        if option.value = ""
+            m.video.suppressCaptions = true
+        else
+            m.video.subtitleTrack = option.value
+            m.video.suppressCaptions = false
+            if m.video.globalCaptionMode <> "On"
+                m.captionModeChanged = true
+                m.video.globalCaptionMode = "On"
+            end if
+        end if
+        closePausePicker()
+    end if
+end sub
+
+sub restorePauseCaptions()
+    if m.captionModeChanged = true and m.originalCaptionMode <> invalid
+        m.video.globalCaptionMode = m.originalCaptionMode
+        m.captionModeChanged = false
     end if
 end sub
 
 sub openPausePicker()
-    m.pausePickerOpen = true
-    m.pausePickerIndex = 0
-    m.pausePickerCategories = ["Playback Video", "Playback Audio", "Artwork", "Content", "Language", "Subtitle"]
-    m.pausePickerNodes = []
-    childCount = m.pausePickerButtons.getChildCount()
-    if childCount > 0
-        m.pausePickerButtons.removeChildrenIndex(childCount, 0)
-    end if
-    y = 0
-    for each category in m.pausePickerCategories
-        btn = CreateObject("roSGNode", "SwarmButton")
-        btn.text = category
-        btn.buttonWidth = 320
-        btn.translation = [0, y]
-        m.pausePickerButtons.appendChild(btn)
-        m.pausePickerNodes.Push(btn)
-        y = y + 56
+    items = []
+    for each category in ["Playback Video", "Playback Audio", "Artwork", "Content", "Language", "Subtitle"]
+        items.Push({ label: category, value: category })
     end for
-    m.pausePicker.visible = true
-    applyPauseFocus()
+    showPausePicker("Report a problem", "What needs attention?", "report", items)
 end sub
 
 sub closePausePicker()
@@ -559,8 +720,7 @@ sub closePausePicker()
     end if
 end sub
 
-sub submitPauseReport(index as integer)
-    category = m.pausePickerCategories[index]
+sub submitPauseReport(category as string)
     entryTitle = m.entry.title
     if m.entry.scraped_title <> invalid and m.entry.scraped_title <> ""
         entryTitle = m.entry.scraped_title
@@ -603,6 +763,13 @@ sub playNextEpisode()
         teardown()
         return
     end if
+    startAnotherVideo(nextEntry)
+end sub
+
+sub startAnotherVideo(nextEntry as object)
+    hidePauseOverlay()
+    m.pauseSeekTimer.control = "stop"
+    m.pauseSeekTarget = invalid
     if m.video.position <> invalid
         savePosition(m.video.position)
     end if
@@ -615,6 +782,7 @@ sub playNextEpisode()
     m.video.control = "stop"
     releaseSession()
     m.entry = nextEntry
+    m.playbackFailed = false
     m.resumePositionSecs = resumePositionSecsFor(nextEntry)
     m.positionOffsetSecs = 0.0
     m.dismissedCreditsStart = invalid
@@ -644,15 +812,15 @@ sub togglePlayPause()
     end if
 end sub
 
-' ---- pause overlay (Fire TV PauseOverlay analogue, scoped: metadata +
-' transport bar + Resume/Next/Report; no audio/subtitle pickers, no
-' recommendations row yet) ----
+' Pause overlay for the existing video session.
 
 sub showPauseOverlay()
     populatePauseMetadata()
     buildPauseButtons()
+    buildPauseShelf()
     m.pauseOpen = true
-    m.pauseIndex = 1
+    m.pauseZone = 0
+    m.pauseIndex = m.pauseBarActions.Count() - 1
     m.pauseOverlay.visible = true
     updatePauseClock()
     applyPauseFocus()
@@ -670,12 +838,15 @@ sub populatePauseMetadata()
     if entry.scraped_title <> invalid and entry.scraped_title <> ""
         titleText = entry.scraped_title
     end if
+    if entry.kind = "episode" and entry.scraped_title = invalid and entry.show_title <> invalid then titleText = entry.show_title
     m.pauseTitle.text = titleText
     if entry.kind = "episode"
         epText = ""
-        if entry.season <> invalid and entry.episode <> invalid
-            epText = "Season " + entry.season.ToStr() + "  •  Episode " + entry.episode.ToStr()
-        end if
+        episodeParts = []
+        if entry.season <> invalid then episodeParts.Push("Season " + entry.season.ToStr())
+        if entry.episode <> invalid then episodeParts.Push("Episode " + entry.episode.ToStr())
+        if entry.episode_title <> invalid and entry.episode_title <> "" then episodeParts.Push(entry.episode_title)
+        epText = episodeParts.Join("  •  ")
         if epText <> ""
             m.pauseEpLabel.text = epText
             m.pauseEpLabel.visible = true
@@ -692,9 +863,11 @@ sub populatePauseMetadata()
     if entry.duration_secs <> invalid and entry.duration_secs > 0
         metaParts.Push(formatClock(entry.duration_secs))
     end if
+    if entry.rating <> invalid and entry.rating <> "" then metaParts.Push("Rated " + entry.rating)
     if entry.community_rating <> invalid and entry.community_rating >= 0
         metaParts.Push(entry.community_rating.ToStr() + "/10")
     end if
+    if entry.video_height <> invalid and entry.video_height > 0 then metaParts.Push(entry.video_height.ToStr() + "p")
     if metaParts.Count() > 0
         m.pauseMeta.text = metaParts.Join("  •  ")
         m.pauseMeta.visible = true
@@ -751,41 +924,166 @@ function pauseCastLine(entry as object) as dynamic
 end function
 
 sub buildPauseButtons()
-    childCount = m.pauseButtons.getChildCount()
-    if childCount > 0
-        m.pauseButtons.removeChildrenIndex(childCount, 0)
-    end if
-    m.pauseButtonNodes = []
-    m.pauseButtonActions = []
-    x = 0
-    x = addPauseButton("Rewind", "rewind", x)
-    x = addPauseButton("Resume", "resume", x)
-    x = addPauseButton("Forward", "forward", x)
+    clearVideoNodes(m.pauseButtons)
+    clearVideoNodes(m.pauseOptions)
+    m.pauseBarActions = ["rewind", "forward"]
+    m.pauseBarNodes = []
+    m.pauseOptionActions = []
+    m.pauseOptionNodes = []
+    m.pauseBarNodes.Push(pauseControl(m.pauseButtons, "Rewind", "player/rewind", 0, 54))
+    m.pauseBarNodes.Push(pauseControl(m.pauseButtons, "Fast forward", "player/fast-forward", 965, 54))
+    m.pauseTimeline.width = 675
+    m.remainingLabel.translation = [867, 15]
     if resolveNext() <> invalid
-        x = addPauseButton("Next Episode", "next", x)
+        m.pauseBarActions.Push("next")
+        m.pauseBarNodes.Push(pauseControl(m.pauseButtons, "Next episode", "music/next", 1030, 54))
+    else
+        m.pauseTimeline.width = 740
+        m.remainingLabel.translation = [932, 15]
+        m.pauseBarNodes[1].translation = [1030, 0]
     end if
-    addPauseButton("Report a problem", "report", x)
+    m.pauseBarActions.Push("resume")
+    resumeButton = pauseControl(m.pauseButtons, "Resume", "music/play", 1094, 69)
+    resumeButton.quiet = false
+    resumeButton.buttonHeight = 69
+    resumeButton.translation = [1094, -7]
+    m.pauseBarNodes.Push(resumeButton)
+    boost = pauseControl(m.pauseOptions, "Audio Boost unavailable on this output", "player/audio", 0, 54)
+    boost.isEnabled = false
+    pauseOption("Audio language", "player/language", "audio", 68, m.video.availableAudioTracks.Count() > 0)
+    pauseOption("Subtitles", "player/captions", "subtitles", 136, m.video.availableSubtitleTracks.Count() > 0)
+    m.pauseShow = invalid
+    if m.entry.kind = "episode" and m.entry.show_title <> invalid and m.appState.catalogCache <> invalid
+        for each group in m.appState.catalogCache.showGroups
+            if LCase(group.title) = LCase(m.entry.show_title)
+                m.pauseShow = group
+                exit for
+            end if
+        end for
+    end if
+    if m.pauseShow <> invalid then pauseOption("Seasons", "player/seasons", "seasons", 204, true)
+    pauseOption("Report a problem", "", "report", 962, true)
 end sub
 
-function addPauseButton(text as string, action as string, x as integer) as integer
-    btn = CreateObject("roSGNode", "TabButton")
-    btn.text = text
-    btn.buttonWidth = 170
-    btn.buttonHeight = 44
-    btn.translation = [x, 0]
-    m.pauseButtons.appendChild(btn)
-    m.pauseButtonNodes.Push(btn)
-    m.pauseButtonActions.Push(action)
-    return x + 182
+function pauseControl(group as object, label as string, icon as string, x as integer, size as integer) as object
+    node = CreateObject("roSGNode", "SwarmButton")
+    node.text = label
+    if icon <> "" then node.iconUri = "pkg:/images/" + icon + ".png"
+    node.quiet = true
+    node.rounded = true
+    node.buttonWidth = size
+    node.buttonHeight = 54
+    node.translation = [x, 0]
+    group.appendChild(node)
+    return node
+end function
+
+sub pauseOption(label as string, icon as string, action as string, x as integer, available as boolean)
+    size = 54
+    if action = "report" then size = 200
+    node = pauseControl(m.pauseOptions, label, icon, x, size)
+    node.id = "pauseOption_" + action
+    node.isEnabled = available
+    if available
+        m.pauseOptionActions.Push(action)
+        m.pauseOptionNodes.Push(node)
+    end if
+end sub
+
+sub clearVideoNodes(group as object)
+    count = group.getChildCount()
+    if count > 0 then group.removeChildrenIndex(count, 0)
+end sub
+
+sub buildPauseShelf()
+    clearVideoNodes(m.pauseShelf)
+    m.pauseRecommendations = []
+    m.pauseRecommendationTiles = []
+    cache = m.appState.catalogCache
+    if cache <> invalid
+        ranked = []
+        for each entry in cache.entries
+            if entry.kind = "movie" and (entry.extra_type = invalid or entry.extra_type = "") and entry.fingerprint <> m.entry.fingerprint
+                ranked.Push(scorePauseEntry(entry))
+            end if
+        end for
+        for each group in cache.showGroups
+            if m.entry.show_title = invalid or LCase(group.title) <> LCase(m.entry.show_title)
+                first = Swarm.CatalogGrouping.FirstEpisode(group.episodes)
+                if first <> invalid then ranked.Push(scorePauseEntry(first))
+            end if
+        end for
+        ranked.SortBy("key")
+        for each record in ranked
+            if m.pauseRecommendations.Count() = 10 then exit for
+            entry = record.entry
+            tile = CreateObject("roSGNode", "PosterTile")
+            tile.tileWidth = 144
+            tile.tileHeight = 216
+            tile.scaleRotateCenter = [72, 108]
+            tile.authToken = m.appState.authToken
+            tile.placeholderType = "Movie"
+            if entry.kind = "episode" then tile.placeholderType = "Show"
+            tile.placeholderTitle = Swarm.CatalogCards.MediaTitle(entry, "movie")
+            tile.translation = [m.pauseRecommendations.Count() * 187, 0]
+            url = Swarm.Artwork.Poster(m.appState.serverBaseUrl, entry, 220)
+            if url <> invalid then tile.entryUrl = url
+            m.pauseShelf.appendChild(tile)
+            m.pauseRecommendations.Push(entry)
+            m.pauseRecommendationTiles.Push(tile)
+        end for
+    end if
+    m.pauseShelfHeading.visible = m.pauseRecommendations.Count() > 0
+    if m.pauseShelfHeading.visible
+        m.pauseBar.translation = [59, 268]
+        m.pauseOptions.translation = [59, 343]
+    else
+        m.pauseBar.translation = [59, 551]
+        m.pauseOptions.translation = [59, 621]
+    end if
+end sub
+
+function scorePauseEntry(entry as object) as object
+    score = 0
+    if entry.kind = m.entry.kind then score = 20
+    if entry.year <> invalid and m.entry.year <> invalid
+        nearby = 10 - Abs(entry.year - m.entry.year)
+        if nearby > 0 then score = score + nearby
+    end if
+    if m.entry.genres <> invalid
+        for each genre in m.entry.genres
+            if Swarm.CatalogGrouping.EntryMatchesGenre(entry, genre) then score = score + 100
+        end for
+    end if
+    rating = 0
+    if entry.community_rating <> invalid then rating = Int(entry.community_rating * 10) + 1
+    cost = 100000 - score * 102 - rating
+    return { entry: entry, key: Right("000000" + cost.ToStr(), 6) + LCase(Swarm.CatalogCards.MediaTitle(entry, "movie")) }
 end function
 
 sub applyPauseFocus()
-    for i = 0 to m.pauseButtonNodes.Count() - 1
-        m.pauseButtonNodes[i].isFocused = (i = m.pauseIndex)
+    for i = 0 to m.pauseBarNodes.Count() - 1
+        m.pauseBarNodes[i].isFocused = not m.pausePickerOpen and m.pauseZone = 0 and i = m.pauseIndex
     end for
+    for i = 0 to m.pauseOptionNodes.Count() - 1
+        m.pauseOptionNodes[i].isFocused = not m.pausePickerOpen and m.pauseZone = 1 and i = m.pauseIndex
+    end for
+    for i = 0 to m.pauseRecommendationTiles.Count() - 1
+        tile = m.pauseRecommendationTiles[i]
+        tile.isFocused = m.pauseZone = 2 and i = m.pauseIndex
+        tile.scale = [1, 1]
+        tile.opacity = 0.88
+        if tile.isFocused
+            tile.scale = [1.07, 1.07]
+            tile.opacity = 1
+        end if
+    end for
+    first = 0
+    if m.pauseZone = 2 and m.pauseIndex > 5 then first = m.pauseIndex - 5
+    m.pauseShelf.translation = [72 - first * 187, 467]
     if m.pausePickerOpen
         for i = 0 to m.pausePickerNodes.Count() - 1
-            m.pausePickerNodes[i].isFocused = (i = m.pausePickerIndex)
+            m.pausePickerNodes[i].isFocused = i + m.pausePickerFirst = m.pausePickerIndex
         end for
     end if
 end sub
@@ -799,6 +1097,7 @@ sub updatePauseClock()
     if mediaDurationMs() > 0
         durationSecs = mediaDurationMs() / 1000.0
     end if
+    if m.pauseSeekTarget <> invalid then positionSecs = m.pauseSeekTarget
     m.elapsedLabel.text = formatClock(positionSecs)
     if durationSecs > 0.0
         remaining = durationSecs - positionSecs
@@ -810,7 +1109,7 @@ sub updatePauseClock()
         if fraction > 1.0
             fraction = 1.0
         end if
-        m.timelineFill.width = fraction * 640.0
+        m.timelineFill.width = fraction * m.pauseTimeline.width
     else
         m.remainingLabel.text = ""
         m.timelineFill.width = 0
@@ -840,22 +1139,39 @@ function formatClock(totalSecs as float) as string
 end function
 
 sub seekBy(deltaSecs as float)
-    if m.video.position = invalid
+    if m.video.position = invalid or m.pausedSeekLoading then return
+    target = m.pauseSeekTarget
+    if target = invalid then target = m.video.position + m.positionOffsetSecs
+    target = target + deltaSecs
+    if target < 0 then target = 0
+    durationSecs = mediaDurationMs() / 1000
+    if durationSecs > 0 and target > durationSecs then target = durationSecs
+    m.pauseSeekTarget = target
+    m.pauseSeekTimer.control = "stop"
+    m.pauseSeekTimer.control = "start"
+    updatePauseClock()
+end sub
+
+sub applyPausedSeek(resumeAfter = false as boolean)
+    target = m.pauseSeekTarget
+    if target = invalid then return
+    m.pauseSeekTimer.control = "stop"
+    m.pauseSeekTarget = invalid
+    relative = target - m.positionOffsetSecs
+    if m.playbackMode = "hls" and (relative < 0 or (m.video.duration > 0 and relative > m.video.duration))
+        if m.video.position <> invalid then savePosition(m.video.position)
+        m.pausedSeekLoading = true
+        m.startPaused = not resumeAfter
+        m.resumePositionSecs = target
+        m.video.control = "stop"
+        releaseSession()
+        negotiate()
         return
     end if
-    newPos = m.video.position + deltaSecs
-    if newPos < 0.0
-        newPos = 0.0
-    end if
-    durationSecs = 0.0
-    if mediaDurationMs() > 0
-        durationSecs = mediaDurationMs() / 1000.0
-    end if
-    if durationSecs > 0.0 and newPos > durationSecs
-        newPos = durationSecs
-    end if
-    m.video.seek = newPos
-    updatePauseClock()
+    m.video.autoplayAfterSeek = resumeAfter
+    if relative < 0 then relative = 0
+    m.video.seek = relative
+    if resumeAfter then m.video.control = "resume"
 end sub
 
 sub teardown()
@@ -863,6 +1179,9 @@ sub teardown()
         return
     end if
     m.torndown = true
+    m.pauseSeekTimer.control = "stop"
+    restorePauseCaptions()
+    if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true
     m.upNextTimer.control = "stop"
     m.skipTimer.control = "stop"
     if m.video.position <> invalid

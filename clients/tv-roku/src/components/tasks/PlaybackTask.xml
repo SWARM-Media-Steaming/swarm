@@ -10,6 +10,9 @@
         <field id="baseUrl" type="string" />
         <field id="authToken" type="string" />
         <field id="entryKey" type="string" />
+        <field id="mediaKind" type="string" />
+        <field id="preview" type="boolean" value="false" />
+        <field id="cancelRequested" type="boolean" value="false" />
         <field id="startPositionSecs" type="float" value="0.0" />
         <field id="sessionIdToStop" type="string" />
         <!-- "negotiate" or "stop" -->

@@ -26,6 +26,12 @@ sub onAppStateSet()
     startDiscovery()
 end sub
 
+sub onDashboardScreenData()
+    if m.top.screenData <> invalid and m.top.screenData.pairServer <> invalid
+        startPairing(m.top.screenData.pairServer)
+    end if
+end sub
+
 sub refreshConnectedState()
     if m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> ""
         m.subheading.text = "Connected to " + m.appState.serverName
@@ -230,6 +236,7 @@ sub completePairing(state as object)
         httpCaPem: state.httpCaPem
     }
     Swarm.Registry.SaveConnection(connection)
+    m.appState.catalogCache = invalid
     Swarm.Registry.SaveAuthToken(state.token)
 
     m.appState.authToken = state.token

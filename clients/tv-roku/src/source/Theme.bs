@@ -31,4 +31,19 @@ namespace Swarm.Theme
     const ToastDurationWarningMs = 5000
     const ToastDurationErrorMs = 7000
     const ToastMaxVisible = 4
+
+    function ShapeEffect(node as object) as dynamic
+        if not node.hasField("effect") then return invalid
+        effectType = "Effect"
+        effectNode = CreateObject("roSGNode", effectType)
+        if effectNode = invalid or not effectNode.supported then return invalid
+        if node.hasField("shaderCompatible") then node.shaderCompatible = true
+        node.effect = effectNode
+        return effectNode
+    end function
+
+    sub RoundCorners(node as object, radius as float)
+        effectNode = ShapeEffect(node)
+        if effectNode <> invalid then effectNode.borderRadius = [radius]
+    end sub
 end namespace

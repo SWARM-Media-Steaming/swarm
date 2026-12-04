@@ -15,12 +15,12 @@
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
     </interface>
     <children>
-        <Rectangle color="0x000000FF" width="1920" height="1080" />
-        <Video id="video" width="1920" height="1080" visible="false" />
-        <Label id="statusLabel" translation="[810, 500]" width="300" horizAlign="center" color="0x9FB0C9FF" />
+        <Rectangle color="0x000000FF" width="1280" height="720" />
+        <Video id="video" width="1280" height="720" visible="false" />
+        <Label id="statusLabel" translation="[490, 320]" width="300" horizAlign="center" color="0x9FB0C9FF" />
         <Label id="sectionLabel" translation="[80, 64]" visible="false" color="0xECF6FFFF" />
-        <SwarmButton id="skipButton" translation="[1560, 960]" visible="false" />
-        <Group id="upNextGroup" translation="[1280, 700]" visible="false">
+        <SwarmButton id="skipButton" translation="[935, 640]" visible="false" />
+        <Group id="upNextGroup" translation="[690, 420]" visible="false">
             <Rectangle id="upNextCard" width="580" height="280" color="0x151F32FF" />
             <Label id="upNextHeading" translation="[28, 24]" width="520" text="Up next" color="0x9FB0C9FF" />
             <Poster id="upNextArt" translation="[28, 64]" width="160" height="90" />
@@ -31,30 +31,36 @@
         <Timer id="upNextTimer" repeat="true" duration="1" />
         <Timer id="skipTimer" repeat="false" duration="10" />
         <Group id="pauseOverlay" visible="false">
-            <Rectangle translation="[0,0]" width="1280" height="720" color="0x0000007A" />
-            <Rectangle translation="[0,0]" width="700" height="720" color="0x000000A0" />
-            <Rectangle translation="[0,480]" width="1280" height="240" color="0x000000C8" />
-            <Label id="pausedLabel" translation="[80,80]" text="Paused" color="0x00C2FFFF" />
-            <Label id="pauseTitle" translation="[80,110]" width="1120" color="0xECF6FFFF" />
-            <Label id="pauseEpLabel" translation="[80,146]" width="1120" color="0xECF6FFFF" visible="false" />
-            <Label id="pauseMeta" translation="[80,176]" width="1120" color="0x9FB0C9FF" visible="false" />
-            <Label id="pauseGenres" translation="[80,202]" width="1120" color="0x00C2FFFF" visible="false" />
-            <Label id="pauseCast" translation="[80,228]" width="1120" color="0x9FB0C9FF" visible="false" />
-            <Label id="pauseOverview" translation="[80,254]" width="1120" wrap="true" maxLines="1" color="0x9FB0C9FF" visible="false" />
-            <Group id="pauseBar" translation="[80,500]">
-                <Group id="pauseButtons" translation="[0,0]" />
-                <Label id="elapsedLabel" translation="[0,56]" width="120" color="0xECF6FFFF" />
-                <Group id="timelineGroup" translation="[130,76]">
-                    <Rectangle id="timelineTrack" width="640" height="6" color="0x3A4A6BFF" />
-                    <Rectangle id="timelineFill" height="6" color="0x00C2FFFF" />
+            <Rectangle width="1280" height="720" color="0x0000007A" />
+            <Rectangle id="pauseLeftScrim" width="1280" height="720" color="0x00000046" />
+            <Rectangle id="pauseBottomScrim" width="1280" height="720" color="0x00000020" />
+            <Label id="pausedLabel" translation="[59,20]" text="Paused" color="0x00C2FFFF" font="font:SmallBoldSystemFont" />
+            <Label id="pauseTitle" translation="[59,47]" width="1112" color="0xECF6FFFF" font="font:LargeBoldSystemFont" />
+            <Label id="pauseEpLabel" translation="[59,85]" width="1112" color="0xECF6FFFF" visible="false" />
+            <Label id="pauseMeta" translation="[59,113]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" visible="false" />
+            <Label id="pauseGenres" translation="[59,138]" width="1112" color="0x00C2FFFF" font="font:SmallSystemFont" visible="false" />
+            <Label id="pauseCast" translation="[59,161]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" visible="false" />
+            <Label id="pauseOverview" translation="[59,190]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" maxLines="1" visible="false" />
+            <Group id="pauseBar" translation="[59,268]">
+                <Group id="pauseButtons" />
+                <Label id="elapsedLabel" translation="[66,15]" width="90" color="0xECF6FFFF" font="font:SmallBoldSystemFont" />
+                <Group id="timelineGroup" translation="[191,28]">
+                    <Rectangle id="timelineTrack" width="675" height="5" color="0x3A4A6BFF" />
+                    <Rectangle id="timelineFill" height="5" color="0x00C2FFFF" />
                 </Group>
-                <Label id="remainingLabel" translation="[780,56]" width="120" horizAlign="right" color="0x9FB0C9FF" />
+                <Label id="remainingLabel" translation="[884,15]" width="103" horizAlign="right" color="0x9FB0C9FF" font="font:SmallSystemFont" />
             </Group>
+            <Group id="pauseOptions" translation="[59,343]" />
+            <Label id="pauseRecommendationHeading" translation="[59,412]" text="More like this" color="0xECF6FFFF" font="font:MediumBoldSystemFont" visible="false" />
+            <Group id="pauseRecommendationViewport" clippingRect="[59,455,1163,232]">
+                <Group id="pauseRecommendations" translation="[72,467]" />
+            </Group>
+            <Timer id="pauseSeekTimer" duration="0.35" />
             <Group id="pausePicker" visible="false">
                 <Rectangle translation="[0,0]" width="1280" height="720" color="0x000000D8" />
                 <Rectangle translation="[440,130]" width="400" height="460" color="0x151F32FF" />
-                <Label translation="[468,150]" width="344" text="Report a problem" color="0xECF6FFFF" horizAlign="center" />
-                <Label translation="[468,182]" width="344" text="What needs attention?" color="0x9FB0C9FF" horizAlign="center" />
+                <Label translation="[468,150]" width="344" id="pausePickerTitle" text="Report a problem" color="0xECF6FFFF" horizAlign="center" />
+                <Label translation="[468,182]" width="344" id="pausePickerPrompt" text="What needs attention?" color="0x9FB0C9FF" horizAlign="center" />
                 <Group id="pausePickerButtons" translation="[480,230]" />
             </Group>
         </Group>

@@ -9,8 +9,10 @@
 <component name="MainScene" extends="Scene">
     <children>
         <AppState id="appState" />
-        <Rectangle id="background" color="0x101828FF" width="1920" height="1080" />
+        <Rectangle id="background" color="0x101828FF" width="1280" height="720" />
         <Group id="screenContainer" />
+        <BrowsePreview id="browsePreview" visible="false" />
+        <MusicPlayerScreen id="musicPlayer" visible="false" />
         <ToastHost id="toastHost" translation="[1500, 780]" />
     </children>
 </component>

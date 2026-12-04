@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="BrowseAllScreen" extends="Group">
+    <interface>
+        <field id="appState" type="node" onChange="loadBrowseGrid" />
+        <field id="screenData" type="assocarray" onChange="loadBrowseGrid" />
+    </interface>
+    <children>
+        <Label id="browseGridTitle" translation="[85,38]" width="1110" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
+        <Label id="browseGridEmpty" translation="[85,114]" text="Nothing in this category yet." color="0x9FB0C9FF" visible="false" />
+        <Group id="browseGridViewport" clippingRect="[82,97,1128,588]">
+            <Group id="browseGridTiles" translation="[89,108]" />
+        </Group>
+    </children>
+</component>

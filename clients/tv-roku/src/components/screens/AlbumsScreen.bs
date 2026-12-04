@@ -1,9 +1,10 @@
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/Artwork.bs"
-import "pkg:/source/Registry.bs"
+import "pkg:/source/Theme.bs"
 
-const AlbumRowH = 64
-const TrackRowH = 64
+const AlbumRowH = 65
+const TrackRowH = 70
+const TrackViewportH = 568
 
 sub init()
     m.artistArt = m.top.findNode("artistArt")
@@ -48,20 +49,9 @@ sub populate()
         m.appState.callFunc("popScreen", invalid)
         return
     end if
-    firstTrack = Swarm.CatalogGrouping.FirstTrack(m.artist.tracks)
     m.artistArt.authToken = m.appState.authToken
-    if firstTrack <> invalid
-        artUrl = Swarm.Artwork.Artist(m.appState.serverBaseUrl, firstTrack, 320)
-        if artUrl <> invalid
-            m.artistArt.entryUrl = artUrl
-        end if
-    end if
     m.artistName.text = m.artist.artist
-    albumCount = m.albums.Count()
-    trackCount = m.artist.tracks.Count()
-    m.artistMeta.text = albumCount.ToStr() + " albums  •  " + trackCount.ToStr() + " tracks"
-    m.artistMeta.translation = [106, 70]
-    m.albumList.translation = [0, 130]
+    m.artistMeta.text = Swarm.CatalogGrouping.AlbumCountLabel(m.artist.tracks)
     buildAlbumRows()
     m.displayAlbum = 0
     buildTrackRows()
@@ -76,30 +66,36 @@ sub buildAlbumRows()
         rowGroup = CreateObject("roSGNode", "Group")
         rowGroup.translation = [0, i * AlbumRowH]
         ring = CreateObject("roSGNode", "Rectangle")
-        ring.width = 296
-        ring.height = AlbumRowH - 6
+        ring.width = 400
+        ring.height = 59
         ring.color = "0x00C2FFFF"
         ring.visible = false
+        Swarm.Theme.RoundCorners(ring, 12)
         rowGroup.appendChild(ring)
         fill = CreateObject("roSGNode", "Rectangle")
-        fill.translation = [3, 3]
-        fill.width = 290
-        fill.height = AlbumRowH - 12
-        fill.color = "0x151F32FF"
+        fill.translation = [2, 2]
+        fill.width = 396
+        fill.height = 55
+        fill.color = "0x10182800"
+        Swarm.Theme.RoundCorners(fill, 10)
         rowGroup.appendChild(fill)
         titleLabel = CreateObject("roSGNode", "Label")
-        titleLabel.translation = [12, 6]
-        titleLabel.width = 272
-        titleLabel.height = 28
+        titleLabel.translation = [20, 0]
+        titleLabel.width = 288
+        titleLabel.height = 59
+        titleLabel.vertAlign = "center"
         titleLabel.color = "0xECF6FFFF"
         titleLabel.text = album.album
         rowGroup.appendChild(titleLabel)
         countLabel = CreateObject("roSGNode", "Label")
-        countLabel.translation = [12, 32]
-        countLabel.width = 272
-        countLabel.height = 20
+        countLabel.translation = [310, 0]
+        countLabel.width = 70
+        countLabel.height = 59
+        countLabel.horizAlign = "right"
+        countLabel.vertAlign = "center"
+        countLabel.font = "font:SmallSystemFont"
         countLabel.color = "0x9FB0C9FF"
-        countLabel.text = album.tracks.Count().ToStr() + " tracks"
+        countLabel.text = albumTrackCountLabel(album.tracks.Count())
         rowGroup.appendChild(countLabel)
         m.albumList.appendChild(rowGroup)
         m.albumRowNodes.Push({ ring: ring, fill: fill })
@@ -114,48 +110,71 @@ sub buildTrackRows()
     end if
     album = m.albums[m.displayAlbum]
     m.albumHeading.text = album.album
-    m.albumHeading.translation = [0, 0]
-    y = 40
+    m.top.findNode("albumTrackCount").text = albumTrackCountLabel(album.tracks.Count())
+    m.artistArt.entryUrl = ""
+    firstSong = Swarm.CatalogGrouping.FirstTrack(album.tracks)
+    if firstSong <> invalid
+        artUrl = Swarm.Artwork.Poster(m.appState.serverBaseUrl, firstSong, 192)
+        if artUrl <> invalid then m.artistArt.entryUrl = artUrl
+    end if
+    y = 0
     for i = 0 to album.tracks.Count() - 1
         t = album.tracks[i]
         rowGroup = CreateObject("roSGNode", "Group")
         rowGroup.translation = [0, y]
         ring = CreateObject("roSGNode", "Rectangle")
-        ring.width = 866
-        ring.height = TrackRowH - 8
-        ring.color = "0x00C2FFFF"
-        ring.visible = false
+        ring.width = 672
+        ring.height = 60
+        ring.color = Swarm.Theme.Border
+        Swarm.Theme.RoundCorners(ring, 12)
         rowGroup.appendChild(ring)
+        fill = CreateObject("roSGNode", "Rectangle")
+        fill.width = 668
+        fill.height = 56
+        fill.translation = [2, 2]
+        fill.color = Swarm.Theme.Surface
+        Swarm.Theme.RoundCorners(fill, 10)
+        rowGroup.appendChild(fill)
         numLabel = CreateObject("roSGNode", "Label")
-        numLabel.translation = [14, 18]
-        numLabel.width = 50
-        numLabel.height = 28
-        numLabel.color = "0x9FB0C9FF"
+        numLabel.translation = [20, 0]
+        numLabel.width = 48
+        numLabel.height = 60
+        numLabel.vertAlign = "center"
+        numLabel.color = Swarm.Theme.MutedColor
         numLabel.text = trackNumberLabel(t)
         rowGroup.appendChild(numLabel)
         titleLabel = CreateObject("roSGNode", "Label")
-        titleLabel.translation = [70, 8]
-        titleLabel.width = 600
-        titleLabel.height = 28
-        titleLabel.color = "0xECF6FFFF"
+        titleLabel.translation = [70, 0]
+        titleLabel.width = 522
+        titleLabel.height = 60
+        titleLabel.vertAlign = "center"
+        titleLabel.color = Swarm.Theme.TextColor
         titleLabel.text = trackTitleOf(t)
         rowGroup.appendChild(titleLabel)
         durationText = trackDurationLabel(t.duration_secs)
         if durationText <> invalid
             durationLabel = CreateObject("roSGNode", "Label")
-            durationLabel.translation = [70, 36]
-            durationLabel.width = 600
-            durationLabel.height = 22
-            durationLabel.color = "0x9FB0C9FF"
+            durationLabel.translation = [592, 0]
+            durationLabel.width = 60
+            durationLabel.height = 60
+            durationLabel.vertAlign = "center"
+            durationLabel.horizAlign = "right"
+            durationLabel.font = "font:SmallSystemFont"
+            durationLabel.color = Swarm.Theme.MutedColor
             durationLabel.text = durationText
             rowGroup.appendChild(durationLabel)
         end if
         m.trackList.appendChild(rowGroup)
-        m.trackRowNodes.Push(ring)
+        m.trackRowNodes.Push({ ring: ring, fill: fill })
         y = y + TrackRowH
     end for
     m.trackContentH = y
 end sub
+
+function albumTrackCountLabel(count as integer) as string
+    if count = 1 then return "1 track"
+    return count.ToStr() + " tracks"
+end function
 
 function trackNumberLabel(t as object) as string
     if t.track_number <> invalid
@@ -202,20 +221,25 @@ sub applyFocus()
     if m.albumFirst < 0
         m.albumFirst = 0
     end if
-    m.albumList.translation = [0, 130 - m.albumFirst * AlbumRowH]
+    m.albumList.translation = [0, -m.albumFirst * AlbumRowH]
     for i = 0 to m.albumRowNodes.Count() - 1
         nodes = m.albumRowNodes[i]
-        nodes.ring.visible = (m.pane = "albums" and i = m.albumIndex)
-        if m.pane = "albums" and i = m.albumIndex
-            nodes.fill.color = "0x2A3A58FF"
-        else if i = m.displayAlbum
-            nodes.fill.color = "0x2A3A58FF"
-        else
-            nodes.fill.color = "0x151F32FF"
+        nodes.ring.visible = i = m.displayAlbum
+        nodes.fill.color = "0x10182800"
+        if i = m.displayAlbum
+            nodes.fill.color = Swarm.Theme.SurfaceMuted
+            nodes.ring.color = Swarm.Theme.MutedColor
+            if m.pane = "albums" then nodes.ring.color = Swarm.Theme.Accent
         end if
     end for
     for i = 0 to m.trackRowNodes.Count() - 1
-        m.trackRowNodes[i].visible = (m.pane = "tracks" and i = m.trackIndex)
+        nodes = m.trackRowNodes[i]
+        nodes.ring.color = Swarm.Theme.Border
+        nodes.fill.color = Swarm.Theme.Surface
+        if m.pane = "tracks" and i = m.trackIndex
+            nodes.ring.color = Swarm.Theme.Accent
+            nodes.fill.color = Swarm.Theme.SurfaceMuted
+        end if
     end for
     ensureTrackVisible()
 end sub
@@ -228,18 +252,18 @@ sub ensureTrackVisible()
     if m.trackIndex >= album.tracks.Count()
         m.trackIndex = album.tracks.Count() - 1
     end if
-    rowTop = 40 + m.trackIndex * TrackRowH
+    rowTop = m.trackIndex * TrackRowH
     rowBottom = rowTop + TrackRowH
     if rowTop < m.trackFirstPx + 28
         m.trackFirstPx = rowTop - 28
     end if
-    if rowBottom > m.trackFirstPx + 700
-        m.trackFirstPx = rowBottom - 700
+    if rowBottom > m.trackFirstPx + TrackViewportH
+        m.trackFirstPx = rowBottom - TrackViewportH
     end if
     if m.trackFirstPx < 0
         m.trackFirstPx = 0
     end if
-    maxPx = m.trackContentH - 672
+    maxPx = m.trackContentH - TrackViewportH
     if maxPx < 0
         maxPx = 0
     end if
@@ -302,16 +326,13 @@ sub moveVertical(dir as integer)
         end if
     else
         m.trackIndex = m.trackIndex + dir
+        if m.trackIndex >= m.trackRowNodes.Count() then m.appState.musicDockRequested = true
     end if
     applyFocus()
 end sub
 
 sub enterTracks()
     m.pane = "tracks"
-    m.displayAlbum = m.albumIndex
-    m.trackIndex = 0
-    m.trackFirstPx = 0
-    buildTrackRows()
     applyFocus()
 end sub
 
@@ -321,16 +342,7 @@ sub activateFocused()
     else
         album = m.albums[m.displayAlbum]
         if m.trackIndex < album.tracks.Count()
-            playTrack(album.tracks[m.trackIndex])
+            m.appState.musicRequest = { tracks: album.tracks, index: m.trackIndex }
         end if
     end if
-end sub
-
-sub playTrack(t as object)
-    positionSecs = 0.0
-    saved = Swarm.Registry.GetWatchState(t.fingerprint)
-    if saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0.0
-        positionSecs = saved.positionSecs
-    end if
-    m.appState.callFunc("pushScreen", { screen: "player", data: { entry: t, resumePositionSecs: positionSecs } })
 end sub

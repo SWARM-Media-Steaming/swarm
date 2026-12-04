@@ -1,0 +1,65 @@
+import "pkg:/source/Artwork.bs"
+import "pkg:/source/CatalogGrouping.bs"
+
+namespace Swarm.CatalogCards
+    function CreateTile(item as object, kind as string, appState as object, width as integer, height as integer) as object
+        tile = CreateObject("roSGNode", "PosterTile")
+        tile.tileWidth = width
+        tile.tileHeight = height
+        tile.authToken = appState.authToken
+        tile.placeholderTitle = ""
+        artUrl = invalid
+        if kind = "show"
+            tile.placeholderType = "Show"
+            tile.placeholderTitle = item.title
+            firstEp = Swarm.CatalogGrouping.FirstEpisode(item.episodes)
+            if firstEp <> invalid then artUrl = Swarm.Artwork.Poster(appState.serverBaseUrl, firstEp, 320)
+        else if kind = "artist"
+            tile.caption = item.artist
+            tile.captionDetail = Swarm.CatalogGrouping.AlbumCountLabel(item.tracks)
+            tile.placeholderType = "Artist"
+            firstSong = Swarm.CatalogGrouping.FirstTrack(item.tracks)
+            if firstSong <> invalid then artUrl = Swarm.Artwork.Artist(appState.serverBaseUrl, firstSong, 320)
+        else
+            tile.placeholderType = "Movie"
+            tile.placeholderTitle = MediaTitle(item, kind)
+            artUrl = Swarm.Artwork.Poster(appState.serverBaseUrl, item, 320)
+        end if
+        return { tile: tile, artUrl: artUrl }
+    end function
+
+    function MediaTitle(item as object, kind as string) as string
+        if kind = "artist" then return item.artist
+        if kind = "movie" and item.scraped_title <> invalid and item.scraped_title <> "" then return item.scraped_title
+        return item.title
+    end function
+
+    function PreviewEntry(item as dynamic, kind as dynamic) as dynamic
+        if item = invalid then return invalid
+        if kind = "movie" then return item
+        if kind = "show"
+            seasons = Swarm.CatalogGrouping.PreviewSeasons(item.episodes)
+            if seasons.Count() = 0 then return invalid
+            episodes = seasons[Rnd(seasons.Count()) - 1].episodes
+            return episodes[Rnd(episodes.Count()) - 1]
+        end if
+        return invalid
+    end function
+
+    function SearchMatches(entry as object, query as string) as boolean
+        for each value in [entry.scraped_title, entry.title, entry.artist, entry.album, entry.show_title]
+            if value <> invalid and LCase(value).Instr(query) >= 0 then return true
+        end for
+        return false
+    end function
+
+    sub OpenCard(appState as object, item as object, kind as string)
+        if kind = "show"
+            appState.callFunc("pushScreen", { screen: "seasons", data: { show: item } })
+        else if kind = "artist"
+            appState.callFunc("pushScreen", { screen: "albums", data: { artist: item } })
+        else
+            appState.callFunc("pushScreen", { screen: "movieDetail", data: { entry: item } })
+        end if
+    end sub
+end namespace

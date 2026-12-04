@@ -83,6 +83,9 @@ text or font weight, not by breaking this three-color sequence with a fourth ad-
   environment — apply the filter only on explicit submit (platform's equivalent of an IME
   "Done" action). Typing that triggers a recompose/relayout underneath a still-focused text
   field reads as the field mysteriously losing focus or "kicking you out."
+- Search spans Movies, Shows, and Music. Display ranked shelves and keep the applied
+  query on screen in the Clear action. Returning from a result or its Browse-All grid
+  restores that query and the selected card. Clearing restores the originating tab.
 - A text-entry field should **only open the on-screen keyboard on an explicit D-pad
   Center/Enter press while focused**, never merely from receiving focus as the user arrows
   past it — a keyboard that pops open every time focus passes over a field is a real,
@@ -174,3 +177,14 @@ reach for a broad system wake-lock equivalent that would keep the whole device a
 active playback — that's a meaningfully different (worse) power/behavior contract than what
 this rule intends, even though the visible symptom of not having it is the same on first
 glance.
+
+## Porting to another TV client
+
+- Compare the installed reference app with the same library and at the same
+  normalized canvas size. Keep the shared hero visible across the native
+  splash and the first app-rendered frame. Keep the catalog's loading state
+  below the fixed navigation row.
+- Make automated hardware assertions about outcomes. A screen transition
+  must expose its expected controls, and successful playback must advance
+  the actual player position. Keep reusable control and test-device details
+  in the platform notes. [Roku hardware rules](../../../../clients/tv-roku/TV-RULES.md)

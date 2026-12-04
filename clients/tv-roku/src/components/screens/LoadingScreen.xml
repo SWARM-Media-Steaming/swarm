@@ -1,15 +1,13 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Cold-start / navigation-level loading state. Mirrors
-  ui/components/SwarmLoadingIndicator.kt's Loading UiState treatment --
-  NOT used for mid-playback buffering (that stays on the player screen with
-  a toast, see ux-rules.md).
+  Keep the same full-bleed hero across the native-to-SceneGraph handoff,
+  as Fire TV does in SwarmStartupImage.
 -->
 <component name="LoadingScreen" extends="Group">
     <interface>
         <field id="appState" type="node" />
     </interface>
     <children>
-        <Label id="message" translation="[810, 520]" width="300" horizAlign="center" color="0x9FB0C9FF" text="Buzzing up your stream..." />
+        <Poster id="startupHero" uri="pkg:/images/splash_hd.png" width="1280" height="720" loadDisplayMode="scaleToFill" />
     </children>
 </component>

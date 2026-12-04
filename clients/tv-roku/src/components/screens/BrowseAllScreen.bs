@@ -1,0 +1,154 @@
+import "pkg:/source/CatalogCards.bs"
+import "pkg:/source/CatalogGrouping.bs"
+
+const GridColumns = 5
+const GridCardWidth = 202
+const GridCardHeight = 303
+const GridColumnStride = 228
+
+sub init()
+    m.gridTiles = m.top.findNode("browseGridTiles")
+    m.gridFirstRow = -1
+    m.gridIndex = 0
+    m.gridPreviewEntries = {}
+end sub
+
+sub loadBrowseGrid()
+    data = m.top.screenData
+    m.gridState = m.top.appState
+    if m.gridState = invalid or data = invalid or m.gridItems <> invalid then return
+    m.gridKind = data.kind
+    m.gridSource = data
+    m.top.findNode("browseGridTitle").text = data.title
+    m.gridItems = sortedGridItems(m.gridState.catalogCache, data)
+    if m.gridItems.Count() = 0
+        m.top.findNode("browseGridEmpty").visible = true
+        return
+    end if
+    if data.index <> invalid and data.index >= 0 and data.index < m.gridItems.Count() then m.gridIndex = data.index
+    renderBrowseGrid()
+end sub
+
+function sortedGridItems(cache as object, data as object) as object
+    candidates = cache.entries
+    if data.kind = "show" then candidates = cache.showGroups
+    if data.kind = "artist" then candidates = cache.artistGroups
+    sortedItems = []
+    for each item in candidates
+        include = false
+        if data.kind = "movie"
+            include = item.kind = "movie" and (item.extra_type = invalid or item.extra_type = "") and gridEntryMatches(item, data)
+        else
+            entries = item.episodes
+            if data.kind = "artist" then entries = item.tracks
+            matchingEntries = []
+            for each entry in entries
+                if gridEntryMatches(entry, data)
+                    include = true
+                    if data.query = invalid then exit for
+                    matchingEntries.Push(entry)
+                end if
+            end for
+            if data.query <> invalid and include
+                if data.kind = "show"
+                    include = Swarm.CatalogGrouping.HasPreviewSeason(matchingEntries)
+                    item = { title: item.title, episodes: matchingEntries }
+                else
+                    item = { artist: item.artist, tracks: matchingEntries }
+                end if
+            end if
+        end if
+        if include
+            title = Swarm.CatalogCards.MediaTitle(item, data.kind)
+            key = LCase(title.Trim())
+            if Left(key, 4) = "the " then key = Mid(key, 5).Trim()
+            sortedItems.Push({ item: item, sortKey: key })
+        end if
+    end for
+    sortedItems.SortBy("sortKey")
+    return sortedItems
+end function
+
+function gridEntryMatches(entry as object, data as object) as boolean
+    if data.query <> invalid
+        if not Swarm.CatalogCards.SearchMatches(entry, data.query) then return false
+    end if
+    if data.genre <> invalid then return Swarm.CatalogGrouping.EntryMatchesGenre(entry, data.genre)
+    if data.recent = true then return Swarm.CatalogGrouping.EntryAddedAt(entry) <> invalid
+    return true
+end function
+
+sub renderBrowseGrid()
+    focusedRow = Int(m.gridIndex / GridColumns)
+    rowStride = GridCardHeight + 27
+    if m.gridKind = "artist" then rowStride = rowStride + 88
+    if focusedRow <> m.gridFirstRow
+        m.gridFirstRow = focusedRow
+        m.gridTiles.removeChildrenIndex(m.gridTiles.getChildCount(), 0)
+        m.visibleGridCards = []
+        first = focusedRow * GridColumns
+        last = first + GridColumns * 2 - 1
+        if last >= m.gridItems.Count() then last = m.gridItems.Count() - 1
+        for i = first to last
+            built = Swarm.CatalogCards.CreateTile(m.gridItems[i].item, m.gridKind, m.gridState, GridCardWidth, GridCardHeight)
+            column = i mod GridColumns
+            rowNumber = Int((i - first) / GridColumns)
+            built.tile.translation = [column * GridColumnStride, rowNumber * rowStride]
+            if built.artUrl <> invalid then built.tile.entryUrl = built.artUrl
+            m.gridTiles.appendChild(built.tile)
+            m.visibleGridCards.Push(built.tile)
+        end for
+    end if
+    relativeIndex = m.gridIndex - m.gridFirstRow * GridColumns
+    for i = 0 to m.visibleGridCards.Count() - 1
+        m.visibleGridCards[i].isFocused = i = relativeIndex
+    end for
+    key = m.gridIndex.ToStr()
+    if not m.gridPreviewEntries.DoesExist(key)
+        m.gridPreviewEntries[key] = Swarm.CatalogCards.PreviewEntry(m.gridItems[m.gridIndex].item, m.gridKind)
+    end if
+    entry = m.gridPreviewEntries[key]
+    if entry <> invalid
+        column = m.gridIndex mod GridColumns
+        x = 89 + column * GridColumnStride
+        alignment = "start"
+        if column = 2 then alignment = "center"
+        if column > 2 then alignment = "end"
+        m.gridState.browsePreviewRequest = { entry: entry, focusKey: "grid:" + entry.entry_key, alignment: alignment, bounds: [x, 108, GridCardWidth, GridCardHeight, 1210, 89] }
+    end if
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if key = "back"
+        m.gridState.callFunc("popScreen", invalid)
+        return true
+    end if
+    if m.gridItems = invalid or m.gridItems.Count() = 0 then return false
+    nextIndex = m.gridIndex
+    column = m.gridIndex mod GridColumns
+    if key = "up"
+        nextIndex = nextIndex - GridColumns
+    else if key = "down"
+        nextIndex = nextIndex + GridColumns
+    else if key = "left" and column > 0
+        nextIndex = nextIndex - 1
+    else if key = "right" and column < GridColumns - 1
+        nextIndex = nextIndex + 1
+    else if key = "OK"
+        m.gridSource.index = m.gridIndex
+        m.gridState.screenData = m.gridSource
+        Swarm.CatalogCards.OpenCard(m.gridState, m.gridItems[m.gridIndex].item, m.gridKind)
+        return true
+    else
+        return false
+    end if
+    if nextIndex >= 0 and nextIndex < m.gridItems.Count()
+        m.gridIndex = nextIndex
+        renderBrowseGrid()
+    else if key = "down" and Int(m.gridIndex / GridColumns) < Int((m.gridItems.Count() - 1) / GridColumns)
+        m.gridIndex = m.gridItems.Count() - 1
+        renderBrowseGrid()
+    end if
+    return true
+end function

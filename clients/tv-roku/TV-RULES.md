@@ -1,9 +1,7 @@
 # Reusable TV-app rules (Roku hard-won, portable to the next TV client)
 
-Distilled from building `clients/tv-roku` to parity with the Fire TV
-client against real hardware (onn. Roku TV, OS 16.0.4, Dec 2026). Each
-rule earned its place via a real on-device failure; the fix location is
-named so the next TV app can apply it up front.
+Distilled during the Fire TV parity work on an onn. Roku TV running
+Roku OS 16.0.4. The code references show how the client applies the rules.
 
 ## SceneGraph lifecycle
 
@@ -37,8 +35,10 @@ named so the next TV app can apply it up front.
 7. **Nodes cannot be `=`-compared** (`Type Mismatch ... roSGNode and
    roSGNode`). Thread a string id alongside any node you must branch
    on (`BrowseScreen` shelf builders).
-8. **`Instr()` is 1-based: not-found is 0, so the test is `> 0`, never
-   `>= 0`** (the latter matches everything — `BrowseScreen` search).
+8. **Global `Instr()` and string `.Instr()` use different indices.**
+   Global `Instr()` returns 0 when absent. String `.Instr()` returns
+   -1 when absent and 0 for a prefix match. Use `>= 0` for string
+   containment and cover prefix matches with a device search test.
 
 ## Roku APIs as documented (not as guessed)
 
@@ -59,17 +59,19 @@ named so the next TV app can apply it up front.
     JSON payload for `?payload=` endpoints (`BuzzTask.bs`).
 14. **Native `KeyboardDialog`** is the submit-only search UI: `title`,
     `buttons`, observe `buttonSelected`, show via
-    `m.top.getScene().dialog` (`BrowseScreen.openSearch`).
+    `m.top.getScene().dialog` (`BrowseScreen.openSearch`). Reopen with the
+    applied query so edits are easy. Keep the catalog tab suspended while
+    showing cross-kind ranked shelves, restore the selected result after
+    details, and return to the original tab when the query is cleared.
 
 ## Platform limits to design around
 
 15. **UI canvas is 1280×720** (upscaled on FHD panels). Lay out for 720p
     and let the OS scale; FHD-pixel designs overflow (`CatalogScreen`
     rescale).
-16. **No rounded rects, no border-only drawing, no circles.** Focus
-    rings and permanent borders are slightly-larger rects drawn *first*
-    (behind the fill) so their edges peek out (`TabButton`: ring, then
-    edge, then fill). Icon circles (settings gear) must be PNG assets.
+16. **Draw focus rings behind the fill.** Slightly larger rectangles
+    provide a visible border on all supported devices. Roku OS 16+ can
+    round the rectangles using an Effect node when the GPU supports it.
 17. **Memory ceiling kills fat channels** (`EXIT_CHANNEL_MEM_LIMIT_FG`).
     Trim server payloads to the fields the client reads, in the Task
     thread, and release the untrimmed tree before transferring the
@@ -113,14 +115,75 @@ named so the next TV app can apply it up front.
 
 ## Test rig (no hands on the remote needed for these)
 
-20. **Screenshots:** dev-installer `plugin_inspect` → `Screenshot`
-    submit → `GET pkgs/dev.jpg` (Digest auth). See `/tmp/roku_shot.sh`.
+20. **Screenshots:** submit the Screenshot action to the developer
+    installer at `/plugin_inspect`, then fetch `/pkgs/dev.jpg`. Both
+    requests use the Roku developer login with HTTP Digest auth.
 21. **Logs:** BrightScript console on port 8085; only one connection at
     a time — stop watchers before reading.
 22. **Fire TV reference:** `adb connect <ip>:5555`, `input keyevent`,
     `screencap`/`pull`, `logcat`. The adb daemon drops between batches;
     reconnect each batch. Fire TV is reference-only: never change it for
     parity.
-23. **ECP input is unavailable in `limited` mode** (every keypress 403s).
-    On-device button testing needs the physical remote until the TV's
-    network control is set to full access.
+23. **ECP input is unavailable in limited mode.** Backyard 55 now accepts
+    ECP keypresses. If keypresses start returning 403 again, check the Roku
+    setting for control by mobile apps before investigating the test.
+
+## Real-device parity checks
+
+- Capture the reference TV at its actual output resolution and compare at a
+  common canvas width. Fire TV's 130 × 195 dp shelf artwork and 12 dp gap
+  translate to 173 × 260 Roku HD pixels with a 189 px card stride. Use the
+  app's shared source artwork for both native splash and the first rendered
+  frame so the handoff stays visually continuous.
+- The first fixed part of the catalog is Search, Movies, Shows, Music, Ask
+  Buzz and Settings. Each catalog shelf uses its own thumbnail aspect ratio,
+  title and focus position. Restore the originating selection when closing
+  a detail screen or full grid. Keep a navigation stack for paths such as
+  category → grid → detail → player.
+- Use one two-pane layout for season and album drill-downs. The selected
+  group drives the right pane before it takes focus. Specials and bonus
+  material keep their own identities so watch progress, sequential episode
+  playback and autoplay continue to target real numbered episodes.
+- Stream audio-only content through a native audio node. Advertise audio
+  capabilities only with music negotiation and use the actual container
+  for direct playback. Backyard 55 rejected the prior audio-only HLS path
+  with player error `-3` and played the same FLAC track in direct mode.
+  Keep one player instance alive through minimize and reopen. A late
+  playback response after Close must release its reservation.
+- On Roku OS 16+, use SceneGraph effects where supported for rounded shapes
+  and gradients. Enable a Poster's shader support before assigning its URI.
+  Use packaged transport icons, since this TV rendered several media
+  Unicode glyphs as missing characters. Keep plain fills and borders for
+  devices that lack shader support.
+- Drive unattended regression tests over the TV's documented ECP endpoint.
+  Assert the resulting SceneGraph screen and the media player's advancing
+  position. Query the target's physical location before a deploy. The
+  device name can be a generic model name while `user-device-location`
+  identifies the room. Keep the reference Fire TV free of installs and
+  settings mutations during a Roku parity pass.
+
+## Browse preview and pause behavior
+
+- Use the same preview timing for shelf and grid cards. A focused movie or
+  show warms the stream after two seconds. Expand after four seconds when the
+  stream is ready, then let up to 30 seconds play. Select a numbered season
+  and episode for a show preview. Release a superseded stream even when its
+  server response arrives after focus has moved.
+- The SceneGraph Video node accepted `play` after `prebuffer` on Backyard 55.
+  Its firmware rejected `start` during the preview test. Use an advancing
+  media-player position to verify the preview, alongside visible expansion
+  and cleanup after moving focus.
+- Read watch and watchlist state once when building the quick-access rows.
+  Keep Continue Watching and Watchlist independent of the genre chips.
+  Movies and Shows have separate rows, and resume from Continue Watching
+  lands on the pause overlay.
+- A pause finder or report modal owns focus until it closes. Track selectors
+  use the source track identifiers, and a coalesced 15-second seek stays
+  paused. Seasons saves progress and takes the viewer back to the current
+  episode in the show's browser. Keep finished and explicitly stopped
+  session events distinct.
+
+A paused Roku HLS stream can report `playing` after a seek even with
+`autoplayAfterSeek` disabled. Keep the pause state authoritative until
+the viewer selects Resume. Test the actual media-player state and elapsed
+time after a seek so a visible pause overlay cannot hide resumed playback.

@@ -1,20 +1,22 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<!--
-  Landscape (16:9 backdrop) shelf card for Recently Added rows -- mirrors
-  the Fire TV recently-added cards (art only, no caption). Artwork arrives
-  bearer-authenticated via ArtworkTask into cachefs like PosterTile.
--->
 <component name="LandscapeTile" extends="Group">
     <interface>
         <field id="entryUrl" type="string" onChange="onEntryUrlChanged" />
         <field id="authToken" type="string" />
         <field id="tileWidth" type="float" value="200" onChange="render" />
         <field id="tileHeight" type="float" value="112" onChange="render" />
+        <field id="caption" type="string" onChange="render" />
+        <field id="progress" type="float" onChange="render" />
+        <field id="placeholderTitle" type="string" value="" onChange="render" />
         <field id="isFocused" type="boolean" value="false" onChange="render" />
     </interface>
     <children>
         <Rectangle id="focusBorder" visible="false" />
         <Rectangle id="placeholder" color="0x1F2A44FF" />
-        <Poster id="poster" visible="false" />
+        <Poster id="episodeSymbol" uri="pkg:/images/episode_placeholder.png" loadDisplayMode="scaleToFit" />
+        <Label id="episodePlaceholderTitle" horizAlign="center" color="0x00C2FFFF" font="font:SmallBoldSystemFont" />
+        <Poster id="poster" visible="false" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="landscapeProgress" height="4" color="0x00C2FFFF" visible="false" />
+        <Label id="landscapeCaption" font="font:SmallBoldSystemFont" color="0xECF6FFFF" />
     </children>
 </component>

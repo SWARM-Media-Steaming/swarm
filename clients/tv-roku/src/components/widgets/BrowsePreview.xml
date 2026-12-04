@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="BrowsePreview" extends="Group">
+    <interface>
+        <field id="presentation" type="assocarray" />
+        <field id="appState" type="node" onChange="bindPreviewRequests" />
+    </interface>
+    <children>
+        <Rectangle id="previewOutline" color="0x00C2FFFF" />
+        <Video id="previewVideo" visible="false" />
+        <Timer id="previewWarmup" duration="2" />
+        <Timer id="previewExpand" duration="4" />
+        <Timer id="previewLimit" duration="30" />
+        <Timer id="previewTimeout" duration="20" />
+    </children>
+</component>

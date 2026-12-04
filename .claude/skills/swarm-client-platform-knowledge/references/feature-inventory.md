@@ -12,28 +12,27 @@ Fire TV is the reference column — its rows are "Complete" by definition except
 as a deviation candidate itself (rare: only if a Roku/future-platform limitation forces a
 Fire TV change too, which should be rare and deliberate).
 
-**Roku status as of this writing**: a first real, compiling vertical slice —
-`clients/tv-roku` — covering the core loop (discover → pair → browse → play → resume) end
-to end, deliberately scoped down from full parity to ship something genuinely working rather
-than a larger surface that's all stubs. Every row below reflects what actually exists in the
-code, not the target design. See `clients/tv-roku/README.md` for the build/deploy
-instructions and the same gap list in narrative form.
+The Roku app covers the LAN connection, catalog, Browse All grids, movie
+details, show and music drill-downs, and video and music playback. The
+[device suite](../../../../clients/tv-roku/tests/device_parity.py) checks
+these workflows on Backyard 55. The rows below track the remaining
+differences from Fire TV.
 
 ## Core connectivity
 
 | Feature | Fire TV | Roku | Notes |
 |---|---|---|---|
-| STUN registration / activation code flow | Complete | Not implemented | **Scope decision, not a gap**: Roku v1 is LAN-first by design (see platform-notes/roku.md) — no STUN swarm membership at all yet |
+| STUN registration / activation code flow | Complete | Not implemented | Roku Settings validates and stores the service URL. Swarm membership and activation still need a Roku-compatible service and transport flow. |
 | Join additional swarm by code | Complete | Not implemented | Depends on STUN registration above |
 | Leave swarm / switch active swarm | Complete | Not implemented | Depends on STUN registration above |
-| LAN discovery (mDNS) | Complete (`NsdManager`) | Partial | `Swarm.Mdns`/`MdnsDiscoveryTask` implemented (hand-rolled DNS-SD over `roDatagramSocket`); the parsing algorithm was independently verified against a hand-built packet, but the socket I/O itself is **unverified on real hardware** — see platform-notes/roku.md's open items |
+| LAN discovery (mDNS) | Complete (`NsdManager`) | Complete | `Swarm.Mdns` and `MdnsDiscoveryTask` use DNS-SD over `roDatagramSocket`. The Backyard 55 discovered and listed the paired server in Settings. |
 | LAN pairing | Complete (raw NDJSON, `lan.rs`) | Complete | `PairingTask` implements `/pair/begin`+`/pair/poll` end-to-end, folded into `DashboardScreen` as a modal state (matching Fire TV's `LanPairingOverlay` pattern) rather than a separate top-level screen |
 | Remote (off-LAN) server reach | Complete (QUIC hole-punch) | Not implemented | **Gap, tracked**: server now issues TLS (CA + leaf, `http_media_tls_bind`/`:8547`) so a *reachable* address can be secured, but the relay that would let Roku *reach* a server with no direct network path is not built. Roku v1 only ever dials `http://` addresses found via mDNS. |
 | Manual server address entry | N/A (Fire TV always has LAN+STUN) | Not implemented | Deferred — needs a Keyboard-overlay component not yet built. Real gap for the "mDNS didn't work" fallback case. |
 | Disconnect / reconnect / forget a server | Complete | Partial | "Forget this server" implemented (`DashboardScreen`); there is only ever one saved connection at a time (v1 simplification — Fire TV supports multiple known LAN servers), so reconnect/switch-between-servers doesn't apply yet |
 | Dashboard presence refresh (10s poll) | Complete | Not implemented | |
 | SWARM service outage vs. server offline messaging | Complete — a failed roster fetch shows "Can't reach the SWARM service" (`Dashboard.serviceUnreachable`), a registered-but-disconnected server is named as offline, and only an actually empty swarm says nobody has joined; servers this TV can see over mDNS stay online through a roster outage | Not implemented | **Gap, tracked with "Remote (off-LAN) server reach"**: Roku never reads the SWARM roster today, so it cannot hit this failure. Whoever builds Roku's SWARM path must show the same three distinct messages (service down / server offline / nobody joined) — one "no servers" line for all three sent people debugging the wrong thing. |
-| LAN server status wording, and Browse when a paired server is found | Complete — rows read connected / available (found, no session) / offline / disconnected; Browse connects to a found paired server when there is no session; a user-initiated Connect that fails says so | N/A | Roku has no per-server status labels and no disabled Browse: "Browse Library" only appears once connected, a found server is a "Pair with <name>" button, and failures show in the pairing status text. The three Fire TV problems ("connected" meaning only "found", Browse greyed beside a found paired server, a silent failed Connect) cannot occur. If Roku gains per-server status rows, reuse Fire TV's four states and the two rules in ux-rules.md. |
+| LAN server status wording, and Browse when a paired server is found | Complete | Partial | Roku Settings labels discovered servers Connected or Available and routes selection into the LAN pairing flow. Fire TV also distinguishes Offline and Disconnected. |
 | Device/app-build testing mode (debug builds) | Complete | Not implemented | Lower priority — dev/QA convenience, not user-facing |
 
 ## Catalog & browsing
@@ -41,43 +40,43 @@ instructions and the same gap list in narrative form.
 | Feature | Fire TV | Roku | Notes |
 |---|---|---|---|
 | Merged multi-server catalog | Complete | Not implemented | Roku v1 talks to exactly one paired server (see "Disconnect/reconnect" above) |
-| Movies shelf | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Partial | `BrowseScreen` Movies tab: genre-chip filter row + Recently Added + Top Rated (first 10 by community score, unscored last). No per-genre sub-shelves, no Watchlist/Continue Watching rows yet |
-| Shows shelf (grouped) | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Partial | `BrowseScreen` Shows tab: genre chips + Recently Added + Top Rated, same grouping/`previewSeasons` rules. Selecting a show **plays its first numbered episode** — no season/episode grid yet (real, documented simplification; two-pane screen is the next parity item) |
-| Music/artist shelf (grouped) | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Partial | `BrowseScreen` Music tab: genre chips + Recently Added + Top Rated artist cards. Selecting an artist **plays its first track directly** — no album/track browser yet |
-| Continue Watching row (cap 6) | Complete | Not implemented | |
-| Watchlist row | Complete | Not implemented | Watchlist *toggle* exists (`MovieDetailScreen`) and persists; there's no row surfacing it yet |
-| Recently Added row (server `added_at_ms`, newest first) | Complete | Complete | Per-tab landscape row (movies = backdrop art, shows = first-episode backdrop, music = portrait artist cards like Fire TV), newest-first by `added_at_ms` (shows: max over episodes; artists: max over tracks), hidden when filtering or when the server omits the field |
-| Netflix-style top bar (search icon, Movies default, Shows, Music) + category-tile first row (genres ranked by asset count, no artwork, no "liked", no "Categories" section label — #352); replaced the filter sidebar in #324 | Complete | Complete | `BrowseScreen`: top bar (search, Movies/Shows/Music tabs, Ask Buzz pill, settings gear), genre chips ranked by asset count per tab scope (toggle filter, same as Fire TV), no rounded corners (SceneGraph has no rounded-rect primitive — square tiles with ring-behind-fill focus treatment instead) |
-| Search (submit-only, not live-filter; opened from the top-bar search icon as a popup, spans all kinds) | Complete | Complete | Native `KeyboardDialog` submit popup; results grouped through the same `CatalogGrouping.Shows`/`Artists` paths (extras-only / 0-season groups still dropped). Needs on-device typing test (remote required). |
-| "Browse All" grids (alphabetical) | Complete | Not implemented | Fire TV grids show the originating shelf/category title at the top (#353), matching Top Rated/genre page headers. Roku shelves are capped at 10 items with no overflow grid |
-| Genre-filtered full grid | Complete | Not implemented | |
+| Movies shelf | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Complete | Movies has ranked category tiles, Recently Added, Top Rated, and the first three populated genre shelves. Each poster row supports Browse All. Continue Watching and Watchlist appear when populated. |
+| Shows shelf (grouped) | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Complete | Shows mirrors Movies and groups the catalog by series. Each genre needs six distinct shows before it gets a shelf. |
+| Music/artist shelf (grouped) | Complete (+ genre sub-shelves; top-level row titled "Top Rated") | Partial | Portrait artist cards show album count and lead to the album/track browser. Dedicated genre rows are pending. |
+| Continue Watching row (cap 6) | Complete | Complete | Latest first, capped at six, grouped by show on the Shows tab. Opens playback paused at the saved position. |
+| Watchlist row | Complete | Complete | Movies and Shows have separate alphabetized rows. Watched titles are omitted. |
+| Recently Added row (server `added_at_ms`, newest first) | Complete | Complete | Portrait shelves on all tabs. Shows and artists are ranked by their newest episode or track. Hidden when the selected view has no dated assets. |
+| Netflix-style top bar (search icon, Movies default, Shows, Music) + category-tile first row (genres ranked by asset count, no artwork, no "liked", no "Categories" section label — #352); replaced the filter sidebar in #324 | Complete | Complete | Catalog buttons, genre tiles and shelves use the measured Fire TV proportions. Roku uses shader-based corner radii when the device supports them. Genre tiles open the full grid. |
+| Search (submit-only, not live-filter; opened from the top-bar search icon as a popup, spans all kinds) | Complete | Partial | Submit-only search spans Movies/Shows/Music, including raw and scraped titles, artists, albums, and show names. The selected tab is suspended while the query is active. Results use Top Rated shelves for movies, shows, and artists, with genre shelves when six or more matching cards qualify. Clear restores the selected tab. Roku uses its native keyboard. |
+| "Browse All" grids (alphabetical) | Complete | Partial | Five-column lazy grids for movies, shows and artists, sorted alphabetically with leading “The” omitted from the sort key. The origin title and selection survive Back. Hover previews are pending. |
+| Genre-filtered full grid | Complete | Complete | Selecting a genre opens its titled Browse All grid and preserves the focused tile when returning. |
 | Live catalog change-feed (long-poll delta) | Complete | Not implemented | `CatalogTask` does one full `/catalog/manifest` fetch per screen visit, no `.gz`, no `/catalog/changes` delta polling — documented v1 simplification, real bandwidth cost on a large library |
 | Catalog cache (offline/warm-start paint) | Complete (files) | Not implemented | Every catalog visit is a fresh network fetch |
-| Hover/browse preview playback | Complete | Not implemented | |
-| Movie detail screen | Complete | Complete | Backdrop + scrim, poster, title/year/genre chips, Play/Like/Watchlist/Report pills, cast line, overview, playable Extras row, modal report picker (6 categories → `/errors/report` + success toast). Needs on-device navigation test (remote required). |
+| Hover/browse preview playback | Complete | Partial | Movies and shows warm the stream at two seconds and start at four seconds or when ready, whichever is later. Both shelves and grids use the shared preview node. Shelves move neighboring cards aside and grids keep their slots while the preview expands from the corresponding left, center or right anchor. Roku applies the width change without Fire TV’s transition animation. |
+| Movie detail screen | Complete | Partial | Fire TV layout, year, genres, cast, overview, action buttons and Extras appear on the Roku. The real-device suite opens details and checks key controls. Visual and behavior comparisons remain for report and playback. |
 | Movie detail Extras | Complete | Complete | Both clients group by `parent_entry_key`. Roku extras are playable buttons (kind • title, up to ten, horizontal scroll), matching Fire TV's play-from-detail. |
-| Show → season → episode navigation | Complete | Complete | `SeasonsScreen`: same two-pane layout (seasons/Specials/Unnumbered left, continuous episode list with season headers right). Up/Down stay in pane; Right opens a season's episodes; Left/Back returns; focusing episodes highlights their season; Resume button (in-progress episode) + Watchlist + per-episode progress bars + season extras included. Browse tiles now open it instead of playing the first episode directly. Needs on-device navigation test (remote required). |
-| Artist → album → track navigation | Complete | Complete | `AlbumsScreen`: same two-pane layout (albums left with track counts, highlighted album's tracks right with number/title/duration). Up/Down stay in pane; Center/Right enters tracks; Left/Back returns. Track resume via watch state. Needs on-device navigation test (remote required). |
+| Show → season → episode navigation | Complete | Partial | Seasons, Specials, and a Featurettes entry when present on the left. The continuous episode and extras list is on the right. Hardware smoke coverage checks both panes and Back; featurette and special fixtures still need dedicated assertions. |
+| Artist → album → track navigation | Complete | Complete | The highlighted album controls the cover and right-side track list. The hardware test enters tracks and starts the Roku music player. |
 
 ## Playback
 
 | Feature | Fire TV | Roku | Notes |
 |---|---|---|---|
-| Direct-play (Range-served bytes) | Complete | Partial | `PlayerScreen` negotiates and plays direct-mode content via the `Video` node's `PlayStart`; exact `ContentNode`/`Video` field behavior is **unverified on real hardware** |
+| Direct-play (Range-served bytes) | Complete | Partial | The hardware suite confirms advancing video and direct FLAC audio. Broader container, codec and resume coverage is pending. |
 | HLS adaptive/remux playback | Complete | Partial | Implemented (`streamFormat="hls"`); fMP4/CMAF + `EVENT` playlist compatibility is the single highest flagged risk — validate on real Roku hardware first, see platform-notes/roku.md |
 | Resume from saved position | Complete | Complete | Same HLS-offset-vs-direct-`PlayStart` split as Fire TV, same 95% watched threshold, same "watched always restarts at 0" rule |
 | Session negotiation discipline (`/stop` on every teardown) | Complete | Complete | `PlaybackTask`'s `stop` operation fires on every exit path (Back, playback finished) in `PlayerScreen.teardown()` |
 | Capability profile sent with negotiation | Real device probe, union-with-baseline | Partial | `Swarm.Capability.Baseline()` is always the static baseline — no real `roDeviceInfo` decode probe yet. Safe by construction (under-advertising only costs an unnecessary server transcode) but not yet optimal |
-| Pause overlay (metadata, cast, recommendations, playback bar) | Complete | Partial | Roku overlay: scrim, Paused/title/episode-label/meta/genres/cast/overview, transport bar (Rewind, elapsed, timeline, remaining, Forward), Resume (focused) + Next Episode + Report a problem, report picker modal. Gaps: no audio/subtitle/Seasons pickers, no recommendations row, seeks apply immediately (not 15 s coalesced). Needs on-device test (remote required). |
-| Rewind/fast-forward scrubbing (15 s steps, hold to scrub, timeline bar + scene preview) | Complete | Not implemented | Fire TV (#498): 15 s per press and per paced key-repeat, coalesced into one real seek; bottom timeline bar while scrubbing, with a decoded scene thumbnail for direct play (HLS shows the bar only). A Roku implementation should use the `Video` node's native trick-play bar with the same 15 s step. |
+| Pause overlay (metadata, cast, recommendations, playback bar) | Complete | Partial | Icon transport row, audio and subtitle selectors, episode Seasons and Next, report picker, and locally ranked More like this. The Roku uses native track selection, keeps 15-second seeks paused and coalesces repeat presses. Audio Boost is unavailable on Roku outputs and seek thumbnail previews are pending. |
+| Rewind/fast-forward scrubbing (15 s steps, hold to scrub, timeline bar + scene preview) | Complete | Partial | Roku's pause overlay updates the timeline in 15-second steps and coalesces repeat presses. The device test verifies the HLS player stays paused after a seek. Scene thumbnails remain pending. |
 | Skip intro / recap / credits markers | Complete | Complete | Both clients read `skip_segments`. Skip intro and movie "Skip credits" still need a marker with a real end. The "Credits" / "Recap" labels accept an open-ended credits marker inside the shared end window (last 10 minutes and past halfway, #536). Roku has no separate recap button; Fire TV doesn't either — recap is a label. |
 | "Up next" continue overlay + countdown autoplay | Complete | Complete | Same trigger/order/dismiss rules (#541). Roku's card now includes the next-episode artwork thumbnail (backdrop, poster fallback). |
 | Next-episode preload | Complete | Not implemented | |
 | Buffering-triggered quality recovery | Complete | Not implemented | |
-| Audio/subtitle track selection | Complete | Not implemented | `PlaybackPlan.subtitles` is parsed by `PlaybackTask` but not yet wired into the `Video` node |
+| Audio/subtitle track selection | Complete | Partial | Roku uses native Video tracks and attaches server WebVTT sidecars. The device suite covers the pause screen and Seasons navigation; choosing specific source tracks still needs dedicated fixture coverage. |
 | Session-expiry recovery (renegotiate on stale 404) | Complete | Not implemented | |
-| Music playback screen (lyrics, shuffle, repeat) | Complete | Not implemented | Music tracks currently play through the same `PlayerScreen` as video, audio-only, no dedicated UI |
-| Music minimize to mini-player (Back semantics) | Complete | Not implemented | |
+| Music playback screen (lyrics, shuffle, repeat) | Complete | Partial | Dedicated SceneGraph Audio player with FLAC/MP3 capabilities, track queue, album shuffle, previous/next, like, artwork, and lyrics when supplied in the negotiation response. Library-wide shuffle, repeat and additional format coverage are pending. |
+| Music minimize to mini-player (Back semantics) | Complete | Partial | Back minimizes and the dock can reopen or stop the same Audio node. Roku also accepts the remote Play button to reopen it; the dock receives directional focus from the end of catalog rows or the track list. |
 | Music track preload / gapless auto-advance | Complete | Not implemented | |
 | Client-error reporting on playback failure | Complete | Not implemented | `/errors/report` is documented in http-client-contract.md but no client call site exists yet |
 
@@ -85,12 +84,12 @@ instructions and the same gap list in narrative form.
 
 | Feature | Fire TV | Roku | Notes |
 |---|---|---|---|
-| Settings: server URL, device name | Complete (editable) | Partial | `SettingsScreen` shows device name/server/address read-only; editing needs a Keyboard-overlay component not yet built |
-| Kid Mode (PIN, rules, single-chokepoint filter) | Complete | Not implemented | |
-| Watch state persistence (95% threshold) | Complete | Deviation | Fire TV snapshots show/season/episode and falls back to that identity after a replacement encode, with foreground-loss flushing and newest-write-wins ordering. Roku's `Registry.SetWatchState`/`GetWatchState` (#379) snapshot the same normalized-title/season/episode identity and fall back to it when the fingerprint alone misses, so an overnight recode doesn't strand progress even though Roku still has no season/episode navigation UI (it always plays a show's first episode, now resuming it via this fallback) and is **LRU-capped at 500 entries** (registry size limit) vs. Fire TV's unbounded SharedPreferences store |
+| Settings: server URL, device name | Complete (editable) | Partial | General edits the local device name and saves a reachable HTTPS SWARM service URL. LAN servers lists discovered servers and routes selection into pairing. The URL check covers service health; Roku activation, STUN signaling, and off-LAN playback are pending. |
+| Kid Mode (PIN, rules, single-chokepoint filter) | Complete | Partial | The Family tab protects media-type, genre and rating rules behind a four-digit PIN. The Catalog Task applies the rules before grouping assets, which also gates search, previews, grids and recommendations. The hardware test opens the PIN dialog; applying and reverting a rule still needs dedicated coverage. |
+| Watch state persistence (95% threshold) | Complete | Deviation | Roku and Fire TV record the normalized show title, season, and episode so saved progress survives a replacement encode. Roku caps watch state at 500 entries and uses it to populate Continue Watching. |
 | Watchlist persistence | Complete | Deviation | `Swarm.Registry` watchlist functions implemented (movie-only key shape so far, `"movie:<fingerprint>"`), **LRU-capped at 300 entries** |
 | Likes persistence | Complete | Deviation | `Swarm.Registry.IsLiked`/`SetLiked` + best-effort server round-trip (`LikeTask`), **LRU-capped at 500 entries** |
-| Resolved-problem notifications inbox | Complete | Not implemented | `Swarm.Registry` has the LRU-capped storage functions (`LoadNotifications`/`MarkNotificationSeen`/`DismissNotification`) but no fetch/UI wiring yet |
+| Resolved-problem notifications inbox | Complete | Partial | The Notifications tab loads and dismisses server notifications and shows the count on its tab. The paired hardware test reaches the empty inbox. A known resolved-report fixture is pending. |
 | Client-error reporting (auto + user-initiated) | Complete | Not implemented | |
 | Client-error local retry queue (cap ~20) | Complete | Not implemented | |
 
@@ -110,12 +109,12 @@ instructions and the same gap list in narrative form.
 |---|---|---|---|
 | Shared palette / button interaction language | Complete | Complete | `Theme.bs` ports every `Swarm*` hex value exactly; `SwarmButton` implements the white/cyan/gold sequence |
 | Toast/notification host (3 severities, cap 4) | Complete | Complete | `ToastHost`/`ToastRow`, same durations (4/5/7s), same cap, same auto-dismiss-and-remove-self behavior; visual polish (slide/fade animation) not yet ported |
-| Ask Buzz recommendation flow | Complete | Complete | `BuzzScreen` renders the server-owned session (local mode picker mirroring `startBuzz`, then buzzText/title/reasons + choice/action buttons, `play` hands the `mediaId` entry to the player). No voice-asset playback (`BuzzVoice` not ported). Needs on-device button-driven test (remote required). |
+| Ask Buzz recommendation flow | Complete | Partial | The hardware suite opens and exits the mode picker. Roku renders server-driven recommendations and hands playback to the selected item. Voice assets and automated recommendation assertions remain pending. |
 | Loading indicator + themed message rotation | Complete (50-message rotation + GIF) | Partial | `LoadingScreen` shows one static message, no rotation, no animated asset |
 | Exit-confirm modal | Complete | Not implemented | |
 | Keep-awake during active playback only | Complete | Not implemented | No explicit keep-awake call yet (worth checking whether the `Video` node's own playing state already covers this on Roku before adding one) |
 | Two-tier catalog Back (scroll to top bar, then exit) | Complete | N/A | No top bar/search yet in this pass |
-| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Partial | Video now matches: Back during playback pauses + opens the overlay, Back on the overlay exits. Music still exits immediately (no minimize). Up Next Back rules unchanged. |
+| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Complete | Video opens the pause overlay before exiting. Music Back minimizes, and Close stops playback. |
 
 ## Server/protocol surface consumed by the client
 

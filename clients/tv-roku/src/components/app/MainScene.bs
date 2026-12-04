@@ -1,15 +1,33 @@
+import "pkg:/source/Theme.bs"
+
 ' Root scene controller. Observes AppState.currentScreen and mounts exactly
 ' one screen component at a time -- the SceneGraph analogue of
 ' MainActivity's `SwarmApp` `when (state)` router. See
 ' swarm-client-platform-knowledge/references/state-model.md.
 
 sub init()
+    backdrop = Swarm.Theme.ShapeEffect(m.top.findNode("background"))
+    if backdrop <> invalid
+        backdrop.gradientStyle = "linear"
+        backdrop.gradientAngle = 120
+        backdrop.gradientColors = ["0x0E2B40FF", "0x101828FF", "0x101828FF", "0x22262BFF"]
+        backdrop.gradientStops = [0, 0.3, 0.72, 1]
+    end if
     m.appState = m.top.findNode("appState")
     m.screenContainer = m.top.findNode("screenContainer")
     m.toastHost = m.top.findNode("toastHost")
     m.toastHost.appState = m.appState
+    m.browsePreview = m.top.findNode("browsePreview")
+    m.browsePreview.appState = m.appState
+    m.browsePreview.observeField("presentation", "onBrowsePreviewPresentation")
+    m.musicPlayer = m.top.findNode("musicPlayer")
+    m.musicPlayer.appState = m.appState
+    m.musicPlayer.observeField("expanded", "onMusicExpanded")
+    m.musicPlayer.observeField("miniFocused", "onMusicExpanded")
+    m.appState.observeField("musicDockRequested", "onMusicDockRequested")
 
     m.appState.observeField("currentScreen", "onScreenChanged")
+    mountScreen(m.appState.currentScreen, {})
 
     m.startupTask = CreateObject("roSGNode", "StartupTask")
     m.startupTask.appState = m.appState
@@ -17,8 +35,43 @@ sub init()
 end sub
 
 sub onScreenChanged()
+    m.appState.browsePreviewRequest = invalid
+    if m.appState.currentScreen = "player"
+        m.musicPlayer.callFunc("closeMusic")
+    end if
     mountScreen(m.appState.currentScreen, m.appState.screenData)
 end sub
+
+sub onBrowsePreviewPresentation()
+    if m.screenContainer.getChildCount() = 0 then return
+    screen = m.screenContainer.getChild(0)
+    if screen.subtype() = "BrowseScreen"
+        screen.callFunc("applyShelfPreview", m.browsePreview.presentation)
+    end if
+end sub
+
+sub onMusicExpanded()
+    if m.musicPlayer.expanded or m.musicPlayer.miniFocused
+        m.appState.browsePreviewRequest = invalid
+        m.musicPlayer.setFocus(true)
+    else if m.screenContainer.getChildCount() > 0
+        m.screenContainer.getChild(0).setFocus(true)
+    end if
+end sub
+
+sub onMusicDockRequested()
+    if m.musicPlayer.visible and not m.musicPlayer.expanded
+        m.musicPlayer.miniFocused = true
+    end if
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if press and key = "play" and m.musicPlayer.visible and not m.musicPlayer.expanded
+        m.musicPlayer.expanded = true
+        return true
+    end if
+    return false
+end function
 
 sub mountScreen(screenName as string, screenData as object)
     childCount = m.screenContainer.getChildCount()
@@ -47,6 +100,7 @@ function screenNameToComponent(screenName as string) as string
         loading: "LoadingScreen"
         dashboard: "DashboardScreen"
         catalog: "BrowseScreen"
+        browseAll: "BrowseAllScreen"
         settings: "SettingsScreen"
         buzz: "BuzzScreen"
         seasons: "SeasonsScreen"

@@ -535,14 +535,26 @@ namespace Swarm.CatalogGrouping
     ' "Unknown Album", matching albumNameOf's UNKNOWN_ALBUM convention),
     ' insertion-ordered, each album's tracks by track_number with
     ' unnumbered last.
+    function AlbumCountLabel(tracks as object) as string
+        albumNames = {}
+        for each song in tracks
+            albumNames[LCase(AlbumNameOf(song))] = true
+        end for
+        count = albumNames.Count()
+        if count = 1 then return "1 album"
+        return count.ToStr() + " albums"
+    end function
+
+    function AlbumNameOf(song as object) as string
+        if song.album = invalid or song.album = "" then return "Unknown Album"
+        return song.album
+    end function
+
     function AlbumsByArtist(tracks as object) as object
         byAlbum = {}
         order = []
         for each t in tracks
-            albumName = t.album
-            if albumName = invalid or albumName = ""
-                albumName = "Unknown Album"
-            end if
+            albumName = AlbumNameOf(t)
             key = LCase(albumName)
             if not byAlbum.DoesExist(key)
                 byAlbum[key] = { album: albumName, tracks: [] }

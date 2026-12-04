@@ -1,29 +1,33 @@
 import "pkg:/source/CatalogGrouping.bs"
-import "pkg:/source/Artwork.bs"
+import "pkg:/source/CatalogCards.bs"
+import "pkg:/source/QuickAccess.bs"
 import "pkg:/source/Registry.bs"
+import "pkg:/source/Artwork.bs"
 
 ' Tabbed browse -- see BrowseScreen.xml and CatalogScreen.kt. Tabs are
 ' navigation (switching drops the genre filter and any search, focus stays
 ' on the tab); genre chips toggle a same-page filter; search is
 ' submit-only through the native keyboard dialog.
-const BrowseMaxShelfItems = 10
-const PortraitWidth = 150
-const PortraitHeight = 225
-const PortraitStride = 162
-const LandscapeWidth = 200
-const LandscapeHeight = 112
-const LandscapeStride = 212
+const BrowseMaxShelfItems = 20
+' Fire TV uses 130 × 195 dp cards and a 12 dp gap at a 960 dp reference width.
+const PortraitWidth = 173
+const PortraitHeight = 260
+const PortraitStride = 189
+const GenreHeight = 74
+const ShelfLabelX = 43
+const ShelfContentX = 59
 
 sub init()
     m.topBar = m.top.findNode("topBar")
     m.searchBtn = m.top.findNode("searchBtn")
+    m.clearSearchBtn = m.top.findNode("clearSearchBtn")
     m.moviesBtn = m.top.findNode("moviesBtn")
     m.showsBtn = m.top.findNode("showsBtn")
     m.musicBtn = m.top.findNode("musicBtn")
     m.buzzBtn = m.top.findNode("buzzBtn")
     m.settingsIcon = m.top.findNode("settingsIcon")
     m.settingsRing = m.top.findNode("settingsRing")
-    m.loadingLabel = m.top.findNode("loadingLabel")
+    m.loadingLabel = m.top.findNode("catalogLoadingArtwork")
     m.emptyLabel = m.top.findNode("emptyLabel")
     m.content = m.top.findNode("content")
     m.genreRow = m.top.findNode("genreRow")
@@ -33,18 +37,14 @@ sub init()
     m.topRow = m.top.findNode("topRow")
 
     m.tab = "movies"
-    m.genreFilter = ""
     m.searchQuery = ""
     m.entries = []
     m.focusZone = "topbar"
     m.topIndex = 1
     m.genreIndex = 0
-    m.shelf = "top"
     m.itemIndex = 0
-    m.firstVisible = { recent: 0, top: 0, third: 0 }
-    m.thirdItems = []
-    m.thirdTiles = []
-    m.thirdActions = []
+    m.shelves = {}
+    m.extraOrder = []
     m.genres = []
     m.recentItems = []
     m.recentKind = "movie"
@@ -65,10 +65,30 @@ end sub
 
 sub maybePopulate()
     if m.populated = true then return
-    if m.top.appState = invalid then return
+    if m.top.appState = invalid or m.top.screenData = invalid then return
     m.appState = m.top.appState
     m.populated = true
+    savedBrowse = m.top.screenData.restoreBrowse
+    if savedBrowse <> invalid
+        m.tab = savedBrowse.tab
+        m.searchQuery = savedBrowse.searchQuery
+        m.focusZone = savedBrowse.focusZone
+        m.topIndex = savedBrowse.topIndex
+        m.genreIndex = savedBrowse.genreIndex
+        m.itemIndex = savedBrowse.itemIndex
+    end if
     fetchCatalog()
+end sub
+
+sub saveBrowsePosition()
+    m.appState.screenData = { restoreBrowse: {
+        tab: m.tab
+        searchQuery: m.searchQuery
+        focusZone: m.focusZone
+        topIndex: m.topIndex
+        genreIndex: m.genreIndex
+        itemIndex: m.itemIndex
+    } }
 end sub
 
 sub fetchCatalog()
@@ -123,26 +143,22 @@ end sub
 
 ' Rebuilds genre chips + both shelves for the current tab/filter/search.
 sub rebuildPage()
-    m.thirdHeader = m.top.findNode("thirdHeader")
-    m.thirdRow = m.top.findNode("thirdRow")
+    m.appState.browsePreviewRequest = invalid
+    for each id in m.extraOrder
+        shelf = m.shelves[id]
+        m.content.removeChild(shelf.header)
+        m.content.removeChild(shelf.row)
+    end for
+    m.shelves = {}
+    m.extraOrder = []
     clearRow(m.genreRow)
     clearRow(m.recentRow)
     clearRow(m.topRow)
-    clearRow(m.thirdRow)
     m.genreChips = []
-    m.recentTiles = []
-    m.topTiles = []
-    m.thirdTiles = []
-    m.recentActions = []
-    m.topActions = []
-    m.thirdActions = []
-    m.thirdItems = []
-    m.thirdHeader.visible = false
-    m.recentHeader.text = "Recently Added"
-    m.topHeader.text = "Top Rated"
-    m.firstVisible = { recent: 0, top: 0, third: 0 }
+    m.recentHeader.visible = false
+    m.topHeader.visible = false
     m.firstVisibleGenreValue = 0
-    m.genreRow.translation = [40, 88]
+    m.genreRow.translation = [ShelfContentX, 110]
     if m.genreIndex >= m.genreChips.Count() and m.genreChips.Count() > 0
         m.genreIndex = 0
     end if
@@ -160,6 +176,7 @@ sub rebuildPage()
         buildTabPage()
     end if
     layoutContent()
+    if m.focusZone <> "topbar" and m.focusZone <> "genres" and m.shelves[m.focusZone] = invalid then m.focusZone = "topbar"
     applyFocus()
 end sub
 
@@ -170,59 +187,32 @@ sub clearRow(row as object)
     end if
 end sub
 
-function tabScope(tabName as string) as string
-    if tabName = "shows"
-        return "episode"
-    else if tabName = "music"
-        return "track"
-    end if
-    return "movie"
-end function
-
 sub buildTabPage()
     if m.tab = "movies"
         m.genres = m.movieGenres
-    else if m.tab = "shows"
-        m.genres = m.showGenres
-    else
-        m.genres = m.musicGenres
-    end if
-    buildGenreRow()
-
-    if m.tab = "movies"
-        if m.genreFilter = ""
-            m.recentItems = m.recentMovies
-            m.topItems = m.moviesTop
-        else
-            m.recentItems = []
-            filtered = filterFlatMovies(m.genreFilter)
-            m.topItems = Swarm.CatalogGrouping.TopRatedMovies(filtered, BrowseMaxShelfItems)
-        end if
-        m.recentKind = "movie"
+        m.recentItems = m.recentMovies
+        m.topItems = m.moviesTop
         m.topKind = "movie"
     else if m.tab = "shows"
-        if m.genreFilter = ""
-            m.recentItems = m.recentShows
-            m.topItems = firstN(m.showGroups, BrowseMaxShelfItems)
-        else
-            m.recentItems = []
-            m.topItems = firstN(filterShowGroups(m.showGroups, m.genreFilter), BrowseMaxShelfItems)
-        end if
-        m.recentKind = "show"
+        m.genres = m.showGenres
+        m.recentItems = m.recentShows
+        m.topItems = m.showGroups
         m.topKind = "show"
     else
-        if m.genreFilter = ""
-            m.recentItems = m.recentArtists
-            m.topItems = firstN(m.artistGroups, BrowseMaxShelfItems)
-        else
-            m.recentItems = []
-            m.topItems = firstN(filterArtistGroups(m.artistGroups, m.genreFilter), BrowseMaxShelfItems)
-        end if
-        m.recentKind = "artist"
+        m.genres = m.musicGenres
+        m.recentItems = m.recentArtists
+        m.topItems = m.artistGroups
         m.topKind = "artist"
     end if
-
+    m.recentKind = m.topKind
+    buildGenreRow()
     buildShelves()
+    if m.tab <> "music"
+        quick = Swarm.QuickAccess.CatalogRows(m.entries, m.showGroups, m.topKind)
+        addQuickShelf("continueWatching", "Continue Watching", quick.continuing, true)
+        addQuickShelf("watchlist", "Watchlist", quick.watchlist, false)
+        addGenreShelves()
+    end if
 end sub
 
 ' O(n) view filters over the precomputed groups -- no regrouping on the
@@ -253,245 +243,217 @@ function filterShowGroups(groups as object, genre as string) as object
     return result
 end function
 
-function filterArtistGroups(groups as object, genre as string) as object
-    result = []
-    for each group in groups
-        matched = []
-        for each t in group.tracks
-            if genre = "" or Swarm.CatalogGrouping.EntryMatchesGenre(t, genre)
-                matched.Push(t)
-            end if
-        end for
-        if matched.Count() > 0
-            result.Push({ artist: group.artist, tracks: matched })
-        end if
-    end for
-    return result
-end function
-
-function firstN(items as object, n as integer) as object
-    if items.Count() <= n
-        return items
-    end if
-    result = []
-    for i = 0 to n - 1
-        result.Push(items[i])
-    end for
-    return result
-end function
-
 sub buildGenreRow()
     m.genreChips = []
     x = 0
     for each g in m.genres
         chip = CreateObject("roSGNode", "TabButton")
         chip.text = g.genre
-        chip.buttonWidth = 220
-        chip.buttonHeight = 44
+        chip.buttonWidth = PortraitWidth
+        chip.buttonHeight = GenreHeight
+        chip.outlined = true
         chip.translation = [x, 0]
-        chip.isSelected = (g.genre = m.genreFilter)
         m.genreRow.appendChild(chip)
         m.genreChips.Push(chip)
-        x = x + 232
+        x = x + PortraitStride
     end for
 end sub
 
 sub buildShelves()
     if m.recentItems.Count() > 0
         m.recentHeader.visible = true
-        if m.recentKind = "movie"
-            buildLandscapeShelf(m.recentRow, "recent", m.recentItems, "movie")
-        else if m.recentKind = "show"
-            buildLandscapeShelf(m.recentRow, "recent", m.recentItems, "show")
-        else
-            buildPortraitShelf(m.recentRow, "recent", m.recentItems, "artist")
-        end if
+        buildPortraitShelf(m.recentRow, "recent", m.recentItems, m.recentKind, true)
     else
         m.recentHeader.visible = false
     end if
     if m.topItems.Count() > 0
         m.topHeader.visible = true
-        if m.topKind = "movie"
-            buildPortraitShelf(m.topRow, "top", m.topItems, "movie")
-        else if m.topKind = "show"
-            buildPortraitShelf(m.topRow, "top", m.topItems, "show")
-        else
-            buildPortraitShelf(m.topRow, "top", m.topItems, "artist")
-        end if
+        buildPortraitShelf(m.topRow, "top", m.topItems, m.topKind, true)
     else
         m.topHeader.visible = false
     end if
 end sub
 
-sub buildPortraitShelf(row as object, shelfId as string, items as object, kind as string)
+sub buildPortraitShelf(row as object, shelfId as string, items as object, kind as string, includeBrowseAll = false as boolean)
     tiles = []
     actions = []
-    for i = 0 to items.Count() - 1
+    visibleItems = items.Count()
+    if visibleItems > BrowseMaxShelfItems then visibleItems = BrowseMaxShelfItems
+    for i = 0 to visibleItems - 1
         item = items[i]
+        card = Swarm.CatalogCards.CreateTile(item, kind, m.appState, PortraitWidth, PortraitHeight)
+        card.tile.translation = [i * PortraitStride, 0]
+        if i < 7 and card.artUrl <> invalid then card.tile.entryUrl = card.artUrl
+        row.appendChild(card.tile)
+        tiles.Push(card.tile)
+        actions.Push({ kind: kind, item: item, artUrl: card.artUrl })
+    end for
+    if includeBrowseAll and items.Count() > visibleItems
         tile = CreateObject("roSGNode", "PosterTile")
         tile.tileWidth = PortraitWidth
         tile.tileHeight = PortraitHeight
-        tile.authToken = m.appState.authToken
-        tile.translation = [i * PortraitStride, 0]
-        ' Fire TV cards carry no captions -- art only. The one exception is
-        ' the artist card, which names the artist and its album count.
-        if kind = "movie"
-            tile.caption = ""
-            tile.entryUrl = artworkUrlFor(item)
-            actions.Push({ kind: "movie", entry: item })
-        else if kind = "show"
-            tile.caption = ""
-            firstEp = Swarm.CatalogGrouping.FirstEpisode(item.episodes)
-            if firstEp <> invalid
-                tile.entryUrl = artworkUrlFor(firstEp)
-            end if
-            actions.Push({ kind: "show", show: item })
-        else
-            tile.caption = item.artist + "  •  " + item.tracks.Count().ToStr() + " tracks"
-            firstTrack = Swarm.CatalogGrouping.FirstTrack(item.tracks)
-            if firstTrack <> invalid
-                tile.entryUrl = Swarm.Artwork.Artist(m.appState.serverBaseUrl, firstTrack, 320)
-            end if
-            actions.Push({ kind: "artist", artist: item })
-        end if
+        tile.placeholderType = "Browse All"
+        tile.translation = [visibleItems * PortraitStride, 0]
         row.appendChild(tile)
         tiles.Push(tile)
-    end for
-    if shelfId = "recent"
-        m.recentTiles = tiles
-        m.recentActions = actions
-    else if shelfId = "top"
-        m.topTiles = tiles
-        m.topActions = actions
-    else
-        m.thirdTiles = tiles
-        m.thirdActions = actions
+        title = "Top Rated"
+        if shelfId = "recent" then title = "Recently Added"
+        actions.Push({ grid: { kind: kind, recent: shelfId = "recent", title: title } })
     end if
+    header = m.top.findNode(shelfId + "Header")
+    if m.shelves[shelfId] <> invalid then header = m.shelves[shelfId].header
+    m.shelves[shelfId] = { header: header, row: row, tiles: tiles, actions: actions, first: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride, rowHeight: shelfRowHeight(kind) }
 end sub
 
-sub buildLandscapeShelf(row as object, shelfId as string, items as object, kind as string)
+function makeBrowseShelf(shelfId as string, title as string) as object
+    header = CreateObject("roSGNode", "Label")
+    header.font = "font:MediumBoldSystemFont"
+    header.color = "0x9FB0C9FF"
+    header.text = title
+    header.id = shelfId + "Header"
+    row = CreateObject("roSGNode", "Group")
+    row.id = shelfId + "Row"
+    m.content.appendChild(header)
+    m.content.appendChild(row)
+    m.extraOrder.Push(shelfId)
+    m.shelves[shelfId] = { header: header, row: row }
+    return row
+end function
+
+sub addQuickShelf(shelfId as string, title as string, items as object, isContinue as boolean)
+    if items.Count() = 0 then return
+    row = makeBrowseShelf(shelfId, title)
     tiles = []
     actions = []
-    for i = 0 to items.Count() - 1
-        item = items[i]
-        tile = CreateObject("roSGNode", "LandscapeTile")
-        tile.tileWidth = LandscapeWidth
-        tile.tileHeight = LandscapeHeight
-        tile.authToken = m.appState.authToken
-        tile.translation = [i * LandscapeStride, 0]
-        if kind = "movie"
-            tile.entryUrl = backdropUrlFor(item)
-            actions.Push({ kind: "movie", entry: item })
-        else
-            firstEp = Swarm.CatalogGrouping.FirstEpisode(item.episodes)
-            if firstEp <> invalid
-                tile.entryUrl = backdropUrlFor(firstEp)
+    limit = 20
+    if isContinue then limit = 6
+    for each candidate in items
+        if tiles.Count() >= limit then exit for
+        card = CreateObject("roSGNode", "PosterTile")
+        card.tileWidth = PortraitWidth
+        card.tileHeight = PortraitHeight
+        card.caption = candidate.title
+        card.translation = [tiles.Count() * PortraitStride, 0]
+        card.authToken = m.appState.authToken
+        artUrl = Swarm.Artwork.Poster(m.appState.serverBaseUrl, candidate.representative, 320)
+        if tiles.Count() < 7 and artUrl <> invalid then card.entryUrl = artUrl
+        card.placeholderTitle = candidate.title
+        detail = "Movie"
+        card.placeholderType = "Movie"
+        if m.topKind = "show"
+            card.placeholderType = "Show"
+            detail = "Show"
+            if isContinue
+                representative = candidate.representative
+                if representative.season <> invalid and representative.episode <> invalid
+                    detail = "S" + representative.season.ToStr() + " E" + representative.episode.ToStr()
+                end if
+            else
+                count = Swarm.CatalogGrouping.PreviewSeasons(candidate.item.episodes).Count()
+                detail = count.ToStr() + " seasons"
+                if count = 1 then detail = "1 season"
             end if
-            actions.Push({ kind: "show", show: item })
         end if
-        row.appendChild(tile)
-        tiles.Push(tile)
+        if isContinue and candidate.saved.durationSecs > 0
+            fraction = candidate.saved.positionSecs / candidate.saved.durationSecs
+            card.progress = fraction
+            detail = detail + "  •  " + Int(fraction * 100).ToStr() + "% watched"
+        end if
+        card.captionDetail = detail
+        row.appendChild(card)
+        tiles.Push(card)
+        actions.Push({ kind: m.topKind, item: candidate.item, artUrl: artUrl, resume: candidate.saved })
     end for
-    if shelfId = "recent"
-        m.recentTiles = tiles
-        m.recentActions = actions
-    else if shelfId = "top"
-        m.topTiles = tiles
-        m.topActions = actions
-    else
-        m.thirdTiles = tiles
-        m.thirdActions = actions
-    end if
+    m.shelves[shelfId].Append({ tiles: tiles, actions: actions, first: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride, rowHeight: PortraitHeight + 88 })
 end sub
 
-function displayTitle(entry as object) as string
-    if entry.scraped_title <> invalid and entry.scraped_title <> ""
-        return entry.scraped_title
-    end if
-    return entry.title
-end function
-
-function artworkUrlFor(entry as object) as dynamic
-    return Swarm.Artwork.Poster(m.appState.serverBaseUrl, entry, 320)
-end function
-
-function backdropUrlFor(entry as object) as dynamic
-    return Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, entry, 640)
-end function
+sub addGenreShelves()
+    count = 0
+    for each category in m.genres
+        if m.tab = "movies"
+            matches = Swarm.CatalogGrouping.TopRatedMovies(filterFlatMovies(category.genre), BrowseMaxShelfItems + 1)
+        else
+            matches = filterShowGroups(m.showGroups, category.genre)
+        end if
+        if matches.Count() >= 6
+            shelfId = "genreShelf" + count.ToStr()
+            row = makeBrowseShelf(shelfId, category.genre)
+            buildPortraitShelf(row, shelfId, matches, m.topKind, true)
+            actions = m.shelves[shelfId].actions
+            lastAction = actions.Peek()
+            if lastAction.grid <> invalid
+                lastAction.grid.genre = category.genre
+                lastAction.grid.title = category.genre
+            end if
+            count = count + 1
+            if count = 3 then exit for
+        end if
+    end for
+end sub
 
 ' ---- search (submit-only, spans all kinds, grouped like the tab page) ----
 
 sub buildSearchPage()
-    m.recentHeader.text = "Movies"
-    m.topHeader.text = "Shows"
-    m.thirdHeader.text = "Music"
     query = LCase(m.searchQuery)
-
-    movieMatches = []
-    for each e in m.entries
-        if e.kind = "movie" and titleMatches(e, query)
-            movieMatches.Push(e)
+    matches = { movie: [], episode: [], track: [] }
+    for each entry in m.entries
+        if matches.DoesExist(entry.kind) and Swarm.CatalogCards.SearchMatches(entry, query)
+            if entry.kind <> "movie" or entry.extra_type = invalid or entry.extra_type = ""
+                matches[entry.kind].Push(entry)
+            end if
         end if
     end for
-    m.recentItems = Swarm.CatalogGrouping.TopRatedMovies(movieMatches, BrowseMaxShelfItems)
-    m.recentKind = "movie"
-    if m.recentItems.Count() > 0
-        m.recentHeader.visible = true
-        buildPortraitShelf(m.recentRow, "recent", m.recentItems, "movie")
-    else
-        m.recentHeader.visible = false
-    end if
-
-    showMatches = []
-    for each group in m.showGroups
-        if LCase(group.title).Instr(query) > 0
-            showMatches.Push(group)
-        end if
-    end for
-    m.topItems = firstN(showMatches, BrowseMaxShelfItems)
-    m.topKind = "show"
-    if m.topItems.Count() > 0
-        m.topHeader.visible = true
-        buildPortraitShelf(m.topRow, "top", m.topItems, "show")
-    else
-        m.topHeader.visible = false
-    end if
-
-    artistMatches = []
-    for each group in m.artistGroups
-        if LCase(group.artist).Instr(query) > 0
-            artistMatches.Push(group)
-        end if
-    end for
-    m.thirdItems = firstN(artistMatches, BrowseMaxShelfItems)
-    m.thirdKind = "artist"
-    if m.thirdItems.Count() > 0
-        m.thirdHeader.visible = true
-        buildPortraitShelf(m.thirdRow, "third", m.thirdItems, "artist")
-    else
-        m.thirdHeader.visible = false
-    end if
-
-    if m.recentItems.Count() = 0 and m.topItems.Count() = 0 and m.thirdItems.Count() = 0
+    addSearchShelves(matches.movie, "movie", "movie", query)
+    addSearchShelves(matches.episode, "episode", "show", query)
+    addSearchShelves(matches.track, "track", "artist", query)
+    if m.extraOrder.Count() = 0
         m.emptyLabel.visible = true
-        m.emptyLabel.text = "No matches for the current search."
+        m.emptyLabel.text = "No matches for the current search/filter."
     end if
 end sub
 
-function titleMatches(entry as object, query as string) as boolean
-    if entry.title <> invalid and LCase(entry.title).Instr(query) > 0
-        return true
-    end if
-    if entry.scraped_title <> invalid and LCase(entry.scraped_title).Instr(query) > 0
-        return true
-    end if
-    return false
+sub addSearchShelves(entries as object, entryKind as string, cardKind as string, query as string)
+    results = groupSearchEntries(entries, cardKind)
+    if results.Count() = 0 then return
+    addSearchShelf(cardKind + "Results", "Top Rated", results, cardKind, query, "")
+    shelfCount = 0
+    for each category in Swarm.CatalogGrouping.RankedGenres(entries, entryKind)
+        if category.genre.Trim() = "" or category.count < 6 then continue for
+        genreEntries = []
+        for each entry in entries
+            if Swarm.CatalogGrouping.EntryMatchesGenre(entry, category.genre) then genreEntries.Push(entry)
+        end for
+        genreResults = groupSearchEntries(genreEntries, cardKind)
+        if genreResults.Count() >= 6
+            addSearchShelf(cardKind + "ResultsGenre" + shelfCount.ToStr(), category.genre, genreResults, cardKind, query, category.genre)
+            shelfCount = shelfCount + 1
+            if shelfCount = 3 then exit for
+        end if
+    end for
+end sub
+
+function groupSearchEntries(entries as object, kind as string) as object
+    if kind = "show" then return Swarm.CatalogGrouping.Shows(entries)
+    if kind = "artist" then return Swarm.CatalogGrouping.Artists(entries)
+    return Swarm.CatalogGrouping.TopRatedMovies(entries, BrowseMaxShelfItems + 1)
 end function
 
+sub addSearchShelf(id as string, title as string, items as object, kind as string, query as string, genre as string)
+    row = makeBrowseShelf(id, title)
+    buildPortraitShelf(row, id, items, kind, true)
+    action = m.shelves[id].actions.Peek()
+    if action.grid = invalid then return
+    action.grid.query = query
+    action.grid.title = title
+    if genre <> "" then action.grid.genre = genre
+end sub
+
 sub openSearch()
+    m.appState.browsePreviewRequest = invalid
     dialog = CreateObject("roSGNode", "KeyboardDialog")
     dialog.title = "Search"
     dialog.buttons = ["Search"]
+    dialog.text = m.searchQuery
     dialog.ObserveField("buttonSelected", "onSearchButton")
     m.searchDialog = dialog
     m.top.getScene().dialog = dialog
@@ -501,97 +463,80 @@ sub onSearchButton()
     if m.searchDialog = invalid
         return
     end if
-    query = m.searchDialog.text
+    query = m.searchDialog.text.Trim()
     m.top.getScene().dialog = invalid
     m.searchDialog = invalid
-    if query = invalid or query = ""
+    if query = ""
+        clearSearch()
         return
     end if
     m.searchQuery = query
-    m.genreFilter = ""
-    m.focusZone = "recent"
-    m.shelf = "recent"
+    m.focusZone = "topbar"
+    m.topIndex = 0
     m.itemIndex = 0
-    m.firstVisible = { recent: 0, top: 0, third: 0 }
     rebuildPage()
 end sub
 
 sub clearSearch()
     m.searchQuery = ""
     m.focusZone = "topbar"
+    m.topIndex = catalogTabIndex()
     rebuildPage()
 end sub
 
+function catalogTabIndex() as integer
+    if m.tab = "shows" then return 2
+    if m.tab = "music" then return 3
+    return 1
+end function
+
 ' ---- layout + focus ----
 
-function shelfRowHeight(kind as string, landscape as boolean) as integer
-    if landscape
-        return LandscapeHeight
-    end if
-    return PortraitHeight + 30
+function shelfRowHeight(kind as string) as integer
+    if kind = "artist" then return PortraitHeight + 88
+    return PortraitHeight
 end function
 
 sub layoutContent()
-    y = 150
-    if m.searchQuery = "" and m.genreChips.Count() > 0
-        m.genreRow.visible = true
-        y = 150
-    else
-        m.genreRow.visible = false
-        y = 96
-    end if
-    if m.recentHeader.visible
-        m.recentHeader.translation = [40, y]
-        y = y + 30
-        m.recentRow.translation = [40, y]
-        y = y + shelfRowHeight(m.recentKind, m.recentKind <> "artist") + 20
-    end if
-    if m.topHeader.visible
-        m.topHeader.translation = [40, y]
-        y = y + 30
-        m.topRow.translation = [40, y]
-        y = y + shelfRowHeight(m.topKind, false) + 20
-    end if
-    if m.thirdHeader.visible
-        m.thirdHeader.translation = [40, y]
-        y = y + 30
-        m.thirdRow.translation = [40, y]
-        y = y + shelfRowHeight(m.thirdKind, false) + 20
-    end if
-    m.contentHeight = y
+    hasGenres = m.searchQuery = "" and m.genreChips.Count() > 0
+    m.genreRow.visible = hasGenres
+    y = 108
+    if hasGenres then y = 221
+    for each id in orderedShelfIds()
+        shelf = m.shelves[id]
+        shelf.header.translation = [ShelfLabelX, y]
+        shelf.row.translation = [ShelfContentX, y + 49]
+        y = y + 49 + shelf.rowHeight + 39
+    end for
     applyScroll()
 end sub
 
+function orderedShelfIds() as object
+    if m.searchQuery <> "" then return m.extraOrder
+    ordered = []
+    for each id in ["continueWatching", "watchlist", "recent", "top"]
+        if m.shelves[id] <> invalid then ordered.Push(id)
+    end for
+    for each id in m.extraOrder
+        if Left(id, 10) = "genreShelf" then ordered.Push(id)
+    end for
+    return ordered
+end function
+
 sub applyScroll()
     offset = 0
-    if m.focusZone = "top" or m.focusZone = "third"
-        if m.contentHeight > 700
-            offset = 700 - m.contentHeight
-        end if
+    shelf = m.shelves[m.focusZone]
+    if shelf <> invalid
+        bottom = shelf.row.translation[1] + shelf.rowHeight
+        if bottom > 677 then offset = 677 - bottom
     end if
     m.content.translation = [0, offset]
 end sub
 
 function visibleShelfTiles() as object
-    if m.focusZone = "recent"
-        return m.recentTiles
-    else if m.focusZone = "top"
-        return m.topTiles
-    else if m.focusZone = "third"
-        return m.thirdTiles
-    end if
+    shelf = m.shelves[m.focusZone]
+    if shelf <> invalid then return shelf.tiles
     return []
-end function
-
-function shelfStride() as integer
-    if m.focusZone = "recent" and m.recentKind <> "artist"
-        return LandscapeStride
-    end if
-    return PortraitStride
-end function
-
-function shelfVisibleCount() as integer
-    return (1200 / shelfStride())
 end function
 
 sub ensureItemVisible()
@@ -605,40 +550,74 @@ sub ensureItemVisible()
     if m.itemIndex >= tiles.Count()
         m.itemIndex = tiles.Count() - 1
     end if
-    key = m.focusZone
-    first = m.firstVisible[key]
-    visibleCount = shelfVisibleCount()
+    shelf = m.shelves[m.focusZone]
+    first = shelf.first
+    visibleCount = Int((1237 - ShelfContentX) / shelf.stride)
     if m.itemIndex < first
         first = m.itemIndex
     end if
     if m.itemIndex >= first + visibleCount
         first = m.itemIndex - visibleCount + 1
     end if
-    m.firstVisible[key] = first
-    row = shelfRow()
-    row.translation = [40 - first * shelfStride(), row.translation[1]]
+    shelf.first = first
+    layoutShelfCards(m.focusZone)
+    actions = focusedShelfActions()
+    last = first + visibleCount
+    if last >= tiles.Count() then last = tiles.Count() - 1
+    for i = first to last
+        tile = tiles[i]
+        if tile.entryUrl = "" and actions[i].artUrl <> invalid then tile.entryUrl = actions[i].artUrl
+    end for
 end sub
 
-function shelfRow() as object
-    if m.focusZone = "recent"
-        return m.recentRow
-    else if m.focusZone = "top"
-        return m.topRow
+sub applyShelfPreview(presentation as dynamic)
+    prior = m.shelfPresentation
+    m.shelfPresentation = presentation
+    if prior <> invalid then layoutShelfCards(prior.shelfId)
+    if presentation <> invalid then layoutShelfCards(presentation.shelfId)
+end sub
+
+sub layoutShelfCards(id as string)
+    shelf = m.shelves[id]
+    if shelf = invalid then return
+    left = ShelfContentX - shelf.first * shelf.stride
+    expandedIndex = -1
+    extraWidth = 0
+    if m.shelfPresentation <> invalid and m.shelfPresentation.shelfId = id
+        left = left + m.shelfPresentation.shift
+        expandedIndex = m.shelfPresentation.index
+        extraWidth = m.shelfPresentation.extraWidth
     end if
-    return m.thirdRow
-end function
+    shelf.row.translation = [left, shelf.row.translation[1]]
+    for i = 0 to shelf.tiles.Count() - 1
+        x = i * shelf.stride
+        if expandedIndex >= 0 and i > expandedIndex then x = x + extraWidth
+        shelf.tiles[i].translation = [x, 0]
+        shelf.tiles[i].visible = i <> expandedIndex
+    end for
+end sub
 
 sub applyFocus()
     ensureItemVisible()
+    searchActive = m.searchQuery <> ""
+    m.searchBtn.isSelected = searchActive
+    m.clearSearchBtn.visible = searchActive
+    if searchActive
+        queryLabel = m.searchQuery
+        if Len(queryLabel) > 26 then queryLabel = Left(queryLabel, 25) + "…"
+        m.clearSearchBtn.buttonWidth = 75 + Len(queryLabel) * 9
+        m.clearSearchBtn.text = "Clear “" + queryLabel + "”"
+    end if
+    m.clearSearchBtn.isFocused = m.focusZone = "topbar" and m.topIndex = 4
     m.searchBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 0)
     m.moviesBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 1)
-    m.moviesBtn.isSelected = (m.tab = "movies")
+    m.moviesBtn.isSelected = not searchActive and m.tab = "movies"
     m.showsBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 2)
-    m.showsBtn.isSelected = (m.tab = "shows")
+    m.showsBtn.isSelected = not searchActive and m.tab = "shows"
     m.musicBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 3)
-    m.musicBtn.isSelected = (m.tab = "music")
-    m.buzzBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 4)
-    settingsFocused = (m.focusZone = "topbar" and m.topIndex = 5)
+    m.musicBtn.isSelected = not searchActive and m.tab = "music"
+    m.buzzBtn.isFocused = (m.focusZone = "topbar" and m.topIndex = 5)
+    settingsFocused = (m.focusZone = "topbar" and m.topIndex = 6)
     m.settingsRing.visible = settingsFocused
     if settingsFocused
         m.settingsIcon.uri = "pkg:/images/gear_circle_focus.png"
@@ -648,11 +627,43 @@ sub applyFocus()
     for i = 0 to m.genreChips.Count() - 1
         m.genreChips[i].isFocused = (m.focusZone = "genres" and i = m.genreIndex)
     end for
-    tiles = visibleShelfTiles()
-    for i = 0 to tiles.Count() - 1
-        tiles[i].isFocused = (m.focusZone = "recent" or m.focusZone = "top" or m.focusZone = "third") and i = m.itemIndex
+    for each id in orderedShelfIds()
+        tiles = m.shelves[id].tiles
+        for i = 0 to tiles.Count() - 1
+            tiles[i].isFocused = m.focusZone = id and i = m.itemIndex
+        end for
     end for
     applyScroll()
+    requestShelfPreview()
+end sub
+
+sub requestShelfPreview()
+    if m.focusZone = "continueWatching" or m.focusZone = "watchlist"
+        m.appState.browsePreviewRequest = invalid
+        return
+    end if
+    actions = focusedShelfActions()
+    request = invalid
+    if m.itemIndex >= 0 and m.itemIndex < actions.Count()
+        action = actions[m.itemIndex]
+        if not action.DoesExist("previewEntry")
+            action.previewEntry = Swarm.CatalogCards.PreviewEntry(action.item, action.kind)
+        end if
+        entry = action.previewEntry
+        if entry <> invalid
+            shelf = m.shelves[m.focusZone]
+            x = ShelfContentX + (m.itemIndex - shelf.first) * shelf.stride
+            y = shelf.row.translation[1] + m.content.translation[1]
+            request = {
+                entry: entry
+                focusKey: m.focusZone + ":" + m.itemIndex.ToStr() + ":" + entry.entry_key
+                shelfId: m.focusZone
+                shelfIndex: m.itemIndex
+                bounds: [x, y, shelf.width, shelf.height, 1237, ShelfContentX]
+            }
+        end if
+    end if
+    m.appState.browsePreviewRequest = request
 end sub
 
 function zoneOrder() as object
@@ -660,15 +671,7 @@ function zoneOrder() as object
     if m.searchQuery = "" and m.genreChips.Count() > 0
         zones.Push("genres")
     end if
-    if m.recentHeader.visible
-        zones.Push("recent")
-    end if
-    if m.topHeader.visible
-        zones.Push("top")
-    end if
-    if m.thirdHeader.visible
-        zones.Push("third")
-    end if
+    zones.Append(orderedShelfIds())
     return zones
 end function
 
@@ -681,6 +684,7 @@ sub moveZone(dir as integer)
         end if
     end for
     idx = idx + dir
+    if idx >= zones.Count() then m.appState.musicDockRequested = true
     if idx < 0
         idx = 0
     end if
@@ -688,10 +692,7 @@ sub moveZone(dir as integer)
         idx = zones.Count() - 1
     end if
     m.focusZone = zones[idx]
-    if m.focusZone = "recent" or m.focusZone = "top" or m.focusZone = "third"
-        m.shelf = m.focusZone
-        m.itemIndex = 0
-    end if
+    if m.shelves[m.focusZone] <> invalid then m.itemIndex = 0
     applyFocus()
 end sub
 
@@ -715,12 +716,10 @@ function onKeyEvent(key as string, press as boolean) as boolean
         activateFocused()
         return true
     else if key = "back"
-        if m.searchQuery <> ""
-            clearSearch()
-            return true
-        end if
         if m.focusZone <> "topbar"
             m.focusZone = "topbar"
+            m.topIndex = catalogTabIndex()
+            if m.searchQuery <> "" then m.topIndex = 0
             applyFocus()
             return true
         end if
@@ -733,11 +732,12 @@ end function
 sub moveSideways(dir as integer)
     if m.focusZone = "topbar"
         m.topIndex = m.topIndex + dir
+        if m.topIndex = 4 and m.searchQuery = "" then m.topIndex = m.topIndex + dir
         if m.topIndex < 0
             m.topIndex = 0
         end if
-        if m.topIndex > 5
-            m.topIndex = 5
+        if m.topIndex > 6
+            m.topIndex = 6
         end if
     else if m.focusZone = "genres"
         m.genreIndex = m.genreIndex + dir
@@ -751,10 +751,10 @@ sub moveSideways(dir as integer)
         if m.genreIndex < first
             m.firstVisibleGenreValue = m.genreIndex
         end if
-        if m.genreIndex >= first + 5
-            m.firstVisibleGenreValue = m.genreIndex - 4
+        if m.genreIndex >= first + 6
+            m.firstVisibleGenreValue = m.genreIndex - 5
         end if
-        m.genreRow.translation = [40 - m.firstVisibleGenreValue * 232, 88]
+        m.genreRow.translation = [ShelfContentX - m.firstVisibleGenreValue * PortraitStride, 110]
     else
         tiles = visibleShelfTiles()
         if tiles.Count() > 0
@@ -782,8 +782,16 @@ sub activateFocused()
         else if m.topIndex = 3
             selectTab("music")
         else if m.topIndex = 4
+            clearSearch()
+        else if m.topIndex = 5
+            if Swarm.Registry.LoadSettings().family <> invalid
+                m.appState.callFunc("notify", { message: "Ask Buzz is unavailable while Kid Mode is on.", kind: "warning" })
+                return
+            end if
+            saveBrowsePosition()
             m.appState.callFunc("pushScreen", { screen: "buzz", data: {} })
         else
+            saveBrowsePosition()
             m.appState.callFunc("pushScreen", { screen: "settings", data: {} })
         end if
     else if m.focusZone = "genres"
@@ -795,7 +803,6 @@ end sub
 
 sub selectTab(tabName as string)
     m.tab = tabName
-    m.genreFilter = ""
     m.searchQuery = ""
     m.genreIndex = 0
     m.itemIndex = 0
@@ -803,36 +810,36 @@ sub selectTab(tabName as string)
 end sub
 
 sub toggleGenre()
-    if m.genreIndex >= m.genreChips.Count()
-        return
-    end if
+    if m.genreIndex >= m.genreChips.Count() then return
     genre = m.genres[m.genreIndex].genre
-    if genre = m.genreFilter
-        m.genreFilter = ""
-    else
-        m.genreFilter = genre
-    end if
-    rebuildPage()
+    saveBrowsePosition()
+    m.appState.callFunc("pushScreen", { screen: "browseAll", data: {
+        kind: m.topKind
+        genre: genre
+        title: genre
+    } })
 end sub
 
+function focusedShelfActions() as object
+    shelf = m.shelves[m.focusZone]
+    if shelf <> invalid then return shelf.actions
+    return []
+end function
+
 sub activateTile()
-    actions = []
-    if m.focusZone = "recent"
-        actions = m.recentActions
-    else if m.focusZone = "top"
-        actions = m.topActions
-    else
-        actions = m.thirdActions
-    end if
+    actions = focusedShelfActions()
     if m.itemIndex >= actions.Count()
         return
     end if
     action = actions[m.itemIndex]
-    if action.kind = "movie"
-        m.appState.callFunc("pushScreen", { screen: "movieDetail", data: { entry: action.entry } })
-    else if action.kind = "show"
-        m.appState.callFunc("pushScreen", { screen: "seasons", data: { show: action.show } })
-    else if action.kind = "artist"
-        m.appState.callFunc("pushScreen", { screen: "albums", data: { artist: action.artist } })
+    saveBrowsePosition()
+    if action.grid <> invalid
+        m.appState.callFunc("pushScreen", { screen: "browseAll", data: action.grid })
+    else if action.resume <> invalid
+        m.appState.callFunc("pushScreen", { screen: "player", data: {
+            entry: action.item, resumePositionSecs: action.resume.positionSecs, startPaused: true
+        } })
+    else
+        Swarm.CatalogCards.OpenCard(m.appState, action.item, action.kind)
     end if
 end sub

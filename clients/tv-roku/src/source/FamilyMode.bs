@@ -1,0 +1,43 @@
+namespace Swarm.FamilyMode
+    function MovieRatings() as object
+        return ["", "G", "PG", "PG-13", "R", "NC-17"]
+    end function
+
+    function TvRatings() as object
+        return ["", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA"]
+    end function
+
+    function PinHash(pin as string, deviceId as string) as string
+        source = CreateObject("roByteArray")
+        source.FromAsciiString(deviceId + ":" + pin)
+        digest = CreateObject("roEVPDigest")
+        digest.Setup("sha256")
+        return digest.Process(source)
+    end function
+
+    function Allows(entry as object, rules as dynamic) as boolean
+        if rules = invalid then return true
+        if rules.kinds[entry.kind] <> true then return false
+        if rules.genres.Count() > 0
+            matched = false
+            if entry.genres <> invalid
+                for each category in entry.genres
+                    if rules.genres.DoesExist(LCase(category.Trim())) then matched = true
+                end for
+            end if
+            if not matched then return false
+        end if
+        if entry.kind = "movie" then return allowsRating(entry.rating, rules.movie, MovieRatings())
+        if entry.kind = "episode" then return allowsRating(entry.rating, rules.tv, TvRatings())
+        return true
+    end function
+
+    function allowsRating(rating as dynamic, ceiling as integer, scale as object) as boolean
+        if ceiling = 0 then return true
+        if rating = invalid or rating = "" then return false
+        for i = 1 to ceiling
+            if UCase(rating.Trim()) = scale[i] then return true
+        end for
+        return false
+    end function
+end namespace

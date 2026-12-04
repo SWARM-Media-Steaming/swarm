@@ -1,0 +1,414 @@
+import "pkg:/source/Artwork.bs"
+import "pkg:/source/Registry.bs"
+import "pkg:/source/Theme.bs"
+
+sub init()
+    m.musicAudio = m.top.findNode("musicAudio")
+    m.musicAudio.observeField("state", "onMusicAudioState")
+    m.musicAudio.observeField("position", "onMusicPosition")
+    m.musicAudio.notificationInterval = 0.25
+    m.musicFullScreen = m.top.findNode("musicFullScreen")
+    m.musicMiniBar = m.top.findNode("musicMiniBar")
+    m.musicMiniArt = m.top.findNode("musicMiniArt")
+    m.musicMiniStatus = m.top.findNode("musicMiniStatus")
+    m.musicMiniClose = m.top.findNode("musicMiniClose")
+    m.musicMiniOutline = m.top.findNode("musicMiniOutline")
+    Swarm.Theme.RoundCorners(m.musicMiniOutline, 11)
+    Swarm.Theme.RoundCorners(m.top.findNode("musicMiniFill"), 8)
+    Swarm.Theme.RoundCorners(m.musicMiniArt, 8)
+    m.miniCloseFocused = false
+    m.musicStatus = m.top.findNode("musicStatus")
+    m.musicPlay = m.top.findNode("musicPlay")
+    m.musicLike = m.top.findNode("musicLike")
+    m.musicShuffle = m.top.findNode("musicShuffle")
+    m.musicCover = m.top.findNode("musicCover")
+    m.musicBackdrop = m.top.findNode("musicBackdrop")
+    m.musicMascot = m.top.findNode("musicMascot")
+    m.musicLyrics = m.top.findNode("musicLyrics")
+    m.musicCover.observeField("artworkReady", "onMusicArtworkReady")
+    m.musicCover.observeField("artworkFailed", "onMusicArtworkFailed")
+    scrim = Swarm.Theme.ShapeEffect(m.top.findNode("musicScrim"))
+    if scrim <> invalid
+        scrim.gradientStyle = "linear"
+        scrim.gradientAngle = 180
+        scrim.gradientColors = ["0x00000059", "0x0000008C", "0x000000EB"]
+    end if
+    m.musicButtons = [m.musicShuffle, m.top.findNode("musicPrevious"), m.musicPlay, m.top.findNode("musicSkip"), m.musicLike, m.top.findNode("musicClose")]
+    m.musicFocus = 2
+    m.musicSession = ""
+    m.musicTrackIndex = -1
+    m.musicQueuedIndex = -1
+    m.musicShuffled = false
+    m.musicSeekStart = 0
+    m.musicLastSave = 0
+end sub
+
+sub observeMusicRequests()
+    m.musicAppState = m.top.appState
+    m.musicAppState.observeField("musicRequest", "onMusicRequest")
+end sub
+
+sub onMusicRequest()
+    request = m.musicAppState.musicRequest
+    if request = invalid then return
+    m.musicTracks = request.tracks
+    m.musicHistory = []
+    m.musicFocus = 2
+    m.top.visible = true
+    m.top.expanded = true
+    beginMusicTrack(request.index, true)
+end sub
+
+sub renderMusicVisibility()
+    m.musicFullScreen.visible = m.top.expanded
+    m.musicMiniBar.visible = not m.top.expanded
+    if m.top.expanded then m.top.miniFocused = false
+end sub
+
+sub renderMusicDockFocus()
+    if not m.top.miniFocused then m.miniCloseFocused = false
+    m.musicMiniOutline.visible = m.top.miniFocused and not m.miniCloseFocused
+    m.musicMiniClose.isFocused = m.top.miniFocused and m.miniCloseFocused
+end sub
+
+function handleMusicDockKey(key as string) as boolean
+    if key = "up" or key = "back" or (key = "left" and not m.miniCloseFocused)
+        m.top.miniFocused = false
+    else if key = "left" or key = "right"
+        m.miniCloseFocused = key = "right"
+        renderMusicDockFocus()
+    else if key = "OK" or key = "play"
+        if key = "OK" and m.miniCloseFocused
+            closeMusic()
+        else
+            m.top.expanded = true
+        end if
+    else
+        return false
+    end if
+    return true
+end function
+
+sub beginMusicTrack(index as integer, resumeTrack as boolean)
+    if index < 0 or index >= m.musicTracks.Count() then return
+    m.musicQueuedIndex = index
+    m.musicResumeTrack = resumeTrack
+    releaseMusicSession()
+    m.musicAudio.control = "stop"
+    if m.musicTask <> invalid then return
+
+    m.musicTrackIndex = index
+    m.musicQueuedIndex = -1
+    m.musicStarted = false
+    m.musicEntry = m.musicTracks[index]
+    m.musicLastSave = 0
+    m.musicSeekStart = 0
+    if resumeTrack
+        saved = Swarm.Registry.GetWatchState(m.musicEntry.fingerprint)
+        if saved <> invalid and not saved.watched and saved.positionSecs <> invalid
+            m.musicSeekStart = Int(saved.positionSecs)
+        end if
+    end if
+    setMusicLyrics(invalid)
+    showMusicTrack()
+    m.musicStatus.text = "Getting your stream ready..."
+    setMusicPlayButton("Getting your stream ready", "loading")
+
+    m.musicTask = CreateObject("roSGNode", "PlaybackTask")
+    m.musicTask.baseUrl = m.musicAppState.serverBaseUrl
+    m.musicTask.authToken = m.musicAppState.authToken
+    m.musicTask.entryKey = m.musicEntry.entry_key
+    m.musicTask.mediaKind = "track"
+    m.musicTask.operation = "negotiate"
+    m.musicTask.observeField("negotiateResult", "onMusicNegotiated")
+    m.musicTask.control = "RUN"
+end sub
+
+sub onMusicNegotiated()
+    result = m.musicTask.negotiateResult
+    if result = invalid then return
+    m.musicTask.unobserveField("negotiateResult")
+    m.musicTask = invalid
+    if result.ok then m.musicSession = result.sessionId
+    if not m.top.visible
+        releaseMusicSession()
+    else if m.musicQueuedIndex >= 0
+        beginMusicTrack(m.musicQueuedIndex, m.musicResumeTrack)
+    else if result.ok
+        setMusicLyrics(result.lyrics)
+        content = CreateObject("roSGNode", "ContentNode")
+        content.url = m.musicAppState.serverBaseUrl + result.path
+        content.HttpHeaders = ["Authorization: Bearer " + m.musicAppState.authToken]
+        if result.mode = "hls"
+            content.streamFormat = "hls"
+        else
+            content.streamFormat = musicDirectFormat(m.musicEntry)
+        end if
+        print "MusicPlayer: negotiated "; result.mode; " as "; content.streamFormat
+        m.musicAudio.content = content
+        m.musicAudio.control = "play"
+    else
+        setMusicPlayButton("Play", "play")
+        m.musicStatus.text = result.errorMessage
+    end if
+end sub
+
+function musicDirectFormat(track as object) as string
+    path = track.relative_path
+    if path = invalid then return "mp4"
+    ext = LCase(path.Tokenize(".").Peek())
+    if ext = "m4a" then return "mp4"
+    if ext = "aac" then return "es.aac-adts"
+    return ext
+end function
+
+function musicTrackTitle(track as object) as string
+    if track.scraped_title <> invalid and track.scraped_title <> "" then return track.scraped_title
+    return track.title
+end function
+
+sub showMusicTrack()
+    track = m.musicEntry
+    titleText = musicTrackTitle(track)
+    m.top.findNode("musicTitle").text = titleText
+    m.musicMiniArt.audioGuideText = "Reopen " + titleText
+    m.musicMiniArt.uri = "pkg:/images/mascot.png"
+    subtitle = ""
+    if track.artist <> invalid then subtitle = track.artist
+    if track.album <> invalid
+        if subtitle <> "" then subtitle = subtitle + "  •  "
+        subtitle = subtitle + track.album
+    end if
+    m.top.findNode("musicSubtitle").text = subtitle
+    m.musicCover.authToken = m.musicAppState.authToken
+    m.musicCover.visible = false
+    m.musicBackdrop.visible = false
+    m.musicMascot.visible = true
+    m.musicCover.entryUrl = ""
+    m.musicCoverFallback = Swarm.Artwork.Artist(m.musicAppState.serverBaseUrl, track, 480)
+    url = Swarm.Artwork.Poster(m.musicAppState.serverBaseUrl, track, 480)
+    if url <> invalid
+        m.musicCover.entryUrl = url
+    else
+        loadMusicArtistFallback()
+    end if
+    updateMusicControls()
+end sub
+
+sub onMusicArtworkReady()
+    if not m.musicCover.artworkReady then return
+    m.musicCover.visible = true
+    m.musicMascot.visible = false
+    m.musicMiniArt.uri = m.musicCover.localArtworkPath
+    m.musicBackdrop.uri = m.musicCover.localArtworkPath
+    m.musicBackdrop.visible = true
+end sub
+
+sub onMusicArtworkFailed()
+    if m.musicCover.artworkFailed then loadMusicArtistFallback()
+end sub
+
+sub loadMusicArtistFallback()
+    url = m.musicCoverFallback
+    m.musicCoverFallback = invalid
+    if url <> invalid then m.musicCover.entryUrl = url
+end sub
+
+sub setMusicPlayButton(description as string, iconName as string)
+    m.musicPlay.text = description
+    m.musicPlay.iconUri = "pkg:/images/music/" + iconName + ".png"
+end sub
+
+sub updateMusicControls()
+    nextText = ""
+    nextIndex = m.musicTrackIndex + 1
+    if not m.musicShuffled and nextIndex < m.musicTracks.Count()
+        nextText = "Up next: " + musicTrackTitle(m.musicTracks[nextIndex])
+    end if
+    m.top.findNode("musicNext").text = nextText
+    m.musicLike.text = "Like"
+    m.musicLike.iconUri = "pkg:/images/music/like.png"
+    if Swarm.Registry.IsLiked(m.musicEntry.fingerprint)
+        m.musicLike.text = "Unlike"
+        m.musicLike.iconUri = "pkg:/images/music/liked.png"
+    end if
+    m.musicShuffle.text = "Shuffle off"
+    m.musicShuffle.iconUri = "pkg:/images/music/shuffle.png"
+    if m.musicShuffled
+        m.musicShuffle.text = "Shuffle album"
+        m.musicShuffle.iconUri = "pkg:/images/music/shuffle-album.png"
+    end if
+    for i = 0 to m.musicButtons.Count() - 1
+        m.musicButtons[i].isFocused = i = m.musicFocus
+    end for
+end sub
+
+sub onMusicAudioState()
+    if not m.top.visible or m.musicSession = "" then return
+    audioState = m.musicAudio.state
+    print "MusicPlayer: "; audioState; " "; m.musicAudio.errorCode; " "; m.musicAudio.errorMsg
+    if audioState = "playing"
+        m.musicStarted = true
+        m.musicStatus.text = ""
+        setMusicPlayButton("Pause", "pause")
+        m.musicMiniStatus.uri = "pkg:/images/music/play.png"
+        if m.musicSeekStart > 0
+            m.musicAudio.seek = m.musicSeekStart
+            m.musicSeekStart = 0
+        end if
+    else if audioState = "paused"
+        m.musicStatus.text = "Paused"
+        m.musicMiniStatus.uri = "pkg:/images/music/pause.png"
+        setMusicPlayButton("Play", "play")
+    else if audioState = "finished" and m.musicStarted
+        releaseMusicSession()
+        if not moveMusicTrack(1)
+            setMusicPlayButton("Play", "play")
+        end if
+    else if audioState = "error"
+        releaseMusicSession()
+        setMusicPlayButton("Play", "play")
+        m.musicStatus.text = "Playback error."
+    end if
+end sub
+
+sub setMusicLyrics(lyrics as dynamic)
+    m.musicLyrics.position = 0
+    m.musicLyrics.lyrics = lyrics
+    if m.musicLyrics.visible
+        m.musicCover.translation = [125, 75]
+        m.musicCover.tileWidth = 320
+        m.musicCover.tileHeight = 320
+        m.musicMascot.translation = [119, 70]
+    else
+        m.musicCover.translation = [453, 56]
+        m.musicCover.tileWidth = 374
+        m.musicCover.tileHeight = 374
+        m.musicMascot.translation = [475, 70]
+    end if
+end sub
+
+sub onMusicPosition()
+    if m.musicSession = "" or m.musicAudio.state <> "playing" then return
+    now = Swarm.Registry.NowSeconds()
+    positionSecs = m.musicAudio.position
+    durationSecs = m.musicAudio.duration
+    if positionSecs <> invalid then m.musicLyrics.position = positionSecs
+    if now - m.musicLastSave >= 15 and positionSecs <> invalid and durationSecs > 0
+        m.musicLastSave = now
+        Swarm.Registry.SetWatchState(m.musicEntry.fingerprint, positionSecs, durationSecs)
+    end if
+end sub
+
+sub toggleMusicPlayback()
+    if m.musicAudio.state = "playing"
+        m.musicAudio.control = "pause"
+    else if m.musicAudio.state = "paused"
+        m.musicAudio.control = "resume"
+    else if m.musicTask = invalid and m.musicSession = ""
+        beginMusicTrack(m.musicTrackIndex, false)
+    end if
+end sub
+
+function moveMusicTrack(direction as integer) as boolean
+    if m.musicTrackIndex < 0 then return false
+    nextIndex = m.musicTrackIndex + direction
+    if direction < 0 and m.musicHistory.Count() > 0
+        nextIndex = m.musicHistory.Pop()
+    else if direction > 0 and m.musicShuffled and m.musicTracks.Count() > 1
+        nextIndex = (m.musicTrackIndex + Rnd(m.musicTracks.Count() - 1)) mod m.musicTracks.Count()
+    end if
+    if nextIndex < 0 or nextIndex >= m.musicTracks.Count() then return false
+    if direction > 0 then m.musicHistory.Push(m.musicTrackIndex)
+    beginMusicTrack(nextIndex, false)
+    return true
+end function
+
+sub closeMusic()
+    if not m.top.visible then return
+    m.top.visible = false
+    m.top.miniFocused = false
+    m.top.expanded = false
+    m.musicQueuedIndex = -1
+    releaseMusicSession()
+    m.musicAudio.control = "stop"
+end sub
+
+sub releaseMusicSession()
+    sessionId = m.musicSession
+    if sessionId = "" then return
+    m.musicSession = ""
+    stopTask = CreateObject("roSGNode", "PlaybackTask")
+    stopTask.baseUrl = m.musicAppState.serverBaseUrl
+    stopTask.authToken = m.musicAppState.authToken
+    stopTask.operation = "stop"
+    stopTask.sessionIdToStop = sessionId
+    stopTask.control = "RUN"
+end sub
+
+sub seekMusicTrack(delta as integer)
+    positionSecs = m.musicAudio.position
+    if positionSecs = invalid or m.musicSession = "" then return
+    target = positionSecs + delta
+    if target < 0 then target = 0
+    if m.musicAudio.duration > 0 and target > m.musicAudio.duration then target = m.musicAudio.duration
+    m.musicAudio.autoplayAfterSeek = m.musicAudio.state <> "paused"
+    m.musicAudio.seek = target
+end sub
+
+sub toggleMusicLike()
+    liked = not Swarm.Registry.IsLiked(m.musicEntry.fingerprint)
+    Swarm.Registry.SetLiked(m.musicEntry.fingerprint, liked)
+    likeTask = CreateObject("roSGNode", "LikeTask")
+    likeTask.baseUrl = m.musicAppState.serverBaseUrl
+    likeTask.authToken = m.musicAppState.authToken
+    likeTask.deviceId = m.musicAppState.deviceId
+    likeTask.deviceName = m.musicAppState.deviceName
+    likeTask.entryKey = m.musicEntry.entry_key
+    likeTask.liked = liked
+    likeTask.control = "RUN"
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if not m.top.expanded then return handleMusicDockKey(key)
+    if key = "back"
+        m.top.expanded = false
+    else if key = "left" and m.musicFocus > 0
+        m.musicFocus = m.musicFocus - 1
+    else if key = "right" and m.musicFocus < m.musicButtons.Count() - 1
+        m.musicFocus = m.musicFocus + 1
+    else if key = "up"
+        return m.musicLyrics.callFunc("scrollLyrics", -1)
+    else if key = "down"
+        return m.musicLyrics.callFunc("scrollLyrics", 1)
+    else if key = "play"
+        toggleMusicPlayback()
+    else if key = "fastforward"
+        seekMusicTrack(10)
+    else if key = "rewind"
+        seekMusicTrack(-10)
+    else if key = "OK"
+        if m.musicFocus = 0
+            m.musicShuffled = not m.musicShuffled
+        else if m.musicFocus = 1
+            if m.musicAudio.position <> invalid and m.musicAudio.position > 7
+                m.musicAudio.seek = 0
+            else if not moveMusicTrack(-1)
+                m.musicAudio.seek = 0
+            end if
+        else if m.musicFocus = 2
+            toggleMusicPlayback()
+        else if m.musicFocus = 3
+            moveMusicTrack(1)
+        else if m.musicFocus = 4
+            toggleMusicLike()
+        else
+            closeMusic()
+        end if
+    else
+        return false
+    end if
+    updateMusicControls()
+    return true
+end function

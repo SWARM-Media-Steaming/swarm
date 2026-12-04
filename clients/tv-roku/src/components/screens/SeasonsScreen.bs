@@ -1,10 +1,13 @@
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/Artwork.bs"
 import "pkg:/source/Registry.bs"
+import "pkg:/source/Theme.bs"
 
 ' Season row height / episode row height in the two panes.
-const SeasonRowH = 56
-const EpisodeRowH = 140
+const SeasonRowH = 65
+const EpisodeRowH = 187
+const EpisodeViewportHeight = 624
+const FeaturettesSeason = -1
 
 sub init()
     m.leftPane = m.top.findNode("leftPane")
@@ -49,19 +52,27 @@ sub maybePopulate()
 end sub
 
 sub populate()
-    m.seasons = Swarm.CatalogGrouping.SeasonPaneOrder(Swarm.CatalogGrouping.Seasons(m.show.episodes))
+    regularEpisodes = []
+    featurettes = []
+    for each asset in m.show.episodes
+        if asset.extra_type = "featurette"
+            featurettes.Push(asset)
+        else
+            regularEpisodes.Push(asset)
+        end if
+    end for
+    m.seasons = Swarm.CatalogGrouping.SeasonPaneOrder(Swarm.CatalogGrouping.Seasons(regularEpisodes))
+    if featurettes.Count() > 0 then m.seasons.Push({ season: FeaturettesSeason, episodes: featurettes })
     m.resumeEp = findResumeEpisode()
 
     firstEp = Swarm.CatalogGrouping.FirstEpisode(m.show.episodes)
     m.showPoster.authToken = m.appState.authToken
     if firstEp <> invalid
-        m.showPoster.entryUrl = backdropPosterUrl(firstEp)
+        m.showPoster.entryUrl = Swarm.Artwork.Poster(m.appState.serverBaseUrl, firstEp, 240)
     end if
     m.showTitle.text = m.show.title
     m.showMeta.text = showMetaLine()
-    m.showMeta.translation = [106, 80]
 
-    m.paneButtons.translation = [0, 170]
     m.leftItems = []
     y = 0
     if m.resumeEp <> invalid
@@ -74,28 +85,35 @@ sub populate()
         m.leftItems.Push({ kind: "season", season: seasonGroup })
     end for
     m.leftIndex = defaultLeftIndex()
+    if m.seasons.Count() > 0 then m.displaySeason = m.leftItems[m.leftIndex].season
     buildSeasonRows()
     buildEpisodeRows()
     m.epIndex = defaultEpIndex()
+    fingerprint = m.top.screenData.focusEpisodeFingerprint
+    if fingerprint <> invalid
+        for i = 0 to m.epFocus.Count() - 1
+            row = m.epRows[m.epFocus[i]]
+            if row.entry.fingerprint = fingerprint
+                m.displaySeason = row.season
+                m.epIndex = i
+                m.pane = "episodes"
+                syncLeftToDisplay()
+                exit for
+            end if
+        end for
+    end if
     ensureEpVisible()
     applyFocus()
 end sub
 
-function backdropPosterUrl(entry as object) as dynamic
-    url = Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, entry, 400)
-    if url <> invalid
-        return url
-    end if
-    return Swarm.Artwork.Poster(m.appState.serverBaseUrl, entry, 320)
+function seasonSectionLabel(seasonNumber as dynamic) as string
+    if seasonNumber = FeaturettesSeason then return "Featurettes"
+    return Swarm.CatalogGrouping.SeasonLabel(seasonNumber)
 end function
 
 function showMetaLine() as string
-    realCount = 0
     year = invalid
     for each e in m.show.episodes
-        if e.season <> invalid and e.season > 0
-            realCount = realCount + 1
-        end if
         if e.year <> invalid
             if year = invalid or e.year < year
                 year = e.year
@@ -154,10 +172,11 @@ end function
 function addPaneButton(text as string, y as integer) as integer
     btn = CreateObject("roSGNode", "SwarmButton")
     btn.text = text
-    btn.buttonWidth = 280
-    btn.translation = [0, y]
+    btn.buttonWidth = 161
+    btn.rounded = true
+    btn.translation = [y, 0]
     m.paneButtons.appendChild(btn)
-    return y + 52
+    return y + 175
 end function
 
 function defaultLeftIndex() as integer
@@ -185,40 +204,40 @@ end function
 sub buildSeasonRows()
     clearGroup(m.seasonList)
     m.seasonRowNodes = []
-    baseY = 300
     for i = 0 to m.seasons.Count() - 1
         seasonGroup = m.seasons[i]
         rowGroup = CreateObject("roSGNode", "Group")
-        rowGroup.translation = [0, baseY + i * SeasonRowH]
-        bg = CreateObject("roSGNode", "Rectangle")
-        bg.width = 296
-        bg.height = SeasonRowH - 6
-        bg.color = "0x151F32FF"
-        rowGroup.appendChild(bg)
+        rowGroup.translation = [0, i * SeasonRowH]
         ring = CreateObject("roSGNode", "Rectangle")
-        ring.width = 296
-        ring.height = SeasonRowH - 6
-        ring.color = "0x00C2FFFF"
+        ring.width = 400
+        ring.height = 59
+        ring.color = Swarm.Theme.Accent
         ring.visible = false
+        Swarm.Theme.RoundCorners(ring, 12)
         rowGroup.appendChild(ring)
         fill = CreateObject("roSGNode", "Rectangle")
-        fill.translation = [3, 3]
-        fill.width = 290
-        fill.height = SeasonRowH - 12
-        fill.color = "0x151F32FF"
+        fill.translation = [2, 2]
+        fill.width = 396
+        fill.height = 55
+        fill.color = "0x10182800"
+        Swarm.Theme.RoundCorners(fill, 10)
         rowGroup.appendChild(fill)
         titleLabel = CreateObject("roSGNode", "Label")
-        titleLabel.translation = [12, 6]
-        titleLabel.width = 272
-        titleLabel.height = 30
-        titleLabel.text = Swarm.CatalogGrouping.SeasonLabel(seasonGroup.season)
-        titleLabel.color = "0xECF6FFFF"
+        titleLabel.translation = [20, 0]
+        titleLabel.width = 186
+        titleLabel.height = 59
+        titleLabel.vertAlign = "center"
+        titleLabel.text = seasonSectionLabel(seasonGroup.season)
+        titleLabel.color = Swarm.Theme.TextColor
         rowGroup.appendChild(titleLabel)
         countLabel = CreateObject("roSGNode", "Label")
-        countLabel.translation = [12, 30]
-        countLabel.width = 272
-        countLabel.height = 20
-        countLabel.color = "0x9FB0C9FF"
+        countLabel.translation = [206, 0]
+        countLabel.width = 174
+        countLabel.height = 59
+        countLabel.horizAlign = "right"
+        countLabel.vertAlign = "center"
+        countLabel.font = "font:SmallSystemFont"
+        countLabel.color = Swarm.Theme.MutedColor
         eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
         extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
         countLabel.text = seasonCountLabel(eps.Count(), extras.Count())
@@ -229,6 +248,8 @@ sub buildSeasonRows()
 end sub
 
 function seasonCountLabel(episodeCount as integer, extraCount as integer) as string
+    if episodeCount = 0 and extraCount = 1 then return "1 extra"
+    if episodeCount = 0 and extraCount > 1 then return extraCount.ToStr() + " extras"
     text = episodeCount.ToStr() + " episode"
     if episodeCount <> 1
         text = text + "s"
@@ -280,6 +301,8 @@ sub buildEpisodeRows()
             m.episodeList.appendChild(built.group)
             row.node = built.group
             row.ring = built.ring
+            row.fill = built.fill
+            row.tile = built.tile
         end if
     end for
 end sub
@@ -288,15 +311,17 @@ function buildSectionHeader(seasonGroup as object, y as integer) as object
     group = CreateObject("roSGNode", "Group")
     group.translation = [0, y]
     titleLabel = CreateObject("roSGNode", "Label")
-    titleLabel.text = Swarm.CatalogGrouping.SeasonLabel(seasonGroup.season)
+    titleLabel.text = seasonSectionLabel(seasonGroup.season)
     titleLabel.color = "0xECF6FFFF"
-    titleLabel.width = 500
+    titleLabel.font = "font:MediumBoldSystemFont"
+    titleLabel.width = Len(titleLabel.text) * 16 + 12
     titleLabel.height = 34
     group.appendChild(titleLabel)
     eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
     extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
     countLabel = CreateObject("roSGNode", "Label")
-    countLabel.translation = [520, 6]
+    countLabel.translation = [titleLabel.width + 12, 6]
+    countLabel.font = "font:SmallSystemFont"
     countLabel.width = 330
     countLabel.height = 24
     countLabel.color = "0x9FB0C9FF"
@@ -309,40 +334,41 @@ function buildEpisodeRow(entry as object, rowType as string, y as integer) as ob
     group = CreateObject("roSGNode", "Group")
     group.translation = [0, y]
     ring = CreateObject("roSGNode", "Rectangle")
-    ring.width = 866
+    ring.width = 672
     ring.height = EpisodeRowH - 10
     ring.color = "0x00C2FFFF"
     ring.visible = false
+    Swarm.Theme.RoundCorners(ring, 11)
     group.appendChild(ring)
     bg = CreateObject("roSGNode", "Rectangle")
     bg.translation = [3, 3]
-    bg.width = 860
+    bg.width = 666
     bg.height = EpisodeRowH - 16
     bg.color = "0x00000000"
+    Swarm.Theme.RoundCorners(bg, 9)
     group.appendChild(bg)
     ' LandscapeTile fetches bearer-authed art via ArtworkTask -- a bare
     ' Poster.uri with the remote URL 401s (no Authorization header).
     thumbTile = CreateObject("roSGNode", "LandscapeTile")
     thumbTile.translation = [12, 12]
-    thumbTile.tileWidth = 200
-    thumbTile.tileHeight = 112
+    thumbTile.tileWidth = 277
+    thumbTile.tileHeight = 156
     thumbTile.authToken = m.appState.authToken
-    thumbTile.entryUrl = episodeThumbUrl(entry)
     group.appendChild(thumbTile)
     progress = episodeProgress(entry)
     if progress > 0.0
         track = CreateObject("roSGNode", "Rectangle")
-        track.translation = [12, 112]
-        track.width = 200
+        track.translation = [12, 162]
+        track.width = 277
         track.height = 4
         track.color = "0x3A4A6BFF"
         group.appendChild(track)
-        barWidth = progress * 200.0
+        barWidth = progress * 277.0
         if barWidth < 1.0
             barWidth = 1.0
         end if
         bar = CreateObject("roSGNode", "Rectangle")
-        bar.translation = [12, 112]
+        bar.translation = [12, 162]
         bar.width = barWidth
         bar.height = 4
         bar.color = "0x00C2FFFF"
@@ -361,26 +387,32 @@ function buildEpisodeRow(entry as object, rowType as string, y as integer) as ob
         nameText = entry.title
         if entry.scraped_title <> invalid and entry.scraped_title <> ""
             nameText = entry.scraped_title
+        else if entry.episode_title <> invalid and entry.episode_title <> ""
+            nameText = entry.episode_title
         end if
     end if
+    thumbTile.placeholderTitle = nameText
     labelNode = CreateObject("roSGNode", "Label")
-    labelNode.translation = [224, 12]
-    labelNode.width = 630
+    labelNode.font = "font:SmallSystemFont"
+    labelNode.translation = [310, 12]
+    labelNode.width = 344
     labelNode.height = 22
     labelNode.color = "0x9FB0C9FF"
     labelNode.text = labelText
     group.appendChild(labelNode)
     titleNode = CreateObject("roSGNode", "Label")
-    titleNode.translation = [224, 36]
-    titleNode.width = 630
+    titleNode.translation = [310, 32]
+    titleNode.font = "font:SmallBoldSystemFont"
+    titleNode.width = 344
     titleNode.height = 28
     titleNode.color = "0xECF6FFFF"
     titleNode.text = nameText
     group.appendChild(titleNode)
     if entry.overview <> invalid and entry.overview <> ""
         overviewNode = CreateObject("roSGNode", "Label")
-        overviewNode.translation = [224, 68]
-        overviewNode.width = 630
+        overviewNode.translation = [310, 62]
+        overviewNode.font = "font:SmallSystemFont"
+        overviewNode.width = 344
         overviewNode.height = 60
         overviewNode.wrap = true
         overviewNode.maxLines = 3
@@ -388,7 +420,7 @@ function buildEpisodeRow(entry as object, rowType as string, y as integer) as ob
         overviewNode.text = entry.overview
         group.appendChild(overviewNode)
     end if
-    return { group: group, ring: ring }
+    return { group: group, ring: ring, fill: bg, tile: thumbTile }
 end function
 
 function extraKindLabel(extraType as dynamic) as string
@@ -500,8 +532,8 @@ sub applyFocus()
     if seasonPos < m.seasonFirst
         m.seasonFirst = seasonPos
     end if
-    if seasonPos >= m.seasonFirst + 7
-        m.seasonFirst = seasonPos - 6
+    if seasonPos >= m.seasonFirst + 6
+        m.seasonFirst = seasonPos - 5
     end if
     if m.seasonFirst < 0
         m.seasonFirst = 0
@@ -509,19 +541,22 @@ sub applyFocus()
     m.seasonList.translation = [0, -m.seasonFirst * SeasonRowH]
     for i = 0 to m.seasonRowNodes.Count() - 1
         nodes = m.seasonRowNodes[i]
-        nodes.ring.visible = (m.pane = "seasons" and m.leftIndex - buttonCount = i)
-        if m.pane = "seasons" and m.leftIndex - buttonCount = i
-            nodes.fill.color = "0x2A3A58FF"
-        else if m.displaySeason <> invalid and m.seasons[i].season = m.displaySeason.season
-            nodes.fill.color = "0x2A3A58FF"
-        else
-            nodes.fill.color = "0x151F32FF"
+        selected = m.displaySeason <> invalid and m.seasons[i].season = m.displaySeason.season
+        nodes.ring.visible = selected
+        nodes.fill.color = "0x10182800"
+        if selected
+            nodes.fill.color = Swarm.Theme.SurfaceMuted
+            nodes.ring.color = Swarm.Theme.MutedColor
+            if m.pane = "seasons" and m.leftIndex - buttonCount = i then nodes.ring.color = Swarm.Theme.Accent
         end if
     end for
     for i = 0 to m.epFocus.Count() - 1
         row = m.epRows[m.epFocus[i]]
         if row.ring <> invalid
-            row.ring.visible = (m.pane = "episodes" and i = m.epIndex)
+            focused = m.pane = "episodes" and i = m.epIndex
+            row.ring.visible = focused
+            row.fill.color = "0x10182800"
+            if focused then row.fill.color = Swarm.Theme.Surface
         end if
     end for
     ensureEpVisible()
@@ -555,13 +590,13 @@ sub ensureEpVisible()
     if rowTop < m.epFirstPx + 28
         m.epFirstPx = rowTop - 28
     end if
-    if rowBottom > m.epFirstPx + 700
-        m.epFirstPx = rowBottom - 700
+    if rowBottom > m.epFirstPx + EpisodeViewportHeight
+        m.epFirstPx = rowBottom - EpisodeViewportHeight
     end if
     if m.epFirstPx < 0
         m.epFirstPx = 0
     end if
-    maxPx = m.epContentH - 672
+    maxPx = m.epContentH - EpisodeViewportHeight
     if maxPx < 0
         maxPx = 0
     end if
@@ -569,6 +604,14 @@ sub ensureEpVisible()
         m.epFirstPx = maxPx
     end if
     m.episodeList.translation = [0, -m.epFirstPx]
+    for each item in m.epRows
+        if item.tile <> invalid and item.y + EpisodeRowH >= m.epFirstPx and item.y <= m.epFirstPx + EpisodeViewportHeight
+            if item.tile.entryUrl = ""
+                url = episodeThumbUrl(item.entry)
+                if url <> invalid then item.tile.entryUrl = url
+            end if
+        end if
+    end for
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
@@ -617,6 +660,11 @@ sub moveVertical(dir as integer)
         end if
         if m.leftIndex >= m.leftItems.Count()
             m.leftIndex = m.leftItems.Count() - 1
+        end if
+        focusedItem = m.leftItems[m.leftIndex]
+        if focusedItem.kind = "season"
+            m.displaySeason = focusedItem.season
+            m.epIndex = defaultEpIndex()
         end if
     else
         m.epIndex = m.epIndex + dir

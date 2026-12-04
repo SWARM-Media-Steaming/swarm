@@ -12,7 +12,14 @@
         <field id="authToken" type="string" />
         <field id="tileWidth" type="float" value="130" onChange="render" />
         <field id="tileHeight" type="float" value="195" onChange="render" />
+        <field id="progress" type="float" value="0" onChange="render" />
         <field id="caption" type="string" value="" onChange="render" />
+        <field id="captionDetail" type="string" value="" onChange="render" />
+        <field id="placeholderTitle" type="string" value="" onChange="render" />
+        <field id="placeholderType" type="string" value="" onChange="render" />
+        <field id="artworkReady" type="boolean" />
+        <field id="artworkFailed" type="boolean" />
+        <field id="localArtworkPath" type="string" />
         <field id="isFocused" type="boolean" value="false" onChange="render" />
     </interface>
     <children>
@@ -21,7 +28,13 @@
              draw primitive in base SceneGraph. -->
         <Rectangle id="focusBorder" visible="false" />
         <Rectangle id="placeholder" color="0x1F2A44FF" />
-        <Poster id="poster" visible="false" />
-        <Label id="label" wrap="true" maxLines="1" color="0xECF6FFFF" />
+        <Poster id="placeholderMascot" uri="pkg:/images/mascot.png" visible="false" loadDisplayMode="scaleToFit" />
+        <Label id="placeholderLabel" visible="false" horizAlign="center" font="font:SmallBoldSystemFont" color="0x00C2FFFF" />
+        <Label id="placeholderTitleLabel" visible="false" horizAlign="center" wrap="true" maxLines="2" font="font:SmallSystemFont" color="0xECF6FFFF" />
+        <Poster id="poster" visible="false" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="posterProgress" height="5" color="0x00C2FFFF" visible="false" />
+        <Rectangle id="captionFill" color="0x151F32FF" visible="false" />
+        <Label id="label" maxLines="1" font="font:SmallBoldSystemFont" color="0xECF6FFFF" />
+        <Label id="captionDetailLabel" maxLines="1" font="font:SmallSystemFont" color="0x9FB0C9FF" />
     </children>
 </component>

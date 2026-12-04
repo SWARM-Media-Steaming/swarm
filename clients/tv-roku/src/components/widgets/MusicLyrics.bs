@@ -1,0 +1,128 @@
+import "pkg:/source/Theme.bs"
+
+sub init()
+    Swarm.Theme.RoundCorners(m.top.findNode("lyricsBackdrop"), 24)
+    m.lyricsProvider = m.top.findNode("lyricsProvider")
+    lineGroup = m.top.findNode("lyricLines")
+    m.lyricLabels = []
+    for i = 0 to 7
+        row = CreateObject("roSGNode", "Label")
+        row.width = 508
+        row.height = 38
+        row.translation = [0, i * 40]
+        lineGroup.appendChild(row)
+        m.lyricLabels.Push(row)
+    end for
+    m.lyricRows = []
+    m.syncedLyrics = false
+    m.firstLyric = 0
+    m.activeLyric = -1
+end sub
+
+sub loadLyrics()
+    lyrics = m.top.lyrics
+    m.lyricRows = []
+    m.syncedLyrics = false
+    m.firstLyric = 0
+    m.activeLyric = -1
+    if lyrics = invalid
+        m.top.visible = false
+        return
+    end if
+
+    provider = "LRCLIB"
+    if lyrics.provider <> invalid and lyrics.provider <> "" then provider = UCase(lyrics.provider)
+    if lyrics.language <> invalid and lyrics.language <> "" then provider = provider + "  •  " + UCase(lyrics.language)
+    m.lyricsProvider.text = provider
+
+    if lyrics.instrumental = true
+        m.lyricRows = [{ text: "Instrumental" }]
+    else
+        if lyrics.synced_lyrics <> invalid
+            m.lyricRows = timedLyricsFrom(lyrics.synced_lyrics)
+            m.syncedLyrics = m.lyricRows.Count() > 0
+        end if
+        if not m.syncedLyrics and lyrics.plain_lyrics <> invalid
+            splitter = CreateObject("roRegex", "\r?\n", "")
+            for each rawLine in splitter.Split(lyrics.plain_lyrics)
+                lineText = rawLine.Trim()
+                if lineText <> "" then m.lyricRows.Push({ text: lineText })
+            end for
+        end if
+    end if
+    m.top.visible = m.lyricRows.Count() > 0
+    renderLyricsRows()
+    onLyricsPosition()
+end sub
+
+function timedLyricsFrom(text as string) as object
+    lyricRows = []
+    splitter = CreateObject("roRegex", "\r?\n", "")
+    offsetPattern = CreateObject("roRegex", "\[offset:([+-]?[0-9]+)\]", "i")
+    timeTag = CreateObject("roRegex", "\[([0-9]+):([0-9][0-9])(?:\.([0-9]{1,3}))?\]", "")
+    offset = 0
+    offsetMatch = offsetPattern.Match(text)
+    if offsetMatch.Count() > 1 then offset = Val(offsetMatch[1])
+    for each rawLine in splitter.Split(text)
+        stamps = timeTag.MatchAll(rawLine)
+        lineText = timeTag.ReplaceAll(rawLine, "").Trim()
+        if lineText <> ""
+            for each stamp in stamps
+                timeMs = Val(stamp[1]) * 60000 + Val(stamp[2]) * 1000 + offset
+                if stamp.Count() > 3 and stamp[3] <> ""
+                    timeMs = timeMs + Val(Left(stamp[3] + "000", 3))
+                end if
+                if timeMs < 0 then timeMs = 0
+                lyricRows.Push({ timeMs: timeMs, text: lineText })
+            end for
+        end if
+    end for
+    lyricRows.SortBy("timeMs")
+    return lyricRows
+end function
+
+sub onLyricsPosition()
+    if not m.syncedLyrics then return
+    active = -1
+    positionMs = m.top.position * 1000
+    for i = 0 to m.lyricRows.Count() - 1
+        if m.lyricRows[i].timeMs > positionMs then exit for
+        active = i
+    end for
+    if active = m.activeLyric then return
+    m.activeLyric = active
+    m.firstLyric = lyricWindowStart(active - 2)
+    renderLyricsRows()
+end sub
+
+function scrollLyrics(direction as integer) as boolean
+    if not m.top.visible or m.syncedLyrics then return false
+    m.firstLyric = lyricWindowStart(m.firstLyric + direction)
+    renderLyricsRows()
+    return true
+end function
+
+function lyricWindowStart(index as integer) as integer
+    if index < 0 then return 0
+    limit = m.lyricRows.Count() - m.lyricLabels.Count()
+    if limit < 0 then return 0
+    if index > limit then return limit
+    return index
+end function
+
+sub renderLyricsRows()
+    for i = 0 to m.lyricLabels.Count() - 1
+        row = m.lyricLabels[i]
+        lyricIndex = m.firstLyric + i
+        row.text = ""
+        row.color = Swarm.Theme.MutedColor
+        row.font = "font:MediumSystemFont"
+        if lyricIndex < m.lyricRows.Count()
+            row.text = m.lyricRows[lyricIndex].text
+            if lyricIndex = m.activeLyric
+                row.color = Swarm.Theme.TextColor
+                row.font = "font:MediumBoldSystemFont"
+            end if
+        end if
+    end for
+end sub

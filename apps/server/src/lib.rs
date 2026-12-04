@@ -4,6 +4,7 @@
 //! this core for its entire process lifetime, including while hidden to tray.
 
 pub mod ai;
+pub mod backup;
 mod bandwidth;
 mod http_media;
 pub mod lan;
@@ -2272,12 +2273,8 @@ impl ServerCore {
         *self.stun.lock().await = None;
         self.state_db.clear_stun_link().await?;
         self.state_db.clear_managed_swarm_identity().await?;
-        if let Ok(store) = self.token_store() {
-            let _ = store.delete();
-        }
-        if let Ok(store) = self.managed_claim_store() {
-            let _ = store.delete();
-        }
+        let token_cleanup = self.token_store().and_then(|store| Ok(store.delete()?));
+        let claim_cleanup = self.managed_claim_store().and_then(|store| Ok(store.delete()?));
         // Nothing reaches this server through SWARM any more.
         self.state_db.replace_swarm_dependents(&[]).await?;
         // Rebuilds `allowed` without the swarm roster now that no link exists.
@@ -2285,7 +2282,7 @@ impl ServerCore {
         self.note_not_linked();
         self.update_link_status(|status| status.dependents.clear());
         self.link_wake.notify_one();
-        Ok(())
+        token_cleanup.and(claim_cleanup)
     }
 
     /// Fetch every joined swarm's roster and rebuild `allowed` as

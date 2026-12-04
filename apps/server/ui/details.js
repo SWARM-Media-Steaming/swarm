@@ -1,12 +1,15 @@
 // ---- Metrics tab: bandwidth/transcoding/cache panels --------------------
-// ---- Settings tab: media-root config + keys + subtitles + updates ------
+// ---- Settings tab: media roots, provider keys, local processing, updates --
 
 async function refreshMetrics() {
   await Promise.all([refreshTranscodingControls(), refreshBandwidth(), refreshTranscoding(), refreshArtworkCache()]);
 }
 
 async function refreshSettings() {
-  await Promise.all([refreshMediaRoots(), refreshTmdbKeyField(), refreshOpenSubtitlesKeyField(), refreshTranscriptionSetting(), refreshSoftwareUpdate()]);
+  await Promise.all([
+    refreshMediaRoots(), refreshTmdbKeyField(), refreshOpenSubtitlesKeyField(),
+    refreshTranscriptionSetting(), refreshCreditsDetectionSetting(), refreshSoftwareUpdate(),
+  ]);
 }
 
 let softwareUpdatePending = null;
@@ -175,6 +178,47 @@ async function refreshTranscriptionSetting() {
     statusEl.textContent = "Unable to load subtitle-generation status.";
   }
 }
+
+let creditsSettingSaving = false;
+// Monotonic guard: a settings load that was in flight when a newer refresh
+// started — or when the toggle was flipped — predates the displayed state
+// and must not write the checkbox back to its stale value.
+let creditsSettingRefreshSeq = 0;
+
+async function refreshCreditsDetectionSetting() {
+  const checkbox = document.getElementById("localCreditsDetectionEnabledCheck");
+  const seq = ++creditsSettingRefreshSeq;
+  try {
+    const settings = await invoke("get_settings");
+    if (seq !== creditsSettingRefreshSeq || creditsSettingSaving) return;
+    checkbox.checked = settings.local_credits_detection_enabled;
+    checkbox.disabled = false;
+    await refreshCreditsDetectionProgress();
+  } catch (err) {
+    showToast(String(err), "error");
+  }
+}
+
+document.getElementById("localCreditsDetectionEnabledCheck").addEventListener("change", async (event) => {
+  const checkbox = event.currentTarget;
+  const enabled = checkbox.checked;
+  creditsSettingSaving = true;
+  // Invalidate any settings load already in flight so its stale snapshot
+  // cannot flip the checkbox back after this save lands.
+  creditsSettingRefreshSeq++;
+  checkbox.disabled = true;
+  try {
+    await invoke("set_local_credits_detection_enabled", { enabled });
+    showToast(enabled ? "Local end credits detection enabled." : "Local end credits detection paused.", "success");
+  } catch (err) {
+    checkbox.checked = !enabled;
+    showToast(String(err), "error");
+  } finally {
+    await refreshCreditsDetectionProgress();
+    creditsSettingSaving = false;
+    checkbox.disabled = false;
+  }
+});
 
 document.getElementById("localTranscriptionEnabledCheck").addEventListener("change", async (event) => {
   const enabled = event.currentTarget.checked;

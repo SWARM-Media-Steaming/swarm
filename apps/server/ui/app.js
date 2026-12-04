@@ -149,7 +149,7 @@ const INFO_TOPICS = {
   },
   "local-credits": {
     icon: "bi-skip-end-fill", title: "End credits detection",
-    body: "SWARM looks at the last 10 minutes of each episode on this computer to find where the end credits start, so Up next can appear then instead of at the very end of the file. It pauses while someone is streaming or while the library is being scanned, and it picks up where it left off after a restart. When TheIntroDB already has a credits marker, that one is used. A marker found here only fills the gap. Progress stays on the Media tab.",
+    body: "SWARM looks at the last 10 minutes of each episode on this computer to find credits markers for Up next when TheIntroDB has none. Detection is on by default and pauses during streaming or library scans. Turn it off in Settings to pause it anytime. Saved progress and markers are kept, and detection resumes when you turn it back on. You can see progress on the Media tab.",
   },
   "local-subtitles": {
     icon: "bi-badge-cc-fill", title: "Local subtitle generation",

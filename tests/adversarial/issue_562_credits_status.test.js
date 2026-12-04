@@ -1,0 +1,123 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { setImmediate } = require('node:timers/promises');
+const { runInContext } = require('node:vm');
+const { JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
+
+const ui = path.resolve(__dirname, '../../apps/server/ui');
+const enabledStatus = { phase: 'analyzing', message: 'Finding end credits in Fixture Episode', analyzing: 1 };
+const disabledStatus = { phase: 'disabled', message: 'Disabled — progress preserved', queued: 1 };
+
+function settingsHarness(t, initiallyEnabled) {
+  const dom = new JSDOM(fs.readFileSync(path.join(ui, 'index.html'), 'utf8'), {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const { window } = dom;
+  t.after(() => window.close());
+
+  let enabled = initiallyEnabled;
+  const heldReplies = new Map();
+  const intervals = [];
+  window.listen = async () => {};
+  window.showToast = () => {};
+  window.IntersectionObserver = class { observe() {} };
+  window.invoke = async (command, args) => {
+    let snapshot;
+    switch (command) {
+      case 'get_settings':
+        snapshot = { local_credits_detection_enabled: enabled };
+        break;
+      case 'get_credits_detection_status':
+        snapshot = enabled ? enabledStatus : disabledStatus;
+        break;
+      case 'set_local_credits_detection_enabled':
+        enabled = args.enabled;
+        return;
+      default:
+        throw new Error(`Unexpected command: ${command}`);
+    }
+    const held = heldReplies.get(command);
+    if (held) {
+      heldReplies.delete(command);
+      await held;
+    }
+    return snapshot;
+  };
+
+  const context = dom.getInternalVMContext();
+  runInContext(fs.readFileSync(path.join(ui, 'details.js'), 'utf8'), context, { filename: 'details.js' });
+  window.setInterval = (callback) => intervals.push(callback);
+  runInContext(fs.readFileSync(path.join(ui, 'media.js'), 'utf8'), context, { filename: 'media.js' });
+
+  window.document.getElementById('dashView').classList.remove('d-none');
+  window.document.getElementById('tabPanel-media').classList.replace('active', 'd-none');
+  window.document.getElementById('tabPanel-settings').classList.replace('d-none', 'active');
+
+  return {
+    checkbox: window.document.getElementById('localCreditsDetectionEnabledCheck'),
+    status: window.document.getElementById('localCreditsDetectionSettingStatus'),
+    isEnabled: () => enabled,
+    refresh: () => window.refreshCreditsDetectionSetting(),
+    poll: () => Promise.all(intervals.map((callback) => callback())),
+    holdNextReply(command) {
+      let release;
+      heldReplies.set(command, new Promise((resolve) => { release = resolve; }));
+      return { release, wasRequested: () => !heldReplies.has(command) };
+    },
+  };
+}
+
+// Issue #562: "Status line mirrors Whisper: `Disabled — progress preserved` vs live phase/message (`Analyzing…`, `Paused while streaming/scanning`, `Credits markers are up to date.`)."
+for (const initiallyEnabled of [true, false]) {
+  test(`an older credits poll cannot undo the displayed status after ${initiallyEnabled ? 'pausing' : 'resuming'}`, async (t) => {
+    const ui = settingsHarness(t, initiallyEnabled);
+    await ui.refresh();
+    assert.equal(ui.checkbox.checked, initiallyEnabled);
+    assert.equal(ui.checkbox.disabled, false);
+    assert.equal(ui.status.textContent, (initiallyEnabled ? enabledStatus : disabledStatus).message);
+
+    const olderStatus = ui.holdNextReply('get_credits_detection_status');
+    const poll = ui.poll();
+    await setImmediate();
+    assert.ok(olderStatus.wasRequested(), 'the Settings poll should request credits status before the click');
+    ui.checkbox.click();
+    await setImmediate();
+    assert.equal(ui.isEnabled(), !initiallyEnabled, 'the backend accepted the new preference');
+    olderStatus.release();
+    await poll;
+    await setImmediate();
+
+    assert.equal(ui.checkbox.checked, ui.isEnabled());
+    assert.equal(ui.status.textContent, (ui.isEnabled() ? enabledStatus : disabledStatus).message);
+  });
+}
+
+// Issue #562: "Settings page has an end-credits enable toggle with status text."
+test('an older Settings load cannot turn the checkbox back on after disabling detection', async (t) => {
+  const ui = settingsHarness(t, true);
+  await ui.refresh();
+  assert.equal(ui.checkbox.checked, true);
+  const olderSettings = ui.holdNextReply('get_settings');
+  const revisit = ui.refresh();
+  await setImmediate();
+  assert.ok(olderSettings.wasRequested());
+  if (ui.checkbox.disabled) {
+    olderSettings.release();
+    await revisit;
+  }
+
+  ui.checkbox.click();
+  await setImmediate();
+  assert.equal(ui.isEnabled(), false, 'the backend accepted the new preference');
+  assert.equal(ui.checkbox.checked, false);
+
+  olderSettings.release();
+  await revisit;
+  assert.equal(ui.status.textContent, disabledStatus.message);
+  assert.equal(ui.checkbox.checked, false, 'the checkbox should still reflect the saved disabled preference');
+});

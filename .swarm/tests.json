@@ -2644,6 +2644,32 @@
     },
     {
       "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_562_credits_status.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-562-credits-status",
+      "name": "Adversarial: issue #562 end credits Settings state after delayed responses",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue_562_credits_status.test.js",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 60
+    },
+    {
+      "command": [
         "python3",
         "tests/adversarial/security/issue_536_credits_guard/test_hls_unknown_duration_guard.py"
       ],

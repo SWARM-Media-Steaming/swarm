@@ -19,6 +19,10 @@ path = "src/bin/migrate_whisper_subtitles.rs"
 name = "fix-movies-layout"
 path = "src/bin/fix_movies_layout.rs"
 
+[[bin]]
+name = "swarm-backup"
+path = "src/bin/swarm_backup.rs"
+
 [features]
 default = ["gui"]
 gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:semver", "dep:keepawake", "dep:rmcp", "dep:schemars"]
@@ -68,15 +72,22 @@ keepawake = { version = "0.6.1", optional = true }
 rmcp = { version = "3", features = ["transport-streamable-http-server"], optional = true }
 schemars = { version = "1", optional = true }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+tempfile = "3"
+flate2 = { workspace = true }
+tar = { workspace = true }
+argon2 = { workspace = true }
+aes-gcm = { workspace = true }
+rpassword = "7"
+dirs = "6"
 axum-server = { version = "0.8.0", default-features = false, features = ["tls-rustls-no-provider"] }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }
 
 [dev-dependencies]
+keyring = { workspace = true }
 stun-server = { path = "../stun-server" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
-flate2 = { workspace = true }
 # Cargo unifies this with the [dependencies] tauri entry (gated behind the
 # `gui` feature) for test builds only — `test` never reaches a production
 # `cargo build --release`, which doesn't pull in [dev-dependencies] at all.

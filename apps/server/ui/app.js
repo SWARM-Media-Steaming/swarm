@@ -557,6 +557,19 @@ async function boot() {
   // every startup path, onboarding included.
   const versionEl = document.getElementById("sidebarVersion");
   if (versionEl) versionEl.textContent = `v${settings.app_version}`;
+  if (settings.import_notice) {
+    const [message, complete] = settings.import_notice;
+    showToast(message, complete ? "success" : "error", { duration: 12000 });
+  }
+  if (settings.retirement_notice) {
+    show("dashView");
+    showTab("settings");
+    document.getElementById("backupStatus").textContent = settings.retirement_notice;
+    if (settings.retirement_notice.includes("Retry retirement")) {
+      document.getElementById("retireBox").classList.remove("d-none");
+    }
+    return;
+  }
   if (!settings.media_roots || settings.media_roots.length === 0) {
     show("onboardFolderView");
     return;

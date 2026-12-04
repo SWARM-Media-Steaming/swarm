@@ -30,6 +30,7 @@
     </select>
     <div class="onboarding-root-actions">
       <button id="chooseFolderBtn" class="primary-button"><i class="bi bi-folder2-open"></i>Choose media folder…</button>
+      <button id="onboardImportBtn" class="secondary-button"><i class="bi bi-upload"></i>Import a backup…</button>
       <button id="onboardNetworkRootBtn" class="secondary-button"><i class="bi bi-hdd-network"></i>Connect SMB…</button>
     </div>
   </div>
@@ -273,6 +274,53 @@
       <p id="softwareUpdateStatus" class="note"></p>
       <button id="installUpdateBtn" class="primary-button d-none"><i class="bi bi-download"></i>Install &amp; restart</button>
       <div id="updateCandidatesList" class="update-candidates d-none"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Backup &amp; Restore</h2>
+      <p class="muted compact-help">Move this server to a new machine without re-pairing anything: a backup packages the library, settings, keys, paired devices and swarm link into one password-encrypted file. Importing it on another machine takes over as the same server.</p>
+      <div class="backup-grid">
+        <div class="backup-col">
+          <h3>Back up this server</h3>
+          <div class="row">
+            <input id="backupPassword" type="password" placeholder="Backup password (min 8 characters)" autocomplete="new-password">
+          </div>
+          <div class="row">
+            <input id="backupPassword2" type="password" placeholder="Repeat password" autocomplete="new-password">
+          </div>
+          <div class="row">
+            <button id="createBackupBtn" class="secondary-button"><i class="bi bi-download"></i>Create backup…</button>
+          </div>
+          <div id="retireBox" class="d-none">
+            <p class="muted compact-help">Retire the old server before starting the replacement. Retirement stops playback, clears this machine’s swarm credentials and keeps the server off until you import a backup.</p>
+            <div class="row">
+              <button id="retireServerBtn" class="secondary-button danger-button"><i class="bi bi-power"></i>Retire this server…</button>
+            </div>
+          </div>
+        </div>
+        <div class="backup-col">
+          <h3>Import a backup</h3>
+          <div class="row">
+            <button id="importBackupBtn" class="secondary-button"><i class="bi bi-upload"></i>Choose backup file…</button>
+          </div>
+          <div id="importForm" class="d-none">
+            <p id="importArchiveName" class="muted compact-help"></p>
+            <div class="row">
+              <input id="importPassword" type="password" placeholder="Backup password" autocomplete="current-password">
+              <button id="inspectBackupBtn" class="secondary-button">Unlock</button>
+            </div>
+            <div id="importManifest" class="d-none">
+              <p id="importVersionWarning" class="note d-none"></p>
+              <div id="importRootsList"></div>
+              <div class="row">
+                <button id="confirmImportBtn" class="primary-button"><i class="bi bi-check2"></i>Import &amp; take over</button>
+              </div>
+              <p class="muted compact-help">Importing replaces everything on this machine (a rollback copy is kept automatically). The app restarts if the server is running.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p id="backupStatus" class="note" aria-live="polite"></p>
     </div>
   </section>
 

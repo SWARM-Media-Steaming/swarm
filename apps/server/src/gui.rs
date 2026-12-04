@@ -227,15 +227,50 @@ fn configured_rendezvous_url() -> Option<String> {
         })
 }
 
+/// Serialize core initialization with an inline restore or retirement. The
+/// desktop process owns one install, and running commands keep their Arc.
+static SERVER_LIFECYCLE: Mutex<()> = Mutex::const_new(());
+
+struct StartupImportNotice(String, bool);
+
+async fn finish_pending_restore(dir: PathBuf) -> Option<StartupImportNotice> {
+    use swarm_server::backup::{apply_staged_restore, read_pending_options, StagedRestore};
+    let pending = swarm_server::backup::pending_dir(&dir);
+    if !pending.exists() { return None; }
+    // Claim the request before opening it. Partial staging trees from an
+    // earlier version and failed imports cannot be replayed on every boot.
+    let result = async {
+        let parent = pending.parent().ok_or_else(|| "Invalid pending import location".to_owned())?;
+        let work = tempfile::TempDir::new_in(parent).map_err(|e| e.to_string())?;
+        let claimed = work.path().join("import");
+        std::fs::rename(&pending, &claimed).map_err(|e| e.to_string())?;
+        let staged = StagedRestore::from_pending(&claimed).map_err(|e| e.to_string())?;
+        let options = read_pending_options(&claimed).ok_or_else(|| "Incomplete import options".to_owned())?;
+        apply_staged_restore(&staged, &dir, &options, None).await.map_err(|e| e.to_string())
+    }.await;
+    Some(match result {
+        Ok(_) => StartupImportNotice("Import complete. This machine is now the server.".into(), true),
+        Err(error) => {
+            tracing::error!(%error, "Pending import failed");
+            StartupImportNotice(format!("Import failed. {error}"), false)
+        }
+    })
+}
+
 impl AppState {
     /// Build the core from persisted settings on first use. Fails with the
     /// sentinel `"not_configured"` when no media folder has been chosen yet
     /// — the frontend checks for that exact string to show onboarding
     /// instead of a raw error.
     async fn core<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<Arc<ServerCore>, String> {
+        if let Some(core) = self.core.get() { return Ok(Arc::clone(core)); }
+        let _lifecycle = SERVER_LIFECYCLE.lock().await;
         self.core
             .get_or_try_init(|| async {
                 let dir = app_data_dir(app)?;
+                if swarm_server::backup::retired_marker(&dir).exists() {
+                    return Err("retired: import a backup to start this server again.".to_string());
+                }
                 let mut settings = settings::load(&dir);
                 if settings.media_roots.is_empty() {
                     return Err("not_configured".to_string());
@@ -354,7 +389,7 @@ impl AppState {
                 core.set_max_transcode_height(settings.max_transcode_height);
                 core.set_hls_segment_seconds(settings.hls_segment_seconds);
                 start_media_root_recovery(Arc::clone(&core), recovery_settings_dir.clone());
-                start_auto_library_watch(Arc::clone(&core), recovery_settings_dir);
+                start_auto_library_watch(Arc::clone(&core), recovery_settings_dir.clone());
                 // The MCP server has no separate enable toggle — creating an
                 // access token (AI tab) is itself the enable action.
                 if let Some(access_token) = settings.mcp_access_token.filter(|token| !token.is_empty()) {
@@ -365,6 +400,11 @@ impl AppState {
                         }
                     });
                 }
+                // Advisory run marker for the headless `swarm-backup restore`
+                // CLI (see `backup::server_lock_held`): records this
+                // process while it owns the data dir. Stale after a crash —
+                // the CLI treats a dead/foreign pid as absent.
+                swarm_server::backup::write_server_lock(&recovery_settings_dir);
                 Ok(core)
             })
             .await
@@ -1310,6 +1350,8 @@ fn to_media_roots(settings: &[MediaRootSetting]) -> Vec<MediaRoot> {
 
 #[derive(serde::Serialize)]
 struct SettingsView {
+    retirement_notice: Option<String>,
+    import_notice: Option<(String, bool)>,
     media_roots: Vec<MediaRootSetting>,
     has_tmdb_key: bool,
     has_opensubtitles_key: bool,
@@ -1358,8 +1400,11 @@ fn ai_provider_views(providers: &[AiProviderSetting]) -> Vec<AiProviderView> {
 
 #[tauri::command]
 async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<SettingsView, String> {
-    let settings = settings::load(&app_data_dir(&app)?);
+    let dir = app_data_dir(&app)?;
+    let settings = settings::load(&dir);
     Ok(SettingsView {
+        retirement_notice: std::fs::read_to_string(swarm_server::backup::retired_marker(&dir)).ok(),
+        import_notice: app.try_state::<StartupImportNotice>().map(|n| (n.0.clone(), n.1)),
         media_roots: settings.media_roots,
         has_tmdb_key: settings.tmdb_api_key.is_some(),
         has_opensubtitles_key: settings.opensubtitles_api_key.is_some(),
@@ -1962,6 +2007,44 @@ async fn pick_file_path<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<O
     app.dialog()
         .file()
         .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    Ok(rx.await.map_err(|e| e.to_string())?.map(|p| p.to_string()))
+}
+
+/// Save dialog for a backup archive. Suggests a dated default name; the
+/// frontend passes the password separately to `backup_create`.
+#[tauri::command]
+async fn pick_backup_save_path<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<String>, String> {
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "server".to_string());
+    let date = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86400 * 86400)
+        .unwrap_or(0);
+    let default_name = format!("swarm-backup-{hostname}-{date}.swarmbak");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("SWARM backup", &["swarmbak"])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    Ok(rx.await.map_err(|e| e.to_string())?.map(|p| p.to_string()))
+}
+
+/// Open dialog for picking a `.swarmbak` archive to import.
+#[tauri::command]
+async fn pick_backup_archive_path<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("SWARM backup", &["swarmbak"])
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });
@@ -3321,6 +3404,146 @@ async fn reject_ai_reorg_plan(state: tauri::State<'_, AppState>, id: u64) -> Res
     let stored = plans.get_mut(&id).ok_or_else(|| "reorganize plan not found".to_string())?;
     stored.status = "rejected";
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Backup & restore (issue #566)
+// ---------------------------------------------------------------------------
+
+/// Result of an import, for the Settings → Backup & Restore panel.
+#[derive(serde::Serialize)]
+struct BackupRestoreResult {
+    manifest: swarm_server::backup::BackupManifest,
+    roots: Vec<swarm_server::backup::BackupMediaRoot>,
+    /// `(label, path, reachable)` per media root after the remap.
+    health: Vec<(String, String, bool)>,
+    version_warning: Option<String>,
+    restarted: bool,
+}
+
+fn restore_result(
+    manifest: swarm_server::backup::BackupManifest,
+    roots: Vec<swarm_server::backup::BackupMediaRoot>,
+    restarted: bool,
+) -> BackupRestoreResult {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let version_warning = if manifest.server_version != current {
+        Some(format!(
+            "Backup was made by server {} (this machine runs {}). Databases upgrade automatically on start.",
+            manifest.server_version, current
+        ))
+    } else {
+        None
+    };
+    let health = swarm_server::backup::check_roots_health(&roots)
+        .into_iter()
+        .map(|(label, path, reachable)| (label, path, reachable))
+        .collect();
+    BackupRestoreResult {
+        manifest,
+        roots,
+        health,
+        version_warning,
+        restarted,
+    }
+}
+
+/// Write an encrypted backup of this machine's server state. The core may
+/// keep running: databases are snapshotted consistently, never copied live.
+#[tauri::command]
+async fn backup_create<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    out_path: String,
+    password: String,
+) -> Result<swarm_server::backup::BackupManifest, String> {
+    if password.len() < 8 {
+        return Err("password must be at least 8 characters".to_string());
+    }
+    let dir = app_data_dir(&app)?;
+    let out = PathBuf::from(out_path);
+    let progress = move |done: u64, total: u64, file: &str| {
+        let _ = app.emit("backup-progress", (done, total, file));
+    };
+    swarm_server::backup::create_backup(&dir, &out, &password, Some(&progress))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Read only the manifest from an archive (verifies password + integrity,
+/// changes nothing). Used to show roots/version before confirming import.
+#[tauri::command]
+async fn backup_inspect(
+    archive_path: String,
+    password: String,
+) -> Result<swarm_server::backup::BackupManifest, String> {
+    swarm_server::backup::inspect_backup(std::path::Path::new(&archive_path), &password)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn backup_path_readable(path: String) -> bool {
+    tokio::task::spawn_blocking(move || std::fs::read_dir(path).is_ok()).await.unwrap_or(false)
+}
+
+/// Import an archive and take over as the original server.
+///
+/// When no core has started yet in this process the restore applies
+/// immediately. Otherwise the verified backup is staged and the app restarts
+/// (pending restores apply in `AppState::core` before any core starts), so
+/// files are never replaced under a running core.
+#[tauri::command]
+async fn backup_restore<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    archive_path: String,
+    password: String,
+    root_map: std::collections::HashMap<String, String>,
+    label_map: std::collections::HashMap<String, String>,
+) -> Result<BackupRestoreResult, String> {
+    let dir = app_data_dir(&app)?;
+    let _lifecycle = SERVER_LIFECYCLE.lock().await;
+    let options = swarm_server::backup::RestoreOptions {
+        root_map,
+        label_map,
+        file_only_secrets: true, // The desktop core opens the FileOnly store.
+        skip_safety_copy: false,
+    };
+    if state.core.get().is_none() {
+        // Nothing holds the data dir: restore inline, no restart needed.
+        // (Also clears a previous retirement: import is a fresh takeover.)
+        let (manifest, roots) =
+            swarm_server::backup::restore_backup(std::path::Path::new(&archive_path), &password, &dir, &options, None)
+                .await
+                .map_err(|e| e.to_string())?;
+        return Ok(restore_result(manifest, roots, false));
+    }
+    // Core is running: verify now (wrong password/tampering fails here,
+    // target untouched), stage for the next launch, then restart.
+    let pending = swarm_server::backup::pending_dir(&dir);
+    swarm_server::backup::stage_pending_restore(std::path::Path::new(&archive_path), &password, &pending, &options)
+        .map_err(|e| e.to_string())?;
+    app.restart();
+}
+
+/// Offered after a successful backup: forget the swarm link immediately (so
+/// this machine drops off STUN/swarms right away), delete the stored
+/// secrets, and mark the install retired so the core won't start again.
+/// Backing up alone never retires — this is explicit and confirmed in the UI.
+#[tauri::command]
+async fn backup_retire<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let dir = app_data_dir(&app)?;
+    let _lifecycle = SERVER_LIFECYCLE.lock().await;
+    swarm_server::backup::mark_retired(&dir, swarm_server::backup::RETIRING_NOTICE)
+        .map_err(|e| e.to_string())?;
+    if state.core.get().is_some() {
+        // Restart into the retired UI. Process teardown closes QUIC, HTTP
+        // and STUN together. Cleanup runs before another core can start.
+        app.restart();
+    }
+    swarm_server::backup::retire_server_offline(&dir).await.map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -5414,6 +5637,17 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(swarm_server::backup::lock_install(&dir)?);
+            if std::fs::read_to_string(swarm_server::backup::retired_marker(&dir)).as_deref().ok()
+                == Some(swarm_server::backup::RETIRING_NOTICE) {
+                if let Err(error) = tauri::async_runtime::block_on(swarm_server::backup::retire_server_offline(&dir)) {
+                    eprintln!("Retirement cleanup failed: {error}");
+                }
+            }
+            if let Some(notice) = tauri::async_runtime::block_on(finish_pending_restore(dir)) {
+                app.manage(notice);
+            }
             init_logging(app.handle());
             install_tray(app)?;
             spawn_startup_update_check(app.handle().clone());
@@ -5446,6 +5680,8 @@ fn main() {
             choose_media_folder,
             pick_folder_path,
             pick_file_path,
+            pick_backup_save_path,
+            pick_backup_archive_path,
             read_file_bytes,
             list_media_roots,
             add_media_root,
@@ -5537,6 +5773,11 @@ fn main() {
             approve_ai_reorg_plan,
             undo_ai_reorg_plan,
             reject_ai_reorg_plan,
+            backup_create,
+            backup_inspect,
+            backup_path_readable,
+            backup_restore,
+            backup_retire,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build SWARM Server");

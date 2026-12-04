@@ -1299,7 +1299,15 @@ document.getElementById("inspectBackupBtn").addEventListener("click", async (eve
     const manifest = await invoke("backup_inspect", { archivePath: pendingImportArchive, password });
     pendingImportManifest = manifest;
     const warning = document.getElementById("importVersionWarning");
-    if (manifest.server_version && manifest.format_version !== 1) {
+    let currentVersion = "";
+    try {
+      const currentSettings = await invoke("get_settings");
+      currentVersion = (currentSettings && currentSettings.app_version) || "";
+    } catch {}
+    if (manifest.server_version && currentVersion && manifest.server_version !== currentVersion) {
+      warning.textContent = `Backup was made by server ${manifest.server_version} (this machine runs ${currentVersion}). Databases upgrade automatically on start.`;
+      warning.classList.remove("d-none");
+    } else if (manifest.format_version !== 1) {
       warning.textContent = `Backup format v${manifest.format_version} (this app speaks v1) — import may fail.`;
       warning.classList.remove("d-none");
     } else {
@@ -1365,6 +1373,7 @@ document.getElementById("confirmImportBtn").addEventListener("click", async (eve
     if (result.restarted) {
       showToast("Backup staged — the app is restarting to finish the takeover.", "success");
     } else if (missing.length > 0) {
+      if (result.version_warning) showToast(result.version_warning, "error", { duration: 12000 });
       showToast(`Import complete, but ${missing.length} media root(s) are not reachable — check the paths and rescan.`, "error", { duration: 12000 });
     } else {
       if (result.version_warning) showToast(result.version_warning, "error", { duration: 12000 });

@@ -591,10 +591,22 @@ pub fn normalize_root_path(raw: &str) -> String {
         {
             path = path[2..].to_string();
         }
-        // UNC `//server/share` stays valid on Unix mounts; collapse runs.
-        while path.contains("//") {
-            path = path.replace("//", "/");
+        // UNC `//server/share` stays valid on Unix mounts: keep a leading
+        // double slash, collapse separator runs everywhere else.
+        let unc_prefix = path.starts_with("//") && !path.starts_with("///");
+        let mut rest = if unc_prefix {
+            path[2..].to_string()
+        } else {
+            path.clone()
+        };
+        while rest.contains("//") {
+            rest = rest.replace("//", "/");
         }
+        path = if unc_prefix {
+            format!("//{rest}")
+        } else {
+            rest
+        };
         if path.is_empty() {
             return trimmed;
         }
@@ -982,21 +994,27 @@ pub async fn apply_staged_restore(
         let backup_path = data_dir.with_extension(format!("pre-restore-{stamp}"));
         copy_dir_recursive(data_dir, &backup_path)?;
     }
-    // Remove live SQLite sidecars first so a running core's WAL can never be
-    // mistaken for restored state (the caller stops the core first; this is
-    // belt-and-braces for the CLI path).
-    for suffix in ["-wal", "-shm", "-journal"] {
-        for db in ["library.sqlite", "server-state.sqlite"] {
-            let sidecar = data_dir.join(format!("{db}{suffix}"));
-            if sidecar.exists() {
-                std::fs::remove_file(&sidecar)?;
+    // No merge mode: replace everything. Clear the data dir (the safety
+    // copy above already preserves rollback next to it) so stale files from
+    // the previous install can never linger beside the imported identity.
+    // Manifest names are archive-relative and traversal-checked in
+    // `stage_restore`, so anything present but not in the archive is stale.
+    if data_dir.exists() {
+        let stale: Vec<PathBuf> = std::fs::read_dir(data_dir)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|entry| entry.path())
+            .collect();
+        for path in stale {
+            let file_type = std::fs::symlink_metadata(&path)?.file_type();
+            if file_type.is_dir() && !file_type.is_symlink() {
+                std::fs::remove_dir_all(&path)?;
+            } else {
+                std::fs::remove_file(&path)?;
             }
         }
-    }
-    // Clear a previous retirement: an import is a fresh takeover.
-    let retired = data_dir.join("retired");
-    if retired.exists() {
-        std::fs::remove_file(&retired)?;
+    } else {
+        std::fs::create_dir_all(data_dir)?;
     }
     // Copy staged files over the data dir (skip manifest/secrets metadata
     // and the pending-restore options file).

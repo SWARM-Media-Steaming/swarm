@@ -4431,6 +4431,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rust-embed"
 version = "8.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5368,15 +5389,18 @@ dependencies = [
  "axum",
  "axum-server",
  "bytes",
+ "dirs",
  "flate2",
  "futures-util",
  "hex",
  "keepawake",
+ "keyring",
  "mdns-sd",
  "quinn",
  "rand 0.8.7",
  "reqwest 0.12.28",
  "rmcp",
+ "rpassword",
  "schemars 1.2.2",
  "semver",
  "serde",

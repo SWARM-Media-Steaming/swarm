@@ -30,6 +30,7 @@
     </select>
     <div class="onboarding-root-actions">
       <button id="chooseFolderBtn" class="primary-button"><i class="bi bi-folder2-open"></i>Choose media folder…</button>
+      <button id="onboardImportBtn" class="secondary-button"><i class="bi bi-upload"></i>Import a backup…</button>
       <button id="onboardNetworkRootBtn" class="secondary-button"><i class="bi bi-hdd-network"></i>Connect SMB…</button>
     </div>
   </div>
@@ -291,7 +292,7 @@
             <button id="createBackupBtn" class="secondary-button"><i class="bi bi-download"></i>Create backup…</button>
           </div>
           <div id="retireBox" class="d-none">
-            <p class="muted compact-help">Backup saved. Retiring stops this machine from ever serving the same identity again (it forgets the swarm link and deletes its secrets) — do this on the old machine after the new one works. Backing up alone never retires.</p>
+            <p class="muted compact-help">Retire the old server before starting the replacement. Retirement stops playback, clears this machine’s swarm credentials and keeps the server off until you import a backup.</p>
             <div class="row">
               <button id="retireServerBtn" class="secondary-button danger-button"><i class="bi bi-power"></i>Retire this server…</button>
             </div>
@@ -319,7 +320,7 @@
           </div>
         </div>
       </div>
-      <p id="backupStatus" class="note"></p>
+      <p id="backupStatus" class="note" aria-live="polite"></p>
     </div>
   </section>
 

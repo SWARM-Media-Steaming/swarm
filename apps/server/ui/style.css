@@ -1016,7 +1016,8 @@ li.info-trigger:hover { background: var(--surface-muted); }
 .backup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px; }
 .backup-col h3 { margin: 0 0 8px; font-size: 14px; }
 .import-root-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
-.import-root-label { flex-basis: 100%; font-size: 13px; color: var(--text-dim, #999); }
+.import-root-label { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+.import-root-name { max-width: 12em; }
 .import-root-path { flex: 1; min-width: 200px; }
 
 @media (max-width: 1060px) {

@@ -13,7 +13,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
-keyring = { workspace = true }
+keyring = { workspace = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 rand = { workspace = true }
 hex = { workspace = true }
 tokio-tungstenite = { workspace = true }

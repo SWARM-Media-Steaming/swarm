@@ -12,8 +12,11 @@
 //! (`src/bin/swarm_backup.rs`) are both thin wrappers over this module, so
 //! the two paths always speak the same archive format.
 
-use std::collections::HashMap;
-use std::io::Read;
+mod remap;
+
+use sqlx::Connection;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -74,6 +77,8 @@ pub enum BackupError {
     Io(#[from] std::io::Error),
     #[error("database error: {0}")]
     Db(String),
+    #[error("database error: {0}")]
+    Sqlite(#[from] sqlx::Error),
     #[error("archive error: {0}")]
     Archive(String),
     #[error("wrong password or corrupted backup")]
@@ -121,9 +126,7 @@ fn encrypt_envelope(plaintext: &[u8], password: &str) -> Result<Vec<u8>, BackupE
 
 fn decrypt_envelope(envelope: &[u8], password: &str) -> Result<Vec<u8>, BackupError> {
     if envelope.len() < 9 + SALT_LEN + NONCE_LEN || &envelope[..8] != BACKUP_MAGIC {
-        return Err(BackupError::Archive(
-            "not a SWARM backup file".to_string(),
-        ));
+        return Err(BackupError::Archive("not a SWARM backup file".to_string()));
     }
     if envelope[8] != b'1' {
         return Err(BackupError::Archive(format!(
@@ -152,20 +155,15 @@ async fn snapshot_db(path: &Path, dest: &Path) -> Result<(), BackupError> {
     if !path.exists() {
         return Ok(());
     }
-    let url = format!("sqlite://{}", path.display());
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .map_err(|e| BackupError::Db(format!("open {}: {e}", path.display())))?;
-    // `VACUUM INTO` takes a string literal, not a bound parameter — escape
-    // single quotes (Windows paths never contain them, but be safe).
-    let dest_sql = dest.display().to_string().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{dest_sql}'"))
-        .execute(&pool)
-        .await
-        .map_err(|e| BackupError::Db(format!("snapshot {}: {e}", path.display())))?;
-    pool.close().await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true);
+    let mut db = sqlx::SqliteConnection::connect_with(&options).await?;
+    sqlx::query("VACUUM INTO ?")
+        .bind(dest.to_string_lossy().as_ref())
+        .execute(&mut db)
+        .await?;
+    db.close().await?;
     Ok(())
 }
 
@@ -223,7 +221,11 @@ fn sha256_file(path: &Path) -> Result<String, BackupError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn collect_dir(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) -> Result<(), BackupError> {
+fn collect_dir(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<(), BackupError> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -248,30 +250,34 @@ fn collect_dir(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) -> Re
 /// Read the STUN + managed-swarm secrets from whichever store holds them.
 /// `fingerprint` scopes the OS-keyring entries; the two fallback files are
 /// consulted the same way `ServerCore` consults them at runtime.
-fn read_secrets(data_dir: &Path, fingerprint: &str) -> BackupSecrets {
-    let mut secrets = BackupSecrets::default();
-    for (service, fallback, slot) in [
-        (
-            "swarm-server",
-            "stun-token",
-            &mut secrets.stun_token as &mut Option<String>,
-        ),
-        (
-            "swarm-server-managed-owner",
-            "managed-swarm-claim",
-            &mut secrets.managed_swarm_claim as &mut Option<String>,
-        ),
-    ] {
-        let fallback_path = data_dir.join(fallback);
-        let store = match swarm_stun_client::TokenStore::new(service, fingerprint, fallback_path) {
-            Ok(store) => store,
-            Err(_) => continue,
-        };
-        if let Ok(token) = store.load() {
-            *slot = token;
-        }
+fn backup_store(
+    service: &str,
+    fingerprint: &str,
+    fallback: PathBuf,
+    file_only: bool,
+) -> Result<swarm_stun_client::TokenStore, BackupError> {
+    if file_only || fingerprint.is_empty() {
+        Ok(swarm_stun_client::TokenStore::file_only(fallback))
+    } else {
+        swarm_stun_client::TokenStore::new(service, fingerprint, fallback)
+            .map_err(|e| BackupError::Other(format!("open {service} credential store: {e}")))
     }
-    secrets
+}
+
+fn read_secrets(
+    data_dir: &Path,
+    fingerprint: &str,
+    file_only: bool,
+) -> Result<BackupSecrets, BackupError> {
+    let load = |service: &str, name: &str| {
+        backup_store(service, fingerprint, data_dir.join(name), file_only)?
+            .load_for_backup()
+            .map_err(|e| BackupError::Other(format!("read {service} credential: {e}")))
+    };
+    Ok(BackupSecrets {
+        stun_token: load("swarm-server", "stun-token")?,
+        managed_swarm_claim: load("swarm-server-managed-owner", "managed-swarm-claim")?,
+    })
 }
 
 /// Write restored secrets into this machine's token store (OS keyring when
@@ -294,12 +300,7 @@ fn write_secrets(
     ] {
         let Some(token) = token else { continue };
         let fallback_path = data_dir.join(fallback);
-        let store = if file_only {
-            swarm_stun_client::TokenStore::file_only(fallback_path)
-        } else {
-            swarm_stun_client::TokenStore::new(service, fingerprint, fallback_path)
-                .map_err(|e| BackupError::Other(format!("token store: {e}")))?
-        };
+        let store = backup_store(service, fingerprint, fallback_path, file_only)?;
         store
             .save(token)
             .map_err(|e| BackupError::Other(format!("save {service} secret: {e}")))?;
@@ -308,13 +309,15 @@ fn write_secrets(
 }
 
 #[cfg(unix)]
-fn restrict_owner_only(path: &Path) {
+fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(not(unix))]
-fn restrict_owner_only(_path: &Path) {}
+fn restrict_owner_only(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------
 // Backup
@@ -421,13 +424,25 @@ pub async fn create_backup(
     password: &str,
     on_progress: Option<&ProgressCallback>,
 ) -> Result<BackupManifest, BackupError> {
+    create_backup_with_store(data_dir, out_path, password, on_progress, false).await
+}
+
+pub async fn create_backup_with_store(
+    data_dir: &Path,
+    out_path: &Path,
+    password: &str,
+    on_progress: Option<&ProgressCallback>,
+    file_only: bool,
+) -> Result<BackupManifest, BackupError> {
     if password.is_empty() {
         return Err(BackupError::Other("password must not be empty".to_string()));
     }
-    let staging = tempfile::Builder::new()
-        .prefix("swarm-backup-")
-        .tempdir()
-        .map_err(|e| BackupError::Other(format!("staging dir: {e}")))?;
+    if !data_dir.is_dir() {
+        return Err(BackupError::Other(
+            "server data directory is missing".into(),
+        ));
+    }
+    let staging = private_tempdir(&std::env::temp_dir(), "swarm-backup-")?;
 
     // Consistent database snapshots (safe while the server runs).
     let library_snapshot = staging.path().join("library.sqlite");
@@ -443,27 +458,24 @@ pub async fn create_backup(
     if state_snapshot.exists() {
         staged.push((state_snapshot, "server-state.sqlite".to_string()));
     }
-    for name in ALWAYS_FILES {
+    for name in ALWAYS_FILES.iter().chain(OPTIONAL_FILES) {
         let path = data_dir.join(name);
         if path.is_file() {
-            staged.push((path, name.to_string()));
-        }
-    }
-    for name in OPTIONAL_FILES {
-        let path = data_dir.join(name);
-        if path.is_file() {
+            if path.is_symlink() {
+                return Err(BackupError::Other(format!("unexpected link: {name}")));
+            }
             staged.push((path, name.to_string()));
         }
     }
     for dir_name in OPTIONAL_DIRS {
         let dir = data_dir.join(dir_name);
-        if dir.is_dir() {
+        if dir.is_dir() && !dir.is_symlink() {
             collect_dir(&dir, &format!("{dir_name}/"), &mut staged)?;
         }
     }
     // Secrets from the live token store (keyring or fallback files).
     let fingerprint_hint = read_fingerprint(data_dir);
-    let secrets = read_secrets(data_dir, &fingerprint_hint);
+    let secrets = read_secrets(data_dir, &fingerprint_hint, file_only)?;
     let secrets_json = serde_json::to_vec_pretty(&secrets)
         .map_err(|e| BackupError::Other(format!("encode secrets: {e}")))?;
     let secrets_path = staging.path().join("secrets.json");
@@ -478,13 +490,45 @@ pub async fn create_backup(
         total_bytes += path.metadata().map(|m| m.len()).unwrap_or(0);
     }
     let mut done_bytes: u64 = 0;
-    for (path, archive_path) in &staged {
-        let checksum = sha256_file(path)?;
-        done_bytes += path.metadata().map(|m| m.len()).unwrap_or(0);
+    for (path, archive_path) in &mut staged {
+        if !allowed_entry(archive_path) {
+            return Err(BackupError::Other(format!(
+                "unsupported archive filename: {archive_path}"
+            )));
+        }
+        let snapshot = staging.path().join(&*archive_path);
+        let mut input = std::fs::File::open(&*path)?;
+        let mut copy = if *path == snapshot {
+            None
+        } else {
+            std::fs::create_dir_all(parent_dir(&snapshot))?;
+            Some(std::fs::File::create_new(&snapshot)?)
+        };
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 65536];
+        let mut reported = done_bytes;
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            if let Some(output) = &mut copy {
+                output.write_all(&buffer[..n])?;
+            }
+            hash.update(&buffer[..n]);
+            done_bytes += n as u64;
+            if done_bytes - reported >= 4 * 1024 * 1024 {
+                if let Some(cb) = on_progress {
+                    cb(done_bytes, total_bytes, archive_path);
+                }
+                reported = done_bytes;
+            }
+        }
         if let Some(cb) = on_progress {
             cb(done_bytes, total_bytes, archive_path);
         }
-        file_entries.push((archive_path.clone(), checksum));
+        file_entries.push((archive_path.clone(), hex::encode(hash.finalize())));
+        *path = snapshot;
     }
     let manifest = BackupManifest {
         format_version: BACKUP_FORMAT_VERSION,
@@ -495,13 +539,14 @@ pub async fn create_backup(
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0),
         identity_fingerprint: fingerprint_hint,
-        media_roots: read_media_roots_for_manifest(data_dir),
+        media_roots: read_media_roots_for_manifest(staging.path()),
         files: file_entries,
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| BackupError::Other(format!("encode manifest: {e}")))?;
-    let manifest_path = staging.path().join("manifest.json");
-    std::fs::write(&manifest_path, &manifest_json)?;
+    if let Some(cb) = on_progress {
+        cb(done_bytes, total_bytes, "Compressing and encrypting");
+    }
 
     // Tar + gzip, then encrypt the whole thing.
     let mut tarball: Vec<u8> = Vec::new();
@@ -530,8 +575,10 @@ pub async fn create_backup(
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(out_path, &envelope)?;
-    restrict_owner_only(out_path);
+    let mut output = tempfile::NamedTempFile::new_in(parent_dir(out_path))?;
+    output.write_all(&envelope)?;
+    output.as_file().sync_all()?;
+    output.persist(out_path).map_err(|e| e.error)?;
     Ok(manifest)
 }
 
@@ -614,123 +661,6 @@ pub fn normalize_root_path(raw: &str) -> String {
     }
 }
 
-/// Rewrite stored absolute paths after a root remap:
-/// - `settings.json` media-root entries (path, and label when it changed)
-/// - absolute `subtitle_tracks.file_path` values under a moved root
-/// - absolute `scan_manifest.absolute_path` values under a moved root
-/// - `{old_label}/`-prefixed `relative_path` values when a label changed
-///   (multi-root installs prefix on-disk keys with the label)
-async fn remap_database_paths(
-    library_db: &Path,
-    old_roots: &[BackupMediaRoot],
-    new_roots: &HashMap<String, String>,
-    new_labels: &HashMap<String, String>,
-) -> Result<(), BackupError> {
-    if !library_db.exists() {
-        return Ok(());
-    }
-    {
-        let url = format!("sqlite://{}", library_db.display());
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await
-            .map_err(|e| BackupError::Db(format!("open restored library: {e}")))?;
-        if !table_exists(&pool, "subtitle_tracks").await?
-            || !table_exists(&pool, "library_entries").await?
-        {
-            // Not a library database (e.g. a bare fixture) — nothing
-            // path-like to rewrite.
-            pool.close().await;
-            return Ok(());
-        }
-        for old in old_roots {
-            let old_path = old.path.trim_end_matches(['/', '\\']).to_string();
-            let new_path = new_roots
-                .get(&old.label)
-                .map(|s| s.trim_end_matches(['/', '\\']).to_string())
-                .unwrap_or_else(|| old_path.clone());
-            if new_path != old_path && !old_path.is_empty() {
-                let old_slash = format!("{old_path}/");
-                let new_slash = format!("{new_path}/");
-                // Absolute subtitle sidecar paths (Whisper/OpenSubtitles
-                // tracks live next to the media, so they move with the root).
-                sqlx::query(
-                    "UPDATE subtitle_tracks SET file_path = ? || SUBSTR(file_path, ?)
-                     WHERE file_path = ? OR file_path LIKE ? ESCAPE '\\'",
-                )
-                .bind(&new_path)
-                .bind((old_path.len() + 1) as i64)
-                .bind(&old_path)
-                .bind(escape_like(&old_slash).to_string() + "%")
-                .execute(&pool)
-                .await
-                .map_err(|e| BackupError::Db(format!("remap subtitle paths: {e}")))?;
-                // Scan-manifest absolute paths (reconciled on next scan, but
-                // keep them truthful so the first scan is incremental).
-                if !table_exists(&pool, "scan_manifest").await? {
-                    // Older databases predate the scan manifest — nothing to do.
-                } else {
-                    sqlx::query(
-                        "UPDATE scan_manifest SET absolute_path = ? || SUBSTR(absolute_path, ?)
-                         WHERE absolute_path = ? OR absolute_path LIKE ? ESCAPE '\\'",
-                    )
-                    .bind(&new_path)
-                    .bind((old_path.len() + 1) as i64)
-                    .bind(&old_path)
-                    .bind(escape_like(&old_slash).to_string() + "%")
-                    .execute(&pool)
-                    .await
-                    .map_err(|e| BackupError::Db(format!("remap scan_manifest: {e}")))?;
-                }
-                // Windows ↔ Unix separator variant of the same prefix.
-                let alt_old = swapped_separators(&old_path);
-                if alt_old != old_path {
-                    let alt_old_slash = format!("{alt_old}/");
-                    let _ = sqlx::query(
-                        "UPDATE subtitle_tracks SET file_path = ? || SUBSTR(file_path, ?)
-                         WHERE file_path = ? OR file_path LIKE ? ESCAPE '\\'",
-                    )
-                    .bind(&new_slash)
-                    .bind((alt_old.len() + 1) as i64)
-                    .bind(&alt_old)
-                    .bind(escape_like(&alt_old_slash).to_string() + "%")
-                    .execute(&pool)
-                    .await;
-                }
-            }
-            // Label renames: rewrite `{old_label}/` prefixes.
-            if let Some(new_label) = new_labels.get(&old.label) {
-                if new_label != &old.label && !old.label.is_empty() {
-                    let old_prefix = format!("{}/", old.label);
-                    let new_prefix = format!("{new_label}/");
-                    for (table, column) in [
-                        ("library_entries", "relative_path"),
-                        ("scan_manifest", "relative_path"),
-                        ("deleted_library_entries", "relative_path"),
-                    ] {
-                        if !table_exists(&pool, table).await? {
-                            continue;
-                        }
-                        sqlx::query(&format!(
-                            "UPDATE {table} SET {column} = ? || SUBSTR({column}, ?)
-                             WHERE {column} LIKE ? ESCAPE '\\'"
-                        ))
-                        .bind(&new_prefix)
-                        .bind((old_prefix.len() + 1) as i64)
-                        .bind(escape_like(&old_prefix).to_string() + "%")
-                        .execute(&pool)
-                        .await
-                        .map_err(|e| BackupError::Db(format!("remap {table}: {e}")))?;
-                    }
-                }
-            }
-        }
-        pool.close().await;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::base64_decode;
@@ -752,34 +682,8 @@ mod tests {
     }
 }
 
-async fn table_exists(
-    pool: &sqlx::sqlite::SqlitePool,
-    table: &str,
-) -> Result<bool, BackupError> {
-    sqlx::query_scalar("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name=?")
-        .bind(table)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| BackupError::Db(format!("schema check: {e}")))
-}
-
-fn escape_like(prefix: &str) -> String {
-    prefix
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
-fn swapped_separators(path: &str) -> String {
-    if path.contains('\\') {
-        path.replace('\\', "/")
-    } else {
-        path.replace('/', "\\")
-    }
-}
-
 /// Options for [`restore_backup`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RestoreOptions {
     /// `label -> new path` remaps (paths are normalized for this OS).
     pub root_map: HashMap<String, String>,
@@ -788,6 +692,7 @@ pub struct RestoreOptions {
     /// Force fallback-file secret storage instead of the OS keyring.
     pub file_only_secrets: bool,
     /// Skip the automatic rollback safety copy (tests only).
+    #[serde(skip)]
     pub skip_safety_copy: bool,
 }
 
@@ -817,312 +722,344 @@ pub async fn restore_backup(
 /// Filename (inside the pending dir) holding the restore options.
 pub const PENDING_OPTIONS_FILE: &str = "restore-options.json";
 
-/// Decrypt + unpack + checksum-verify `archive_path` into a staging dir.
-///
-/// With `pending_dir = None` the staging dir is temporary (used by the
-/// immediate [`restore_backup`] path). With `Some(dir)` the verified tree is
-/// left on disk at `dir` together with `restore-options.json` (written by
-/// [`write_pending_options`]) so a later [`apply_staged_restore`] — e.g. on
-/// the next app launch, after the running core is gone — can finish the job.
-/// The live data dir is never touched here.
-pub async fn stage_restore(
-    archive_path: &Path,
-    password: &str,
-    pending_dir: Option<&Path>,
-    on_progress: Option<&ProgressCallback>,
-) -> Result<StagedRestore, BackupError> {
-    let envelope = std::fs::read(archive_path)?;
-    let tarball = decrypt_envelope(&envelope, password)?;
-    let staging: StagedRestore = match pending_dir {
-        Some(dir) => {
-            if dir.exists() {
-                std::fs::remove_dir_all(dir)?;
-            }
-            std::fs::create_dir_all(dir)?;
-            StagedRestore::persistent(dir.to_path_buf())
-        }
-        None => StagedRestore::temp(
-            tempfile::Builder::new()
-                .prefix("swarm-restore-")
-                .tempdir()
-                .map_err(|e| BackupError::Other(format!("staging dir: {e}")))?,
-        ),
-    };
-    let gz = flate2::read::GzDecoder::new(&tarball[..]);
-    let mut tar = tar::Archive::new(gz);
-    tar.unpack(staging.path())
-        .map_err(|e| BackupError::Archive(format!("unpack: {e}")))?;
-
-    let manifest_data = std::fs::read(staging.path().join("manifest.json"))
-        .map_err(|_| BackupError::Archive("manifest.json missing".to_string()))?;
-    let manifest: BackupManifest = serde_json::from_slice(&manifest_data)
-        .map_err(|e| BackupError::Archive(format!("parse manifest: {e}")))?;
-    // Reject path traversal in entry names before touching the target.
-    for (name, _) in &manifest.files {
-        if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
-            return Err(BackupError::Archive(format!("unsafe entry: {name}")));
-        }
+fn private_tempdir(parent: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let total = manifest.files.len() as u64;
-    for (i, (name, expected)) in manifest.files.iter().enumerate() {
-        let bytes = std::fs::read(staging.path().join(name))
-            .map_err(|e| BackupError::Archive(format!("missing {name}: {e}")))?;
-        let actual = hex::encode(Sha256::digest(&bytes));
-        if &actual != expected {
-            return Err(BackupError::Auth);
-        }
-        if let Some(cb) = on_progress {
-            cb(i as u64 + 1, total, name);
-        }
-    }
-    Ok(staging.with_manifest(manifest))
+    builder.tempdir_in(parent)
 }
 
-/// A verified, unpacked backup waiting to be applied over a data dir.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Only regular files from the backup inventory can become part of an install.
+fn allowed_entry(name: &str) -> bool {
+    if ALWAYS_FILES.contains(&name)
+        || OPTIONAL_FILES.contains(&name)
+        || matches!(
+            name,
+            "library.sqlite" | "server-state.sqlite" | "secrets.json"
+        )
+    {
+        return true;
+    }
+    let Some((tree, _)) = name.split_once('/') else {
+        return false;
+    };
+    OPTIONAL_DIRS.contains(&tree)
+        && !name.contains(['\\', ':', '\0'])
+        && name
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.ends_with(['.', ' ']))
+}
+
+fn regular_staged_file(dir: &Path, name: &str) -> Result<PathBuf, BackupError> {
+    let mut path = dir.to_owned();
+    for part in name.split('/') {
+        path.push(part);
+        if std::fs::symlink_metadata(&path)?.is_symlink() {
+            return Err(BackupError::Archive(format!("unexpected link in {name}")));
+        }
+    }
+    if !path.is_file() {
+        return Err(BackupError::Archive(format!("missing file {name}")));
+    }
+    Ok(path)
+}
+
 pub struct StagedRestore {
     dir: PathBuf,
     _temp: Option<tempfile::TempDir>,
-    manifest: Option<BackupManifest>,
+    manifest: BackupManifest,
 }
 
 impl StagedRestore {
-    fn persistent(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            _temp: None,
-            manifest: None,
-        }
-    }
-    fn temp(temp: tempfile::TempDir) -> Self {
-        Self {
-            dir: temp.path().to_path_buf(),
-            _temp: Some(temp),
-            manifest: None,
-        }
-    }
-    fn with_manifest(mut self, manifest: BackupManifest) -> Self {
-        self.manifest = Some(manifest);
-        self
-    }
-    /// Reopen an already-verified persistent staging dir (e.g. after the
-    /// restart that follows `backup_restore` while a core was running).
     pub fn from_pending(pending_dir: &Path) -> Result<Self, BackupError> {
-        let manifest_data = std::fs::read(pending_dir.join("manifest.json"))
-            .map_err(|_| BackupError::Archive("pending restore is missing manifest.json".to_string()))?;
-        let manifest: BackupManifest = serde_json::from_slice(&manifest_data)
-            .map_err(|e| BackupError::Archive(format!("parse manifest: {e}")))?;
+        if !std::fs::symlink_metadata(pending_dir)?.is_dir() {
+            return Err(BackupError::Archive("invalid staging directory".into()));
+        }
+        let file = regular_staged_file(pending_dir, "manifest.json")?;
+        let manifest: BackupManifest = serde_json::from_reader(std::fs::File::open(file)?)
+            .map_err(|e| BackupError::Archive(format!("read manifest: {e}")))?;
+        let mut names = HashSet::new();
+        for (name, _) in &manifest.files {
+            if !allowed_entry(name) || !names.insert(name) {
+                return Err(BackupError::Archive(format!(
+                    "invalid manifest entry: {name}"
+                )));
+            }
+        }
+        if !names.contains(&"secrets.json".to_owned()) {
+            return Err(BackupError::Archive("missing credentials record".into()));
+        }
         Ok(Self {
-            dir: pending_dir.to_path_buf(),
+            dir: pending_dir.to_owned(),
             _temp: None,
-            manifest: Some(manifest),
+            manifest,
         })
     }
+
     pub fn path(&self) -> &Path {
         &self.dir
     }
     pub fn manifest(&self) -> &BackupManifest {
-        self.manifest.as_ref().expect("staged without manifest")
+        &self.manifest
+    }
+
+    fn publish(mut self, pending: &Path, options: &RestoreOptions) -> Result<Self, BackupError> {
+        if pending.try_exists()? {
+            return Err(BackupError::Other(
+                "An import is already waiting for restart.".into(),
+            ));
+        }
+        write_pending_options(&self.dir, options)?;
+        std::fs::rename(&self.dir, pending)?;
+        self.dir = pending.to_owned();
+        Ok(self)
     }
 }
 
-/// Persist the restore options alongside a persistent staged restore so the
-/// next launch can apply them without further user input.
-pub fn write_pending_options(
-    pending_dir: &Path,
+fn unpack_verified(
+    archive: &Path,
+    password: &str,
+    parent: &Path,
+    progress: Option<&ProgressCallback>,
+) -> Result<StagedRestore, BackupError> {
+    let tarball = decrypt_envelope(&std::fs::read(archive)?, password)?;
+    let temp = private_tempdir(parent, "swarm-restore-")?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&tarball[..]));
+    let mut files = HashMap::new();
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let name = std::str::from_utf8(&entry.path_bytes())
+            .map_err(|_| BackupError::Archive("invalid filename".into()))?
+            .to_owned();
+        if !entry.header().entry_type().is_file()
+            || !(name == "manifest.json" || allowed_entry(&name))
+        {
+            return Err(BackupError::Archive(format!(
+                "invalid archive entry: {name}"
+            )));
+        }
+        let path = temp.path().join(&name);
+        std::fs::create_dir_all(parent_dir(&path))?;
+        let mut output = std::fs::File::create_new(&path)?;
+        let mut hash = Sha256::new();
+        let mut buf = [0; 65536];
+        loop {
+            let n = entry.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            output.write_all(&buf[..n])?;
+            hash.update(&buf[..n]);
+        }
+        if name != "manifest.json" {
+            files.insert(name, hex::encode(hash.finalize()));
+        }
+    }
+    let mut staged = StagedRestore::from_pending(temp.path())?;
+    let total = staged.manifest.files.len();
+    if files.len() != total {
+        return Err(BackupError::Auth);
+    }
+    for (i, (name, hash)) in staged.manifest.files.iter().enumerate() {
+        if files.get(name) != Some(hash) {
+            return Err(BackupError::Auth);
+        }
+        if let Some(cb) = progress {
+            cb(i as u64 + 1, total as u64, name);
+        }
+    }
+    staged._temp = Some(temp);
+    Ok(staged)
+}
+
+pub async fn stage_restore(
+    archive: &Path,
+    password: &str,
+    pending: Option<&Path>,
+    progress: Option<&ProgressCallback>,
+) -> Result<StagedRestore, BackupError> {
+    if let Some(dir) = pending {
+        let staged = unpack_verified(archive, password, parent_dir(dir), progress)?;
+        return staged.publish(dir, &RestoreOptions::default());
+    }
+    unpack_verified(archive, password, &std::env::temp_dir(), progress)
+}
+
+/// Publish the verified tree and its chosen remaps in a single rename.
+pub fn stage_pending_restore(
+    archive: &Path,
+    password: &str,
+    pending: &Path,
     options: &RestoreOptions,
 ) -> Result<(), BackupError> {
-    let json = serde_json::json!({
-        "root_map": options.root_map,
-        "label_map": options.label_map,
-        "file_only_secrets": options.file_only_secrets,
-    });
-    std::fs::write(
-        pending_dir.join(PENDING_OPTIONS_FILE),
-        serde_json::to_vec_pretty(&json)
-            .map_err(|e| BackupError::Other(format!("encode options: {e}")))?,
-    )?;
+    let staged = unpack_verified(archive, password, parent_dir(pending), None)?;
+    effective_roots(staged.manifest(), options)?;
+    staged.publish(pending, options)?;
     Ok(())
 }
 
-/// Read back options written by [`write_pending_options`].
-pub fn read_pending_options(pending_dir: &Path) -> Option<RestoreOptions> {
-    let bytes = std::fs::read(pending_dir.join(PENDING_OPTIONS_FILE)).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    Some(RestoreOptions {
-        root_map: value
-            .get("root_map")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default(),
-        label_map: value
-            .get("label_map")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default(),
-        file_only_secrets: value
-            .get("file_only_secrets")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        skip_safety_copy: false,
-    })
+pub fn write_pending_options(dir: &Path, options: &RestoreOptions) -> Result<(), BackupError> {
+    let file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(file.as_file(), options)
+        .map_err(|e| BackupError::Other(format!("write restore options: {e}")))?;
+    file.persist(dir.join(PENDING_OPTIONS_FILE))
+        .map_err(|e| e.error)?;
+    Ok(())
 }
 
-/// Apply a verified [`StagedRestore`] over `data_dir`, replacing everything.
-///
-/// This is the destructive half of [`restore_backup`]: it runs only after
-/// the archive decrypted and checksum-verified cleanly. Unless
-/// `skip_safety_copy`, the current data dir is first copied aside next to
-/// itself as `<data_dir>.pre-restore-<timestamp>` for rollback. A `retired`
-/// marker from [`retire_server`] is cleared: an import is a fresh takeover.
+pub fn read_pending_options(dir: &Path) -> Option<RestoreOptions> {
+    let path = regular_staged_file(dir, PENDING_OPTIONS_FILE).ok()?;
+    serde_json::from_reader(std::fs::File::open(path).ok()?).ok()
+}
+
+fn effective_roots(
+    manifest: &BackupManifest,
+    options: &RestoreOptions,
+) -> Result<Vec<BackupMediaRoot>, BackupError> {
+    let mut roots = manifest.media_roots.clone();
+    let mut labels = HashSet::new();
+    for key in options.root_map.keys().chain(options.label_map.keys()) {
+        if !roots.iter().any(|r| &r.label == key) {
+            return Err(BackupError::Other(format!("unknown media root: {key}")));
+        }
+    }
+    for root in &mut roots {
+        if let Some(path) = options.root_map.get(&root.label) {
+            if path.trim().is_empty() {
+                return Err(BackupError::Other("a media path is empty".into()));
+            }
+            root.path = normalize_root_path(path);
+        }
+        if let Some(label) = options.label_map.get(&root.label) {
+            if label.trim().is_empty()
+                || label.contains(['/', '\\'])
+                || matches!(label.as_str(), "." | "..")
+            {
+                return Err(BackupError::Other("invalid media root label".into()));
+            }
+            root.label = label.clone();
+        }
+        if !options.label_map.is_empty() && !labels.insert(root.label.to_lowercase()) {
+            return Err(BackupError::Other(format!(
+                "duplicate media root label: {}",
+                root.label
+            )));
+        }
+    }
+    Ok(roots)
+}
+
+/// Prepare and verify the replacement on the same volume, then move the
+/// original directory intact to its rollback location before installing it.
 pub async fn apply_staged_restore(
     staged: &StagedRestore,
     data_dir: &Path,
     options: &RestoreOptions,
-    on_progress: Option<&ProgressCallback>,
+    progress: Option<&ProgressCallback>,
 ) -> Result<(BackupManifest, Vec<BackupMediaRoot>), BackupError> {
-    let manifest = staged.manifest().clone();
-    let secrets: BackupSecrets = std::fs::read(staged.path().join("secrets.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let _ = on_progress;
-
-    // 4. Safety copy of the current install (rollback), then replace.
-    if !options.skip_safety_copy && data_dir.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let backup_path = data_dir.with_extension(format!("pre-restore-{stamp}"));
-        copy_dir_recursive(data_dir, &backup_path)?;
-    }
-    // No merge mode: replace everything. Clear the data dir (the safety
-    // copy above already preserves rollback next to it) so stale files from
-    // the previous install can never linger beside the imported identity.
-    // Manifest names are archive-relative and traversal-checked in
-    // `stage_restore`, so anything present but not in the archive is stale.
-    if data_dir.exists() {
-        let stale: Vec<PathBuf> = std::fs::read_dir(data_dir)?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|entry| entry.path())
-            .collect();
-        for path in stale {
-            let file_type = std::fs::symlink_metadata(&path)?.file_type();
-            if file_type.is_dir() && !file_type.is_symlink() {
-                std::fs::remove_dir_all(&path)?;
-            } else {
-                std::fs::remove_file(&path)?;
-            }
+    let manifest = staged.manifest();
+    let roots = effective_roots(manifest, options)?;
+    let parent = parent_dir(data_dir);
+    std::fs::create_dir_all(parent)?;
+    let ready = private_tempdir(parent, "swarm-takeover-")?;
+    let mut secrets = BackupSecrets::default();
+    for (i, (name, expected)) in manifest.files.iter().enumerate() {
+        let src = regular_staged_file(staged.path(), name)?;
+        let dest = ready.path().join(name);
+        std::fs::create_dir_all(parent_dir(&dest))?;
+        std::fs::copy(src, &dest)?;
+        restrict_owner_only(&dest)?;
+        if sha256_file(&dest)? != *expected {
+            return Err(BackupError::Auth);
         }
-    } else {
-        std::fs::create_dir_all(data_dir)?;
-    }
-    // Copy staged files over the data dir (skip manifest/secrets metadata
-    // and the pending-restore options file).
-    for (name, _) in &manifest.files {
         if name == "secrets.json" {
-            continue;
+            secrets = serde_json::from_reader(std::fs::File::open(&dest)?)
+                .map_err(|e| BackupError::Archive(format!("invalid credentials record: {e}")))?;
+            std::fs::remove_file(dest)?;
         }
-        let src = staged.path().join(name);
-        let dest = data_dir.join(name);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&src, &dest)?;
-    }
-    // Owner-only permissions on restored identity + secret material (Unix).
-    for name in [
-        "device-key.pem",
-        "stun-token",
-        "managed-swarm-claim",
-        "settings.json",
-    ] {
-        let path = data_dir.join(name);
-        if path.exists() {
-            restrict_owner_only(&path);
+        if let Some(cb) = progress {
+            cb((i + 1) as u64, manifest.files.len() as u64, name);
         }
     }
-    if let Ok(entries) = std::fs::read_dir(data_dir.join("http_ca")) {
-        for entry in entries.flatten() {
-            restrict_owner_only(&entry.path());
-        }
+    if manifest.identity_fingerprint != read_fingerprint(ready.path()) {
+        return Err(BackupError::Archive(
+            "identity fingerprint differs from manifest".into(),
+        ));
     }
-
-    // 5. Root remap: settings.json + stored absolute paths.
-    let new_roots = apply_root_remap(data_dir, &manifest, options)?;
-
-    // 6. Path rewrites inside the restored library database.
-    remap_database_paths(
-        &data_dir.join("library.sqlite"),
+    if !options.root_map.is_empty() || !options.label_map.is_empty() {
+        let path = ready.path().join("settings.json");
+        let mut settings: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)
+            .map_err(|e| BackupError::Archive(format!("invalid settings: {e}")))?;
+        let entries = settings["media_roots"]
+            .as_array_mut()
+            .ok_or_else(|| BackupError::Archive("media roots missing from settings".into()))?;
+        for entry in entries {
+            let old = entry["label"].as_str().unwrap_or_default();
+            let Some((_, root)) = manifest
+                .media_roots
+                .iter()
+                .zip(&roots)
+                .find(|(r, _)| r.label == old)
+            else {
+                return Err(BackupError::Archive(
+                    "media roots differ from manifest".into(),
+                ));
+            };
+            entry["path"] = root.path.as_str().into();
+            entry["label"] = root.label.as_str().into();
+        }
+        serde_json::to_writer_pretty(std::fs::File::create(&path)?, &settings)
+            .map_err(|e| BackupError::Other(format!("write settings: {e}")))?;
+    }
+    remap::database_paths(
+        &ready.path().join("library.sqlite"),
         &manifest.media_roots,
-        &options.root_map,
-        &options.label_map,
+        &roots,
     )
     .await?;
 
-    // 7. Secrets into this machine's token store.
+    // Finish all fallible preparation before moving the original installation.
     write_secrets(
-        data_dir,
+        ready.path(),
         &manifest.identity_fingerprint,
         &secrets,
         options.file_only_secrets,
     )?;
-
-    Ok((manifest, new_roots))
-}
-
-/// Rewrite `settings.json` roots per the remap; returns the effective roots.
-fn apply_root_remap(
-    data_dir: &Path,
-    manifest: &BackupManifest,
-    options: &RestoreOptions,
-) -> Result<Vec<BackupMediaRoot>, BackupError> {
-    let settings_path = data_dir.join("settings.json");
-    let text = std::fs::read_to_string(&settings_path).unwrap_or_else(|_| "{}".to_string());
-    let mut value: serde_json::Value =
-        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-    let mut effective = manifest.media_roots.clone();
-    if let Some(roots) = value.get_mut("media_roots").and_then(|v| v.as_array_mut()) {
-        for root in roots.iter_mut() {
-            let label = root
-                .get("label")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if let Some(new_path) = options.root_map.get(&label) {
-                let normalized = normalize_root_path(new_path);
-                root["path"] = serde_json::Value::String(normalized.clone());
-                if let Some(entry) = effective.iter_mut().find(|r| r.label == label) {
-                    entry.path = normalized;
-                }
-            }
-            if let Some(new_label) = options.label_map.get(&label) {
-                root["label"] = serde_json::Value::String(new_label.clone());
-                if let Some(entry) = effective.iter_mut().find(|r| r.label == label) {
-                    entry.label = new_label.clone();
-                }
-            }
-        }
+    let basename = data_dir
+        .file_name()
+        .ok_or_else(|| BackupError::Other("invalid data directory".into()))?;
+    let mut rollback_name = basename.to_os_string();
+    rollback_name.push(format!(".pre-restore-{:032x}", rand::random::<u128>()));
+    let rollback = parent.join(rollback_name);
+    let previous = data_dir.try_exists()?;
+    if previous {
+        std::fs::rename(data_dir, &rollback)?;
     }
-    let updated = serde_json::to_string_pretty(&value)
-        .map_err(|e| BackupError::Other(format!("encode settings: {e}")))?;
-    std::fs::write(&settings_path, updated)?;
-    Ok(effective)
-}
-
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), BackupError> {
-    std::fs::create_dir_all(dest)?;
-    let mut entries: Vec<_> = std::fs::read_dir(src)?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let file_type = entry.file_type()?;
-        let dest_path = dest.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &dest_path)?;
-        } else if file_type.is_file() {
-            std::fs::copy(entry.path(), &dest_path)?;
+    if let Err(err) = std::fs::rename(ready.path(), data_dir) {
+        if previous {
+            std::fs::rename(&rollback, data_dir).map_err(|undo| {
+                BackupError::Other(format!(
+                    "install failed ({err}); your original data is at {} ({undo})",
+                    rollback.display()
+                ))
+            })?;
         }
+        return Err(err.into());
     }
-    Ok(())
+    if previous && options.skip_safety_copy {
+        std::fs::remove_dir_all(rollback)?;
+    }
+    Ok((manifest.clone(), roots))
 }
 
 /// Media-root health check after import: which roots are reachable.
@@ -1130,7 +1067,7 @@ pub fn check_roots_health(roots: &[BackupMediaRoot]) -> Vec<(String, String, boo
     roots
         .iter()
         .map(|root| {
-            let reachable = Path::new(&root.path).is_dir();
+            let reachable = std::fs::read_dir(&root.path).is_ok();
             (root.label.clone(), root.path.clone(), reachable)
         })
         .collect()
@@ -1152,32 +1089,95 @@ pub fn pending_dir(data_dir: &Path) -> PathBuf {
     data_dir.with_extension("restore-pending")
 }
 
-/// Mark this install retired: forget the STUN + managed-swarm secrets from
-/// both the OS keyring and the fallback files, then write the marker. The
-/// caller also drops the swarm link first (see `backup_retire` in gui.rs) so
-/// the old machine leaves STUN/swarms immediately, not just on next launch.
+pub const RETIRING_NOTICE: &str = "Retiring this server.";
+pub const RETIRED_NOTICE: &str = "This server is retired. Import a backup to start serving again.";
+
+pub fn mark_retired(data_dir: &Path, notice: &str) -> Result<(), BackupError> {
+    std::fs::create_dir_all(data_dir)?;
+    let mut marker = tempfile::NamedTempFile::new_in(data_dir)?;
+    marker.write_all(notice.as_bytes())?;
+    marker.as_file().sync_all()?;
+    marker
+        .persist(retired_marker(data_dir))
+        .map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Both credentials must be erased, including copies left by older installs.
+/// The marker blocks startup even when the OS denies credential cleanup.
 pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupError> {
+    mark_retired(data_dir, RETIRING_NOTICE)?;
+    let mut failures = Vec::new();
     for (service, fallback) in [
         ("swarm-server", "stun-token"),
         ("swarm-server-managed-owner", "managed-swarm-claim"),
     ] {
-        let fallback_path = data_dir.join(fallback);
-        if let Ok(store) =
-            swarm_stun_client::TokenStore::new(service, fingerprint, fallback_path.clone())
-        {
-            let _ = store.delete();
+        let result =
+            backup_store(service, fingerprint, data_dir.join(fallback), false).and_then(|store| {
+                store
+                    .delete()
+                    .map_err(|e| BackupError::Other(e.to_string()))
+            });
+        if let Err(err) = result {
+            failures.push(format!("{service}: {err}"));
         }
-        // The keyring entry may live on even if `delete` hit a backend
-        // error — the fallback file must still go, and the retired marker
-        // below keeps the core from starting regardless.
-        let _ = std::fs::remove_file(&fallback_path);
     }
-    std::fs::write(
-        retired_marker(data_dir),
-        "retired after backup; import a backup to take over again",
-    )?;
-    let _ = std::fs::remove_file(data_dir.join("server.lock"));
-    Ok(())
+    if !failures.is_empty() {
+        return Err(BackupError::Other(failures.join(", ")));
+    }
+    mark_retired(data_dir, RETIRED_NOTICE)
+}
+
+/// Finish after all sockets, link supervisors and scan tasks in the old
+/// process have stopped. Only local membership is cleared so the archive's
+/// copy of the credentials remains valid at the rendezvous service.
+pub async fn retire_server_offline(dir: &Path) -> Result<(), BackupError> {
+    let clear_link = async {
+        if dir.join("server-state.sqlite").try_exists()? {
+            let state = crate::state_db::StateDb::open(dir).await?;
+            state.clear_stun_link().await?;
+            state.clear_managed_swarm_identity().await?;
+            state.replace_swarm_dependents(&[]).await?;
+        }
+        Ok::<_, BackupError>(())
+    }
+    .await;
+    let cleanup = retire_server(dir, &read_fingerprint(dir));
+    let failures: Vec<_> = [clear_link, cleanup]
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|e| e.to_string())
+        .collect();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    let notice = format!(
+        "Serving is disabled. Retry retirement to finish cleanup. {}",
+        failures.join(", ")
+    );
+    mark_retired(dir, &notice)?;
+    Err(BackupError::Other(notice))
+}
+
+/// The OS owns this lock until the process exits, including during startup
+/// and while the live data directory is being replaced. Keep the older PID
+/// check as well so a CLI restore still recognizes earlier desktop builds.
+pub fn lock_install(data_dir: &Path) -> std::io::Result<std::fs::File> {
+    let mut name = data_dir
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("invalid data directory"))?
+        .to_os_string();
+    name.push(".run-lock");
+    let parent = parent_dir(data_dir);
+    std::fs::create_dir_all(parent)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(parent.join(name))?;
+    file.try_lock()?;
+    Ok(file)
 }
 
 /// Advisory run marker: the GUI writes its pid here once the core is up so
@@ -1185,10 +1185,7 @@ pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupErr
 /// data dir. Stale after a crash — the CLI treats a dead pid (or a pid that
 /// no longer looks like this app) as absent.
 pub fn write_server_lock(data_dir: &Path) {
-    let _ = std::fs::write(
-        data_dir.join("server.lock"),
-        std::process::id().to_string(),
-    );
+    let _ = std::fs::write(data_dir.join("server.lock"), std::process::id().to_string());
 }
 
 /// True when the pid recorded in `server.lock` still looks like a running
@@ -1202,10 +1199,17 @@ pub fn server_lock_held(data_dir: &Path) -> bool {
         return false;
     };
     let mut system = sysinfo::System::new();
-    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]), true);
+    system.refresh_processes(
+        sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+        true,
+    );
     let Some(process_) = system.process(sysinfo::Pid::from_u32(pid)) else {
         return false;
     };
     let name = process_.name().to_string_lossy().to_lowercase();
     name.contains("swarm")
 }
+
+#[cfg(test)]
+#[path = "backup/takeover_tests.rs"]
+mod takeover_tests;

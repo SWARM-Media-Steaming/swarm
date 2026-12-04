@@ -1226,6 +1226,13 @@ document.getElementById("networkRootConnectBtn").addEventListener("click", async
 let pendingImportArchive = null;
 let pendingImportManifest = null;
 
+listen("backup-progress", ({ payload: [done, total, file] }) => {
+  const status = document.getElementById("backupStatus");
+  status.textContent = file === "Compressing and encrypting"
+    ? "Compressing and encrypting the archive…"
+    : `Backing up ${file} · ${total ? Math.min(100, Math.round(done * 100 / total)) : 0}%`;
+});
+
 document.getElementById("createBackupBtn").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   const pw1 = document.getElementById("backupPassword").value;
@@ -1262,13 +1269,12 @@ document.getElementById("createBackupBtn").addEventListener("click", async (even
 
 document.getElementById("retireServerBtn").addEventListener("click", async (event) => {
   const button = event.currentTarget;
-  if (!confirm("Retire this server? It will forget the swarm link and delete its secrets so it can never serve the same identity again. Only do this on the OLD machine after the new one works.")) return;
-  if (!confirm("Last chance: retiring cannot be undone except by importing a backup. Retire now?")) return;
+  if (!confirm("Retire this server now? Playback will stop, this machine will disconnect from the swarm, and the server will stay off until you import a backup.")) return;
   button.disabled = true;
   try {
     await invoke("backup_retire");
     document.getElementById("retireBox").classList.add("d-none");
-    showToast("This server is retired. Quit the app to finish.", "success", { duration: 9000 });
+    showToast("This server is retired.", "success", { duration: 9000 });
   } catch (err) {
     showToast(`Retire failed: ${err}`, "error", { duration: 9000 });
   } finally {
@@ -1276,7 +1282,7 @@ document.getElementById("retireServerBtn").addEventListener("click", async (even
   }
 });
 
-document.getElementById("importBackupBtn").addEventListener("click", async () => {
+async function chooseImportArchive() {
   const picked = await invoke("pick_backup_archive_path").catch(() => null);
   if (!picked) return; // user cancelled
   pendingImportArchive = picked;
@@ -1285,6 +1291,13 @@ document.getElementById("importBackupBtn").addEventListener("click", async () =>
   document.getElementById("importPassword").value = "";
   document.getElementById("importManifest").classList.add("d-none");
   document.getElementById("importForm").classList.remove("d-none");
+  document.getElementById("importPassword").focus();
+}
+document.getElementById("importBackupBtn").addEventListener("click", chooseImportArchive);
+document.getElementById("onboardImportBtn").addEventListener("click", async () => {
+  show("dashView");
+  showTab("settings");
+  await chooseImportArchive();
 });
 
 document.getElementById("inspectBackupBtn").addEventListener("click", async (event) => {
@@ -1323,17 +1336,31 @@ document.getElementById("inspectBackupBtn").addEventListener("click", async (eve
       const input = document.createElement("input");
       input.value = root.path;
       input.placeholder = "Path on this machine";
+      input.setAttribute("aria-label", `Path for ${root.label}`);
       input.dataset.rootLabel = root.label;
       input.className = "import-root-path";
+      const label = document.createElement("input");
+      label.value = root.label;
+      label.dataset.originalLabel = root.label;
+      label.className = "import-root-name";
+      label.setAttribute("aria-label", `Library label for ${root.label}`);
+      const health = document.createElement("span");
+      health.className = "muted compact-help";
+      const checkPath = async () => {
+        const path = input.value.trim();
+        const readable = await invoke("backup_path_readable", { path }).catch(() => false);
+        if (path === input.value.trim()) health.textContent = readable ? "" : "Folder is missing or unreadable.";
+      };
+      input.addEventListener("change", checkPath);
+      void checkPath();
       const browse = document.createElement("button");
       browse.className = "secondary-button compact";
       browse.textContent = "Browse…";
       browse.addEventListener("click", async () => {
         const picked = await invoke("pick_folder_path").catch(() => null);
-        if (picked) input.value = picked;
+        if (picked) { input.value = picked; await checkPath(); }
       });
-      row.appendChild(input);
-      row.appendChild(browse);
+      row.append(label, input, browse, health);
       list.appendChild(row);
     }
     if (!manifest.media_roots || manifest.media_roots.length === 0) {
@@ -1351,7 +1378,12 @@ document.getElementById("confirmImportBtn").addEventListener("click", async (eve
   const button = event.currentTarget;
   if (!pendingImportArchive || !pendingImportManifest) return;
   const password = document.getElementById("importPassword").value;
-  const rootMap = {};
+  const rootMap = Object.create(null);
+  const labelMap = Object.create(null);
+  for (const input of document.querySelectorAll("#importRootsList .import-root-name")) {
+    const original = input.dataset.originalLabel;
+    if (original !== input.value.trim()) labelMap[original] = input.value.trim();
+  }
   for (const input of document.querySelectorAll("#importRootsList .import-root-path")) {
     rootMap[input.dataset.rootLabel] = input.value.trim();
   }
@@ -1363,11 +1395,12 @@ document.getElementById("confirmImportBtn").addEventListener("click", async (eve
       archivePath: pendingImportArchive,
       password,
       rootMap,
-      labelMap: {},
+      labelMap,
     });
     const missing = (result.health || []).filter(([, , reachable]) => !reachable);
     document.getElementById("importManifest").classList.add("d-none");
     document.getElementById("importForm").classList.add("d-none");
+    document.getElementById("importPassword").value = "";
     pendingImportArchive = null;
     pendingImportManifest = null;
     if (result.restarted) {
@@ -1379,9 +1412,18 @@ document.getElementById("confirmImportBtn").addEventListener("click", async (eve
       if (result.version_warning) showToast(result.version_warning, "error", { duration: 12000 });
       showToast("Import complete — this machine is now the server.", "success");
     }
+    if (!result.restarted) {
+      try {
+        await invoke("get_status");
+        if (!libraryScanTimer) await enterDashboard();
+        await refreshMediaRootHealth();
+      } catch (err) {
+        showToast(`Import complete. The server could not start: ${err}`, "error", { duration: 12000 });
+      }
+    }
     await refreshMediaRoots().catch(() => {});
   } catch (err) {
-    showToast(`Import failed (nothing was changed): ${err}`, "error", { duration: 9000 });
+    showToast(`Import failed: ${err}`, "error", { duration: 9000 });
   } finally {
     button.disabled = false;
     dismissToast(progressToast);

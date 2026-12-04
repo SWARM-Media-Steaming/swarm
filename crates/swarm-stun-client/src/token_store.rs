@@ -86,16 +86,35 @@ impl TokenStore {
     }
 
     pub fn delete(&self) -> Result<(), TokenStoreError> {
-        if let Some(entry) = &self.entry {
-            // Best-effort: only the file-removal outcome surfaces below.
-            let _ = entry.delete_credential();
-        }
-        let file_result = if self.fallback_path.exists() {
-            std::fs::remove_file(&self.fallback_path)
-        } else {
-            Ok(())
+        let keyring_result = match &self.entry {
+            Some(entry) => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(err) => Err(std::io::Error::other(err.to_string())),
+            },
+            None => Ok(()),
         };
-        file_result.map_err(TokenStoreError::from)
+        let file_result = match std::fs::remove_file(&self.fallback_path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+        keyring_result.and(file_result)?;
+        Ok(())
+    }
+
+    /// A backup must distinguish an absent credential from one the OS
+    /// refuses to read. A usable fallback still permits the transfer.
+    pub fn load_for_backup(&self) -> Result<Option<String>, TokenStoreError> {
+        let Some(entry) = &self.entry else {
+            return read_file(&self.fallback_path);
+        };
+        match entry.get_password() {
+            Ok(token) => Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => read_file(&self.fallback_path),
+            Err(err) => match read_file(&self.fallback_path)? {
+                Some(token) => Ok(Some(token)),
+                None => Err(std::io::Error::other(err.to_string()).into()),
+            },
+        }
     }
 }
 
@@ -103,12 +122,20 @@ fn write_file(path: &Path, token: &str) -> Result<(), TokenStoreError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, token)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    std::io::Write::write_all(&mut file, token.as_bytes())?;
     Ok(())
 }
 
@@ -157,5 +184,22 @@ mod tests {
         assert_eq!(store.load().unwrap(), Some("secret-token".to_string()));
         store.delete().unwrap();
         assert_eq!(store.load().unwrap(), None);
+    }
+    #[test]
+    fn delete_reports_denied_keyring_access_after_removing_fallback() {
+        let path = std::env::temp_dir().join(format!("swarm-delete-{}", rand::random::<u64>()));
+        write_file(&path, "fixture").unwrap();
+        let credential = keyring::mock::MockCredential::default();
+        credential.set_error(keyring::Error::NoStorageAccess(Box::new(
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked test store"),
+        )));
+        let store = TokenStore {
+            entry: Some(keyring::Entry::new_with_credential(Box::new(credential))),
+            fallback_path: path.clone(),
+        };
+        assert!(store.delete().is_err());
+        assert!(!path.exists());
+        // The second attempt finds both stores empty.
+        store.delete().unwrap();
     }
 }

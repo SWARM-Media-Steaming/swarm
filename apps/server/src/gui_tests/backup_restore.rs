@@ -19,9 +19,16 @@ const PASSWORD: &str = "correct-horse-9";
 const OLD_ROOT: &str = "/mnt/old-machine/media";
 const NEW_ROOT: &str = "/Volumes/new-machine/media";
 
+// Keep the OS boundary in memory for these synthetic installs. The app
+// still reads and writes its real per-install fallback files.
+fn isolated_keyring() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+}
+
 /// A realistic source install: identity + settings + both databases +
 /// secrets + CA + artwork, mirroring what the issue lists as "in backup".
 async fn fixture_source_dir(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    isolated_keyring();
     let tmp = tempfile::tempdir().expect("temp source dir");
     let dir = tmp.path().join(tag);
     std::fs::create_dir_all(&dir).unwrap();
@@ -366,6 +373,7 @@ async fn restore_over_an_existing_install_keeps_a_rollback_safety_copy() {
 
 #[tokio::test]
 async fn restore_tolerates_a_library_database_without_media_tables() {
+    isolated_keyring();
     // A bare/foreign SQLite file (or an archive from an install whose
     // library was never scanned) must not fail the restore: there is simply
     // nothing path-like to rewrite.
@@ -445,6 +453,7 @@ async fn backup_snapshot_is_consistent_while_the_database_is_open() {
 
 #[tokio::test]
 async fn retire_blocks_the_core_until_an_import_takes_over() {
+    isolated_keyring();
     let test_app = test_app();
     let app = test_app.handle();
     // Seed the isolated data dir with an identity so retire has secrets.
@@ -468,4 +477,70 @@ async fn retire_blocks_the_core_until_an_import_takes_over() {
         Err(err) => assert!(err.contains("retired"), "unexpected error: {err}"),
         Ok(_) => panic!("retired server must refuse to start a core"),
     }
+}
+
+#[tokio::test]
+async fn failed_pending_import_preserves_the_old_install_and_accepts_a_retry() {
+    let (tmp, src) = fixture_source_dir("src").await;
+    let archive = tmp.path().join("transfer.swarmbak");
+    let dst = tmp.path().join("dst");
+    std::fs::create_dir(&dst).unwrap();
+    let previous = swarm_p2p::identity::ensure_identity(&dst).unwrap().fingerprint;
+    let manifest = swarm_server::backup::create_backup(&src, &archive, PASSWORD, None).await.unwrap();
+    let pending = swarm_server::backup::pending_dir(&dst);
+    let options = swarm_server::backup::RestoreOptions {
+        file_only_secrets: true, ..Default::default()
+    };
+    // Also cover leftovers from older builds that died before writing a manifest.
+    std::fs::create_dir(&pending).unwrap();
+    assert!(!crate::finish_pending_restore(dst.clone()).await.unwrap().1);
+    assert!(!pending.exists());
+    swarm_server::backup::stage_pending_restore(&archive, PASSWORD, &pending, &options).unwrap();
+    std::fs::write(pending.join("artwork-cache/a.jpg"), b"incomplete").unwrap();
+    assert!(!crate::finish_pending_restore(dst.clone()).await.unwrap().1);
+    assert!(!pending.exists());
+    assert_eq!(fingerprint_of(&dst), previous);
+    swarm_server::backup::stage_pending_restore(&archive, PASSWORD, &pending, &options).unwrap();
+    assert!(crate::finish_pending_restore(dst.clone()).await.unwrap().1);
+    assert_eq!(fingerprint_of(&dst), manifest.identity_fingerprint);
+}
+
+#[tokio::test]
+async fn backup_command_reports_large_files_and_keeps_media_out_of_the_archive() {
+    isolated_keyring();
+    let test_app = test_app();
+    let app = test_app.handle();
+    let src = crate::app_data_dir(&app).unwrap();
+    for tree in ["models", "artwork-cache", "logs", "transcodes", "media"] {
+        std::fs::create_dir(src.join(tree)).unwrap();
+    }
+    let settings = serde_json::json!({"media_roots":[{"label":"Local","path":src.join("media"),"asset_type":"movies"}]});
+    std::fs::write(src.join("settings.json"), settings.to_string()).unwrap();
+    std::fs::write(src.join("models/local.bin"), vec![42; 9 * 1024 * 1024]).unwrap();
+    for file in ["artwork-cache/poster.jpg", "logs/server.log", "transcodes/output.mp4",
+        "media/Film.mp4", "library.sqlite.pre-v1-backup", "stun-link.json"] {
+        std::fs::write(src.join(file), b"fixture").unwrap();
+    }
+    let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = updates.clone();
+    use tauri::Listener;
+    app.listen("backup-progress", move |event| {
+        let value: (u64,u64,String) = serde_json::from_str(event.payload()).unwrap();
+        seen.lock().unwrap().push(value);
+    });
+    let out = tempfile::tempdir().unwrap();
+    let archive = out.path().join("transfer.swarmbak");
+    let manifest = backup_create(app.clone(), archive.to_str().unwrap().into(), PASSWORD.into()).await.unwrap();
+    let names: Vec<_> = manifest.files.iter().map(|(name,_)| name.as_str()).collect();
+    assert!(names.contains(&"models/local.bin") && names.contains(&"artwork-cache/poster.jpg"));
+    assert_eq!(names.len(), 4); // settings, both cache files, credential record
+    assert!(updates.lock().unwrap().iter().filter(|(done,total,name)| name=="models/local.bin" && done<total).count() >= 2);
+    assert_eq!(manifest.format_version, 1);
+    assert_eq!(manifest.server_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest.source_os, std::env::consts::OS);
+    assert!(manifest.created_at_ms > 0);
+    assert_eq!(manifest.media_roots[0].asset_type, "movies");
+    assert!(manifest.files.iter().all(|(_, hash)| hash.len() == 64));
+    assert!(swarm_server::backup::inspect_backup(&archive, "").is_err());
+    assert!(!swarm_server::backup::retired_marker(&src).exists());
 }

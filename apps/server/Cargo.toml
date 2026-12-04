@@ -77,12 +77,15 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 argon2 = { workspace = true }
 aes-gcm = { workspace = true }
+rpassword = "7"
+dirs = "6"
 axum-server = { version = "0.8.0", default-features = false, features = ["tls-rustls-no-provider"] }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }
 
 [dev-dependencies]
+keyring = { workspace = true }
 stun-server = { path = "../stun-server" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
 # Cargo unifies this with the [dependencies] tauri entry (gated behind the

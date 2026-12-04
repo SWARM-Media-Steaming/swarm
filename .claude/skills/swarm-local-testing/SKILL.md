@@ -1,11 +1,15 @@
 ---
 name: swarm-local-testing
-description: Use when manually testing SWARM end to end in the desktop media-server GUI and a real Fire TV. Covers run_now.sh, GUI-owned server lifecycle, managed activation and LAN pairing flows, deploy_fire_tv.sh/logs, LAN URL and VPN pitfalls, persisted state, and debug-only cleartext networking. For the automated, fanned-out version of this same real-hardware loop, see swarm-closed-loop-tv-testing (and its change policy, swarm-e2e-suite-lockdown).
+description: Use when manually testing SWARM on a real Fire TV with the installed media server or run_now.sh. Covers GUI-owned server lifecycle, managed activation, LAN pairing, build variants, deployment, logs, and network policy.
 ---
 
 # Running SWARM locally on a real TV
 
-Use `./scripts/run_now.sh`. It builds and starts exactly two products:
+For manual playback, hover previews, or performance checks, use the installed
+SWARM Server and the TV's saved LAN pairing. A new TV can pair directly with
+the installed server. Use `./scripts/run_now.sh` for the local rendezvous
+development stack or suites that require ephemeral test pairing. It starts
+two products:
 
 - the internet-style SWARM rendezvous service locally; and
 - one native media-server GUI, whose `ServerCore` is the media server.
@@ -43,7 +47,7 @@ in the media-server Swarm page. LAN transport takes precedence when the same
 server is also available through its swarm and does not require the internet
 rendezvous service after trust is established.
 
-Debug APKs expose a **Testing** tab in TV Settings. Its explicit toggle enables
+Debug and optimized `uat` APKs expose a **Testing** tab in TV Settings. Its explicit toggle enables
 a non-persistent 10-minute session, shows a red banner on every screen, and
 uses visible code `00000000`. Manual use still requires entering that code in
 the desktop UI. `tv_e2e_suite.sh` uses the safer unattended path: an
@@ -76,10 +80,11 @@ as `name | ip`, and prompts for which one (or all) to deploy to. Use
 dump. The TV needs ADB debugging enabled and its one-time authorization
 prompt accepted.
 
-Sideload debug builds for local HTTP/WSS testing. The debug source set permits
-cleartext networking; the main/release manifest intentionally does not, for
-Fire TV Appstore compliance. Never move that exception into release-visible
-resources.
+Deployment defaults to the optimized `uat` APK. Use `--debug` when the TV
+must contact a plain HTTP or WS development endpoint on another machine.
+The optimized and release APKs allow HTTP to `127.0.0.1` for the on-device
+media proxy. See the playback checks in `swarm-real-device-debugging` after
+changes to the build or networking policy.
 
 For launcher-icon work, assemble and install the APK: Fire TV masks/crops icons
 differently from a desktop image viewer. For long playback tests, confirm the

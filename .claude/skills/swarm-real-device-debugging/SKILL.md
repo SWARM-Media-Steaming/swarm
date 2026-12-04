@@ -1,6 +1,6 @@
 ---
 name: swarm-real-device-debugging
-description: Use when the Fire TV client crashes, misbehaves, has unreachable UI, silently fails to connect/play, or won't launch on a real device but looks fine in compile/unit-test verification — methodology for real-hardware Android debugging (including driving the app's D-pad-only UI via adb), plus five confirmed root causes (a ClassNotFoundException namespace mismatch, an off-screen/unreachable-by-D-pad layout bug, a missing-initial-focus bug on state-swap navigation, an API-33-only method silently NoSuchMethodError-ing on older real hardware, and an IPv6/IPv4 loopback-binding mismatch) and the dead ends that looked plausible first.
+description: Diagnose Fire TV failures on real hardware, including launch crashes, D-pad focus problems, API compatibility, LAN connectivity, and playback or preview regressions that only affect an optimized APK. Covers adb evidence, build-variant verification, and confirmed failure patterns.
 ---
 
 # Debugging real-Fire-TV-only failures
@@ -10,10 +10,9 @@ and check what actually happened" — including the fan-out-across-every-TV
 and D-pad-driving-risk reasoning below — see `swarm-closed-loop-tv-testing`
 and its change policy `swarm-e2e-suite-lockdown`.
 
-Real hardware finds bugs nothing else in this repo can: no emulator is
-set up, and every automated test either runs in a JVM (`:core:test`) or
-against real *Rust* subprocesses (`:core:interopTest`) — neither touches
-Android's actual classloader, PackageManager, or a real OEM ART build.
+Real hardware exercises Android's actual classloader, PackageManager, and
+OEM ART build. The JVM and Rust interop tests run outside that environment,
+and the Fire TV suites exercise only the paths they explicitly verify.
 The first real-device run this project ever did (`deploy_fire_tv.sh` against
 a real Amazon Fire TV 4-Series, Fire OS 7 / API 28) immediately crashed
 on launch, and chasing it down took a long detour before finding the
@@ -230,6 +229,27 @@ refused), not a more specific IPv6-related exception, so it looks
 identical to "nothing is listening" — check what's actually bound
 (the accept loop being alive is not proof of *which* address it's
 alive on) before assuming the server side crashed or never started.
+
+## Playback works in debug and fails in the optimized APK
+
+For changes to build variants, manifests, R8 rules, or the player transport,
+verify playback on real hardware with the APK variant users will actually
+install. Check a movie, an episode, a music track, and hover previews for
+both a movie and a show. Look for advancing playback or decoded frames
+and `BrowsePreview: First frame rendered`. The deploy script's process
+check and a populated catalog verify launch and catalog access.
+
+If a server-side client error reports `ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED`,
+check the Fire TV's Media3 exception and the URL it names. When the host is
+`127.0.0.1`, inspect the installed APK's manifest and its referenced network
+security XML. `PeerLoopbackProxy` binds to that literal address and bridges
+player and artwork HTTP requests to peer QUIC. The main XML permits HTTP
+only on that address. Keep the default policy for other hosts set to deny,
+and preserve the separate debug override for development endpoints.
+
+An R8 instrumentation dry run proves test discovery. If packaging changes
+affect the test APK, execute a scenario to check runtime linking against the
+optimized app as well.
 
 ## Driving the app's UI via adb for real-device testing
 

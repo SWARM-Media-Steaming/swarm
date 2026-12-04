@@ -306,6 +306,45 @@ needed to debug without touching real hardware again:
 `tv_e2e_suite.sh` keeps a simpler per-device logcat dump under
 `.run/tv-e2e-reports/<run>/`.
 
+## Testing the fast (`uat`) build
+
+By default both TV suites build and install the **debug** APK.
+Fire OS reported `run-from-apk` for `debug` and `speed-profile` for `uat` on
+the Fire TV 4-Series (AFTTI43). Across three runs per build, cold start took
+6.6–7.2 s on `debug` and 0.66–1.05 s on the optimized `uat` build with test
+support.
+With the local debug media server running, install the `uat` app and test
+APKs and run the suites with `--skip-install`:
+
+```sh
+cd clients/tv-android
+./gradlew -PswarmTestBuildType=uat :app:installUat :app:installUatAndroidTest
+cd ../..
+./scripts/tests/tv_e2e_suite.sh --skip-install
+./scripts/tests/tv_uat_suite.sh --skip-install
+```
+
+`uat` is non-debuggable and R8-optimized, and it ships the baseline profile.
+It keeps the `TESTING_HOOKS` automation hooks that `debug` has; `release`
+does not. It is signed with the debug key, so it replaces a debug install in
+place and keeps the TV's saved state. One known gap: `run-as` only works on
+debuggable apps, so a `uat` failure bundle is missing the `swarm.db` and
+`SharedPreferences` pulls. Everything else in the bundle is still captured.
+Note that a run without `--skip-install` reinstalls debug, which leaves the
+TV slow again until you redeploy (`./scripts/deploy_fire_tv.sh` now installs
+`uat` by default).
+
+To compare builds, use `scripts/perf/fire_tv_perf.sh <serial> [runs]`. It
+measures cold start, time until the catalog refresh finishes, and frame
+timing while browsing.
+
+For manual playback and performance checks, use the installed SWARM Server
+with the TV's saved LAN pairing. The suites use the debug server to approve
+temporary pairing. After a build or network-policy change, separately smoke
+test playback of a movie, an episode, and a track plus movie and show hover
+previews on the optimized APK. A clean launch and a successful catalog
+refresh cover different paths from Media3 playback.
+
 ## Invocation reference
 
 ```bash

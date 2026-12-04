@@ -11,6 +11,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # AGP needs 17, not whatever `ja
 ./gradlew :core:test         # wire contracts, STUN client, catalog merger, PeerQuicClient — JDK only, no SDK needed
 ./gradlew :core:interopTest  # opt-in cross-process protocol tests (see note below)
 ./gradlew :app:assembleDebug # full APK (armeabi-v7a + arm64-v8a splits); needs $ANDROID_HOME
+./gradlew :app:assembleUat   # optimized sideload APKs for real Fire TV hardware
 ```
 
 Some legacy `:core:interopTest` fixtures still look for the removed
@@ -27,6 +28,20 @@ with `platforms;android-35` + `build-tools;35.0.0`.
 (`NonNullableMutableLiveDataDetector`, `RememberInCompositionDetector`) that's a
 toolchain version-skew bug, not a real finding (`compileDebugKotlin` and
 `assembleDebug` both succeed cleanly). Revisit on the next AGP/Kotlin bump.
+
+## Deploy and test on a Fire TV
+
+From the repository root, run `./scripts/deploy_fire_tv.sh <tv-ip>`. It
+selects the TV's ABI and installs the optimized `uat` APK in place by
+default, preserving saved pairing on subsequent installs. Enable ADB
+debugging and accept the device's authorization prompt on first use.
+
+Use the installed SWARM Server for normal LAN pairing and playback checks.
+After a build or network-policy change, play a movie, an episode, and a
+music track, then hold D-pad focus on a movie and a show long enough to see
+their hover previews. Use `--debug` if the TV must reach a plain HTTP or
+WS development endpoint. See [Fire TV testing](../../scripts/tests/TV_TESTING.md)
+for running the automated suites against the optimized APK.
 
 ## What's built and verified
 
@@ -76,7 +91,8 @@ toolchain version-skew bug, not a real finding (`compileDebugKotlin` and
   protocol: hands out `http://127.0.0.1:<port>/<serverId>/<peerPath>` URLs,
   translates each request (`Range`, `If-None-Match` included) into a
   `PeerConnection.request()` call, and streams the response back with
-  correct status/headers. Programs against a small `PeerConnection`
+  correct status/headers. The main network security config permits HTTP
+  only to `127.0.0.1` for this proxy. Programs against a small `PeerConnection`
   interface (not `PeerQuicClient` directly) so its HTTP-translation logic is
   unit tested fast, against a fake, with no live QUIC connection required.
 - **The QUIC protocol was originally proven against the former real Rust

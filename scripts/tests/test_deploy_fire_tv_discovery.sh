@@ -84,6 +84,7 @@ SCRIPT
 apply_executable "$temporary_dir/gradlew"
 
 output="$temporary_dir/output"
+unset SWARM_FIRE_TV_VARIANT
 set +e
 FAKE_ADB_LOG="$temporary_dir/adb.log" \
 FAKE_GRADLE_LOG="$temporary_dir/gradle.log" \
@@ -106,8 +107,9 @@ fi
 grep -Fq 'Found 2 Fire TV(s) on the LAN:' "$output"
 grep -Fq '1) Living Room TV | 192.168.50.20' "$output"
 grep -Fq '2) Bedroom TV (preferred) | 192.168.50.30' "$output"
-grep -Fq 'ANDROID_SERIAL=192.168.50.30:5555 :app:installDebug' "$temporary_dir/gradle.log"
-if grep -Fq 'ANDROID_SERIAL=192.168.50.20:5555 :app:installDebug' "$temporary_dir/gradle.log"; then
+grep -Fxq 'ANDROID_SERIAL= :app:assembleUat' "$temporary_dir/gradle.log"
+grep -Fxq 'ANDROID_SERIAL=192.168.50.30:5555 :app:installUat' "$temporary_dir/gradle.log"
+if grep -Fq 'ANDROID_SERIAL=192.168.50.20:5555 :app:install' "$temporary_dir/gradle.log"; then
     echo "Deployment ignored the selected LAN option." >&2
     exit 1
 fi

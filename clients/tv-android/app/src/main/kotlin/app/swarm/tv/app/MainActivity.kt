@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() {
         val machineId = androidMachineId(applicationContext)
         val defaultDeviceName = resolveDeviceName(applicationContext)
         val initialTestingToken = intent
-            .takeIf { BuildConfig.DEBUG && it.getBooleanExtra(EXTRA_ENABLE_TESTING_MODE, false) }
+            .takeIf { BuildConfig.TESTING_HOOKS && it.getBooleanExtra(EXTRA_ENABLE_TESTING_MODE, false) }
             ?.getStringExtra(EXTRA_TESTING_TOKEN)
 
         setContent {
@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
                                     BuildConfig.SWARM_RENDEZVOUS_URL,
                                     AndroidProblemReportDiagnostics(applicationContext),
                                     playbackCapabilities = resolvedStartup.capabilities,
-                                    testingModeAvailable = BuildConfig.DEBUG,
+                                    testingModeAvailable = BuildConfig.TESTING_HOOKS,
                                     initialTestingToken = initialTestingToken,
                                     testingIdentityProvider = AndroidDeviceIdentity::testingIdentity,
                                     clearTestingIdentity = AndroidDeviceIdentity::clearTestingIdentity,
@@ -304,7 +304,7 @@ class MainActivity : ComponentActivity() {
                         pairedLanServers = pairedLanServers,
                         disconnectedServerFingerprints = disconnectedServerFingerprints,
                         testingMode = testingMode,
-                        testingModeAvailable = BuildConfig.DEBUG,
+                        testingModeAvailable = BuildConfig.TESTING_HOOKS,
                         onConnectLan = viewModel::connectLanServer,
                         onStartLanPairing = viewModel::startLanPairing,
                         onCancelLanPairing = viewModel::cancelLanPairing,
@@ -430,7 +430,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.TESTING_HOOKS) return
         when {
             intent.getBooleanExtra(EXTRA_DISABLE_TESTING_MODE, false) ->
                 activeViewModel?.disableTestingMode()
@@ -443,15 +443,15 @@ class MainActivity : ComponentActivity() {
 
     /** Instrumented-UAT hooks; ViewModel re-checks active debug testing mode before doing anything. */
     fun seekPlaybackNearEndForUat() {
-        if (BuildConfig.DEBUG) activeViewModel?.seekPlaybackNearEndForUat()
+        if (BuildConfig.TESTING_HOOKS) activeViewModel?.seekPlaybackNearEndForUat()
     }
 
     fun dropAndRecoverTransportForUat() {
-        if (BuildConfig.DEBUG) activeViewModel?.dropAndRecoverTransportForUat()
+        if (BuildConfig.TESTING_HOOKS) activeViewModel?.dropAndRecoverTransportForUat()
     }
 
     fun disableKidModeForUat() {
-        if (BuildConfig.DEBUG) activeViewModel?.disableKidMode()
+        if (BuildConfig.TESTING_HOOKS) activeViewModel?.disableKidMode()
     }
 }
 

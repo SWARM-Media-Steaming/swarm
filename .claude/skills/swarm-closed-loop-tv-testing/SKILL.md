@@ -5,10 +5,11 @@ description: Use when running, extending, or explaining scripts/tests/tv_e2e_sui
 
 # Closed-loop real-hardware testing: local media server <-> real Fire TV(s)
 
-`./scripts/tests/tv_e2e_suite.sh` is the automated version of the manual workflow
-in `swarm-local-testing`: it builds the debug client, installs it on every
-real Amazon Fire TV it can find on the LAN, and checks — with real evidence,
-not a mock — that each one actually talks to the real local media server.
+`./scripts/tests/tv_e2e_suite.sh` verifies that the targeted Fire TVs can
+launch, pair with a real local debug media server, load its catalog, and
+clean up temporary pairing. It installs the debug APK by default. For
+an installed optimized `uat` APK, use `--skip-install` as described in
+[Fire TV testing](../../../scripts/tests/TV_TESTING.md#testing-the-fast-uat-build).
 Its change policy is a separate, explicit skill:
 **read `swarm-e2e-suite-lockdown` before editing it.**
 
@@ -25,7 +26,7 @@ evidence is a guess"):
   because a real crash on real hardware took measurably longer than a naive
   short sleep to surface (see `swarm-real-device-debugging`).
 - **`lan_closed_loop_catalog`** — after launch, the suite sends **no D-pad
-  input at all**. It explicitly arms the debug client for a non-persistent
+  input at all**. It explicitly arms the client for a non-persistent
   10-minute testing session through already-authorized adb; the client uses
   an isolated testing certificate, discovers the real media server, performs
   the real LAN activation exchange, and opens the catalog. The suite then
@@ -128,9 +129,8 @@ where noted.
   `mWakefulness` other than `Awake` → a single `KEYCODE_WAKEUP` keyevent).
   This is just turning the screen on, not UI navigation, so it carries none
   of the real-hardware risk documented below for pairing.
-- Building, installing (in place, no wipe), force-stopping, and launching
-  the debug client on every discovered device with testing mode explicitly
-  armed for that process.
+- Building and installing the debug client in place by default, then
+  force-stopping and launching on each target with testing mode armed.
 - Creating a high-entropy per-run automation token in the host-only
   `.run/tv-e2e-control.json` file. The visible code is deliberately fixed at
   `00000000`, but that code alone never authorizes unattended enrollment:
@@ -166,8 +166,9 @@ the suite still never performs that lifecycle change itself.
 
 ## Testing-mode security invariants
 
-- The UI toggle and `00000000` behavior are reachable only in the Android
-  debug build. A release media server rejects `begin_testing` outright.
+- Android `debug` and `uat` enable `TESTING_HOOKS` for the UI toggle and
+  `00000000` behavior. The Android release build disables those hooks,
+  and a release media server rejects `begin_testing`.
 - `00000000` is a visible test indicator, not an automation credential. The
   automation path also requires a random 256-bit token delivered to the TV by
   authorized adb and read by the server from a permission-restricted local

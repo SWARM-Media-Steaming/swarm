@@ -17,8 +17,7 @@ In the window `run_now.sh` opened, choose a media folder. With the development S
 
 **3. Install the TV client:**
 ```bash
-./scripts/deploy_fire_tv.sh    # scans the LAN for Fire TVs and prompts which to deploy to
-./scripts/deploy_fire_tv.sh 192.168.0.148    # or target an IP directly — Settings -> My Fire TV -> About -> Network
+./scripts/deploy_fire_tv.sh --debug 192.168.0.148    # use --debug for the local HTTP rendezvous flow above
 ```
 First time only: enable Developer Options on the Fire TV (**Settings → My Fire TV → About**, click the device name row ~7 times), then turn on **ADB debugging** under the new Developer Options entry, and accept the "Allow USB debugging?" prompt on the TV.
 
@@ -27,7 +26,11 @@ On a first-run TV choose **Connect through SWARM**. From an already-connected TV
 **4. Approve the TV:**
 Open the desktop app's **Swarm** page, enter the activation code, verify the TV name shown, and approve it. The TV detects approval automatically and opens the swarm dashboard. LAN-discovered servers can still be paired directly without using the internet service.
 
-**5. Test it:** on the Fire TV, browse the merged catalog and play something. Both the GUI and the Fire TV should now show up as devices in that swarm on the STUN web UI.
+**5. Test it:** on the Fire TV, browse the merged catalog, play a movie, an episode, and a music track, and check movie and show hover previews. Both the GUI and the Fire TV should now show up as devices in that swarm on the STUN web UI.
+
+For normal LAN playback with the installed SWARM Server, use the optimized
+APK that `./scripts/deploy_fire_tv.sh <tv-ip>` installs by default. See the
+[Fire TV client README](clients/tv-android/README.md#deploy-and-test-on-a-fire-tv).
 
 Already have something running from a previous session? `./scripts/run_now.sh` now self-heals — it kills anything still holding its ports before starting, so you never need to manually hunt down stale processes first.
 
@@ -244,19 +247,15 @@ one-time "Allow USB debugging?" prompt on the TV screen when it appears.
 With no IP argument and no single device already in `adb devices`,
 `deploy_fire_tv.sh` scans this Mac's LAN for hosts with adb's port open and
 manufacturer `Amazon`, lists each as `name | ip`, and prompts for which one
-(or all of them) to deploy to. It then rebuilds the debug APK, installs it
-via adb, force-stops any previous run, launches it, and polls for up to 16s
-per device to verify it actually stayed up (checks for `FATAL EXCEPTION` in
-logcat and confirms the process is still alive) rather than just trusting a
-successful install — this is what caught a real launch crash on first
-real-hardware use (see `.claude/skills/swarm-real-device-debugging/` for the
-full story). Add `-f` to tail logcat afterward (single target only). Approve
-each TV's activation code in the desktop app; the service URL is supplied by
-the debug build rather than typed with a remote.
+(or all of them) to deploy to. It builds the optimized `uat` APK by default,
+installs it in place via ADB, applies its baseline profile, and polls for
+up to 16 seconds after launch for crashes. Add `-f` to tail logcat afterward
+for a single target. Approve a new TV's activation code in the desktop app
+to save its pairing.
 
-Building against a real device specifically needs the **debug** build —
-the release manifest intentionally disables cleartext HTTP/WS traffic for
-Appstore compliance, and `run_now.sh` serves plain (non-TLS) endpoints.
+Use `--debug` when the TV needs to reach the local plain HTTP or WS rendezvous
+service started by `run_now.sh`. For playback and performance checks with a
+saved LAN pairing, use the optimized APK against the installed media server.
 
 ## Releases and self-update
 

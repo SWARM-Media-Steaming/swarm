@@ -76,15 +76,54 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Gates MainActivity's automation hooks (testing-mode extras and
+            // the instrumented-UAT helpers). Kept separate from
+            // BuildConfig.DEBUG so the fast `uat` build below can carry them.
+            buildConfigField("boolean", "TESTING_HOOKS", "true")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("boolean", "TESTING_HOOKS", "false")
             signingConfig = if (keystoreFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
         }
+        // Performance-representative build for real Fire TV hardware.
+        //
+        // A debuggable APK runs with ART's AOT compilation disabled (the
+        // device reports `run-from-apk`) and Compose without R8, which made
+        // the debug install on a low-end Fire TV (MT7632, 1.7 GB, API 28)
+        // feel far slower than the Roku client. `uat` is non-debuggable,
+        // R8-optimized, ships a baseline profile, and is signed with the
+        // debug key so it installs over a debug build in place (same
+        // package, same signature, no data wipe). It keeps TESTING_HOOKS so
+        // tv_e2e_suite.sh / tv_uat_suite.sh run unchanged against it with
+        // --skip-install after installing both APKs with -PswarmTestBuildType=uat.
+        create("uat") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = false // test-only resource refs must survive; negligible runtime cost
+            buildConfigField("boolean", "TESTING_HOOKS", "true")
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "proguard-uat-test-support.pro",
+            )
+            testProguardFiles("proguard-test-rules.pro")
+        }
     }
+
+    // Which build the instrumented UAT APK targets. Stays `debug` by default
+    // because tv_uat_suite.sh (frozen) calls :app:assembleDebugAndroidTest /
+    // :app:installDebugAndroidTest. Pass -PswarmTestBuildType=uat to get
+    // :app:installUatAndroidTest for the fast build instead.
+    testBuildType = providers.gradleProperty("swarmTestBuildType").orElse("debug").get()
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -139,6 +178,11 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    // Installs the bundled baseline profile (src/main/baseline-prof.txt
+    // plus the profiles shipped inside the Compose/AndroidX AARs) on
+    // sideloaded installs, so startup and browse code is AOT-compiled
+    // instead of interpreted. No effect on debuggable builds.
+    implementation(libs.androidx.profileinstaller)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -198,6 +242,7 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+    "uatImplementation"(libs.compose.ui.test.manifest)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)

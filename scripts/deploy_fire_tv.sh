@@ -19,6 +19,16 @@
 #   ./scripts/deploy_fire_tv.sh 192.168.0.148   # connects to this IP first (find it: Settings -> My Fire TV -> About -> Network)
 #   ./scripts/deploy_fire_tv.sh -f              # also tails logcat after a clean launch, until Ctrl+C (single target only)
 #   ./scripts/deploy_fire_tv.sh -c              # uninstall first (wipes the device's saved STUN link/swarms/token) — see below
+#   ./scripts/deploy_fire_tv.sh --debug         # install the debuggable build instead of the fast `uat` build
+#
+# Build variant: defaults to `uat` — non-debuggable, R8-optimized, baseline
+# profile compiled on install. A debuggable APK runs fully interpreted on
+# Fire OS (`run-from-apk`), which measured ~7s cold start and ~85% janky
+# browse frames on a Fire TV 4-Series; see app/build.gradle.kts. `uat` keeps
+# the testing-mode hooks, so the closed-loop suites still work against it
+# with --skip-install. Use --debug when you need a debugger, `run-as`, or
+# Compose tooling. Both are signed with the debug key and install over each
+# other in place.
 #
 # Env vars:
 #   SWARM_TV_IP     default target IP if none is passed as an argument (skips the LAN scan)
@@ -50,11 +60,14 @@ ADB_PORT=5555
 
 FOLLOW=0
 CLEAN=0
+VARIANT="${SWARM_FIRE_TV_VARIANT:-uat}"
 TARGET=""
 for arg in "$@"; do
     case "$arg" in
         -f|--follow) FOLLOW=1 ;;
         -c|--clean) CLEAN=1 ;;
+        --debug) VARIANT="debug" ;;
+        --uat) VARIANT="uat" ;;
         *) TARGET="$arg" ;;
     esac
 done
@@ -269,21 +282,27 @@ if [ "${#SERIALS[@]}" -gt 1 ] && [ "$FOLLOW" -eq 1 ]; then
     echo "==> -f/--follow only tails one device; it will follow $LAST_SERIAL once every device is deployed."
 fi
 
-echo "==> Building debug APK ..."
+case "$VARIANT" in
+    debug) VARIANT_TASK="Debug" ;;
+    uat) VARIANT_TASK="Uat" ;;
+    *) echo "Unknown variant '$VARIANT' (expected debug or uat)." >&2; exit 2 ;;
+esac
+
+echo "==> Building $VARIANT APK ..."
 BUILD_LOG="$(mktemp -t swarm-fire-tv-build.XXXXXX)"
 build_status=0
-"$GRADLEW" :app:assembleDebug 2>&1 | tee "$BUILD_LOG" || build_status=$?
+"$GRADLEW" ":app:assemble$VARIANT_TASK" 2>&1 | tee "$BUILD_LOG" || build_status=$?
 if [ "$build_status" -ne 0 ]; then
     if grep -Fq "is located outside the root directory" "$BUILD_LOG"; then
         echo "==> Gradle reused outputs from a different checkout path; cleaning generated Android build files and retrying once ..."
         "$GRADLEW" clean
         build_status=0
-        "$GRADLEW" :app:assembleDebug 2>&1 | tee "$BUILD_LOG" || build_status=$?
+        "$GRADLEW" ":app:assemble$VARIANT_TASK" 2>&1 | tee "$BUILD_LOG" || build_status=$?
     fi
 fi
 rm -f "$BUILD_LOG"
 if [ "$build_status" -ne 0 ]; then
-    echo "Debug APK build failed." >&2
+    echo "$VARIANT APK build failed." >&2
     exit "$build_status"
 fi
 
@@ -330,13 +349,13 @@ for SERIAL in "${SERIALS[@]}"; do
     # TV's saved STUN link/swarms/token survive, unlike an uninstall.
     INSTALL_LOG="$(mktemp -t swarm-fire-tv-install.XXXXXX)"
     install_status=0
-    ANDROID_SERIAL="$SERIAL" "$GRADLEW" :app:installDebug 2>&1 | tee "$INSTALL_LOG" || install_status=$?
+    ANDROID_SERIAL="$SERIAL" "$GRADLEW" ":app:install$VARIANT_TASK" 2>&1 | tee "$INSTALL_LOG" || install_status=$?
     if [ "$install_status" -ne 0 ] && grep -Fq "INSTALL_FAILED_VERSION_DOWNGRADE" "$INSTALL_LOG"; then
-        APK_DIR="app/build/outputs/apk/debug"
+        APK_DIR="app/build/outputs/apk/$VARIANT"
         APK=""
         for abi in $("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r' | tr ',' ' '); do
-            if [ -f "$APK_DIR/app-$abi-debug.apk" ]; then
-                APK="$APK_DIR/app-$abi-debug.apk"
+            if [ -f "$APK_DIR/app-$abi-$VARIANT.apk" ]; then
+                APK="$APK_DIR/app-$abi-$VARIANT.apk"
                 break
             fi
         done
@@ -345,7 +364,7 @@ for SERIAL in "${SERIALS[@]}"; do
             install_status=0
             "$ADB" -s "$SERIAL" install -r -d "$APK" || install_status=$?
         else
-            echo "No debug APK in $APK_DIR matches $SERIAL's ABIs." >&2
+            echo "No $VARIANT APK in $APK_DIR matches $SERIAL's ABIs." >&2
         fi
     fi
     rm -f "$INSTALL_LOG"
@@ -353,6 +372,19 @@ for SERIAL in "${SERIALS[@]}"; do
         echo "Install on $SERIAL failed." >&2
         FAILED+=("$SERIAL")
         continue
+    fi
+
+    if [ "$VARIANT" = "uat" ]; then
+        # Sideloaded installs don't get the baseline profile applied by the
+        # installer on Fire OS, and background dexopt only runs during idle
+        # maintenance. Have ProfileInstaller write the bundled profile now,
+        # then AOT-compile against it so the very next launch is fast.
+        echo "==> Compiling $PACKAGE with its baseline profile (speed-profile) ..."
+        "$ADB" -s "$SERIAL" shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE \
+            "$PACKAGE/androidx.profileinstaller.ProfileInstallReceiver" >/dev/null 2>&1 || true
+        sleep 2
+        "$ADB" -s "$SERIAL" shell cmd package compile -f -m speed-profile "$PACKAGE" || \
+            echo "    (profile compile failed; the app still runs, just JIT-warmed instead of AOT)" >&2
     fi
 
     echo "==> Force-stopping any previous run and clearing logcat ..."

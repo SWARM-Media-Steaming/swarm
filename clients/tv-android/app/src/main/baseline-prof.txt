@@ -1,0 +1,34 @@
+# Baseline profile for the Fire TV client (consumed by AGP for non-debuggable
+# builds and installed on sideloaded APKs by androidx.profileinstaller).
+#
+# This TV (API 28, no root) cannot run BaselineProfileRule to generate a
+# precise profile, so this file uses AGP's wildcard rules to AOT-compile the
+# code that dominates startup, catalog loading and browse on the target
+# hardware. Compose/AndroidX/Media3 AARs ship their own profiles, which AGP
+# merges in automatically.
+#
+# H = hot, S = startup, P = post-startup.
+
+# SWARM app + core (UI, ViewModel, catalog grouping, transport).
+HSPLapp/swarm/tv/**->**(**)**
+Lapp/swarm/tv/**;
+
+# QUIC transport + TLS: every catalog, artwork and media request goes
+# through kwik, and it is pure Java crypto/packet code — interpreted, it is
+# the single most CPU-hungry thing the app does on a low-end SoC.
+HSPLtech/kwik/**->**(**)**
+Ltech/kwik/**;
+HSPLat/favre/lib/**->**(**)**
+Lat/favre/lib/**;
+
+# Coroutines, serialization, OkHttp/Okio and Coil (catalog decode, artwork).
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlinx/serialization/**->**(**)**
+Lkotlinx/serialization/**;
+HSPLokhttp3/**->**(**)**
+Lokhttp3/**;
+HSPLokio/**->**(**)**
+Lokio/**;
+HSPLcoil/**->**(**)**
+Lcoil/**;

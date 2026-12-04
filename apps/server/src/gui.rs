@@ -41,6 +41,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 struct AppState {
     core: OnceCell<Arc<ServerCore>>,
+    credits_setting_update: Mutex<()>,
     /// Present only while the user-triggered consolidated library workflow
     /// is active. The separate cancel command flips this shared token.
     library_maintenance_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -319,7 +320,12 @@ impl AppState {
                     token_store_mode: TokenStoreMode::FileOnly,
                     managed_rendezvous_url: configured_rendezvous_url(),
                 };
-                let core = ServerCore::start(config).await.map_err(|e| e.to_string())?;
+                let core = ServerCore::start_with_local_credits_detection(
+                    config,
+                    settings.local_credits_detection_enabled,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
                 core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
                 // Lets TV "Report a problem → Artwork" reports trigger a
@@ -1033,6 +1039,7 @@ struct SettingsView {
     streaming_upload_budget_enabled: bool,
     artwork_disk_cache_enabled: bool,
     local_transcription_enabled: bool,
+    local_credits_detection_enabled: bool,
     transcription_pause_while_streaming: bool,
     transcription_skip_if_subtitles_exist: bool,
     mcp_port: u16,
@@ -1082,6 +1089,7 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         streaming_upload_budget_enabled: settings.streaming_upload_budget_enabled,
         artwork_disk_cache_enabled: settings.artwork_disk_cache_enabled,
         local_transcription_enabled: settings.local_transcription_enabled,
+        local_credits_detection_enabled: settings.local_credits_detection_enabled,
         transcription_pause_while_streaming: settings.transcription_pause_while_streaming,
         transcription_skip_if_subtitles_exist: settings.transcription_skip_if_subtitles_exist,
         mcp_port: settings.mcp_port,
@@ -2082,6 +2090,22 @@ async fn get_transcription_status<R: tauri::Runtime>(
         .transcription_status()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_local_credits_detection_enabled<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    let _update = state.credits_setting_update.lock().await;
+    let dir = app_data_dir(&app)?;
+    let mut settings = settings::load(&dir);
+    settings.local_credits_detection_enabled = enabled;
+    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    core.set_local_credits_detection_enabled(enabled);
+    Ok(())
 }
 
 #[tauri::command]
@@ -5071,6 +5095,7 @@ fn main() {
             }
         })
         .manage(AppState {
+            credits_setting_update: Mutex::new(()),
             core: OnceCell::new(),
             library_maintenance_cancel: Mutex::new(None),
             _sleep_inhibitor: acquire_sleep_inhibitor(),
@@ -5115,6 +5140,7 @@ fn main() {
             generate_subtitles_for_entry,
             get_transcription_status,
             get_credits_detection_status,
+            set_local_credits_detection_enabled,
             generate_mcp_access_token,
             get_status,
             get_bandwidth_history,

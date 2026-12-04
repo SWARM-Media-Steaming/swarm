@@ -213,9 +213,10 @@ that can run for hours or days. Its static markup lives in `index.html` above
 destroying the progress node. Do not inject long-running status into a
 container whose `.innerHTML` is rebuilt by search, filters, or navigation.
 
-`media.js` polls `get_transcription_status` (and the credits panel's status)
-through `pollMediaProgress`: every 2s, only while the Media tab and the window
-are visible, and never while the previous call is still waiting. A fixed 1s
+`media.js` polls `get_transcription_status` and `get_credits_detection_status`
+through `pollMediaProgress` every 2s while a tab that displays the status and
+the window are visible, and only after the previous poll finishes. Media shows
+both workers. Settings also shows the credits status next to its toggle. A fixed 1s
 timer with no in-flight guard piled requests onto a backed-up server database
 (Dec 2026); use the same helper for any new progress poll. Opening the tab
 refreshes immediately, so nothing waits for the first tick. The poll updates
@@ -229,7 +230,7 @@ expensive checkpoint.
 
 The panel is sticky within the Media card, not globally fixed: it remains
 visible while a long library scrolls but cannot cover other tabs. Pair its
-Details toggle with an `INFO_TOPICS` popup explaining download size, time/CPU
+Settings toggle with an `INFO_TOPICS` popup explaining download size, time/CPU
 implications, pause/resume behavior, and local data handling; the success toast
 must state that an automatic download is starting when applicable. See
 `media-server-background-work` for the backend half.

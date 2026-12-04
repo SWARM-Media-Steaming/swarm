@@ -84,13 +84,13 @@ server notification path.
 
 ## Local credits detection
 
-End-credits detection is the same durable queue as transcription, with two differences. There is no model download and no settings toggle: the worker always runs, and it pauses while anyone is streaming or while a library scan holds `scan_active`. The artifact is a row in `local_credits_markers`, not a file beside the video, so the sidecar filename rules do not apply.
+End-credits detection uses a durable queue like transcription. **Settings → Local end credits** controls `local_credits_detection_enabled`, which defaults on in both fresh and older settings. Pass the saved value to the worker before spawning its loop. Disabling interrupts ffmpeg or fpcalc and requeues the current job. Save picture and silence analysis before starting optional audio fingerprinting so the worker can resume from that checkpoint. Playback and library scans also pause analysis. Results live in `local_credits_markers` and remain available during a pause.
 
 The job analyzes only the last 10 minutes (`blackdetect` and `silencedetect` via ffmpeg, plus an optional `fpcalc` tail fingerprint compared with other episodes of the same season). Ad-supported shows fade to black at every act break, and the last one often falls inside the end window, so the picker prefers a long black run that lasts to the end of the file (the credits roll). When only short fades or silences are found it takes the latest one, so a wrong guess pops Up next late, never minutes early. TheIntroDB still wins when it already published a credits start. A local marker is published only when it falls in the same end window the TV clients use. Record `introdb_checked_at_ms` on every TheIntroDB lookup; "Only scrape missing data" re-queries a result with no usable credits marker after about 30 days, and a never-looked-up episode or movie once it has a TMDb match, without rewriting the rest of the metadata. "Usable" means a credits segment with a numeric `start_ms`, the same rule as `has_usable_credits`. `INTRODB_DUE_SQL` checks that structurally with SQLite's JSON functions, never with a substring match on `"credits"`, because a credits record with no start would otherwise stop the row from ever being refreshed. The predicate must stay a single plain string literal, because a security regression test reads it straight out of `store.rs`.
 
 ffmpeg writes the input file name, container and stream tags, and chapter titles to the same stderr that carries the `blackdetect`/`silencedetect` results, so treat that log as untrusted media data. `parse_blackdetect` and `parse_silencedetect` read only lines that start with the filter's own `[<filter> @ <address>]` or `[Parsed_<filter>_<n> @ <address>]` prefix, and parse the expected fields in order. Never go back to "line contains `black_start`". A tag such as `title=black_start:1 black_end:9` would plant a credits marker. Apply the same rule to any new ffmpeg or ffprobe log you parse in a worker.
 
-Dashboard progress stays on the Media tab, outside the library re-render, polled about once a second, with an `INFO_TOPICS` entry `local-credits`. The Media detail checklist says whether the credits marker came from TheIntroDB, this server, or neither.
+The Media progress panel stays outside the library re-render. Both it and the Settings status line use `get_credits_detection_status`, refreshed every two seconds when either tab is visible. The `local-credits` info topic explains pausing and resuming. The Media detail checklist shows the marker source.
 
 ## Install optional models safely
 
@@ -116,13 +116,13 @@ the user enables the feature.
 ## Wire settings and status through the native app
 
 Add a serde-defaulted field to `apps/server/src/settings.rs` so old
-`settings.json` files remain compatible. Apply the setting immediately after
-`ServerCore::start`, and expose narrow Tauri commands to set it and fetch a
-serializable status snapshot.
+`settings.json` files remain compatible. Initialize each worker with its
+saved preference before it can claim work, and expose narrow Tauri commands
+to set it and fetch a serializable status snapshot.
 
 On the dashboard:
 
-- put the opt-in toggle on **Details** with a Bootstrap icon and a shared
+- put the toggle on **Settings** with a Bootstrap icon and a shared
   `INFO_TOPICS` modal; enabling must explicitly say the model downloads
   automatically;
 - keep progress markup outside any library `.innerHTML` re-render;

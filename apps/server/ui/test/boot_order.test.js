@@ -38,6 +38,7 @@ let testMediaRoots = [];
 let testServerNotifications = [];
 let testClientErrors = [];
 let copiedText = null;
+let creditsEnabled = true;
 
 function invokeStub(command, args) {
   invokeCalls.push({ command, args });
@@ -52,6 +53,7 @@ function invokeStub(command, args) {
         streaming_upload_budget_enabled: true,
         artwork_disk_cache_enabled: true,
         local_transcription_enabled: false,
+        local_credits_detection_enabled: creditsEnabled,
         transcription_pause_while_streaming: true,
         transcription_skip_if_subtitles_exist: false,
         mcp_port: 7890,
@@ -111,8 +113,8 @@ function invokeStub(command, args) {
       return testRootHealth;
     case "get_credits_detection_status":
       return {
-        phase: "idle",
-        message: "Local credits detection is waiting for episodes.",
+        phase: creditsEnabled ? "idle" : "disabled",
+        message: creditsEnabled ? "Local credits detection is waiting for episodes." : "Disabled — progress preserved",
         queued: 0,
         analyzing: 0,
         completed: 0,
@@ -121,6 +123,9 @@ function invokeStub(command, args) {
         agreed: 0,
         current_title: null,
       };
+    case "set_local_credits_detection_enabled":
+      creditsEnabled = args.enabled;
+      return;
     case "get_transcription_status":
       return {
         enabled: false,
@@ -322,6 +327,24 @@ async function main() {
   if (!document.getElementById("creditsDetectionProgressText").textContent.includes("waiting for episodes")) {
     failures.push("Expected the Media credits panel to render the current detection status.");
   }
+  document.getElementById("tabBtn-settings").click();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const creditsCheck = document.getElementById("localCreditsDetectionEnabledCheck");
+  const creditsStatus = document.getElementById("localCreditsDetectionSettingStatus");
+  if (!creditsCheck.checked || creditsCheck.disabled || !creditsStatus.textContent.includes("waiting for episodes")) {
+    failures.push("Expected Settings to show the saved credits preference and current status.");
+  }
+  creditsCheck.click();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  if (creditsEnabled || creditsStatus.textContent !== "Disabled — progress preserved") {
+    failures.push("Expected the credits control to pause analysis and show that progress is preserved.");
+  }
+  creditsCheck.click();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  if (!creditsEnabled || !creditsStatus.textContent.includes("waiting for episodes")) {
+    failures.push("Expected the credits control to resume analysis and show live status.");
+  }
+  document.getElementById("tabBtn-media").click();
   // Companion regression: style.css's `body.boot-pending` visibility guard
   // (a flash-of-onboarding fix, same "wrong view painted first" family
   // as this file's main bug) only ever gets lifted by show() -- if body

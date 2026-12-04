@@ -877,6 +877,9 @@ pub struct Settings {
     /// live in app data; disabling pauses work without discarding progress.
     #[serde(default)]
     pub local_transcription_enabled: bool,
+    /// Disabling local end-credits analysis preserves the queue and markers.
+    #[serde(default = "default_local_credits_detection_enabled")]
+    pub local_credits_detection_enabled: bool,
     /// Protect playback from Whisper's sustained CPU load. Users with CPU
     /// headroom can opt out and allow both workloads to run concurrently.
     #[serde(default = "default_transcription_pause_while_streaming")]
@@ -943,6 +946,10 @@ pub struct Settings {
     pub ai_providers: Vec<AiProviderSetting>,
 }
 
+fn default_local_credits_detection_enabled() -> bool {
+    true
+}
+
 fn default_streaming_upload_budget_enabled() -> bool {
     true
 }
@@ -994,6 +1001,7 @@ impl Default for Settings {
             streaming_upload_budget_enabled: false,
             artwork_disk_cache_enabled: false,
             local_transcription_enabled: false,
+            local_credits_detection_enabled: default_local_credits_detection_enabled(),
             transcription_pause_while_streaming: true,
             // Fresh-install default: a brand-new library has never had bulk
             // Whisper scanning run over it, so start in the conservative
@@ -1082,6 +1090,7 @@ mod tests {
         assert!(loaded.streaming_upload_budget_enabled);
         assert!(!loaded.artwork_disk_cache_enabled);
         assert!(!loaded.local_transcription_enabled);
+        assert!(loaded.local_credits_detection_enabled);
         assert!(loaded.transcription_pause_while_streaming);
         assert!(!loaded.transcription_skip_if_subtitles_exist);
         assert_eq!(loaded.mcp_access_token, None);
@@ -1105,11 +1114,23 @@ mod tests {
         // Whisper generation itself is opt-in, and a fresh library also
         // starts out skipping anything that already has subtitles.
         assert!(!loaded.local_transcription_enabled);
+        assert!(loaded.local_credits_detection_enabled);
         assert!(loaded.transcription_skip_if_subtitles_exist);
         assert_eq!(loaded.video_encoder_mode, "auto");
         assert_eq!(loaded.hls_segment_seconds, 4);
         assert!(!loaded.comprehensive_check);
         assert!(!loaded.scan_music_tracks);
+    }
+
+    #[test]
+    fn disabled_local_credits_detection_survives_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            local_credits_detection_enabled: false,
+            ..Settings::default()
+        };
+        save(dir.path(), &settings).unwrap();
+        assert!(!load(dir.path()).local_credits_detection_enabled);
     }
 
     #[test]

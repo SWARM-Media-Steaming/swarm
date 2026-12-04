@@ -1221,3 +1221,160 @@ document.getElementById("networkRootConnectBtn").addEventListener("click", async
     dismissToast(progressToast);
   }
 });
+
+// ---- Settings tab: Backup & Restore (issue #566) ---------------------------
+let pendingImportArchive = null;
+let pendingImportManifest = null;
+
+document.getElementById("createBackupBtn").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const pw1 = document.getElementById("backupPassword").value;
+  const pw2 = document.getElementById("backupPassword2").value;
+  const status = document.getElementById("backupStatus");
+  if (pw1.length < 8) {
+    showToast("Password must be at least 8 characters.", "error");
+    return;
+  }
+  if (pw1 !== pw2) {
+    showToast("Passwords do not match.", "error");
+    return;
+  }
+  const savePath = await invoke("pick_backup_save_path").catch(() => null);
+  if (!savePath) return; // user cancelled the save dialog
+  button.disabled = true;
+  status.textContent = "Writing encrypted backup…";
+  const progressToast = showToast("Writing encrypted backup…", "progress", { duration: 0 });
+  try {
+    await invoke("backup_create", { outPath: savePath, password: pw1 });
+    document.getElementById("backupPassword").value = "";
+    document.getElementById("backupPassword2").value = "";
+    document.getElementById("retireBox").classList.remove("d-none");
+    status.textContent = "";
+    showToast("Backup saved.", "success");
+  } catch (err) {
+    status.textContent = "";
+    showToast(`Backup failed: ${err}`, "error", { duration: 9000 });
+  } finally {
+    button.disabled = false;
+    dismissToast(progressToast);
+  }
+});
+
+document.getElementById("retireServerBtn").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (!confirm("Retire this server? It will forget the swarm link and delete its secrets so it can never serve the same identity again. Only do this on the OLD machine after the new one works.")) return;
+  if (!confirm("Last chance: retiring cannot be undone except by importing a backup. Retire now?")) return;
+  button.disabled = true;
+  try {
+    await invoke("backup_retire");
+    document.getElementById("retireBox").classList.add("d-none");
+    showToast("This server is retired. Quit the app to finish.", "success", { duration: 9000 });
+  } catch (err) {
+    showToast(`Retire failed: ${err}`, "error", { duration: 9000 });
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("importBackupBtn").addEventListener("click", async () => {
+  const picked = await invoke("pick_backup_archive_path").catch(() => null);
+  if (!picked) return; // user cancelled
+  pendingImportArchive = picked;
+  pendingImportManifest = null;
+  document.getElementById("importArchiveName").textContent = picked;
+  document.getElementById("importPassword").value = "";
+  document.getElementById("importManifest").classList.add("d-none");
+  document.getElementById("importForm").classList.remove("d-none");
+});
+
+document.getElementById("inspectBackupBtn").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const password = document.getElementById("importPassword").value;
+  if (!pendingImportArchive || !password) {
+    showToast("Pick a backup file and enter its password.", "error");
+    return;
+  }
+  button.disabled = true;
+  try {
+    const manifest = await invoke("backup_inspect", { archivePath: pendingImportArchive, password });
+    pendingImportManifest = manifest;
+    const warning = document.getElementById("importVersionWarning");
+    if (manifest.server_version && manifest.format_version !== 1) {
+      warning.textContent = `Backup format v${manifest.format_version} (this app speaks v1) — import may fail.`;
+      warning.classList.remove("d-none");
+    } else {
+      warning.classList.add("d-none");
+    }
+    const list = document.getElementById("importRootsList");
+    list.innerHTML = "";
+    for (const root of manifest.media_roots || []) {
+      const row = document.createElement("div");
+      row.className = "import-root-row";
+      row.innerHTML = `<span class="import-root-label"></span>`;
+      row.querySelector(".import-root-label").textContent = `“${root.label}” was at ${root.path}`;
+      const input = document.createElement("input");
+      input.value = root.path;
+      input.placeholder = "Path on this machine";
+      input.dataset.rootLabel = root.label;
+      input.className = "import-root-path";
+      const browse = document.createElement("button");
+      browse.className = "secondary-button compact";
+      browse.textContent = "Browse…";
+      browse.addEventListener("click", async () => {
+        const picked = await invoke("pick_folder_path").catch(() => null);
+        if (picked) input.value = picked;
+      });
+      row.appendChild(input);
+      row.appendChild(browse);
+      list.appendChild(row);
+    }
+    if (!manifest.media_roots || manifest.media_roots.length === 0) {
+      list.innerHTML = `<p class="muted compact-help">No media roots recorded in this backup.</p>`;
+    }
+    document.getElementById("importManifest").classList.remove("d-none");
+  } catch (err) {
+    showToast(`Could not open backup: ${err}`, "error", { duration: 9000 });
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("confirmImportBtn").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (!pendingImportArchive || !pendingImportManifest) return;
+  const password = document.getElementById("importPassword").value;
+  const rootMap = {};
+  for (const input of document.querySelectorAll("#importRootsList .import-root-path")) {
+    rootMap[input.dataset.rootLabel] = input.value.trim();
+  }
+  if (!confirm("Import this backup? Everything on this machine will be replaced (a rollback copy is kept).")) return;
+  button.disabled = true;
+  const progressToast = showToast("Importing backup…", "progress", { duration: 0 });
+  try {
+    const result = await invoke("backup_restore", {
+      archivePath: pendingImportArchive,
+      password,
+      rootMap,
+      labelMap: {},
+    });
+    const missing = (result.health || []).filter(([, , reachable]) => !reachable);
+    document.getElementById("importManifest").classList.add("d-none");
+    document.getElementById("importForm").classList.add("d-none");
+    pendingImportArchive = null;
+    pendingImportManifest = null;
+    if (result.restarted) {
+      showToast("Backup staged — the app is restarting to finish the takeover.", "success");
+    } else if (missing.length > 0) {
+      showToast(`Import complete, but ${missing.length} media root(s) are not reachable — check the paths and rescan.`, "error", { duration: 12000 });
+    } else {
+      if (result.version_warning) showToast(result.version_warning, "error", { duration: 12000 });
+      showToast("Import complete — this machine is now the server.", "success");
+    }
+    await refreshMediaRoots().catch(() => {});
+  } catch (err) {
+    showToast(`Import failed (nothing was changed): ${err}`, "error", { duration: 9000 });
+  } finally {
+    button.disabled = false;
+    dismissToast(progressToast);
+  }
+});

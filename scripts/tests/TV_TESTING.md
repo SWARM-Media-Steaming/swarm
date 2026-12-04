@@ -170,7 +170,7 @@ run looks like:
 
 | | `tv_e2e_suite.sh` | `tv_uat_suite.sh` | `media_server_uat_tests.sh` |
 |---|---|---|---|
-| What it proves | The app launches, pairs, and completes one real catalog round-trip | Seventeen real UI scenarios: browse, detail, like/watchlist/report-a-problem, playback, music, filters, STUN server activation | Media server command/API correctness: media roots, library scan, TV pairing approval, notifications/client-errors, metadata editing, MCP tokens |
+| What it proves | The app launches, pairs, and completes one real catalog round-trip | Seventeen real UI scenarios: browse, detail, like/watchlist/report-a-problem, playback, music, filters, STUN server activation | Media server command/API correctness: media roots, library scan, TV pairing approval, notifications/client-errors, metadata editing, MCP tokens, encrypted backup/restore round trips |
 | How it asserts | Logcat/adb evidence only — **sends no D-pad input** | Real Compose UI navigation (`androidx.compose.ui.test` + `androidx.test.uiautomator`) | Real `#[tauri::command]` handlers called directly against a real, isolated `ServerCore`/SQLite/filesystem behind a mocked Tauri runtime — **no UI, no IPC layer** |
 | SQLite validation | None | Real server (`library.sqlite`) and TV-side (`swarm.db`, `SharedPreferences`) state, cross-checked | Real, per-test isolated `library.sqlite`/settings.json |
 | Hardware needed | Real Fire TV on the LAN | Real Fire TV on the LAN | None — plain `cargo test`, CI-friendly |
@@ -280,6 +280,7 @@ One Rust test file per category under `apps/server/src/gui_tests/`:
 | `metadata_editing.rs` | Manual title/genres/overview/rating overrides on a real scanned entry |
 | `mcp_tokens.rs` | MCP access-token generation/rotation and the enabled toggle |
 | `ai_integration.rs` | AI provider settings round-trip (never leaking a saved key back to the UI); scan-assist/reorganize enablement gates; the reorganize scan/approve/reject lifecycle on real files (approve moves and rescans, reject never touches disk) |
+| `backup_restore.rs` | Encrypted backup → restore round trip: identity/settings/secrets/DBs survive, root remap rewrites settings + subtitle/scan paths, wrong-password/tampered archives leave the target untouched, safety copy on overwrite, consistent snapshot with the DB held open, retire blocks the core |
 
 Real UI-visible flows (browse, playback, watchlist, ...) aren't covered here
 by design — see `swarm-media-server-uat-tests` (skill) for why (no reliable

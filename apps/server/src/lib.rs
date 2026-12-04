@@ -4,6 +4,7 @@
 //! this core for its entire process lifetime, including while hidden to tray.
 
 pub mod ai;
+pub mod backup;
 mod bandwidth;
 mod http_media;
 pub mod lan;

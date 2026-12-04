@@ -101,12 +101,20 @@ async function refreshTranscriptionProgress() {
 
 pollMediaProgress(refreshTranscriptionProgress);
 
+// Monotonic guard: a newer refresh started while this one was in flight,
+// so this snapshot predates the displayed state and must not overwrite it
+// (toggling detection while a poll is outstanding, then having the stale
+// poll flip the status text back).
+let creditsDetectionProgressSeq = 0;
+
 async function refreshCreditsDetectionProgress() {
+  const seq = ++creditsDetectionProgressSeq;
   const fill = document.getElementById("creditsDetectionProgressFill");
   if (!fill) return;
   const settingStatus = document.getElementById("localCreditsDetectionSettingStatus");
   try {
     const status = await invoke("get_credits_detection_status");
+    if (seq !== creditsDetectionProgressSeq) return;
     settingStatus.textContent = status.message;
     const done = (status.completed || 0) + (status.failed || 0);
     const total = done + (status.queued || 0) + (status.analyzing || 0);
@@ -133,6 +141,7 @@ async function refreshCreditsDetectionProgress() {
     document.getElementById("creditsDetectionProgressCounts").textContent = counts;
     document.getElementById("creditsDetectionProgress").classList.toggle("transcription-progress-active", status.phase === "analyzing");
   } catch (_) {
+    if (seq !== creditsDetectionProgressSeq) return;
     const message = "Credits detection status will appear when the media server is ready.";
     settingStatus.textContent = message;
     document.getElementById("creditsDetectionProgressText").textContent = message;

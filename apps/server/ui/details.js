@@ -180,15 +180,19 @@ async function refreshTranscriptionSetting() {
 }
 
 let creditsSettingSaving = false;
+// Monotonic guard: a settings load that was in flight when a newer refresh
+// started — or when the toggle was flipped — predates the displayed state
+// and must not write the checkbox back to its stale value.
+let creditsSettingRefreshSeq = 0;
 
 async function refreshCreditsDetectionSetting() {
   const checkbox = document.getElementById("localCreditsDetectionEnabledCheck");
+  const seq = ++creditsSettingRefreshSeq;
   try {
     const settings = await invoke("get_settings");
-    if (!creditsSettingSaving) {
-      checkbox.checked = settings.local_credits_detection_enabled;
-      checkbox.disabled = false;
-    }
+    if (seq !== creditsSettingRefreshSeq || creditsSettingSaving) return;
+    checkbox.checked = settings.local_credits_detection_enabled;
+    checkbox.disabled = false;
     await refreshCreditsDetectionProgress();
   } catch (err) {
     showToast(String(err), "error");
@@ -199,6 +203,9 @@ document.getElementById("localCreditsDetectionEnabledCheck").addEventListener("c
   const checkbox = event.currentTarget;
   const enabled = checkbox.checked;
   creditsSettingSaving = true;
+  // Invalidate any settings load already in flight so its stale snapshot
+  // cannot flip the checkbox back after this save lands.
+  creditsSettingRefreshSeq++;
   checkbox.disabled = true;
   try {
     await invoke("set_local_credits_detection_enabled", { enabled });

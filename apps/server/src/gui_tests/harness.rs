@@ -59,7 +59,6 @@ pub fn test_app() -> TestApp {
     let app = mock_builder()
         .manage(AppState {
             core: tokio::sync::OnceCell::new(),
-            credits_setting_update: tokio::sync::Mutex::new(()),
             library_maintenance_cancel: tokio::sync::Mutex::new(None),
             _sleep_inhibitor: None,
             test_data_dir: Some(data_dir.path().to_path_buf()),

@@ -41,7 +41,6 @@ use tokio::sync::{Mutex, OnceCell};
 
 struct AppState {
     core: OnceCell<Arc<ServerCore>>,
-    credits_setting_update: Mutex<()>,
     /// Present only while the user-triggered consolidated library workflow
     /// is active. The separate cancel command flips this shared token.
     library_maintenance_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -241,8 +240,16 @@ impl AppState {
                 if settings.media_roots.is_empty() {
                     return Err("not_configured".to_string());
                 }
-                if settings::populate_reconnect_urls(&mut settings) {
-                    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+                {
+                    // Same shared lock as every settings writer: re-load
+                    // fresh under the lock so a toggle that saved after the
+                    // load above keeps its field, and vice versa.
+                    let _settings_write = settings::write_lock().await;
+                    let mut fresh = settings::load(&dir);
+                    if settings::populate_reconnect_urls(&mut fresh) {
+                        settings::save(&dir, &fresh).map_err(|e| e.to_string())?;
+                    }
+                    settings = fresh;
                 }
                 let recovery_settings_dir = dir.clone();
                 let (default_bind, default_http_media_bind, default_http_media_tls_bind) = self
@@ -395,7 +402,7 @@ impl AppState {
 /// After a repair reports where `root` is now readable, persist that mount
 /// folder for every root on the same share. Returns the updated roots when any
 /// moved, or `None` when the share came back where it was configured.
-fn adopt_repaired_mount(
+async fn adopt_repaired_mount(
     settings_dir: &std::path::Path,
     root: &MediaRootSetting,
     new_path: &str,
@@ -410,6 +417,7 @@ fn adopt_repaired_mount(
     ) else {
         return Ok(None);
     };
+    let _settings_write = settings::write_lock().await;
     let mut persisted = settings::load(settings_dir);
     if !settings::repoint_share_roots(&mut persisted.media_roots, share, &old_mount, &new_mount) {
         return Ok(None);
@@ -436,12 +444,16 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let mut persisted = settings::load(&settings_dir);
-            if settings::populate_reconnect_urls(&mut persisted) {
-                if let Err(error) = settings::save(&settings_dir, &persisted) {
-                    tracing::warn!(%error, "could not save detected network-share reconnect URL");
+            let persisted = {
+                let _settings_write = settings::write_lock().await;
+                let mut persisted = settings::load(&settings_dir);
+                if settings::populate_reconnect_urls(&mut persisted) {
+                    if let Err(error) = settings::save(&settings_dir, &persisted) {
+                        tracing::warn!(%error, "could not save detected network-share reconnect URL");
+                    }
                 }
-            }
+                persisted
+            };
             let roots = persisted.media_roots;
             let health = tokio::task::spawn_blocking({
                 let roots = roots.clone();
@@ -514,7 +526,7 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 match &outcome {
                     Ok(new_path) => {
                         tracing::info!(path = %new_path, "automatic SMB reconnect succeeded");
-                        match adopt_repaired_mount(&settings_dir, &root, new_path) {
+                        match adopt_repaired_mount(&settings_dir, &root, new_path).await {
                             Ok(Some(updated)) => {
                                 // The share came back under another folder, so
                                 // the roots were re-pointed. Swapping them into
@@ -1114,6 +1126,7 @@ async fn set_video_encoder_mode<R: tauri::Runtime>(
 ) -> Result<(), String> {
     let parsed = swarm_media::transcode::VideoEncoderMode::from_str_lenient(&mode);
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.video_encoder_mode = parsed.as_str().to_string();
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -1132,6 +1145,7 @@ async fn set_max_transcode_height<R: tauri::Runtime>(
     // The UI offers 0 (source), 1080, 2160; accept anything and let the
     // transcoder treat 0 as "no cap".
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.max_transcode_height = height;
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -1149,6 +1163,7 @@ async fn set_hls_segment_seconds<R: tauri::Runtime>(
 ) -> Result<(), String> {
     let seconds = seconds.max(2);
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.hls_segment_seconds = seconds;
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -1168,6 +1183,7 @@ async fn set_auto_library_watch_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.auto_library_watch_enabled = enabled;
     settings::save(&dir, &settings).map_err(|e| e.to_string())
@@ -1180,6 +1196,7 @@ async fn set_comprehensive_check<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.comprehensive_check = enabled;
     settings::save(&dir, &settings).map_err(|error| error.to_string())?;
@@ -1196,6 +1213,7 @@ async fn set_scan_music_tracks<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.scan_music_tracks = enabled;
     settings::save(&dir, &settings).map_err(|error| error.to_string())?;
@@ -1313,6 +1331,7 @@ async fn set_auto_update<R: tauri::Runtime>(
         return Err(format!("unknown update mode: {mode}"));
     }
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.auto_update = mode;
     settings::save(&dir, &settings).map_err(|e| e.to_string())
@@ -1649,6 +1668,7 @@ async fn choose_media_folder<R: tauri::Runtime>(
         return Ok(None);
     };
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.media_roots = vec![MediaRootSetting {
         label: "local".to_string(),
@@ -1755,33 +1775,40 @@ async fn add_media_root<R: tauri::Runtime>(
     }
     let asset_type = RootAssetType::parse(asset_type.as_deref())?;
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    // Issue #252: a second root at the same (or an overlapping) location is
-    // forbidden — scanning both would catalog the same files twice.
-    reject_overlapping_root(&settings.media_roots, &path)?;
-    let label = if label.is_empty() {
-        derive_unique_label(&settings.media_roots, &path)
-    } else {
-        if settings.media_roots.iter().any(|r| r.label == label) {
-            return Err(format!("a root labeled \"{label}\" already exists"));
-        }
-        label
+    // Validated and persisted under one shared lock with every other
+    // settings writer, so a concurrent save cannot drop this root or be
+    // dropped by it. The lock is released before the live apply below.
+    let media_roots = {
+        let _settings_write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        // Issue #252: a second root at the same (or an overlapping) location is
+        // forbidden — scanning both would catalog the same files twice.
+        reject_overlapping_root(&settings.media_roots, &path)?;
+        let label = if label.is_empty() {
+            derive_unique_label(&settings.media_roots, &path)
+        } else {
+            if settings.media_roots.iter().any(|r| r.label == label) {
+                return Err(format!("a root labeled \"{label}\" already exists"));
+            }
+            label
+        };
+        let reconnect_url = settings::discover_reconnect_url(&path);
+        tracing::info!(%label, %path, asset_type = asset_type.label(), "adding media root");
+        settings.media_roots.push(MediaRootSetting {
+            label,
+            path,
+            reconnect_url,
+            asset_type,
+        });
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+        settings.media_roots
     };
-    let reconnect_url = settings::discover_reconnect_url(&path);
-    tracing::info!(%label, %path, asset_type = asset_type.label(), "adding media root");
-    settings.media_roots.push(MediaRootSetting {
-        label,
-        path,
-        reconnect_url,
-        asset_type,
-    });
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
-    let (rescan, apply_error) = match state.apply_live_roots(&settings.media_roots).await {
+    let (rescan, apply_error) = match state.apply_live_roots(&media_roots).await {
         Ok(rescan) => (rescan, None),
         Err(error) => (None, Some(error)),
     };
     Ok(MediaRootsResult {
-        media_roots: settings.media_roots,
+        media_roots,
         rescan,
         apply_error,
     })
@@ -1823,18 +1850,22 @@ async fn connect_smb_root<R: tauri::Runtime>(
     .await
     .map_err(|error| error.to_string())??;
 
-    let mut persisted = settings::load(&dir);
-    if persisted.media_roots.iter().any(|root| root.label == label) {
-        return Err(format!("a root labeled \"{label}\" already exists"));
-    }
-    reject_overlapping_root(&persisted.media_roots, &mounted.path)?;
-    persisted.media_roots.push(MediaRootSetting {
-        label,
-        path: mounted.path,
-        reconnect_url: Some(mounted.reconnect_url),
-        asset_type,
-    });
-    settings::save(&dir, &persisted).map_err(|error| error.to_string())?;
+    let persisted = {
+        let _settings_write = settings::write_lock().await;
+        let mut persisted = settings::load(&dir);
+        if persisted.media_roots.iter().any(|root| root.label == label) {
+            return Err(format!("a root labeled \"{label}\" already exists"));
+        }
+        reject_overlapping_root(&persisted.media_roots, &mounted.path)?;
+        persisted.media_roots.push(MediaRootSetting {
+            label,
+            path: mounted.path,
+            reconnect_url: Some(mounted.reconnect_url),
+            asset_type,
+        });
+        settings::save(&dir, &persisted).map_err(|error| error.to_string())?;
+        persisted
+    };
     let (rescan, apply_error) = match state.apply_live_roots(&persisted.media_roots).await {
         Ok(rescan) => (rescan, None),
         Err(error) => (None, Some(error)),
@@ -1876,7 +1907,7 @@ async fn repair_smb_root<R: tauri::Runtime>(
         .map_err(|error| error.to_string())??;
     let mut media_roots = persisted.media_roots;
     // The share may have come back under another folder (`share-1`); follow it.
-    let moved_rescan = match adopt_repaired_mount(&dir, &root, &new_path)? {
+    let moved_rescan = match adopt_repaired_mount(&dir, &root, &new_path).await? {
         Some(updated) => {
             media_roots = updated;
             state.apply_live_roots(&media_roots).await?
@@ -1926,23 +1957,27 @@ async fn remove_media_root<R: tauri::Runtime>(
     label: String,
 ) -> Result<MediaRootsResult, String> {
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    let before = settings.media_roots.len();
-    settings.media_roots.retain(|r| r.label != label);
-    if settings.media_roots.len() == before {
-        return Err(format!("no media root labeled \"{label}\" exists"));
-    }
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
-    let (rescan, apply_error) = if settings.media_roots.is_empty() {
+    let media_roots = {
+        let _settings_write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        let before = settings.media_roots.len();
+        settings.media_roots.retain(|r| r.label != label);
+        if settings.media_roots.len() == before {
+            return Err(format!("no media root labeled \"{label}\" exists"));
+        }
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+        settings.media_roots
+    };
+    let (rescan, apply_error) = if media_roots.is_empty() {
         (None, None)
     } else {
-        match state.apply_live_roots(&settings.media_roots).await {
+        match state.apply_live_roots(&media_roots).await {
             Ok(rescan) => (rescan, None),
             Err(error) => (None, Some(error)),
         }
     };
     Ok(MediaRootsResult {
-        media_roots: settings.media_roots,
+        media_roots,
         rescan,
         apply_error,
     })
@@ -1955,6 +1990,7 @@ async fn set_tmdb_api_key<R: tauri::Runtime>(
     key: String,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings: Settings = settings::load(&dir);
     settings.tmdb_api_key = if key.trim().is_empty() {
         None
@@ -1978,6 +2014,7 @@ async fn set_tmdb_api_key<R: tauri::Runtime>(
 #[tauri::command]
 async fn set_opensubtitles_api_key<R: tauri::Runtime>(app: tauri::AppHandle<R>, key: String) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.opensubtitles_api_key = if key.trim().is_empty() {
         None
@@ -2024,6 +2061,7 @@ async fn set_streaming_upload_budget_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.streaming_upload_budget_enabled = enabled;
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -2040,6 +2078,7 @@ async fn set_artwork_disk_cache_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.artwork_disk_cache_enabled = enabled;
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -2056,9 +2095,12 @@ async fn set_local_transcription_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    settings.local_transcription_enabled = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    {
+        let _settings_write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        settings.local_transcription_enabled = enabled;
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    }
     let core = state.core(&app).await?;
     core.set_local_transcription_enabled(enabled);
     Ok(())
@@ -2071,9 +2113,12 @@ async fn set_transcription_pause_while_streaming<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    settings.transcription_pause_while_streaming = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    {
+        let _settings_write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        settings.transcription_pause_while_streaming = enabled;
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    }
     let core = state.core(&app).await?;
     core.set_transcription_pause_while_streaming(enabled);
     Ok(())
@@ -2099,11 +2144,16 @@ async fn set_local_credits_detection_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let core = state.core(&app).await?;
-    let _update = state.credits_setting_update.lock().await;
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    settings.local_credits_detection_enabled = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    {
+        // One shared lock with every other settings writer (see
+        // `settings::write_lock`): without it a concurrent writer saves a
+        // stale snapshot over this opt-out.
+        let _write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        settings.local_credits_detection_enabled = enabled;
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    }
     core.set_local_credits_detection_enabled(enabled);
     Ok(())
 }
@@ -2128,9 +2178,12 @@ async fn set_transcription_skip_if_subtitles_exist<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
-    settings.transcription_skip_if_subtitles_exist = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    {
+        let _settings_write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        settings.transcription_skip_if_subtitles_exist = enabled;
+        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    }
     let core = state.core(&app).await?;
     core.set_transcription_skip_if_subtitles_exist(enabled);
     Ok(())
@@ -2145,12 +2198,23 @@ async fn generate_subtitles_for_entry<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     entry_key: String,
 ) -> Result<(), String> {
-    let dir = app_data_dir(&app)?;
-    let mut settings = settings::load(&dir);
+    // Await the core first, then re-read settings fresh under the shared
+    // write lock: a snapshot loaded before this await goes stale when a
+    // concurrent command (e.g. the end-credits toggle) saves in between,
+    // and saving that stale snapshot would silently revert its field.
     let core = state.core(&app).await?;
-    if !settings.local_transcription_enabled {
-        settings.local_transcription_enabled = true;
-        settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    let dir = app_data_dir(&app)?;
+    let should_enable = {
+        let _write = settings::write_lock().await;
+        let mut settings = settings::load(&dir);
+        let should_enable = !settings.local_transcription_enabled;
+        if should_enable {
+            settings.local_transcription_enabled = true;
+            settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+        }
+        should_enable
+    };
+    if should_enable {
         core.set_local_transcription_enabled(true);
     }
     core.generate_subtitles_for_entry(&entry_key).await
@@ -2166,6 +2230,7 @@ async fn generate_mcp_access_token<R: tauri::Runtime>(app: tauri::AppHandle<R>) 
     rand::thread_rng().fill_bytes(&mut bytes);
     let token = format!("swarm_mcp_{}", hex::encode(bytes));
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     settings.mcp_access_token = Some(token.clone());
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
@@ -2187,6 +2252,7 @@ async fn set_ai_provider_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     find_ai_provider_mut(&mut settings, &id)?.enabled = enabled;
     settings::save(&dir, &settings).map_err(|e| e.to_string())
@@ -2203,6 +2269,7 @@ async fn set_ai_provider_model<R: tauri::Runtime>(
         return Err("model name cannot be empty".to_string());
     }
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     find_ai_provider_mut(&mut settings, &id)?.model = model;
     settings::save(&dir, &settings).map_err(|e| e.to_string())
@@ -2215,6 +2282,7 @@ async fn set_ai_provider_api_key<R: tauri::Runtime>(
     key: String,
 ) -> Result<(), String> {
     let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
     find_ai_provider_mut(&mut settings, &id)?.api_key = if key.trim().is_empty() {
         None
@@ -5095,7 +5163,6 @@ fn main() {
             }
         })
         .manage(AppState {
-            credits_setting_update: Mutex::new(()),
             core: OnceCell::new(),
             library_maintenance_cancel: Mutex::new(None),
             _sleep_inhibitor: acquire_sleep_inhibitor(),

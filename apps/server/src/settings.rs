@@ -1072,6 +1072,21 @@ pub fn save(app_data_dir: &Path, settings: &Settings) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Process-wide lock serializing every settings read-modify-write. A whole
+/// `settings.json` is rewritten on each save, so two commands that load the
+/// same snapshot concurrently and save one field each silently drop the
+/// other's field (issue #562: starting subtitles restored a just-saved
+/// end-credits opt-out). Hold the guard across one `load` → mutate → `save`
+/// sequence so the second writer loads the first writer's save. Keep the
+/// guarded section to synchronous file work only: never hold it across
+/// `ServerCore` startup or any other await that could wait on a writer.
+static SETTINGS_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Acquire [`SETTINGS_WRITE_LOCK`] for one load → mutate → save sequence.
+pub async fn write_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    SETTINGS_WRITE_LOCK.lock().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

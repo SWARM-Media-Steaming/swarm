@@ -41,22 +41,16 @@ function displayEntryTitle(entry) {
   return entry.scraped_title || entry.title || "Untitled";
 }
 
-// The two progress panels below live on the Media tab, so poll only while it
-// is the visible tab and the window itself is showing, and never start a poll
-// while the previous one is still waiting. A fixed 1s timer with no in-flight
-// guard kept firing while the server's database was backed up (Dec 2026), so
-// each slow answer gained more requests queued behind it.
+// Poll progress only when a tab that shows it is visible, with at most one
+// poll in flight so a slow database cannot cause requests to accumulate.
 const MEDIA_PROGRESS_POLL_MS = 2000;
 
-function mediaTabVisible() {
-  const panel = document.getElementById("tabPanel-media");
-  return !document.hidden && !!panel && !panel.classList.contains("d-none");
-}
-
-function pollMediaProgress(refresh) {
+function pollMediaProgress(refresh, tabs = ["media"]) {
   let inFlight = false;
   return setInterval(async () => {
-    if (inFlight || !mediaTabVisible()) return;
+    if (inFlight || document.hidden || !tabs.some(tab =>
+      document.getElementById(`tabPanel-${tab}`)?.classList.contains("active")
+    )) return;
     inFlight = true;
     try {
       await refresh();
@@ -107,11 +101,21 @@ async function refreshTranscriptionProgress() {
 
 pollMediaProgress(refreshTranscriptionProgress);
 
+// Monotonic guard: a newer refresh started while this one was in flight,
+// so this snapshot predates the displayed state and must not overwrite it
+// (toggling detection while a poll is outstanding, then having the stale
+// poll flip the status text back).
+let creditsDetectionProgressSeq = 0;
+
 async function refreshCreditsDetectionProgress() {
+  const seq = ++creditsDetectionProgressSeq;
   const fill = document.getElementById("creditsDetectionProgressFill");
   if (!fill) return;
+  const settingStatus = document.getElementById("localCreditsDetectionSettingStatus");
   try {
     const status = await invoke("get_credits_detection_status");
+    if (seq !== creditsDetectionProgressSeq) return;
+    settingStatus.textContent = status.message;
     const done = (status.completed || 0) + (status.failed || 0);
     const total = done + (status.queued || 0) + (status.analyzing || 0);
     let percent = 0;
@@ -137,12 +141,15 @@ async function refreshCreditsDetectionProgress() {
     document.getElementById("creditsDetectionProgressCounts").textContent = counts;
     document.getElementById("creditsDetectionProgress").classList.toggle("transcription-progress-active", status.phase === "analyzing");
   } catch (_) {
-    document.getElementById("creditsDetectionProgressText").textContent = "Credits detection status will appear when the media server is ready.";
+    if (seq !== creditsDetectionProgressSeq) return;
+    const message = "Credits detection status will appear when the media server is ready.";
+    settingStatus.textContent = message;
+    document.getElementById("creditsDetectionProgressText").textContent = message;
     document.getElementById("creditsDetectionProgressCounts").textContent = "";
   }
 }
 
-pollMediaProgress(refreshCreditsDetectionProgress);
+pollMediaProgress(refreshCreditsDetectionProgress, ["media", "settings"]);
 
 // ---- permanent asset deletion ---------------------------------------------
 

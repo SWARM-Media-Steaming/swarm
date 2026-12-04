@@ -8,8 +8,8 @@
 //! it already published a credits start; the local marker only fills the gap.
 //!
 //! Jobs live in SQLite, so closing the window keeps the work and a restart
-//! resumes it. Playback and library scans pause the worker. There is no
-//! model to download and no sidecar file: the artifact is the marker row.
+//! resumes it. Settings, playback, and library scans can pause the worker.
+//! There is no model to download or sidecar file to write.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +27,7 @@ use swarm_media::store::{CreditsDetectionJob, CreditsQueueStatus, Library};
 use swarm_media::transcode::TranscodeManager;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 const MEDIA_ROOT_UNAVAILABLE_PREFIX: &str = "media root unavailable:";
 const TAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
@@ -69,6 +69,7 @@ pub struct CreditsDetectionManager {
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
     scan_active: Arc<AtomicBool>,
+    enabled: watch::Sender<bool>,
     runtime: RwLock<RuntimeStatus>,
     data_dir: PathBuf,
     ffmpeg_path: PathBuf,
@@ -83,27 +84,65 @@ impl CreditsDetectionManager {
         data_dir: &Path,
         ffmpeg_path: PathBuf,
     ) -> Result<Arc<Self>, sqlx::Error> {
+        Self::start_with_enabled(
+            library,
+            roots,
+            transcodes,
+            scan_active,
+            data_dir,
+            ffmpeg_path,
+            true,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_enabled(
+        library: Arc<Library>,
+        roots: SharedRootResolver,
+        transcodes: Arc<TranscodeManager>,
+        scan_active: Arc<AtomicBool>,
+        data_dir: &Path,
+        ffmpeg_path: PathBuf,
+        enabled: bool,
+    ) -> Result<Arc<Self>, sqlx::Error> {
         library.recover_interrupted_credits_detection().await?;
+        let (enabled, preference) = watch::channel(enabled);
         let manager = Arc::new(Self {
             library,
             roots,
             transcodes,
             scan_active,
+            enabled,
             runtime: RwLock::new(RuntimeStatus::default()),
             data_dir: data_dir.to_path_buf(),
             ffmpeg_path,
         });
         let worker = Arc::clone(&manager);
-        tokio::spawn(async move { worker.run().await });
+        tokio::spawn(async move { worker.run(preference).await });
         Ok(manager)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.send_if_modified(|current| {
+            let changed = *current != enabled;
+            *current = enabled;
+            changed
+        });
     }
 
     pub async fn status(&self) -> Result<CreditsDetectionStatus, sqlx::Error> {
         let queue = self.library.credits_queue_status().await?;
-        let runtime = self.runtime.read().await.clone();
+        let mut runtime = self.runtime.read().await.clone();
+        if *self.enabled.borrow() {
+            runtime.message = with_accuracy(runtime.message, queue.compared, queue.agreed);
+        } else {
+            runtime.phase = "disabled".into();
+            runtime.message = "Disabled — progress preserved".into();
+            runtime.current_title = None;
+        }
         Ok(CreditsDetectionStatus {
             phase: runtime.phase,
-            message: with_accuracy(runtime.message, queue.compared, queue.agreed),
+            message: runtime.message,
             queued: queue.queued,
             analyzing: queue.analyzing,
             completed: queue.completed,
@@ -114,17 +153,23 @@ impl CreditsDetectionManager {
         })
     }
 
-    fn should_pause(&self) -> bool {
-        self.scan_active.load(Ordering::Acquire) || self.transcodes.active_sessions() > 0
-    }
-
     async fn update_runtime(&self, update: impl FnOnce(&mut RuntimeStatus)) {
         let mut status = self.runtime.write().await;
         update(&mut status);
     }
 
-    async fn run(self: Arc<Self>) {
+    async fn run(self: Arc<Self>, mut preference: watch::Receiver<bool>) {
         loop {
+            let enabled = *preference.borrow_and_update();
+            if !enabled {
+                let _ = preference.changed().await;
+                continue;
+            }
+            let pause = AnalysisPause {
+                preference: &preference,
+                scan_active: &self.scan_active,
+                transcodes: &self.transcodes,
+            };
             if self.scan_active.load(Ordering::Acquire) {
                 self.update_runtime(|status| {
                     status.phase = "waiting_for_scan".into();
@@ -132,7 +177,7 @@ impl CreditsDetectionManager {
                     status.current_title = None;
                 })
                 .await;
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                wait_for_retry(&mut preference, 2).await;
                 continue;
             }
             if self.transcodes.active_sessions() > 0 {
@@ -142,7 +187,7 @@ impl CreditsDetectionManager {
                     status.current_title = None;
                 })
                 .await;
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                wait_for_retry(&mut preference, 2).await;
                 continue;
             }
 
@@ -153,47 +198,49 @@ impl CreditsDetectionManager {
                     status.current_title = None;
                 })
                 .await;
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                wait_for_retry(&mut preference, 10).await;
                 continue;
             }
 
-            if self.should_pause() {
+            if pause.check().is_err() {
                 continue;
             }
 
-            let job = match self.library.claim_next_credits_detection().await {
-                Ok(Some(job)) => job,
-                Ok(None) => {
-                    let queue = self
-                        .library
-                        .credits_queue_status()
-                        .await
-                        .unwrap_or(CreditsQueueStatus {
-                            queued: 0,
-                            analyzing: 0,
-                            completed: 0,
-                            failed: 0,
-                            compared: 0,
-                            agreed: 0,
-                        });
-                    self.update_runtime(|status| {
-                        status.phase = "idle".into();
-                        status.message = idle_message(&queue);
-                        status.current_title = None;
-                    })
-                    .await;
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                    continue;
-                }
-                Err(error) => {
-                    tracing::error!(%error, "could not claim credits detection job");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    continue;
-                }
-            };
+            let job =
+                match self.library.claim_next_credits_detection().await {
+                    Ok(Some(job)) => job,
+                    Ok(None) => {
+                        let queue = self.library.credits_queue_status().await.unwrap_or(
+                            CreditsQueueStatus {
+                                queued: 0,
+                                analyzing: 0,
+                                completed: 0,
+                                failed: 0,
+                                compared: 0,
+                                agreed: 0,
+                            },
+                        );
+                        self.update_runtime(|status| {
+                            status.phase = "idle".into();
+                            status.message = idle_message(&queue);
+                            status.current_title = None;
+                        })
+                        .await;
+                        wait_for_retry(&mut preference, 15).await;
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not claim credits detection job");
+                        wait_for_retry(&mut preference, 5).await;
+                        continue;
+                    }
+                };
 
-            if let Err(error) = self.process_job(&job).await {
-                if error == "interrupted" || error.starts_with(MEDIA_ROOT_UNAVAILABLE_PREFIX) {
+            if let Err(error) = self.process_job(&job, &pause).await {
+                if error == "interrupted"
+                    || preference.has_changed().unwrap_or(true)
+                    || error.starts_with(MEDIA_ROOT_UNAVAILABLE_PREFIX)
+                {
                     let _ = self.library.requeue_credits_detection(&job.entry_key).await;
                     if error.starts_with(MEDIA_ROOT_UNAVAILABLE_PREFIX) {
                         self.update_runtime(|status| {
@@ -202,7 +249,7 @@ impl CreditsDetectionManager {
                             status.current_title = None;
                         })
                         .await;
-                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        wait_for_retry(&mut preference, 10).await;
                     }
                 } else {
                     tracing::warn!(entry_key = %job.entry_key, %error, "credits detection failed");
@@ -220,10 +267,12 @@ impl CreditsDetectionManager {
         }
     }
 
-    async fn process_job(&self, job: &CreditsDetectionJob) -> Result<(), String> {
-        if self.should_pause() {
-            return Err("interrupted".into());
-        }
+    async fn process_job(
+        &self,
+        job: &CreditsDetectionJob,
+        pause: &AnalysisPause<'_>,
+    ) -> Result<(), String> {
+        pause.check()?;
         let entry = self
             .library
             .get(&job.entry_key)
@@ -280,21 +329,14 @@ impl CreditsDetectionManager {
         let (black, silence) = if have_saved_analysis {
             (black, silence)
         } else {
-            if self.should_pause() {
-                return Err("interrupted".into());
-            }
-            let stderr = ffmpeg_filter_log(
-                &self.ffmpeg_path,
-                &media,
-                tail_start_ms,
-                tail_ms,
-                &self.scan_active,
-                &self.transcodes,
-            )
-            .await?;
+            let stderr =
+                ffmpeg_filter_log(&self.ffmpeg_path, &media, tail_start_ms, tail_ms, pause).await?;
             ensure_media_root_available(&root)?;
             let black = parse_blackdetect(&stderr, tail_start_ms);
             let silence = parse_silencedetect(&stderr, tail_start_ms);
+            // Keep completed picture/silence analysis if optional audio work is interrupted.
+            self.save_checkpoint(job, tail_start_ms, &black, &silence, None)
+                .await?;
             (black, silence)
         };
 
@@ -306,14 +348,19 @@ impl CreditsDetectionManager {
                 &job.entry_key,
                 tail_start_ms,
                 tail_ms,
-                &self.scan_active,
-                &self.transcodes,
+                pause,
             )
             .await
             {
-                Ok(values) => chromaprint = values,
+                Ok(Some(values)) => {
+                    self.save_checkpoint(job, tail_start_ms, &black, &silence, Some(&values))
+                        .await?;
+                    chromaprint = Some(values);
+                }
+                Ok(None) => {}
                 Err(error)
-                    if error == "interrupted" || error.starts_with(MEDIA_ROOT_UNAVAILABLE_PREFIX) =>
+                    if error == "interrupted"
+                        || error.starts_with(MEDIA_ROOT_UNAVAILABLE_PREFIX) =>
                 {
                     return Err(error);
                 }
@@ -323,28 +370,7 @@ impl CreditsDetectionManager {
             }
         }
 
-        if self.should_pause() {
-            return Err("interrupted".into());
-        }
-
-        let black_json = serde_json::to_string(&black).unwrap_or_else(|_| "[]".into());
-        let silence_json = serde_json::to_string(&silence).unwrap_or_else(|_| "[]".into());
-        let chromaprint_json = chromaprint
-            .as_ref()
-            .map(|values| serde_json::to_string(values).unwrap_or_else(|_| "[]".into()));
-        self.library
-            .store_credits_checkpoint(
-                &job.entry_key,
-                &job.fingerprint,
-                tail_start_ms,
-                job.duration_ms,
-                &black_json,
-                &silence_json,
-                chromaprint_json.as_deref(),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-
+        pause.check()?;
         let chromaprint_start = match chromaprint.as_ref() {
             Some(mine) => {
                 let others = self
@@ -372,6 +398,7 @@ impl CreditsDetectionManager {
                 .map(|reference| start as i64 - reference as i64);
             (start, method.as_str(), delta)
         });
+        pause.check()?;
         self.library
             .complete_credits_detection(
                 &job.entry_key,
@@ -384,6 +411,34 @@ impl CreditsDetectionManager {
             .await
             .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    async fn save_checkpoint(
+        &self,
+        job: &CreditsDetectionJob,
+        tail_start_ms: u64,
+        black: &[TailInterval],
+        silence: &[TailInterval],
+        chromaprint: Option<&[u32]>,
+    ) -> Result<(), String> {
+        let black_json = serde_json::to_string(black).map_err(|error| error.to_string())?;
+        let silence_json = serde_json::to_string(silence).map_err(|error| error.to_string())?;
+        let chromaprint_json = chromaprint
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        self.library
+            .store_credits_checkpoint(
+                &job.entry_key,
+                &job.fingerprint,
+                tail_start_ms,
+                job.duration_ms,
+                &black_json,
+                &silence_json,
+                chromaprint_json.as_deref(),
+            )
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -462,19 +517,13 @@ async fn ffmpeg_filter_log(
     media: &Path,
     tail_start_ms: u64,
     tail_ms: u64,
-    scan_active: &AtomicBool,
-    transcodes: &TranscodeManager,
+    pause: &AnalysisPause<'_>,
 ) -> Result<String, String> {
     let start = format!("{:.3}", tail_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", tail_ms as f64 / 1000.0);
-    let mut child = Command::new(ffmpeg)
-        .args([
-            "-hide_banner",
-            "-nostats",
-            "-ss",
-            &start,
-            "-i",
-        ])
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(["-hide_banner", "-nostats", "-ss", &start, "-i"])
         .arg(media)
         .args([
             "-t",
@@ -490,9 +539,12 @@ async fn ffmpeg_filter_log(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("could not start ffmpeg: {error}"))?;
+        .kill_on_drop(true);
+    let mut child = {
+        let _enabled = pause.allow_spawn()?;
+        command.spawn()
+    }
+    .map_err(|error| format!("could not start ffmpeg: {error}"))?;
     let stderr = child
         .stderr
         .take()
@@ -500,7 +552,7 @@ async fn ffmpeg_filter_log(
     let reader = tokio::spawn(async move { read_capped(stderr, STDERR_CAP).await });
     let status = tokio::select! {
         status = child.wait() => status.map_err(|error| format!("could not wait for ffmpeg: {error}"))?,
-        _ = wait_for_pause(scan_active, transcodes) => {
+        _ = pause.wait() => {
             let _ = child.kill().await;
             let _ = child.wait().await;
             let _ = reader.await;
@@ -530,30 +582,21 @@ async fn fingerprint_tail(
     entry_key: &str,
     tail_start_ms: u64,
     tail_ms: u64,
-    scan_active: &AtomicBool,
-    transcodes: &TranscodeManager,
+    pause: &AnalysisPause<'_>,
 ) -> Result<Option<Vec<u32>>, String> {
+    pause.check()?;
     let dir = data_dir.join("credits-detect");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|error| format!("could not create credits workspace: {error}"))?;
     let name = hex::encode(Sha256::digest(entry_key.as_bytes()));
     let wav = dir.join(format!("{name}.wav"));
-    let extracted = extract_tail_wav(
-        ffmpeg,
-        media,
-        &wav,
-        tail_start_ms,
-        tail_ms,
-        scan_active,
-        transcodes,
-    )
-    .await;
+    let extracted = extract_tail_wav(ffmpeg, media, &wav, tail_start_ms, tail_ms, pause).await;
     if let Err(error) = extracted {
         let _ = tokio::fs::remove_file(&wav).await;
         return Err(error);
     }
-    let fingerprint = run_fpcalc(&wav).await;
+    let fingerprint = run_fpcalc(&wav, pause).await;
     let _ = tokio::fs::remove_file(&wav).await;
     fingerprint
 }
@@ -564,26 +607,28 @@ async fn extract_tail_wav(
     wav: &Path,
     tail_start_ms: u64,
     tail_ms: u64,
-    scan_active: &AtomicBool,
-    transcodes: &TranscodeManager,
+    pause: &AnalysisPause<'_>,
 ) -> Result<(), String> {
     let start = format!("{:.3}", tail_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", tail_ms as f64 / 1000.0);
-    let mut child = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    command
         .args(["-hide_banner", "-nostats", "-y", "-ss", &start, "-i"])
         .arg(media)
         .args(["-t", &length, "-vn", "-ac", "1", "-ar", "11025"])
         .arg(wav)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("could not start ffmpeg: {error}"))?;
-    let stderr = child.stderr.take();
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = {
+        let _enabled = pause.allow_spawn()?;
+        command.spawn()
+    }
+    .map_err(|error| format!("could not start ffmpeg: {error}"))?;
     let status = tokio::select! {
         status = child.wait() => status.map_err(|error| format!("could not wait for ffmpeg: {error}"))?,
-        _ = wait_for_pause(scan_active, transcodes) => {
+        _ = pause.wait() => {
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err("interrupted".into());
@@ -594,25 +639,26 @@ async fn extract_tail_wav(
             return Err("ffmpeg audio extract timed out".into());
         }
     };
-    if let Some(mut stderr) = stderr {
-        let _ = read_capped(&mut stderr, 64 * 1024).await;
-    }
     if !status.success() {
         return Err("could not extract tail audio for fingerprinting".into());
     }
     Ok(())
 }
 
-async fn run_fpcalc(wav: &Path) -> Result<Option<Vec<u32>>, String> {
-    let mut child = match Command::new("fpcalc")
+async fn run_fpcalc(wav: &Path, pause: &AnalysisPause<'_>) -> Result<Option<Vec<u32>>, String> {
+    let mut command = Command::new("fpcalc");
+    command
         .args(["-raw", "-length", "600"])
         .arg(wav)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-    {
+        .kill_on_drop(true);
+    let spawned = {
+        let _enabled = pause.allow_spawn()?;
+        command.spawn()
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(_) => return Ok(None),
     };
@@ -621,10 +667,14 @@ async fn run_fpcalc(wav: &Path) -> Result<Option<Vec<u32>>, String> {
         .take()
         .ok_or_else(|| "could not capture fpcalc output".to_string())?;
     let reader = tokio::spawn(async move { read_capped(stdout, STDERR_CAP).await });
-    let status = match tokio::time::timeout(Duration::from_secs(60), child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => return Err(format!("could not wait for fpcalc: {error}")),
-        Err(_) => {
+    let status = tokio::select! {
+        status = child.wait() => status.map_err(|error| format!("could not wait for fpcalc: {error}"))?,
+        _ = pause.wait() => {
+            let _ = child.kill().await;
+            let _ = reader.await;
+            return Err("interrupted".into());
+        }
+        _ = tokio::time::sleep(Duration::from_secs(60)) => {
             let _ = child.kill().await;
             let _ = reader.await;
             return Ok(None);
@@ -658,12 +708,46 @@ async fn read_capped(mut reader: impl AsyncRead + Unpin, cap: usize) -> Result<V
     Ok(out)
 }
 
-async fn wait_for_pause(scan_active: &AtomicBool, transcodes: &TranscodeManager) {
-    loop {
-        if scan_active.load(Ordering::Acquire) || transcodes.active_sessions() > 0 {
-            return;
+struct AnalysisPause<'a> {
+    preference: &'a watch::Receiver<bool>,
+    scan_active: &'a AtomicBool,
+    transcodes: &'a TranscodeManager,
+}
+
+impl AnalysisPause<'_> {
+    fn check(&self) -> Result<(), String> {
+        self.allow_spawn().map(drop)
+    }
+
+    // Holding the read guard through spawn orders it against a settings change.
+    // A changed version also interrupts work after a quick off/on toggle.
+    fn allow_spawn(&self) -> Result<watch::Ref<'_, bool>, String> {
+        let enabled = self.preference.borrow();
+        if !*enabled
+            || self.preference.has_changed().unwrap_or(true)
+            || self.scan_active.load(Ordering::Acquire)
+            || self.transcodes.active_sessions() > 0
+        {
+            return Err("interrupted".into());
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(enabled)
+    }
+
+    async fn wait(&self) {
+        let mut preference = self.preference.clone();
+        while self.check().is_ok() {
+            tokio::select! {
+                _ = preference.changed() => return,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
+    }
+}
+
+async fn wait_for_retry(preference: &mut watch::Receiver<bool>, seconds: u64) {
+    tokio::select! {
+        _ = preference.changed() => {}
+        _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
     }
 }
 
@@ -672,6 +756,136 @@ mod tests {
     use super::*;
     use swarm_media::credits::CreditsMethod;
     use swarm_media::transcode::TranscodeConfig;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disabling_requeues_analysis_and_resuming_uses_the_checkpoint() {
+        use std::os::unix::fs::PermissionsExt;
+        use swarm_core::peer::{AudioStreamInfo, MediaKind};
+        use swarm_media::roots::RootResolver;
+
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        std::fs::create_dir(&media).unwrap();
+        std::fs::write(media.join("Show S01E01.mkv"), b"fixture").unwrap();
+        let database = dir.path().join("library.sqlite");
+        let library = Arc::new(Library::open(database.to_str().unwrap()).await.unwrap());
+        swarm_media::scan::scan_root(&library, &media)
+            .await
+            .unwrap();
+        let mut episode = library.list().await.unwrap().pop().unwrap();
+        episode.kind = MediaKind::Episode;
+        episode.duration_secs = Some(30.0);
+        episode.audio = Some(AudioStreamInfo {
+            codec: "aac".into(),
+            channels: 2,
+            bitrate: None,
+        });
+        library.upsert(&episode).await.unwrap();
+        library.enqueue_credits_detection().await.unwrap();
+        // Simulate an interrupted job left behind by the previous process.
+        library
+            .claim_next_credits_detection()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let ffmpeg = dir.path().join("ffmpeg");
+        std::fs::write(
+            &ffmpeg,
+            r#"#!/bin/sh
+cd "${0%/*}" || exit 1
+case " $* " in
+    *" -vf "*)
+        echo picture >> calls
+        echo '[Parsed_blackdetect_0 @ 0x1] black_start:20 black_end:30 black_duration:10' >&2
+        ;;
+    *)
+        echo audio >> calls
+        if [ -f resume ]; then exit 1; fi
+        exec /bin/sleep 30
+        ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let calls = dir.path().join("calls");
+        let manager = CreditsDetectionManager::start_with_enabled(
+            Arc::clone(&library),
+            SharedRootResolver::new(RootResolver::single(media)),
+            TranscodeManager::new(TranscodeConfig::disabled(dir.path().join("sessions"))),
+            Arc::new(AtomicBool::new(false)),
+            dir.path(),
+            ffmpeg,
+            false,
+        )
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let status = manager.status().await.unwrap();
+        assert_eq!(status.phase, "disabled");
+        assert_eq!((status.queued, status.analyzing), (1, 0));
+        assert!(!calls.exists());
+
+        manager.set_enabled(true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .contains("audio")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.set_enabled(false);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let status = manager.status().await.unwrap();
+                if status.queued == 1 && status.analyzing == 0 {
+                    assert_eq!(status.message, "Disabled — progress preserved");
+                    assert_eq!(status.failed, 0);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(library
+            .credits_checkpoint(&episode.entry_key, &episode.fingerprint)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "picture\naudio\n");
+
+        std::fs::write(dir.path().join("resume"), b"").unwrap();
+        manager.set_enabled(true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let status = manager.status().await.unwrap();
+                if status.phase == "idle" && status.completed == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(calls).unwrap(),
+            "picture\naudio\naudio\n"
+        );
+        let marker = library
+            .credits_marker_state(&episode.entry_key)
+            .await
+            .unwrap();
+        assert_eq!(marker.source, "local");
+        assert_eq!(marker.start_ms, Some(20_000));
+        assert_eq!(library.enqueue_credits_detection().await.unwrap(), 0);
+    }
 
     /// Issue #538: ffmpeg echoes the input file name, container tags, and
     /// stream tags to the same stderr the detector reads. Text that looks
@@ -756,16 +970,15 @@ mod tests {
         let transcodes = swarm_media::transcode::TranscodeManager::new(TranscodeConfig::disabled(
             root.join("sessions"),
         ));
-        let stderr = ffmpeg_filter_log(
-            Path::new("ffmpeg"),
-            &media,
-            0,
-            30_000,
-            &AtomicBool::new(false),
-            &transcodes,
-        )
-        .await
-        .unwrap();
+        let (_enabled, preference) = watch::channel(true);
+        let pause = AnalysisPause {
+            preference: &preference,
+            scan_active: &AtomicBool::new(false),
+            transcodes: &transcodes,
+        };
+        let stderr = ffmpeg_filter_log(Path::new("ffmpeg"), &media, 0, 30_000, &pause)
+            .await
+            .unwrap();
         assert!(
             stderr.contains("black_start:1.5") && stderr.contains("silence_start: 2.0"),
             "ffmpeg should echo the planted tags, or this test proves nothing:\n{stderr}"

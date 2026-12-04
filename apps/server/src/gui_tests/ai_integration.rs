@@ -152,7 +152,7 @@ async fn scrape_assist_apply_and_rename_only_act_on_stored_ai_suggestions() {
     // reorganize plan is created.
     let (test_app, _root_dir) = test_app_with_media_root().await;
     let app = test_app.handle();
-    set_tmdb_api_key(app.clone(), "test-key".to_string()).await.expect("save TMDb key");
+    set_tmdb_api_key(app.clone(), app.state(), "test-key".to_string()).await.expect("save TMDb key");
 
     assert!(list_scrape_assist_suggestions(app.state()).await.unwrap().is_empty());
 

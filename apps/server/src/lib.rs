@@ -326,6 +326,14 @@ impl ServerCore {
     /// could respond to anything at all. Callers that specifically need the
     /// initial scan's result (mainly tests) can await [`Self::wait_for_scan`].
     pub async fn start(config: ServerConfig) -> Result<Arc<Self>, ServerError> {
+        Self::start_with_local_credits_detection(config, true).await
+    }
+
+    /// Starts the credits worker with the saved preference before it can claim work.
+    pub async fn start_with_local_credits_detection(
+        config: ServerConfig,
+        local_credits_detection_enabled: bool,
+    ) -> Result<Arc<Self>, ServerError> {
         let configured_managed_url = config
             .managed_rendezvous_url
             .as_deref()
@@ -469,13 +477,14 @@ impl ServerCore {
             ffmpeg_path,
         )
         .await?;
-        let credits_detection = CreditsDetectionManager::start(
+        let credits_detection = CreditsDetectionManager::start_with_enabled(
             Arc::clone(&library),
             media_roots.clone(),
             Arc::clone(service.transcode_manager()),
             Arc::clone(&scan_active),
             &config.data_dir,
             credits_ffmpeg,
+            local_credits_detection_enabled,
         )
         .await?;
 
@@ -1153,6 +1162,10 @@ impl ServerCore {
 
     pub async fn credits_detection_status(&self) -> Result<CreditsDetectionStatus, ServerError> {
         Ok(self.credits_detection.status().await?)
+    }
+
+    pub fn set_local_credits_detection_enabled(&self, enabled: bool) {
+        self.credits_detection.set_enabled(enabled);
     }
 
     /// Targeted, user-triggered subtitle generation for one movie/episode —

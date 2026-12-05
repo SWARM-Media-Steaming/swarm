@@ -106,8 +106,9 @@ Two navigation surfaces get **more than one Back tier**, and both must be reprod
   the target into composition, then focus the picked category's tile, else the first tile,
   else the first asset) rather than left to the platform's geometric focus search — which
   left the top bar reachable but impossible to leave downward.
-- The video/music player: video's Back pauses first, then a second Back (from the paused
-  overlay) actually exits; music's Back **minimizes** the player instead of stopping it —
+- The video/music player: on Fire TV, Back dismisses a visible scrub bar while playback
+  continues. From the bare video surface Back pauses, and Back from the pause overlay
+  exits. Music's Back **minimizes** the player instead of stopping it —
   the visible on-screen Close/Stop control is the only way to actually end music playback.
   These are two intentionally different semantics for two intentionally different media
   types, not an inconsistency to "fix."

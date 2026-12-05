@@ -38,6 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +65,7 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Minimum gap between two applied steps while a rewind/fast-forward button
@@ -74,6 +78,39 @@ internal const val SCRUB_REPEAT_INTERVAL_MS = 150L
 /** How long the timeline bar stays up after a scrub commits, so the viewer
  * can see where the jump landed before it fades away. */
 internal const val SCRUB_BAR_LINGER_MS = 1_500L
+
+/** The displayed target and the pending seek can end independently. A fresh target
+ * also tracks presses clamped to the same position at either end of a title. */
+internal class ScrubSeekState {
+    class Target(val positionMs: Long)
+
+    var pendingTarget by mutableStateOf<Target?>(null)
+        private set
+    var displayedTarget by mutableStateOf<Target?>(null)
+        private set
+
+    fun queue(positionMs: Long) {
+        val target = Target(positionMs)
+        pendingTarget = target
+        displayedTarget = target
+    }
+
+    suspend fun takeTargetAfterQuiet(target: Target): Long? {
+        delay(SEEK_COALESCE_QUIET_MS)
+        if (pendingTarget !== target) return null
+        pendingTarget = null
+        return target.positionMs
+    }
+
+    suspend fun dismissAfterTimeout(target: Target) {
+        delay(SEEK_COALESCE_QUIET_MS + SCRUB_BAR_LINGER_MS)
+        if (displayedTarget === target) dismiss()
+    }
+
+    fun dismiss() {
+        displayedTarget = null
+    }
+}
 
 /** Preview frames are cached per bucket of this size, so stepping back and
  * forth over the same spot does not decode the same frame twice. */

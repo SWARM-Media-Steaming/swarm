@@ -233,6 +233,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit.jupiter)
+    testImplementation(libs.kotlinx.coroutines.test)
 
     // Instrumented UAT suite (androidTest only) — see
     // clients/tv-android/app/src/androidTest/kotlin/app/swarm/tv/app/uat/

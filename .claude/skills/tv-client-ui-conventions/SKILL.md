@@ -312,8 +312,12 @@ includes a seek past the transcoded HLS window: `FullDurationPlayer` reads
 so the re-negotiated stream reopens on the pause screen.
 
 While a burst is pending, `PlayerScrub.kt`'s `SeekScrubOverlay` shows the
-target on a bottom timeline bar (elapsed / remaining) and lingers
-`SCRUB_BAR_LINGER_MS` after the commit. For direct-play streams,
+target on a bottom timeline bar (elapsed / remaining). The final scrub
+step starts a timeout covering the seek quiet window and
+`SCRUB_BAR_LINGER_MS`. Keep this timeout independent of the seek effect
+so a failed seek or a replaced controller cannot strand the bar (#577).
+Physical Back dismisses a visible scrub bar and leaves the queued seek
+and playback state alone. For direct-play streams,
 `ScrubPreviewFrames` decodes a small scene thumbnail at the target on one
 background thread (`MediaMetadataRetriever`, closest keyframe); HLS has no
 single file to decode from, so it shows the bar and time bubble without a

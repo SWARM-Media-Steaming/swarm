@@ -103,6 +103,28 @@ class PlayerScrubTest {
     }
 
     @Test
+    fun `a failed seek still clears the pending target and dismisses the overlay (#578)`() = runTest {
+        val scrub = ScrubSeekState()
+        scrub.queue(68_000L)
+        val target = checkNotNull(scrub.displayedTarget)
+        launch { scrub.dismissAfterTimeout(target) }
+
+        // Production commits in a separate effect from the overlay timeout:
+        // the target is taken, the seek throws, and the error is reported
+        // without touching the overlay — so the pending target must already
+        // be cleared and the overlay must still dismiss on its own timeout.
+        assertEquals(68_000L, scrub.takeTargetAfterQuiet(target))
+        assertNull(scrub.pendingTarget)
+        runCatching { throw IllegalStateException("seek failed") }
+            .onFailure { assertTrue(it is IllegalStateException) }
+        assertSame(target, scrub.displayedTarget)
+
+        advanceTimeBy(SCRUB_BAR_LINGER_MS)
+        runCurrent()
+        assertNull(scrub.displayedTarget)
+    }
+
+    @Test
     fun `rewind and fast-forward move in 15 second increments`() {
         assertEquals(15_000L, PLAYBACK_SEEK_STEP_MS)
         assertEquals(

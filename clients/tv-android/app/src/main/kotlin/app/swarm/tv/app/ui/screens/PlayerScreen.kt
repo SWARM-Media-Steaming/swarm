@@ -187,6 +187,7 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -370,6 +371,7 @@ internal enum class RemotePlaybackAction {
 internal enum class PlaybackBackAction {
     EXIT,
     HIDE_CONTROLS,
+    DISMISS_SCRUB,
     PAUSE,
     DISMISS_CONTINUE_PROMPT,
 }
@@ -432,9 +434,11 @@ internal fun playbackBackAction(
     // still going underneath it, so Back should dismiss the offer and keep
     // watching rather than exit.
     continuePromptDismissable: Boolean = false,
+    scrubOverlayVisible: Boolean = false,
 ): PlaybackBackAction = when {
     showContinuePrompt && continuePromptDismissable -> PlaybackBackAction.DISMISS_CONTINUE_PROMPT
     showPauseOverlay || showContinuePrompt -> PlaybackBackAction.EXIT
+    scrubOverlayVisible -> PlaybackBackAction.DISMISS_SCRUB
     controlsVisible -> PlaybackBackAction.HIDE_CONTROLS
     else -> PlaybackBackAction.PAUSE
 }
@@ -952,14 +956,9 @@ fun PlayerScreen(
         mutableStateOf(player.playbackState == Player.STATE_READY)
     }
     val playbackOutage = remember(sessionId) { PlaybackOutageTracker() }
-    // Coalesces a burst of skip presses into one real seek — see
-    // coalescedSeekTargetMs and its LaunchedEffect below (#443).
-    var pendingSeekTargetMs by remember(sessionId) { mutableStateOf<Long?>(null) }
-    var seekRequestGeneration by remember(sessionId) { mutableStateOf(0L) }
-    // Scrub feedback (#498): the timeline bar stays up while a rewind/
-    // fast-forward burst is pending and briefly after it commits.
-    var scrubOverlayVisible by remember(sessionId) { mutableStateOf(false) }
-    var scrubPositionMs by remember(sessionId) { mutableStateOf(0L) }
+    val scrubSeek = remember(sessionId) { ScrubSeekState() }
+    val pendingScrub = scrubSeek.pendingTarget
+    val displayedScrub = scrubSeek.displayedTarget
     var lastSeekStepEventTimeMs by remember(sessionId) { mutableStateOf<Long?>(null) }
     var scrubPreview by remember(sessionId) { mutableStateOf<ImageBitmap?>(null) }
     val scrubPreviewFrames = remember(sessionId, url, playbackMode) {
@@ -1113,22 +1112,26 @@ fun PlayerScreen(
             onRestartAt = { positionMs, startPaused -> onSeekOutsideBuffer(positionMs / 1000.0, startPaused) },
         )
     }
-    // Commits the coalesced skip target with a single real seekTo only once
-    // the burst of presses that produced it goes quiet (see
-    // coalescedSeekTargetMs). Recomposing on seekRequestGeneration restarts
-    // this coroutine's delay on every new press, cancelling any not-yet-fired
-    // commit from the presses before it.
-    LaunchedEffect(controllerPlayer, sessionId, seekRequestGeneration) {
-        val target = pendingSeekTargetMs ?: return@LaunchedEffect
-        delay(SEEK_COALESCE_QUIET_MS)
-        pendingSeekTargetMs = null
-        controllerPlayer.seekTo(target)
-        delay(SCRUB_BAR_LINGER_MS)
-        scrubOverlayVisible = false
+    // Each new target restarts the quiet window so a burst commits one seek.
+    LaunchedEffect(controllerPlayer, scrubSeek, pendingScrub) {
+        val target = pendingScrub ?: return@LaunchedEffect
+        val positionMs = scrubSeek.takeTargetAfterQuiet(target) ?: return@LaunchedEffect
+        try {
+            controllerPlayer.seekTo(positionMs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IllegalStateException) {
+            onPlaybackRuntimeError("Unable to seek in this video", null)
+        }
+    }
+    // The displayed target owns its timeout even if the controller changes
+    // or the seek fails. A new target gets its own full quiet/linger window.
+    LaunchedEffect(scrubSeek, displayedScrub) {
+        displayedScrub?.let { scrubSeek.dismissAfterTimeout(it) }
     }
     // Rewind/fast-forward steps (#498): 15 seconds per press, and per paced
     // key-repeat while the button is held. seekStepAccepted applies that
-    // pacing; queueSeekTarget moves the coalesced target and the scrub
+    // pacing; queueSeekBy moves the coalesced target and the scrub
     // overlay, and the real seek commits in the effect above.
     fun seekStepAccepted(event: KeyEvent): Boolean {
         if (!shouldApplySeekStep(event.repeatCount, event.eventTime, lastSeekStepEventTimeMs)) return false
@@ -1136,11 +1139,15 @@ fun PlayerScreen(
         return true
     }
     fun knownDurationMs(): Long? = controllerPlayer.scrubDurationMs().takeIf { it != C.TIME_UNSET && it > 0L }
-    fun queueSeekTarget(target: Long) {
-        pendingSeekTargetMs = target
-        scrubPositionMs = target
-        scrubOverlayVisible = true
-        seekRequestGeneration += 1L
+    fun queueSeekBy(deltaMs: Long) {
+        scrubSeek.queue(
+            coalescedSeekTargetMs(
+                scrubSeek.pendingTarget?.positionMs,
+                controllerPlayer.currentPosition,
+                deltaMs,
+                knownDurationMs(),
+            ),
+        )
     }
     // Pause-screen rewind/fast-forward uses the same 15s coalesced seek as
     // the playing surface. Seeking does not resume playback.
@@ -1148,14 +1155,7 @@ fun PlayerScreen(
         val nowMs = android.os.SystemClock.uptimeMillis()
         if (!pauseTransportPressShouldSeek(event, nowMs, lastSeekStepEventTimeMs)) return
         lastSeekStepEventTimeMs = event?.eventTime ?: nowMs
-        queueSeekTarget(
-            coalescedSeekTargetMs(
-                pendingSeekTargetMs,
-                controllerPlayer.currentPosition,
-                deltaMs,
-                knownDurationMs(),
-            ),
-        )
+        queueSeekBy(deltaMs)
     }
     var playbackPositionMs by remember(sessionId) {
         mutableStateOf(controllerPlayer.currentPosition.coerceAtLeast(0L))
@@ -1165,7 +1165,7 @@ fun PlayerScreen(
     // shows the most recent frame the decoder could keep up with.
     LaunchedEffect(scrubPreviewFrames) {
         val frames = scrubPreviewFrames ?: return@LaunchedEffect
-        snapshotFlow { pendingSeekTargetMs }.collectLatest { target ->
+        snapshotFlow { scrubSeek.pendingTarget?.positionMs }.collectLatest { target ->
             if (target == null) {
                 scrubPreview = null
                 return@collectLatest
@@ -1317,7 +1317,7 @@ fun PlayerScreen(
             )
         }
     }
-    // Back dismisses the native playback controls before it affects the
+    // Back dismisses the scrub bar or native controls before it affects the
     // video. From the bare playing surface it pauses; from the Compose pause
     // or Continue overlay it exits to the screen/card playback came from.
     BackHandler(
@@ -1328,6 +1328,7 @@ fun PlayerScreen(
                     showContinuePrompt = showContinuePrompt,
                     controlsVisible = playerView.isControllerFullyVisible,
                     continuePromptDismissable = continuePromptCreditsSegment != null,
+                    scrubOverlayVisible = scrubSeek.displayedTarget != null,
                 )
             ) {
                 PlaybackBackAction.EXIT -> onBack()
@@ -1337,6 +1338,7 @@ fun PlayerScreen(
                     continuePromptCreditsSegment = null
                 }
                 PlaybackBackAction.HIDE_CONTROLS -> reclaimVideoSurfaceFocus()
+                PlaybackBackAction.DISMISS_SCRUB -> scrubSeek.dismiss()
                 PlaybackBackAction.PAUSE -> player.pause()
             }
         },
@@ -1617,24 +1619,10 @@ fun PlayerScreen(
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         when (surfaceAction) {
                             RemotePlaybackAction.SEEK_FORWARD -> if (seekStepAccepted(event)) {
-                                queueSeekTarget(
-                                    coalescedSeekTargetMs(
-                                        pendingSeekTargetMs,
-                                        controllerPlayer.currentPosition,
-                                        PLAYBACK_SEEK_STEP_MS,
-                                        knownDurationMs(),
-                                    ),
-                                )
+                                queueSeekBy(PLAYBACK_SEEK_STEP_MS)
                             }
                             RemotePlaybackAction.SEEK_BACK -> if (seekStepAccepted(event)) {
-                                queueSeekTarget(
-                                    coalescedSeekTargetMs(
-                                        pendingSeekTargetMs,
-                                        controllerPlayer.currentPosition,
-                                        -PLAYBACK_SEEK_STEP_MS,
-                                        knownDurationMs(),
-                                    ),
-                                )
+                                queueSeekBy(-PLAYBACK_SEEK_STEP_MS)
                             }
                             RemotePlaybackAction.PAUSE -> {
                                 consumeSurfaceSelectKeyUp = true
@@ -1654,24 +1642,10 @@ fun PlayerScreen(
                         RemotePlaybackAction.PLAY -> player.play()
                         RemotePlaybackAction.PAUSE -> player.pause()
                         RemotePlaybackAction.SEEK_FORWARD -> if (seekStepAccepted(event)) {
-                            queueSeekTarget(
-                                coalescedSeekTargetMs(
-                                    pendingSeekTargetMs,
-                                    controllerPlayer.currentPosition,
-                                    PLAYBACK_SEEK_STEP_MS,
-                                    knownDurationMs(),
-                                ),
-                            )
+                            queueSeekBy(PLAYBACK_SEEK_STEP_MS)
                         }
                         RemotePlaybackAction.SEEK_BACK -> if (seekStepAccepted(event)) {
-                            queueSeekTarget(
-                                coalescedSeekTargetMs(
-                                    pendingSeekTargetMs,
-                                    controllerPlayer.currentPosition,
-                                    -PLAYBACK_SEEK_STEP_MS,
-                                    knownDurationMs(),
-                                ),
-                            )
+                            queueSeekBy(-PLAYBACK_SEEK_STEP_MS)
                         }
                         RemotePlaybackAction.SHOW_CONTROLS -> {
                             if (!showPauseOverlay && !showContinuePrompt) {
@@ -1754,6 +1728,7 @@ fun PlayerScreen(
         }
 
         if (showPauseOverlay && !showContinuePrompt) {
+            val pauseScrub = pendingScrub ?: displayedScrub
             PauseOverlay(
                 entry = entry,
                 recommendations = recommendations,
@@ -1769,8 +1744,8 @@ fun PlayerScreen(
                 hasNextEpisode = hasNext && entry.entry.kind == MediaKind.EPISODE,
                 positionMs = pauseBarDisplayedPositionMs(
                     playerPositionMs = playbackPositionMs,
-                    scrubPositionMs = scrubPositionMs,
-                    scrubbing = pendingSeekTargetMs != null || scrubOverlayVisible,
+                    scrubPositionMs = pauseScrub?.positionMs ?: 0L,
+                    scrubbing = pauseScrub != null,
                 ),
                 durationMs = knownDurationMs(),
                 onSeekBy = ::seekFromPause,
@@ -1790,13 +1765,13 @@ fun PlayerScreen(
             )
         }
 
-        if (scrubOverlayVisible && !showPauseOverlay && !showContinuePrompt) {
+        if (displayedScrub != null && !showPauseOverlay && !showContinuePrompt) {
             SeekScrubOverlay(
-                positionMs = scrubPositionMs,
+                positionMs = displayedScrub.positionMs,
                 durationMs = knownDurationMs(),
                 // The frame is only meaningful before the jump commits; after
                 // it, the real video is already showing that scene.
-                preview = scrubPreview?.takeIf { pendingSeekTargetMs != null },
+                preview = scrubPreview?.takeIf { pendingScrub != null },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

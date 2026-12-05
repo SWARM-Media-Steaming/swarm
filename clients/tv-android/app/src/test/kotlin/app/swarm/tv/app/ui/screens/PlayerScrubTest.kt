@@ -1,13 +1,107 @@
 package app.swarm.tv.app.ui.screens
 
 import app.swarm.tv.core.peer.PlaybackMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerScrubTest {
+    @Test
+    fun `controller replacement after a seek does not cancel the overlay timeout`() = runTest {
+        val scrub = ScrubSeekState()
+        scrub.queue(68_000L)
+        val target = checkNotNull(scrub.displayedTarget)
+        launch { scrub.dismissAfterTimeout(target) }
+        val seek = launch {
+            assertEquals(68_000L, scrub.takeTargetAfterQuiet(target))
+            awaitCancellation()
+        }
+
+        advanceTimeBy(SEEK_COALESCE_QUIET_MS)
+        runCurrent()
+        assertNull(scrub.pendingTarget)
+        assertSame(target, scrub.displayedTarget)
+        seek.cancelAndJoin()
+
+        advanceTimeBy(SCRUB_BAR_LINGER_MS - 1L)
+        assertSame(target, scrub.displayedTarget)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertNull(scrub.displayedTarget)
+    }
+
+    @Test
+    fun `an uncommitted seek still has a bounded overlay lifetime`() = runTest {
+        val scrub = ScrubSeekState()
+        scrub.queue(68_000L)
+        val target = checkNotNull(scrub.displayedTarget)
+        launch { scrub.dismissAfterTimeout(target) }
+
+        advanceTimeBy(SEEK_COALESCE_QUIET_MS + SCRUB_BAR_LINGER_MS)
+        runCurrent()
+        assertNull(scrub.displayedTarget)
+    }
+
+    @Test
+    fun `a repeat at the same clamped position outlives the previous press timeout`() = runTest {
+        val scrub = ScrubSeekState()
+        scrub.queue(0L)
+        val first = checkNotNull(scrub.displayedTarget)
+        launch { scrub.dismissAfterTimeout(first) }
+        advanceTimeBy(SCRUB_REPEAT_INTERVAL_MS)
+
+        scrub.queue(0L)
+        val repeated = checkNotNull(scrub.displayedTarget)
+        launch { scrub.dismissAfterTimeout(repeated) }
+        advanceTimeBy(SEEK_COALESCE_QUIET_MS + SCRUB_BAR_LINGER_MS - SCRUB_REPEAT_INTERVAL_MS)
+        runCurrent()
+        assertSame(repeated, scrub.displayedTarget)
+
+        advanceTimeBy(SCRUB_REPEAT_INTERVAL_MS)
+        runCurrent()
+        assertNull(scrub.displayedTarget)
+    }
+
+    @Test
+    fun `Back dismisses the scrub overlay without dropping the pending seek`() = runTest {
+        val scrub = ScrubSeekState()
+        scrub.queue(68_000L)
+        val target = checkNotNull(scrub.pendingTarget)
+        assertEquals(
+            PlaybackBackAction.DISMISS_SCRUB,
+            playbackBackAction(
+                showPauseOverlay = false,
+                showContinuePrompt = false,
+                controlsVisible = false,
+                scrubOverlayVisible = true,
+            ),
+        )
+        assertEquals(
+            PlaybackBackAction.EXIT,
+            playbackBackAction(
+                showPauseOverlay = true,
+                showContinuePrompt = false,
+                controlsVisible = false,
+                scrubOverlayVisible = true,
+            ),
+        )
+        scrub.dismiss()
+        assertNull(scrub.displayedTarget)
+        assertEquals(68_000L, scrub.takeTargetAfterQuiet(target))
+        assertNull(scrub.displayedTarget)
+    }
+
     @Test
     fun `rewind and fast-forward move in 15 second increments`() {
         assertEquals(15_000L, PLAYBACK_SEEK_STEP_MS)

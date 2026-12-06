@@ -552,13 +552,15 @@ docs/                      PROTOCOL.md, this guide, recovered reference implemen
     <h3>What you do</h3>
     <ol class="flow">
       <li>Install and open the app. A window appears.</li>
-      <li>Choose your media folder. On macOS you can also connect straight to a NAS over SMB.</li>
+      <li>Choose your media folder. On macOS and Windows, <strong>Connect SMB</strong> can add a NAS
+        share from inside the app. On Linux, choose the folder where the operating system mounted the share.</li>
       <li>The app builds a catalog (posters, seasons, track art) in the background.</li>
       <li>Closing the window hides it to the system tray — streaming keeps working, and the app
         asks the OS to keep the computer awake until you pick <strong>Quit SWARM</strong>.</li>
     </ol>
     <h3>Optional extras</h3>
     <ul>
+      <li><strong>Start at login</strong> — on Windows and Linux, turn on <strong>Start SWARM when I sign in</strong> in Settings.</li>
       <li><strong>Local subtitles</strong> — generate English subtitles on your own machine with a
         downloaded speech model. Your media never leaves the computer.</li>
       <li><strong>Bandwidth limits</strong> — cap how much of your upload SWARM may use so streaming
@@ -894,7 +896,7 @@ SWARM_TRANSCODING_DISABLED   disable HLS, keep compatible direct play</code></pr
       <tr><td>A stranger's device joining your swarm</td><td>Devices join only by redeeming a short-lived, single-use code that you generate, and — for a TV — you still approve the specific device by name afterward.</td></tr>
       <tr><td>A malicious page on your Wi-Fi</td><td>The local pairing endpoint rejects browser-originated requests and anything off your local network, and rate-limits attempts.</td></tr>
       <tr><td>Your access token being stolen off a device</td><td>It's stored in the OS keychain / Android Keystore (encrypted at rest). You can revoke any device instantly from the media server.</td></tr>
-      <tr><td>Your NAS password</td><td>On macOS it stays in the system Keychain prompt and is never passed to or stored by SWARM.</td></tr>
+      <tr><td>Your NAS password</td><td>The operating system handles SMB credentials. SWARM saves the media location.</td></tr>
     </table>
   </div>
 

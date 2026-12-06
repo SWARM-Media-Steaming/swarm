@@ -52,6 +52,39 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 
+  test-desktop-portability:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev libclang-dev ffmpeg
+      - name: Install Windows test dependencies
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --yes --no-progress
+      - name: Check FFmpeg availability
+        shell: bash
+        run: |
+          ffmpeg -version
+          ffprobe -version
+      - name: Check native desktop build
+        run: cargo check --locked -p swarm-server --bin swarm-server-app
+      - name: Test LAN playback and seeking
+        run: cargo test --locked -p swarm-server --test lan_direct_play
+      - name: Test Windows network paths
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p swarm-server --bin swarm-server-app windows_smb_location_recognizes_unc_roots
+      - name: Test real FFmpeg HLS playback
+        run: cargo test --locked -p swarm-media --lib ffmpeg_hls_pipeline_smoke_test
+
   # Report a CI break on main so SWARM Automation picks it up. If the
   # failing run landed a commit that names the issue it was working on behalf of
   # (e.g. "[claude] Fix the thing (#215) (#209)") and that issue is still open,
@@ -60,7 +93,7 @@ jobs:
   # assignee, labelled ci-failure). PR failures are the author's to fix and are
   # skipped.
   report-failure:
-    needs: [test-rust, test-android]
+    needs: [test-rust, test-android, test-desktop-portability]
     if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:

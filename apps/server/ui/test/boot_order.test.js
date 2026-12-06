@@ -39,6 +39,7 @@ let testServerNotifications = [];
 let testClientErrors = [];
 let copiedText = null;
 let creditsEnabled = true;
+let testPlatform = "macos";
 
 function invokeStub(command, args) {
   invokeCalls.push({ command, args });
@@ -48,7 +49,8 @@ function invokeStub(command, args) {
       // path -- an empty/missing one just shows onboarding, never reaching
       // any of the functions this test exists to guard.
       return {
-        media_roots: [{ label: "test", path: "/tmp/swarm-boot-order-test" }],
+        media_roots: testPlatform === "macos" ? [{ label: "test", path: "/tmp/swarm-boot-order-test" }] : [],
+        desktop_platform: testPlatform,
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
         artwork_disk_cache_enabled: true,
@@ -60,6 +62,13 @@ function invokeStub(command, args) {
         mcp_access_token: null,
         auto_library_watch_enabled: true,
       };
+    case "plugin:autostart|is_enabled":
+      return false;
+    case "plugin:autostart|enable":
+    case "plugin:autostart|disable":
+      return null;
+    case "check_media_tools":
+      return [];
     case "get_status":
       return {
         fingerprint: "test-fingerprint",
@@ -656,6 +665,29 @@ async function main() {
   }
   if (!document.getElementById("deleteAssetModalBackdrop").classList.contains("d-none")) {
     failures.push("Expected a successful deletion to close the confirmation modal.");
+  }
+
+  const visible = selector => !document.querySelector(selector).classList.contains("d-none");
+  for (const platform of ["windows", "linux"]) {
+    testPlatform = platform;
+    await dom.window.boot();
+    // The capability check runs independently of onboarding.
+    await new Promise(resolve => setImmediate(resolve));
+    const windows = platform === "windows";
+    if (visible("#onboardNetworkRootBtn") !== windows ||
+        visible("#connectNetworkRootBtn") !== windows ||
+        visible("[data-mounted-share-help]") === windows ||
+        visible("#tabPanel-settings [data-macos-only]") ||
+        !visible("#startAtLoginPanel")) {
+      failures.push(`Expected platform-specific setup and settings for ${platform}.`);
+    }
+    const startAtLogin = document.getElementById("startAtLoginCheck");
+    invokeCalls.length = 0;
+    startAtLogin.click();
+    if (!invokeCalls.some(call => call.command === "plugin:autostart|enable")) {
+      failures.push(`Expected the start-at-login toggle to enable startup on ${platform}.`);
+    }
+    await new Promise(resolve => setImmediate(resolve));
   }
 
   dom.window.close();

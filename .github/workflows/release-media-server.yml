@@ -35,22 +35,11 @@ name: Release media server
 on:
   push:
     branches: [main, ai-main]
-    paths:
-      - "apps/server/**"
-      - "crates/swarm-core/**"
-      - "crates/swarm-media/**"
-      - "crates/swarm-p2p/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "VERSION"
-      - ".github/workflows/release-media-server.yml"
-      - "scripts/ci/stamp-media-server-version.mjs"
-      - "scripts/ci/compute-release-version.mjs"
   workflow_dispatch:
 
 concurrency:
   group: release-media-server-${{ github.ref_name }}
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -58,10 +47,12 @@ permissions:
 jobs:
   # ------------------------------------------------------------- version ----
   version:
+    if: github.ref_name == 'main' || github.ref_name == 'ai-main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
+      changed: ${{ steps.changes.outputs.changed }}
       version: ${{ steps.compute.outputs.version }}
       tag: ${{ steps.compute.outputs.tag }}
       prerelease: ${{ steps.compute.outputs.prerelease }}
@@ -70,10 +61,35 @@ jobs:
         with:
           # The patch number counts commits, so a shallow clone cannot work.
           fetch-depth: 0
+      # GitHub path filters can miss server files beyond the first 300
+      # changed files. Compare the complete push locally before building.
+      - name: Check for media server changes
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && ! "$BEFORE" =~ ^0+$ ]]; then
+            if ! git cat-file -e "$BEFORE^{commit}"; then
+              git fetch --no-tags origin "$BEFORE"
+            fi
+            git diff --name-only "$BEFORE" "$GITHUB_SHA" -- \
+              apps/server crates/swarm-core crates/swarm-media crates/swarm-p2p crates/swarm-stun-client \
+              Cargo.toml Cargo.lock VERSION .github/workflows/release-media-server.yml \
+              'scripts/ci/*release*.mjs' scripts/ci/stamp-media-server-version.mjs \
+              > "$RUNNER_TEMP/media-server-changes"
+            if [[ ! -s "$RUNNER_TEMP/media-server-changes" ]]; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.changed == 'true'
         with:
           node-version: 20
       - name: Compute the release version
+        if: steps.changes.outputs.changed == 'true'
         id: compute
         run: |
           set -euo pipefail
@@ -94,9 +110,43 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
-  # ------------------------------------------------------------- publish ----
-  publish:
+  prepare-release:
     needs: version
+    if: needs.version.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release-id: ${{ steps.draft.outputs.release_id }}
+      is-draft: ${{ steps.draft.outputs.is_draft }}
+    steps:
+      - name: Create or reuse the release draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sc --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | first // empty')
+          if [[ -z "$release" ]]; then
+            title="SWARM Server $VERSION"
+            body="Stable release from main. Downloads include a Windows installer, a Linux Debian package, and disk images for Apple Silicon and Intel Macs."
+            if [[ "$PRERELEASE" == true ]]; then
+              title="$title — Beta"
+              body="Beta release from ai-main. Downloads include a Windows installer, a Linux Debian package, and disk images for Apple Silicon and Intel Macs."
+            fi
+            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+              -f name="$title" -f body="$body" -F draft=true -F prerelease="$PRERELEASE")
+          fi
+          jq -r '"release_id=\(.id)\nis_draft=\(.draft)"' <<< "$release" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [version, prepare-release]
+    if: needs.prepare-release.outputs.is-draft == 'true'
     permissions:
       contents: write
     strategy:
@@ -105,16 +155,16 @@ jobs:
         include:
           - platform: macos-latest
             target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin"
+            args: "--target aarch64-apple-darwin --bundles app,dmg"
           - platform: macos-latest
             target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
+            args: "--target x86_64-apple-darwin --bundles app,dmg"
           - platform: ubuntu-22.04
-            target: ""
-            args: ""
+            target: x86_64-unknown-linux-gnu
+            args: "--bundles deb,appimage,rpm"
           - platform: windows-latest
-            target: ""
-            args: ""
+            target: x86_64-pc-windows-msvc
+            args: "--target x86_64-pc-windows-msvc --bundles nsis,msi"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -144,7 +194,8 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          echo 'TAURI_LINUX_AYATANA_APPINDICATOR=true' >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4
         with:
@@ -177,15 +228,44 @@ jobs:
         with:
           projectPath: apps/server
           tagName: ${{ needs.version.outputs.tag }}
-          releaseName: >-
-            ${{ needs.version.outputs.prerelease == 'true'
-                && format('SWARM Server {0} — 🧪 Beta / pre-prod build', needs.version.outputs.version)
-                || format('SWARM Server {0}', needs.version.outputs.version) }}
-          releaseBody: >-
-            ${{ needs.version.outputs.prerelease == 'true'
-                && '🧪 **Beta / pre-prod build** — published automatically from active development (`ai-main`). May be unstable; prefer a stable release for everyday use.'
-                || 'Stable build published automatically from `main`. See the assets below for macOS, Windows, and Linux installers.' }}
-          releaseDraft: false
-          prerelease: ${{ needs.version.outputs.prerelease }}
-          includeUpdaterJson: true
+          releaseId: ${{ needs.prepare-release.outputs.release-id }}
+          includeUpdaterJson: false
+          retryAttempts: 2
           args: ${{ matrix.args }}
+
+  publish:
+    needs: [version, prepare-release, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Verify installers and upload the updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release-id }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          staging=$(mktemp -d)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$staging/release.json"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir "$staging"
+          node scripts/ci/prepare-media-server-release.mjs "$staging" "$VERSION"
+          gh release upload "$TAG" "$staging/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Publish the complete release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release-id }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          make_latest=legacy
+          if [[ "$PRERELEASE" == true ]]; then
+            make_latest=false
+          fi
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest="$make_latest" --jq .html_url

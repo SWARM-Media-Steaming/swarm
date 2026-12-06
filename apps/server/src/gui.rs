@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! Tauri desktop shell for the SWARM media server (feature `gui`).
 //!
 //! Thin windowing over [`swarm_server::ServerCore`]: the webview UI (in
@@ -629,7 +631,11 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
             }
             let due_shares: Vec<String> = share_readable
                 .iter()
-                .filter(|(share, readable)| !**readable && !share_denied.contains(*share))
+                // The Windows reconnect uses the interactive credential
+                // dialog. Let the OS retry existing sessions in the background.
+                .filter(|(share, readable)| {
+                    cfg!(target_os = "macos") && !**readable && !share_denied.contains(*share)
+                })
                 .map(|(share, _)| share.clone())
                 .collect();
             let mut attempted = false;
@@ -768,10 +774,17 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     }
                     hard_outage.insert(root.label.clone());
                     if unavailable.insert(root.label.clone()) {
-                        let message = format!(
-                            "macOS is blocking SWARM Server from reading \"{}\" at {}.\n\nGrant access once: open System Settings \u{2192} Privacy & Security \u{2192} Files and Folders (or Full Disk Access), turn on \"SWARM Server\", then press Rescan. macOS remembers this choice.",
-                            root.label, root.path,
-                        );
+                        let message = if cfg!(target_os = "macos") {
+                            format!(
+                                "macOS is blocking SWARM Server from reading \"{}\" at {}.\n\nGrant access once: open System Settings \u{2192} Privacy & Security \u{2192} Files and Folders (or Full Disk Access), turn on \"SWARM Server\", then press Rescan. macOS remembers this choice.",
+                                root.label, root.path,
+                            )
+                        } else {
+                            format!(
+                                "SWARM Server needs read access to \"{}\" at {}. Check the folder or share permissions for your signed-in account, then rescan.",
+                                root.label, root.path,
+                            )
+                        };
                         if let Err(error) = core
                             .library
                             .record_server_notification(
@@ -1371,6 +1384,7 @@ struct SettingsView {
     hls_segment_seconds: u32,
     auto_update: String,
     app_version: String,
+    desktop_platform: &'static str,
     ai_providers: Vec<AiProviderView>,
 }
 
@@ -1399,6 +1413,11 @@ fn ai_provider_views(providers: &[AiProviderSetting]) -> Vec<AiProviderView> {
 }
 
 #[tauri::command]
+async fn check_media_tools() -> Vec<&'static str> {
+    swarm_server::missing_media_tools().await
+}
+
+#[tauri::command]
 async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<SettingsView, String> {
     let dir = app_data_dir(&app)?;
     let settings = settings::load(&dir);
@@ -1424,6 +1443,7 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         hls_segment_seconds: settings.hls_segment_seconds,
         auto_update: settings.auto_update,
         app_version: app.package_info().version.to_string(),
+        desktop_platform: std::env::consts::OS,
         ai_providers: ai_provider_views(&settings.ai_providers),
     })
 }
@@ -2163,7 +2183,7 @@ async fn add_media_root<R: tauri::Runtime>(
 }
 
 /// Connects an SMB share and adds the resulting OS mount as a media root.
-/// Credential entry/storage stays in macOS rather than passing a password
+/// Credential entry/storage stays in the operating system rather than passing a password
 /// through the webview or persisting one in SWARM settings.
 #[tauri::command]
 async fn connect_smb_root<R: tauri::Runtime>(
@@ -2178,7 +2198,9 @@ async fn connect_smb_root<R: tauri::Runtime>(
     let label = label.trim().to_string();
     let server = server.trim().to_string();
     let share = share.trim().to_string();
-    let username = username.map(|value| value.trim().to_string());
+    let username = username
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
     let asset_type = RootAssetType::parse(asset_type.as_deref())?;
     let dir = app_data_dir(&app)?;
     if settings::load(&dir)
@@ -5637,6 +5659,10 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(any(windows, target_os = "linux"))]
+            app.handle()
+                .plugin(tauri_plugin_autostart::Builder::new().build())?;
+
             let dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
             app.manage(swarm_server::backup::lock_install(&dir)?);
             if std::fs::read_to_string(swarm_server::backup::retired_marker(&dir)).as_deref().ok()
@@ -5673,6 +5699,7 @@ fn main() {
             next_reorg_plan_id: AtomicU64::new(1),
         })
         .invoke_handler(tauri::generate_handler![
+            check_media_tools,
             get_settings,
             get_media_root_health,
             hide_to_tray,

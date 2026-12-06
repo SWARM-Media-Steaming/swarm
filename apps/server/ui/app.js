@@ -356,6 +356,7 @@ function showTab(name) {
   if (name === "ai") refreshAi();
 }
 
+let desktopPlatform = "macos";
 let mediaRootHealthRefreshInFlight = false;
 let mediaRootHealthTimer = null;
 
@@ -370,25 +371,30 @@ async function refreshMediaRootHealth() {
     const unavailable = roots.filter(root => !root.available);
     warning.classList.toggle("d-none", unavailable.length === 0);
     const denied = unavailable.filter(root => root.permission_denied);
-    grantBtn.classList.toggle("d-none", denied.length === 0);
+    const isMac = desktopPlatform === "macos";
+    grantBtn.classList.toggle("d-none", !isMac || denied.length === 0);
     if (unavailable.length > 0) {
       const noun = unavailable.length === 1 ? "location is" : "locations are";
       const paths = unavailable
         .map(root => `<span class="media-root-warning-path">${esc(root.path)}</span>`)
         .join(", ");
-      if (denied.length === unavailable.length) {
+      if (isMac && denied.length === unavailable.length) {
         // Every failure is a macOS permission denial — reconnecting won't
         // help, so tell the user about the one-time grant instead (#196).
         copy.innerHTML = `macOS is blocking SWARM from reading ${unavailable.length === 1 ? "this media location" : "these media locations"}: ${paths}. Open macOS Settings &rarr; Privacy &amp; Security &rarr; Files and Folders (or Full Disk Access), turn on &ldquo;SWARM Server&rdquo;, then Rescan. macOS remembers this once.`;
       } else {
         const permissionNote = denied.length
-          ? " Some are blocked by macOS — use Open macOS Settings to grant access once."
+          ? isMac ? " Some are blocked by macOS — use Open macOS Settings to grant access once."
+            : " Check the folder or share permissions for your signed-in account."
           : "";
         // SMB shares are remounted by the backend on its own; only local
         // drives still need the user to reconnect them by hand.
-        const reconnectNote = unavailable.some(root => root.network_protocol === "SMB")
-          ? " SWARM retries network shares automatically. If one stays unavailable, use Repair SMB in Settings."
-          : " Reconnect the drive manually.";
+        const canRepairSmb = ["macos", "windows"].includes(desktopPlatform);
+        const reconnectNote = canRepairSmb && unavailable.some(root => root.network_protocol === "SMB")
+          ? desktopPlatform === "macos"
+            ? " SWARM retries network shares automatically. If one stays unavailable, use Repair SMB in Settings."
+            : " Use Repair SMB in Settings to reconnect the share."
+          : " Reconnect the drive or network share in your operating system.";
         copy.innerHTML = `${unavailable.length} configured media ${noun} not readable: ${paths}.${reconnectNote}${permissionNote} Playback, artwork, and subtitles will resume automatically after the share becomes available.`;
       }
     }
@@ -549,8 +555,60 @@ async function enterDashboard() {
   }
 }
 
+const startAtLoginCheck = document.getElementById("startAtLoginCheck");
+startAtLoginCheck.addEventListener("change", async () => {
+  const enabled = startAtLoginCheck.checked;
+  startAtLoginCheck.disabled = true;
+  try {
+    await invoke(enabled ? "plugin:autostart|enable" : "plugin:autostart|disable");
+  } catch (error) {
+    startAtLoginCheck.checked = !enabled;
+    showToast(`Could not change start at login: ${error}`, "error");
+  } finally {
+    startAtLoginCheck.disabled = false;
+  }
+});
+
+async function loadStartAtLogin() {
+  try {
+    startAtLoginCheck.checked = await invoke("plugin:autostart|is_enabled");
+    startAtLoginCheck.disabled = false;
+    document.getElementById("startAtLoginPanel").classList.remove("d-none");
+  } catch (error) {
+    showToast(`Could not check start at login: ${error}`, "error");
+  }
+}
+
+async function checkMediaTools() {
+  try {
+    const missing = await invoke("check_media_tools");
+    if (missing.length > 0) {
+      showToast(`SWARM could not run ${missing.join(" or ")}. Install FFmpeg and ffprobe, add them to PATH, then restart SWARM.`, "warning", { duration: 12000 });
+    }
+  } catch (error) {
+    showToast(`Could not check media tools: ${error}`, "error");
+  }
+}
+
 async function boot() {
   const settings = await invoke("get_settings");
+  desktopPlatform = settings.desktop_platform;
+  const isMac = desktopPlatform === "macos";
+  const nativeSmb = isMac || desktopPlatform === "windows";
+  for (const element of document.querySelectorAll("[data-macos-only]")) {
+    element.classList.toggle("d-none", !isMac);
+  }
+  for (const element of document.querySelectorAll("[data-native-smb]")) {
+    element.classList.toggle("d-none", !nativeSmb);
+  }
+  for (const element of document.querySelectorAll("[data-mounted-share-help]")) {
+    element.classList.toggle("d-none", nativeSmb);
+  }
+  if (isMac) document.getElementById("hideToTrayLabel").textContent = "Hide to menu bar";
+  if (["windows", "linux"].includes(desktopPlatform)) {
+    void loadStartAtLogin();
+    void checkMediaTools();
+  }
   // Issue #309: the exact published version (with its -beta.<n>/+main.<n>
   // suffix when this build carries one) stays visible without opening
   // Settings — set once here since boot() already fetches settings on

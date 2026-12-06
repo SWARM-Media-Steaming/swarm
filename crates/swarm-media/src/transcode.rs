@@ -4,7 +4,7 @@
 //! client. The sum of reservations can never exceed the configured usable
 //! upload budget, so independent players cannot each consume the full uplink.
 
-use crate::probe::AudioStreamOption;
+use crate::probe::{media_command, AudioStreamOption};
 use crate::store::EntryRecord;
 use rand::RngCore;
 use std::collections::{HashMap, HashSet};
@@ -47,10 +47,8 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 const PREVIEW_DURATION_SECS: u64 = 32;
 const MAX_HLS_VIDEO_RENDITIONS: usize = 3;
 
-/// Which H.264 encoder the transcoder should use. `Auto` picks the hardware
-/// VideoToolbox encoder on macOS when FFmpeg advertises it and it has not
-/// failed recently; the two `Force*` variants pin the choice for operators
-/// working around a driver bug or a CPU-starved host.
+/// Which H.264 encoder the transcoder should use. `Auto` prefers hardware
+/// when available and temporarily backs off after a failed hardware attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoEncoderMode {
@@ -143,11 +141,11 @@ fn now_unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// How long a VideoToolbox failure suppresses hardware encoding in `Auto`
+/// How long a hardware encoder failure suppresses hardware encoding in `Auto`
 /// mode before the next session tries hardware again. Long enough to ride out
 /// a transient session-pool exhaustion, short enough that a machine that has
 /// recovered is not stuck on software for the rest of the process's life.
-const VIDEO_TOOLBOX_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
+const HARDWARE_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranscodeError {
@@ -187,7 +185,7 @@ struct Rendition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VideoEncoder {
-    VideoToolbox,
+    Hardware(&'static str),
     Libx264 { threads_per_rendition: usize },
     /// Remux only — the source video track is already something the client
     /// decodes, so it is copied bit-for-bit into the HLS container and no
@@ -439,11 +437,11 @@ fn software_threads_per_rendition(available_threads: usize, rendition_count: usi
     (total_video_budget / rendition_count.max(1)).max(1)
 }
 
-fn encoder_listing_has_videotoolbox(listing: &[u8]) -> bool {
+fn encoder_listing_has(listing: &[u8], encoder: &str) -> bool {
     String::from_utf8_lossy(listing).lines().any(|line| {
         let mut fields = line.split_ascii_whitespace();
         fields.next().is_some_and(|flags| flags.starts_with('V'))
-            && fields.next() == Some("h264_videotoolbox")
+            && fields.next() == Some(encoder)
     })
 }
 
@@ -619,12 +617,12 @@ pub struct TranscodeManager {
     upload_budget_enabled: std::sync::atomic::AtomicBool,
     state: Mutex<State>,
     global_rate_limiter: Arc<SessionRateLimiter>,
-    video_toolbox_available: tokio::sync::OnceCell<bool>,
-    /// Unix-millis of the last VideoToolbox failure; `0` = never failed. In
+    hardware_encoder_available: tokio::sync::OnceCell<&'static str>,
+    /// Unix-millis of the last hardware encoder failure; `0` = never failed. In
     /// `Auto` mode hardware is suppressed only while this is within
-    /// `VIDEO_TOOLBOX_RETRY_COOLDOWN` of now, so a transient failure no longer
+    /// `HARDWARE_RETRY_COOLDOWN` of now, so a transient failure no longer
     /// pins the process to software until restart.
-    video_toolbox_failed_at: std::sync::atomic::AtomicU64,
+    hardware_encoder_failed_at: std::sync::atomic::AtomicU64,
     /// Live copy of `VideoEncoderMode` (as `u8`), so the dashboard toggle
     /// takes effect on the next session without a restart.
     video_encoder_mode: std::sync::atomic::AtomicU8,
@@ -652,8 +650,8 @@ impl TranscodeManager {
             upload_budget_enabled: std::sync::atomic::AtomicBool::new(true),
             state: Mutex::new(State::default()),
             global_rate_limiter,
-            video_toolbox_available: tokio::sync::OnceCell::new(),
-            video_toolbox_failed_at: std::sync::atomic::AtomicU64::new(0),
+            hardware_encoder_available: tokio::sync::OnceCell::new(),
+            hardware_encoder_failed_at: std::sync::atomic::AtomicU64::new(0),
             video_encoder_mode,
             max_transcode_height,
             segment_seconds,
@@ -704,7 +702,7 @@ impl TranscodeManager {
             .store(mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
         // A deliberate mode change is a fresh start — clear any lingering
         // hardware-failure suppression so `Auto`/`Hardware` retries at once.
-        self.video_toolbox_failed_at
+        self.hardware_encoder_failed_at
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -1662,7 +1660,7 @@ impl TranscodeManager {
             )
             .await;
         if attempt.is_ok()
-            || encoder != VideoEncoder::VideoToolbox
+            || !matches!(encoder, VideoEncoder::Hardware(_))
             || matches!(&attempt, Err(TranscodeError::Superseded))
         {
             return attempt;
@@ -1673,7 +1671,7 @@ impl TranscodeManager {
         // Timestamp the failure so `Auto` mode backs off hardware for a
         // cooldown window (not forever), preserve its log, and retry this
         // session with the bounded portable encoder.
-        self.video_toolbox_failed_at
+        self.hardware_encoder_failed_at
             .store(now_unix_millis(), std::sync::atomic::Ordering::Relaxed);
         reset_hls_attempt(directory)?;
         self.spawn_ffmpeg_attempt(
@@ -1692,67 +1690,84 @@ impl TranscodeManager {
         .await
     }
 
-    /// `true` while a recent VideoToolbox failure should still suppress
-    /// hardware encoding in `Auto` mode.
-    fn video_toolbox_in_cooldown(&self) -> bool {
-        let failed_at = self
-            .video_toolbox_failed_at
-            .load(std::sync::atomic::Ordering::Relaxed);
+    fn hardware_encoder_in_cooldown(&self) -> bool {
+        let failed_at = self.hardware_encoder_failed_at.load(Ordering::Relaxed);
         failed_at != 0
             && now_unix_millis().saturating_sub(failed_at)
-                < VIDEO_TOOLBOX_RETRY_COOLDOWN.as_millis() as u64
+                < HARDWARE_RETRY_COOLDOWN.as_millis() as u64
     }
 
-    async fn ffmpeg_lists_videotoolbox(&self) -> bool {
-        *self
-            .video_toolbox_available
-            .get_or_init(|| async {
+    async fn hardware_encoder(&self) -> Option<&'static str> {
+        let candidates: &[&str] = match std::env::consts::OS {
+            "macos" => &["h264_videotoolbox"],
+            "windows" => &["h264_nvenc", "h264_amf"],
+            "linux" => &["h264_nvenc"],
+            _ => return None,
+        };
+        self.hardware_encoder_available
+            .get_or_try_init(|| async {
                 let output = tokio::time::timeout(
                     Duration::from_secs(3),
-                    Command::new(&self.config.ffmpeg_path)
+                    media_command(&self.config.ffmpeg_path)
                         .args(["-hide_banner", "-encoders"])
+                        .kill_on_drop(true)
                         .output(),
                 )
-                .await;
-                matches!(
-                    output,
-                    Ok(Ok(output)) if output.status.success()
-                        && encoder_listing_has_videotoolbox(&output.stdout)
-                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .filter(|output| output.status.success())
+                .ok_or(())?;
+                for &name in candidates {
+                    if !encoder_listing_has(&output.stdout, name) {
+                        continue;
+                    }
+                    // Preserve macOS selection. Elsewhere FFmpeg often lists
+                    // GPU encoders even on machines without that GPU or driver.
+                    if name == "h264_videotoolbox" || self.can_initialize_encoder(name).await {
+                        return Ok::<_, ()>(name);
+                    }
+                }
+                Err(())
             })
             .await
+            .ok()
+            .copied()
+    }
+
+    async fn can_initialize_encoder(&self, name: &str) -> bool {
+        let output = tokio::time::timeout(
+            Duration::from_secs(2),
+            media_command(&self.config.ffmpeg_path)
+                .args([
+                    "-hide_banner", "-loglevel", "error", "-nostdin",
+                    "-f", "lavfi", "-i", "color=size=320x240:rate=30",
+                    "-frames:v", "1", "-c:v", name, "-pix_fmt", "yuv420p",
+                    "-profile:v", "high", "-level:v", "4.1", "-f", "null", "-",
+                ])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        matches!(output, Ok(Ok(output)) if output.status.success())
     }
 
     async fn preferred_video_encoder(&self, rendition_count: usize) -> VideoEncoder {
-        if rendition_count == 0 {
-            return self.software_video_encoder(rendition_count);
-        }
-        match self.video_encoder_mode() {
-            VideoEncoderMode::Software => self.software_video_encoder(rendition_count),
-            VideoEncoderMode::Hardware => {
-                // Operator pinned hardware — honor it whenever FFmpeg has the
-                // encoder at all, ignoring the auto-mode cooldown. A genuine
-                // spawn failure still falls back per-attempt in `spawn_ffmpeg`.
-                if self.ffmpeg_lists_videotoolbox().await {
-                    VideoEncoder::VideoToolbox
-                } else {
-                    tracing::warn!(
-                        "video encoder forced to hardware but this FFmpeg has no h264_videotoolbox; using libx264"
-                    );
-                    self.software_video_encoder(rendition_count)
-                }
+        let mode = self.video_encoder_mode();
+        if rendition_count > 0
+            && mode != VideoEncoderMode::Software
+            && (mode == VideoEncoderMode::Hardware || !self.hardware_encoder_in_cooldown())
+        {
+            if let Some(name) = self.hardware_encoder().await {
+                return VideoEncoder::Hardware(name);
             }
-            VideoEncoderMode::Auto => {
-                if cfg!(target_os = "macos")
-                    && !self.video_toolbox_in_cooldown()
-                    && self.ffmpeg_lists_videotoolbox().await
-                {
-                    VideoEncoder::VideoToolbox
-                } else {
-                    self.software_video_encoder(rendition_count)
-                }
+            self.hardware_encoder_failed_at
+                .store(now_unix_millis(), Ordering::Relaxed);
+            if mode == VideoEncoderMode::Hardware {
+                tracing::warn!("no usable hardware H.264 encoder; using libx264");
             }
         }
+        self.software_video_encoder(rendition_count)
     }
 
     fn software_video_encoder(&self, rendition_count: usize) -> VideoEncoder {
@@ -1820,8 +1835,22 @@ impl TranscodeManager {
     ) -> Result<Child, TranscodeError> {
         let log_path = directory.join("ffmpeg.log");
         let log = std::fs::File::create(&log_path).map_err(TranscodeError::Workspace)?;
-        let mut command = Command::new(&self.config.ffmpeg_path);
+        // FFmpeg treats percent tokens in the entire output path as HLS
+        // substitutions. Keep the session path out of playlist names and use
+        // forward slashes in the HLS patterns on every OS.
+        let ffmpeg = &self.config.ffmpeg_path;
+        let ffmpeg = if ffmpeg
+            .parent()
+            .is_some_and(|path| !path.as_os_str().is_empty())
+        {
+            std::path::absolute(ffmpeg).map_err(TranscodeError::Spawn)?
+        } else {
+            ffmpeg.clone()
+        };
+        let media_path = std::path::absolute(media_path).map_err(TranscodeError::Workspace)?;
+        let mut command = media_command(ffmpeg);
         command
+            .current_dir(directory)
             .arg("-hide_banner")
             .arg("-loglevel")
             .arg("warning")
@@ -1841,9 +1870,6 @@ impl TranscodeManager {
             // that window instead of racing through the remainder of a movie.
             command.arg("-t").arg(PREVIEW_DURATION_SECS.to_string());
         }
-
-        let output_pattern = directory.join("v%v/index.m3u8");
-        let segment_pattern = directory.join("v%v/segment_%06d.m4s");
 
         if variants.is_empty() {
             let audio = audio_tracks.first().cloned().unwrap_or(AudioMapEntry {
@@ -1913,7 +1939,7 @@ impl TranscodeManager {
                 for (index, rendition) in variants.iter().enumerate() {
                     command.arg("-map").arg(format!("[v{index}]"));
                     command.arg(format!("-c:v:{index}")).arg(match encoder {
-                        VideoEncoder::VideoToolbox => "h264_videotoolbox",
+                        VideoEncoder::Hardware(name) => name,
                         VideoEncoder::Libx264 { .. } => "libx264",
                         VideoEncoder::Copy => unreachable!("copy handled above"),
                     });
@@ -2027,8 +2053,8 @@ impl TranscodeManager {
             .arg("-var_stream_map")
             .arg(stream_map)
             .arg("-hls_segment_filename")
-            .arg(segment_pattern)
-            .arg(output_pattern)
+            .arg("v%v/segment_%06d.m4s")
+            .arg("v%v/index.m3u8")
             .kill_on_drop(true)
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));
@@ -2176,7 +2202,7 @@ impl Drop for TranscodeManager {
 
 fn reset_hls_attempt(directory: &Path) -> Result<(), TranscodeError> {
     let log_path = directory.join("ffmpeg.log");
-    let hardware_log_path = directory.join("ffmpeg-videotoolbox.log");
+    let hardware_log_path = directory.join("ffmpeg-hardware.log");
     if hardware_log_path.exists() {
         std::fs::remove_file(&hardware_log_path).map_err(TranscodeError::Workspace)?;
     }
@@ -3151,12 +3177,14 @@ mod tests {
     }
 
     #[test]
-    fn videotoolbox_detection_matches_an_encoder_field_only() {
-        assert!(encoder_listing_has_videotoolbox(
-            b" V....D h264_videotoolbox VideoToolbox H.264 Encoder\n"
+    fn hardware_detection_matches_an_encoder_field_only() {
+        assert!(encoder_listing_has(
+            b" V....D h264_nvenc NVIDIA NVENC H.264 Encoder\n",
+            "h264_nvenc",
         ));
-        assert!(!encoder_listing_has_videotoolbox(
-            b"description mentions h264_videotoolbox, but it is not an encoder field\n"
+        assert!(!encoder_listing_has(
+            b"description mentions h264_nvenc, but it is not an encoder field\n",
+            "h264_nvenc",
         ));
     }
 
@@ -3353,7 +3381,7 @@ mod tests {
         {
             return;
         }
-        let root = std::env::temp_dir().join(format!("swarm-hls-smoke-{}", session_id()));
+        let root = std::env::temp_dir().join(format!("swarm HLS %v smoke-{}", session_id()));
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("source.mp4");
         let generated = Command::new("ffmpeg")
@@ -3382,10 +3410,7 @@ mod tests {
             .status()
             .await
             .unwrap();
-        if !generated.success() {
-            let _ = std::fs::remove_dir_all(&root);
-            return;
-        }
+        assert!(generated.success(), "FFmpeg must generate the HLS test source");
 
         let config = TranscodeConfig {
             enabled: true,

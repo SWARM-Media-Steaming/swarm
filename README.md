@@ -122,6 +122,13 @@ cd apps/server && npm install && npm run build  # native desktop package
 
 The fingerprint tests pin byte-for-byte compatibility with the original Python `sample-fp-v1` implementation — do not change `fingerprint.rs` without regenerating vectors against `batocera.drone/app/common/fingerprint.py`.
 
+### Running the media server on Windows and Linux
+
+- **Windows 11 (x64)**. Install the Windows setup executable or MSI from [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases). Install FFmpeg 6 or later and ffprobe from the same build, with `libx264` enabled, and put their folder on your user `PATH`. Reopen SWARM after changing `PATH`. If Windows prompts for firewall access, allow SWARM on your private network so TVs on the same LAN can connect.
+- **Ubuntu 24.04 (x86-64)**. Install the Debian package from Releases and install FFmpeg with `sudo apt install ffmpeg`. For a NAS, mount the SMB share to a filesystem path accessible to your desktop user and add that folder in SWARM.
+
+On both systems, **Settings → Start SWARM when I sign in** starts the desktop app at user login. SWARM keeps serving after its window is hidden. Use the tray menu or open SWARM again to bring the window back.
+
 ### Running the media server as an always-on macOS service
 
 `run_now.sh` is a dev harness — it runs a *debug* build out of `./target`, so
@@ -145,11 +152,12 @@ is LAN-only; internet access still needs a compiled-in `SWARM_RENDEZVOUS_URL`.
 
 The desktop app persists media, scraper, streaming, transcoding, and AI settings in `<app data dir>/settings.json`. Technical overrides are `SWARM_PEER_BIND`, `SWARM_RENDEZVOUS_URL` (the public SWARM service, which can also be compiled into a release), `SWARM_MAX_UPLOAD_MBPS`, `SWARM_UPLOAD_RESERVE_PERCENT`, `SWARM_MAX_STREAMS`, `SWARM_FFMPEG_PATH`, `SWARM_FFPROBE_PATH`, `SWARM_TRANSCODING_DISABLED`, `SWARM_VIDEO_ENCODER`, `SWARM_MAX_TRANSCODE_HEIGHT`, and `SWARM_HLS_SEGMENT_SECONDS`.
 
-On macOS, media roots can connect directly to a NAS from either first-run
-onboarding or **Details → Media roots**. Enter the SMB server, share name, and
-optional username. Passwords stay in the macOS connection prompt/Keychain and
-are never passed to or stored by SWARM. On Linux and Windows, mount the SMB
-share with the operating system, then add its local mount path as a media root.
+On macOS and Windows, use **Connect SMB** during setup or under
+**Settings → Media roots**. Enter the NAS hostname, share name, and optional
+username. Your operating system handles any password prompt. On Windows you
+can also pick an existing mapped drive, and **Repair SMB** can reconnect a
+share configured by its UNC network path. On Linux, manage share mounts
+through the operating system.
 
 TV builds receive the public service address at build time, keeping it out of the living-room UI: `SWARM_RENDEZVOUS_URL=https://swarm.example.com ./gradlew :app:assembleDebug` (or Gradle property `-PswarmRendezvousUrl=...`). On first connection the TV displays an eight-digit, ten-minute activation code; enter that code on the media server's **Swarm** page and approve the device shown. Existing account-created swarms and join codes remain available as a compatibility fallback.
 
@@ -179,8 +187,10 @@ client probes its own decoders (`MediaCodecList`) and display (HDR, panel
 resolution) at startup and advertises the result, so an HEVC/4K/HDR-capable
 Fire TV receives those sources untouched. When a transcode is unavoidable,
 **Details → Transcoding** exposes: the video encoder (`SWARM_VIDEO_ENCODER` =
-`auto` \| `hardware` \| `software`; `auto` uses the hardware VideoToolbox
-encoder on macOS when FFmpeg has it and it has not failed recently), a
+`auto` \| `hardware` \| `software`; `auto` tries VideoToolbox on macOS,
+NVIDIA NVENC on Windows and Linux, or AMD AMF on Windows when available in
+FFmpeg and supported by the installed driver. SWARM falls back to `libx264`
+if hardware encoding cannot start), a
 resolution ceiling (`SWARM_MAX_TRANSCODE_HEIGHT`, `0` = no cap), and the HLS
 segment length (`SWARM_HLS_SEGMENT_SECONDS`, default `4`, minimum `2` —
 shorter recovers from a stall faster). Multichannel audio the client lists is
@@ -259,20 +269,19 @@ saved LAN pairing, use the optimized APK against the installed media server.
 
 ## Releases and self-update
 
-`.github/workflows/release.yml` runs on every push to `main`: it runs the Rust
-workspace tests and the Android unit tests, then (on green) builds and publishes
-a single GitHub Release `v0.1.<n>` where `<n>` is the commit count:
+The [media server release workflow](.github/workflows/release-media-server.yml)
+publishes a stable `server-v<version>` release when a push to `main` changes
+the server, a shared dependency, or its release tooling. Pushes to `ai-main`
+use the beta channel. Each release includes these installers:
 
-- **SWARM Server** — a self-signed `.app` + updater artifacts (`.app.tar.gz`,
-  `.sig`, `latest.json`) + `.dmg`. The app updates itself in place; the
-  **Details → Software update** card offers *off / notify / auto* and a
-  "Check now" button. `auto` swaps the bundle in the background and the new
-  version runs after the next restart — playback is never interrupted.
-- **Fire TV client** — signed split APKs (`arm64-v8a`, `armeabi-v7a`) ready for
-  submission to the Amazon Developer Console. Amazon re-signs published APKs,
-  so Fire TV updates are delivered entirely by the Amazon Appstore rather than
-  by an in-app updater. Each release uses the same monotonically increasing
-  version code as the server release.
+- **Windows x64** — setup executable and MSI
+- **Linux x86-64** — Debian package, AppImage, and RPM
+- **macOS** — disk images for Apple Silicon and Intel
+
+GitHub publishes the release after all four builds are ready and the updater
+manifest contains their package signatures. The **Software update** card can
+notify you about a new version or install it automatically when playback is
+idle. Fire TV client updates are delivered through the Amazon Appstore.
 
 macOS builds are **not** notarized (self-signed only); a fresh `.dmg` install
 needs one right-click → Open, but in-place updates of an approved app do not.

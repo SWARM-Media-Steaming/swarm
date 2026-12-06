@@ -1015,6 +1015,13 @@ pub async fn apply_staged_restore(
                     "media roots differ from manifest".into(),
                 ));
             };
+            if entry["path"].as_str() != Some(root.path.as_str()) {
+                // The saved SMB URL belongs to the source mount. Let the
+                // desktop app discover a connection for the replacement path.
+                if let Some(entry) = entry.as_object_mut() {
+                    entry.remove("reconnect_url");
+                }
+            }
             entry["path"] = root.path.as_str().into();
             entry["label"] = root.label.as_str().into();
         }

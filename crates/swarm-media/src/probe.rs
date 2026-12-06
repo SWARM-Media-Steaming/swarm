@@ -7,6 +7,19 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use swarm_core::peer::{AudioStreamInfo, VideoStreamInfo};
 
+/// Start media helpers without opening a console window from the desktop app.
+pub fn media_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut command = tokio::process::Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    tokio::process::Command::new(program)
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MediaInfo {
     pub duration_secs: Option<f64>,
@@ -107,7 +120,7 @@ struct FfprobeFormat {
 /// contains the show's name. Any missing tool, tag, or probe failure simply
 /// returns `None`; callers must never guess an owner from that.
 pub async fn container_title(path: &Path) -> Option<String> {
-    let output = tokio::process::Command::new(resolve_ffprobe_path())
+    let output = media_command(resolve_ffprobe_path())
         .args([
             "-v",
             "quiet",
@@ -132,7 +145,7 @@ pub async fn container_title(path: &Path) -> Option<String> {
 }
 
 pub async fn probe(path: &Path) -> Option<MediaInfo> {
-    let output = tokio::process::Command::new(resolve_ffprobe_path())
+    let output = media_command(resolve_ffprobe_path())
         .args([
             "-v",
             "quiet",
@@ -225,7 +238,7 @@ pub struct AudioStreamOption {
 /// any probe failure so playback can fall back to ffmpeg's own `0:a:0`
 /// selection rather than mapping nothing.
 pub async fn list_audio_streams(ffmpeg_path: &Path, media_path: &Path) -> Vec<AudioStreamOption> {
-    let Ok(output) = tokio::process::Command::new(ffprobe_path_for(ffmpeg_path))
+    let Ok(output) = media_command(ffprobe_path_for(ffmpeg_path))
         .args([
             "-v",
             "quiet",
@@ -290,7 +303,7 @@ pub async fn keyframe_at_or_before(
     // Movie GOPs are almost always a few seconds; 15 covers the outliers while
     // bounding how much video FFmpeg has to decode before the first segment.
     let window_start = target_secs.saturating_sub(15);
-    let output = tokio::process::Command::new(ffprobe_path_for(ffmpeg_path))
+    let output = media_command(ffprobe_path_for(ffmpeg_path))
         .args([
             "-v",
             "error",
@@ -338,7 +351,7 @@ pub async fn keyframe_at_or_before(
 /// `false` (assume CFR, keep the cheap remux path) on any probe failure —
 /// consistent with the rest of this module's fail-open behavior.
 pub async fn has_variable_frame_rate(ffmpeg_path: &Path, media_path: &Path) -> bool {
-    let Ok(output) = tokio::process::Command::new(ffprobe_path_for(ffmpeg_path))
+    let Ok(output) = media_command(ffprobe_path_for(ffmpeg_path))
         .args([
             "-v",
             "error",
@@ -385,7 +398,7 @@ fn parse_ffprobe_rate(field: &str) -> Option<f64> {
     Some(numerator / denominator)
 }
 
-fn ffprobe_path_for(ffmpeg_path: &Path) -> PathBuf {
+pub fn ffprobe_path_for(ffmpeg_path: &Path) -> PathBuf {
     if let Some(configured) = std::env::var_os("SWARM_FFPROBE_PATH") {
         return PathBuf::from(configured);
     }

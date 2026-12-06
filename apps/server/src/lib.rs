@@ -2514,6 +2514,29 @@ fn resolve_ffmpeg_path() -> PathBuf {
     )
 }
 
+/// Check the same executables that will be used for playback.
+pub async fn missing_media_tools() -> Vec<&'static str> {
+    async fn available(path: &Path) -> bool {
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            swarm_media::probe::media_command(path)
+                .arg("-version")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        matches!(status, Ok(Ok(output)) if output.status.success())
+    }
+
+    let ffmpeg = resolve_ffmpeg_path();
+    let ffprobe = swarm_media::probe::ffprobe_path_for(&ffmpeg);
+    let (ffmpeg_available, ffprobe_available) = tokio::join!(available(&ffmpeg), available(&ffprobe));
+    [("FFmpeg", ffmpeg_available), ("ffprobe", ffprobe_available)]
+        .into_iter()
+        .filter_map(|(name, available)| (!available).then_some(name))
+        .collect()
+}
+
 fn resolve_ffmpeg_path_from(
     configured: Option<std::ffi::OsString>,
     search_path: Option<std::ffi::OsString>,

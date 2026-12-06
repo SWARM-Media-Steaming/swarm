@@ -588,7 +588,7 @@ async fn extract_audio(
 
     let start = start_secs.to_string();
     let duration = duration_secs.to_string();
-    let mut child = tokio::process::Command::new(ffmpeg)
+    let mut child = swarm_media::probe::media_command(ffmpeg)
         .args(["-v", "error", "-ss", &start, "-t", &duration, "-i"])
         .arg(media)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])

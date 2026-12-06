@@ -19,7 +19,8 @@
     <h2>Welcome to SWARM</h2>
     <p class="tagline centered">Stream Whatever, Anywhere — Remote Media</p>
     <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to devices in your swarm.</p>
-    <p class="muted compact-help">macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; App permissions.</p>
+    <p class="muted compact-help" data-macos-only>macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; App permissions.</p>
+    <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then choose the mounted folder here.</p>
     <label for="onboardRootAssetType">Asset type</label>
     <select id="onboardRootAssetType">
       <option value="" selected disabled>Choose asset type…</option>
@@ -31,7 +32,7 @@
     <div class="onboarding-root-actions">
       <button id="chooseFolderBtn" class="primary-button"><i class="bi bi-folder2-open"></i>Choose media folder…</button>
       <button id="onboardImportBtn" class="secondary-button"><i class="bi bi-upload"></i>Import a backup…</button>
-      <button id="onboardNetworkRootBtn" class="secondary-button"><i class="bi bi-hdd-network"></i>Connect SMB…</button>
+      <button id="onboardNetworkRootBtn" class="secondary-button" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB…</button>
     </div>
   </div>
   </div>
@@ -54,8 +55,8 @@
       <button id="tabBtn-about" class="nav-item" data-view-target="about" aria-label="About" title="About"><i class="bi bi-info-circle-fill nav-icon"></i><span>About</span></button>
     </nav>
     <div class="sidebar-foot">
-      <div class="machine-state"><span class="pulse-dot"></span><span>Serving from this Mac</span></div>
-      <button id="hideToTrayBtn" class="text-button" title="Hide this window; the media server will keep running"><i class="bi bi-dash-square"></i>Hide to menu bar</button>
+      <div class="machine-state"><span class="pulse-dot"></span><span>Serving from this computer</span></div>
+      <button id="hideToTrayBtn" class="text-button" title="Hide this window; the media server will keep running"><i class="bi bi-dash-square"></i><span id="hideToTrayLabel">Hide to system tray</span></button>
       <div id="sidebarVersion" class="sidebar-version muted"></div>
     </div>
   </aside>
@@ -181,7 +182,7 @@
   </section>
 
   <section id="tabPanel-settings" class="view d-none">
-    <div class="panel">
+    <div class="panel" data-macos-only>
       <div class="card-head">
         <h2 class="info-trigger" data-info="app-permissions" tabindex="0" role="button"><i class="bi bi-shield-lock heading-icon"></i>App permissions <i class="bi bi-info-circle info-affordance"></i></h2>
       </div>
@@ -218,6 +219,10 @@
       <p class="muted compact-help">When bulk-generating, leave anything with an existing subtitle track (Whisper or downloaded) alone instead of regenerating it. Generating subtitles for one specific movie or episode from its Manage panel always runs regardless of this.</p>
     </div>
 
+    <div id="startAtLoginPanel" class="panel d-none">
+      <label class="toggle checkbox-label"><input type="checkbox" id="startAtLoginCheck" disabled> Start SWARM when I sign in</label>
+    </div>
+
     <div class="panel">
       <div class="card-head">
         <h2 class="info-trigger" data-info="local-credits" tabindex="0" role="button"><i class="bi bi-skip-end-fill heading-icon"></i>Local end credits <i class="bi bi-info-circle info-affordance"></i></h2>
@@ -229,8 +234,9 @@
     <div class="panel">
       <div class="card-head">
         <h2 class="info-trigger" data-info="media-roots" tabindex="0" role="button">Media roots <i class="bi bi-info-circle info-affordance"></i></h2>
-        <button id="connectNetworkRootBtn" class="secondary-button"><i class="bi bi-hdd-network"></i>Connect SMB share…</button>
+        <button id="connectNetworkRootBtn" class="secondary-button" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB share…</button>
       </div>
+      <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then add the mounted folder as a media root.</p>
       <label class="toggle checkbox-label"><input type="checkbox" id="autoLibraryWatchEnabledCheck"> Automatically detect new/changed/removed files and scrape their metadata</label>
       <p class="muted compact-help">Checks every 15 minutes. Movies/shows scrape from TMDb only if a key is saved below; music always scrapes from MusicBrainz.</p>
       <label class="toggle checkbox-label"><input type="checkbox" id="comprehensiveCheck"> Comprehensive Check</label>
@@ -649,7 +655,7 @@
     <button id="networkRootModalClose" class="icon-button modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
     <div class="modal-icon"><i class="bi bi-hdd-network"></i></div>
     <h2 id="networkRootModalTitle">Connect an SMB share</h2>
-    <p class="muted network-root-help">Connect a NAS share through macOS. The password stays in the macOS credential prompt and Keychain.</p>
+    <p class="muted network-root-help">Connect a NAS share using your operating system’s credentials.</p>
     <div class="network-root-fields">
       <label for="networkRootLabel">Label</label>
       <input id="networkRootLabel" placeholder="nas-movies" autocomplete="off">
@@ -670,7 +676,7 @@
         <option value="photos_videos">Photos &amp; videos</option>
       </select>
     </div>
-    <p id="networkRootProtocolNote" class="muted compact-help">macOS will ask for the SMB password and can save it in Keychain. SWARM never sees or stores it.</p>
+    <p id="networkRootProtocolNote" class="muted compact-help">If prompted, enter the SMB password in your operating system’s credential dialog.</p>
     <div class="network-root-modal-actions">
       <button id="networkRootCancelBtn" class="secondary-button">Cancel</button>
       <button id="networkRootConnectBtn" class="primary-button"><i class="bi bi-link-45deg"></i>Connect and scan</button>

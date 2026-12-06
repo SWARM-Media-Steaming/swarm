@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "start-at-login",
+  "description": "Lets the main window manage the current user's login startup on Windows and Linux.",
+  "platforms": ["windows", "linux"],
+  "windows": ["main"],
+  "permissions": ["autostart:allow-is-enabled", "autostart:allow-enable", "autostart:allow-disable"]
+}

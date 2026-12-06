@@ -86,9 +86,8 @@ impl RootAssetType {
 pub struct MediaRootSetting {
     pub label: String,
     pub path: String,
-    /// A safe OS mount URL captured while a network share is healthy. This
-    /// lets the background health monitor ask macOS to remount the share
-    /// after SMB drops without storing a password in settings.json.
+    /// A password-free SMB URL used to identify the share for health and
+    /// reconnect. macOS also uses it to remount the share in the background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect_url: Option<String>,
     /// The kind of media this root holds — see [`RootAssetType`]. `#[serde(default)]`
@@ -106,10 +105,8 @@ pub struct MediaRootHealth {
     pub path: String,
     pub available: bool,
     pub error: Option<String>,
-    /// macOS is refusing the read for want of a Files-and-Folders / network-
-    /// volume TCC grant (EPERM/EACCES), not because the path is gone or an
-    /// SMB mount dropped. Reconnecting can't fix this; only a one-time
-    /// approval in System Settings can. See GitHub #196.
+    /// The OS denied the read. On macOS this can require a Files and Folders
+    /// grant for the selected directory or network volume.
     pub permission_denied: bool,
     /// The probe did not prove the root is gone: it either ran past
     /// `PROBE_TIMEOUT` or refused to start because a previous slow read of
@@ -274,8 +271,7 @@ fn network_protocol(url: &str) -> Option<String> {
     }
 }
 
-/// Fill in reconnect URLs for currently mounted macOS SMB shares. Returns
-/// true when settings changed and should be persisted.
+/// Fill in missing reconnect URLs for known SMB media paths.
 pub fn populate_reconnect_urls(settings: &mut Settings) -> bool {
     let mut changed = false;
     for root in &mut settings.media_roots {
@@ -296,7 +292,12 @@ pub fn discover_reconnect_url(path: &str) -> Option<String> {
         let text = String::from_utf8_lossy(&output.stdout);
         return reconnect_url_from_mount_output(path, &text);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let (server, share) = windows_smb_location(Path::new(path))?;
+        Some(smb_url(&server, &share, None))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = path;
         None
@@ -386,10 +387,21 @@ pub fn repair_smb_root(root: &MediaRootSetting) -> Result<String, String> {
             SMB_REPAIR_WAIT.as_secs()
         ))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
         let _ = url;
-        Err("automatic SMB repair is currently available on macOS only".to_string())
+        let (server, share) = windows_smb_location(Path::new(&root.path))
+            .ok_or("choose the SMB share by its network path again")?;
+        if probe_root(root).is_err() {
+            connect_windows_smb(&server, &share, None)?;
+            probe_root(root).map_err(|error| error.to_string())?;
+        }
+        Ok(root.path.clone())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = url;
+        Err("reconnect the SMB share in your operating system, then retry".to_string())
     }
 }
 
@@ -719,7 +731,7 @@ pub struct MountedNetworkShare {
 }
 
 /// Mount an SMB share selected in the desktop UI. SWARM never receives or
-/// stores its password: macOS owns the prompt and its Keychain entry.
+/// stores its password because the operating system owns the prompt.
 pub fn connect_smb_share(
     label: &str,
     server: &str,
@@ -740,10 +752,99 @@ pub fn connect_smb_share(
         let _ = label;
         mount_smb_macos(server, share, username)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        if server.contains([':', '[', ']', '%']) {
+            return Err("use a hostname or IPv4 address for the Windows SMB connection".into());
+        }
+        if matches!(share, "." | "..")
+            || share.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+            || share.chars().any(char::is_control)
+        {
+            return Err("enter a Windows SMB share name without subfolders".into());
+        }
+        let path = format!(r"\\{server}\{share}");
+        let probe_path = PathBuf::from(&path);
+        if username.is_some()
+            || bounded_probe(probe_path.clone(), PROBE_TIMEOUT, move || {
+                probe_media_root(&probe_path)
+            })
+            .is_err()
+        {
+            connect_windows_smb(server, share, username)?;
+        }
+        Ok(MountedNetworkShare {
+            path,
+            reconnect_url: smb_url(server, share, None),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (label, server, share, username);
-        Err("connecting SMB shares from SWARM is currently available on macOS; mount the SMB share with your operating system, then add its local folder path".to_string())
+        Err("mount the SMB share with your operating system, then add its local folder path".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn windows_smb_location(path: &Path) -> Option<(String, String)> {
+    use std::path::{Component, Prefix};
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            Some((server.to_str()?.to_owned(), share.to_str()?.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_smb_location_recognizes_unc_roots() {
+    let expected = Some(("nas.local".to_string(), "Shared Media".to_string()));
+    for path in [r"\\nas.local\Shared Media\Movies", r"\\?\UNC\nas.local\Shared Media"] {
+        assert_eq!(windows_smb_location(Path::new(path)), expected);
+    }
+    assert_eq!(windows_smb_location(Path::new(r"C:\Shared Media")), None);
+}
+
+#[cfg(windows)]
+fn connect_windows_smb(server: &str, share: &str, username: Option<&str>) -> Result<(), String> {
+    use std::ptr::null;
+    use windows_sys::Win32::NetworkManagement::WNet::{
+        WNetAddConnection3W, CONNECT_INTERACTIVE, NETRESOURCEW, RESOURCETYPE_DISK,
+    };
+
+    let mut remote: Vec<_> = format!(r"\\{server}\{share}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let username: Option<Vec<_>> = username.map(|name| name.encode_utf16().chain([0]).collect());
+    let resource = NETRESOURCEW {
+        dwType: RESOURCETYPE_DISK,
+        lpRemoteName: remote.as_mut_ptr(),
+        ..Default::default()
+    };
+    // Both UTF-16 strings live through the call. A null local name requests
+    // a UNC connection without assigning a drive letter. Windows owns the
+    // password prompt and receives no password from SWARM.
+    let status = unsafe {
+        WNetAddConnection3W(
+            std::ptr::null_mut(),
+            &resource,
+            null(),
+            username.as_ref().map_or(null(), |name| name.as_ptr()),
+            CONNECT_INTERACTIVE,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not connect to the SMB share: {}",
+            std::io::Error::from_raw_os_error(status as i32)
+        ))
     }
 }
 

@@ -1004,19 +1004,21 @@ async function refreshMediaRoots() {
       const status = healthByLabel.get(r.label);
       const protocol = status?.network_protocol;
       const permissionDenied = Boolean(status && !status.available && status.permission_denied);
+      const needsMacGrant = permissionDenied && desktopPlatform === "macos";
       let reconnectButton = "";
-      if (status && !status.available && protocol === "SMB" && !permissionDenied) {
+      if (status && !status.available && protocol === "SMB" && !needsMacGrant &&
+          ["macos", "windows"].includes(desktopPlatform)) {
         reconnectButton = `<button class="secondary-button" data-repair-smb="${esc(r.label)}"><i class="bi bi-tools"></i>Repair SMB</button>`;
       }
-      if (permissionDenied) {
+      if (needsMacGrant) {
         reconnectButton = `<button class="secondary-button" data-grant-file-access><i class="bi bi-shield-lock"></i>Open macOS Settings</button>`;
       }
       const statusLabel = status
         ? (status.available ? "Connected" : (permissionDenied ? "Permission needed" : "Unavailable"))
         : "";
-      const permissionHint = permissionDenied
+      const permissionHint = needsMacGrant
         ? `<div class="muted compact-help">macOS is blocking reads here. Grant "SWARM Server" access under Privacy &amp; Security &rarr; Files and Folders (or Full Disk Access), then Rescan — macOS remembers it.</div>`
-        : "";
+        : permissionDenied ? `<div class="muted compact-help">Check the folder or share permissions for your signed-in account.</div>` : "";
       const assetLabels = { mixed: "Legacy mixed", movies: "Movies", shows: "TV shows", music: "Music", photos_videos: "Photos & videos" };
       const assetType = assetLabels[r.asset_type] || "Mixed";
       return `

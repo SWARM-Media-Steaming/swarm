@@ -39,10 +39,12 @@ async fn rescan_after_takeover_keeps_history_jobs_and_subtitle_playback() {
             asset_type: MediaRootAssetType::Movies,
         });
     }
-    let settings = serde_json::json!({
+    let mut settings = serde_json::json!({
         "media_roots": roots.iter().map(|r| serde_json::json!({"label":r.label, "path":r.path, "asset_type":"movies"})).collect::<Vec<_>>(),
         "local_transcription_enabled": true, "example_setting": 42
     });
+    settings["media_roots"][0]["reconnect_url"] = "smb://old-nas/media".into();
+    settings["media_roots"][1]["reconnect_url"] = "smb://old-nas/shows".into();
     std::fs::write(src.join("settings.json"), settings.to_string()).unwrap();
     let db_path = src.join("library.sqlite");
     let library = Arc::new(Library::open(db_path.to_str().unwrap()).await.unwrap());
@@ -158,6 +160,10 @@ async fn rescan_after_takeover_keeps_history_jobs_and_subtitle_playback() {
     restore_backup(&archive, &password, &dst, &options, None)
         .await
         .unwrap();
+    let settings: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(dst.join("settings.json")).unwrap()).unwrap();
+    assert!(settings["media_roots"][0].get("reconnect_url").is_none());
+    assert_eq!(settings["media_roots"][1]["reconnect_url"], "smb://old-nas/shows");
     assert_eq!(read_fingerprint(&dst), identity.fingerprint);
     assert!(!retired_marker(&dst).exists());
     let state = StateDb::open(&dst).await.unwrap();

@@ -26,7 +26,6 @@ use swarm_media::roots::SharedRootResolver;
 use swarm_media::store::{CreditsDetectionJob, CreditsQueueStatus, Library};
 use swarm_media::transcode::TranscodeManager;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 use tokio::sync::{watch, RwLock};
 
 const MEDIA_ROOT_UNAVAILABLE_PREFIX: &str = "media root unavailable:";
@@ -521,7 +520,7 @@ async fn ffmpeg_filter_log(
 ) -> Result<String, String> {
     let start = format!("{:.3}", tail_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", tail_ms as f64 / 1000.0);
-    let mut command = Command::new(ffmpeg);
+    let mut command = swarm_media::probe::media_command(ffmpeg);
     command
         .args(["-hide_banner", "-nostats", "-ss", &start, "-i"])
         .arg(media)
@@ -611,7 +610,7 @@ async fn extract_tail_wav(
 ) -> Result<(), String> {
     let start = format!("{:.3}", tail_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", tail_ms as f64 / 1000.0);
-    let mut command = Command::new(ffmpeg);
+    let mut command = swarm_media::probe::media_command(ffmpeg);
     command
         .args(["-hide_banner", "-nostats", "-y", "-ss", &start, "-i"])
         .arg(media)
@@ -646,7 +645,7 @@ async fn extract_tail_wav(
 }
 
 async fn run_fpcalc(wav: &Path, pause: &AnalysisPause<'_>) -> Result<Option<Vec<u32>>, String> {
-    let mut command = Command::new("fpcalc");
+    let mut command = swarm_media::probe::media_command("fpcalc");
     command
         .args(["-raw", "-length", "600"])
         .arg(wav)
@@ -756,6 +755,7 @@ mod tests {
     use super::*;
     use swarm_media::credits::CreditsMethod;
     use swarm_media::transcode::TranscodeConfig;
+    use tokio::process::Command;
 
     #[cfg(unix)]
     #[tokio::test]

@@ -43,6 +43,7 @@ type ConnectionObserver = dyn Fn(Duration) + Send + Sync;
 
 pub struct MediaService {
     connection_observer: std::sync::OnceLock<Arc<ConnectionObserver>>,
+    active_quic_connections: AtomicU64,
     library: Arc<Library>,
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
@@ -582,6 +583,7 @@ impl MediaService {
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
             connection_observer: std::sync::OnceLock::new(),
+            active_quic_connections: AtomicU64::new(0),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -2254,6 +2256,18 @@ impl MediaService {
     pub fn observe_quic_connections(&self, observer: Arc<ConnectionObserver>) {
         let _ = self.connection_observer.set(observer);
     }
+
+    pub fn active_quic_connections(&self) -> u64 {
+        self.active_quic_connections.load(Ordering::Relaxed)
+    }
+}
+
+struct ActiveQuicConnection<'a>(&'a AtomicU64);
+
+impl Drop for ActiveQuicConnection<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Serve every request stream an already-established connection sends,
@@ -2262,6 +2276,10 @@ impl MediaService {
 /// connection from `apps/server`'s `punch_connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
+    service
+        .active_quic_connections
+        .fetch_add(1, Ordering::Relaxed);
+    let _active = ActiveQuicConnection(&service.active_quic_connections);
     let started = std::time::Instant::now();
     let remote = connection.remote_address();
     let is_lan = is_lan_ip(remote.ip());

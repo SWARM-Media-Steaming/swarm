@@ -24,6 +24,11 @@ pub async fn connect(database_path: &str) -> sqlx::Result<sqlx::AnyPool> {
     )
     .execute(&migrated)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0004_server_connection_counts.sql"
+    ))
+    .execute(&migrated)
+    .await?;
     migrated.close().await;
     sqlx::any::AnyPoolOptions::new()
         .max_connections(8)

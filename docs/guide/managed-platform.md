@@ -7,7 +7,8 @@ expires, create a new one from the desktop app.
 
 The account page lists registered servers, their last heartbeat, remote paired
 devices and optional connection statistics. Register each server separately
-under the same account. To replace a server's credential, choose **Renew server
+under the same account. The device list shows whether each TV is online in
+signaling when you open the server details. To replace a server's credential, choose **Renew server
 credential** in the desktop app and confirm the new link. The old credential
 remains usable until confirmation. Deregistration stops heartbeats and optional
 metrics from that server. Revoke remote devices individually on the account page.
@@ -34,15 +35,18 @@ paired device and the media server. SWARM does not sell user information.
 
 **Share optional connection metrics** is off by default. Turning it on sends the
 end time and duration of QUIC connections with a random event ID and the
-registered server ID. This includes transport connections that never play media.
+registered server ID. The heartbeat can also include a count of open QUIC
+connections. These counts include transport connections that never play media.
 The payload contains no media names, viewing history, paths, device names,
 addresses, diagnostic text or credentials. Turning the setting off rejects new
-uploads and removes detailed optional metrics for your servers. The server's
-heartbeat continues.
+uploads and removes detailed optional metrics and the latest connection count
+for your servers. The server's heartbeat continues.
 
 A job runs every ten minutes and rolls older connection metrics into daily
 totals without server or account identifiers. Detailed records expire in under
-30 days during normal operation. Operator metric access records expire after
+30 days during normal operation. Only the latest current connection count is
+stored per server. It leaves the dashboard after three minutes without an
+update. Operator metric access records expire after
 90 days. They contain the timestamp and action.
 
 Account deletion removes the email, sessions, preferences, account-owned swarms,

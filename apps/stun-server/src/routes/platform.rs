@@ -262,13 +262,27 @@ async fn heartbeat(
     )
     .bind(now())
     .bind(request.app_version)
-    .bind(hash)
+    .bind(&hash)
     .fetch_optional(&state.app.db)
     .await?
     .ok_or_else(|| AppError::unauthorized("server credential is inactive"))?;
+    let analytics = read_preference(&state.app.db, &owner).await?;
+    if let Some(count) = headers
+        .get("x-swarm-quic-connections")
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|_| analytics)
+    {
+        if telemetry::record_quic_count(&state.telemetry, &owner, &server_id, &hash, count)
+            .await
+            .is_err()
+        {
+            tracing::warn!("could not record optional connection count");
+        }
+    }
     Ok(Json(HeartbeatStatus {
         server_id,
-        analytics: read_preference(&state.app.db, &owner).await?,
+        analytics,
     }))
 }
 
@@ -368,13 +382,14 @@ async fn remove_server(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize)]
 struct Device {
     id: String,
     name: String,
     platform: String,
     joined_at: i64,
     last_seen_at: Option<i64>,
+    online: bool,
 }
 
 async fn list_devices(
@@ -383,7 +398,7 @@ async fn list_devices(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Device>>> {
     let user = require_session(&state.app, &jar).await?;
-    let rows = sqlx::query_as(
+    let rows: Vec<(String, String, String, i64, Option<i64>)> = sqlx::query_as(
         "SELECT d.id, d.name, d.platform, sd.joined_at, d.last_seen_at
          FROM media_servers m JOIN swarm_devices sd ON sd.swarm_id = m.swarm_id
          JOIN devices d ON d.id = sd.device_id
@@ -395,7 +410,18 @@ async fn list_devices(
     .bind(user.user_id)
     .fetch_all(&state.app.db)
     .await?;
-    Ok(Json(rows))
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, name, platform, joined_at, last_seen_at)| Device {
+                online: state.app.hub.is_online(&id),
+                id,
+                name,
+                platform,
+                joined_at,
+                last_seen_at,
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -494,6 +520,13 @@ async fn set_preferences(
     .execute(&mut *tx)
     .await?;
     if !request.analytics {
+        sqlx::query(
+            "DELETE FROM server_connection_counts WHERE server_id IN
+                (SELECT id FROM media_servers WHERE owner_user_id = $1)",
+        )
+        .bind(&user.user_id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "DELETE FROM connection_events WHERE server_id IN
                 (SELECT id FROM media_servers WHERE owner_user_id = $1)",

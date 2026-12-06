@@ -47,12 +47,14 @@ async function showMetrics() {
       ["Accounts", metrics.accounts], ["New accounts in range", metrics.new_accounts],
       ["Registered servers", metrics.servers], ["Remote paired devices", metrics.devices],
       ["Online servers", metrics.online_servers], ["Offline servers", metrics.servers - metrics.online_servers],
+      ["Current QUIC connections", metrics.current_quic_connections],
+      ["Peak concurrent connections", metrics.peak_connections],
     ]) {
       const group = document.createElement("div");
       const term = document.createElement("dt");
       const value = document.createElement("dd");
       term.textContent = label;
-      value.textContent = count.toLocaleString();
+      value.textContent = count?.toLocaleString() ?? "Unavailable";
       group.append(term, value);
       totals.append(group);
     }
@@ -76,6 +78,11 @@ async function showMetrics() {
     const versions = document.getElementById("versions");
     versions.replaceChildren();
     for (const row of metrics.server_versions) addRow(versions, row.platform, row.app_version, row.total);
+    const devicePlatforms = document.getElementById("devicePlatforms");
+    const platforms = metrics.device_platforms ?? [];
+    devicePlatforms.replaceChildren();
+    document.getElementById("emptyDevicePlatforms").hidden = platforms.length > 0;
+    for (const row of platforms) addRow(devicePlatforms, row.platform, row.total);
   } catch (error) {
     if (error.status === 401) {
       login.hidden = false;

@@ -38,11 +38,11 @@ Routes under `/api/platform/v1` require HTTPS outside local development.
 | --- | --- |
 | `POST /enrollments` | Managed swarm ID, owner claim and candidate credential hash. Returns a 15-minute browser token. |
 | `POST /enrollments/claim` | Verified session, CSRF header and single-use browser token. Creates or rotates a server registration. |
-| `POST /heartbeat` | Platform bearer and numeric app version. Returns server ID and current consent. |
+| `POST /heartbeat` | Platform bearer and numeric app version. Returns server ID and current consent. An optional `x-swarm-quic-connections` header reports the number of open QUIC connections when analytics are enabled. |
 | `POST /telemetry` | Platform bearer and active consent. Up to 32 events with random ID, UTC epoch end time, duration and transport. |
 | `GET /servers` | Customer's servers and latest heartbeats. |
 | `PUT` or `DELETE /servers/{id}` | Customer session and CSRF. Rename or deregister an owned server. |
-| `GET /servers/{id}/devices` | Customer's remote memberships for that server. |
+| `GET /servers/{id}/devices` | Customer's remote memberships and current signaling presence for that server. |
 | `DELETE /servers/{id}/devices/{id}` | Customer session and CSRF. Remove one remote membership. |
 | `GET /servers/{id}/statistics` | Customer's optional connection count and duration over the last seven days. |
 | `GET` or `PUT /preferences` | Customer session. Mutations require a CSRF header. |
@@ -76,8 +76,10 @@ require a session and CSRF header.
 4. Exercise opt-in ingestion and operator visibility. Load-test authentication,
    signaling, ingestion and retention before choosing the production sizing.
 
-This slice measures QUIC connection duration, latest server heartbeats and
-aggregate activity. Roku transport metrics, connection failure and latency,
-relay and bandwidth breakdowns, concurrency, device version trends and
+The operator dashboard shows aggregate remote device platforms, current QUIC
+counts from fresh opt-in heartbeats and peak concurrency from retained
+completed sessions in the selected range. Historical daily connection totals
+carry no concurrency counts. Roku transport metrics, connection failure and latency,
+relay and bandwidth breakdowns, device version trends and
 support-scoped operator roles require additional work. Live sizing, alerts,
 restore drills and physical TV validation need an authorized environment.

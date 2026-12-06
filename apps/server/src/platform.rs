@@ -129,7 +129,9 @@ impl Platform {
                 let platform = &core.platform;
                 if last_heartbeat.is_none_or(|last: Instant| last.elapsed() >= HEARTBEAT_INTERVAL) {
                     last_heartbeat = Some(Instant::now());
-                    if let Some(heartbeat) = platform.refresh(&core).await {
+                    let share_count =
+                        last_consent.is_some_and(|at: Instant| at.elapsed() < ANALYTICS_LEASE);
+                    if let Some(heartbeat) = platform.refresh(&core, share_count).await {
                         let current =
                             heartbeat.map(|heartbeat| (heartbeat.server_id, heartbeat.analytics));
                         if last_server.as_ref() != current.as_ref().map(|(id, _)| id) {
@@ -238,7 +240,7 @@ impl Platform {
         Ok(url.into())
     }
 
-    async fn refresh(&self, core: &ServerCore) -> Option<Option<Heartbeat>> {
+    async fn refresh(&self, core: &ServerCore, share_count: bool) -> Option<Option<Heartbeat>> {
         let _guard = self.op.lock().await;
         let path = core.data_dir.join(LINK_FILE);
         let Some((url, swarm_id)) = Self::server_origin(core).await else {
@@ -258,17 +260,21 @@ impl Platform {
         };
         for (pending, token) in [(true, link.pending.clone()), (false, link.active.clone())] {
             let Some(token) = token else { continue };
-            let response = self
+            let mut request = self
                 .http
                 .post(url.join("/api/platform/v1/heartbeat").unwrap())
                 .bearer_auth(&token)
                 .json(
                     &serde_json::json!({ "app_version": env!("CARGO_PKG_VERSION")
                     .split(['-', '+']).next().unwrap_or("0.0.0") }),
-                )
-                .send()
-                .await
-                .ok()?;
+                );
+            if !pending && share_count {
+                request = request.header(
+                    "x-swarm-quic-connections",
+                    core.service.active_quic_connections().min(u16::MAX.into()),
+                );
+            }
+            let response = request.send().await.ok()?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 continue;
             }

@@ -1,7 +1,7 @@
 //! Operator sessions are independent of customer identities and require a
 //! password and a one-time authenticator code.
 
-use super::{telemetry::DAY, PlatformState, ONLINE_WINDOW};
+use super::{telemetry, telemetry::DAY, PlatformState, ONLINE_WINDOW};
 use crate::db::now;
 use crate::error::{ApiResult, AppError};
 use crate::security::{generate_token, new_id, token_hash, verify_password, AllocationLimiter};
@@ -185,6 +185,12 @@ struct Distribution {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+struct DevicePlatform {
+    platform: String,
+    total: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
 struct Activity {
     daily: i64,
     weekly: i64,
@@ -201,6 +207,9 @@ struct Metrics {
     active_servers: Activity,
     active_remote_devices: Activity,
     server_versions: Vec<Distribution>,
+    device_platforms: Vec<DevicePlatform>,
+    current_quic_connections: Option<i64>,
+    peak_connections: Option<i64>,
     connection_trend: Vec<Day>,
 }
 
@@ -263,19 +272,43 @@ async fn metrics(
     .bind(ts - 30 * DAY)
     .fetch_one(&state.app.db)
     .await?;
-    let (devices, daily, weekly, monthly): (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COUNT(CASE WHEN d.last_seen_at >= $1 THEN 1 END),
-                          COUNT(CASE WHEN d.last_seen_at >= $2 THEN 1 END),
-                          COUNT(CASE WHEN d.last_seen_at >= $3 THEN 1 END)
-         FROM devices d WHERE d.revoked_at IS NULL AND d.device_type IN ('client', 'both')
-         AND EXISTS (SELECT 1 FROM media_servers m JOIN swarm_devices sd ON sd.swarm_id = m.swarm_id
-                     WHERE sd.device_id = d.id)",
+    let platforms: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        "WITH remote_devices AS (
+             SELECT CASE
+                 WHEN d.platform IN ('android-tv', 'fire-tv', 'roku', 'tvos', 'android', 'ios',
+                                     'macos', 'windows', 'linux', 'web') THEN d.platform
+                 ELSE 'other'
+             END AS platform, d.last_seen_at
+             FROM devices d WHERE d.revoked_at IS NULL AND d.device_type IN ('client', 'both')
+             AND EXISTS (SELECT 1 FROM media_servers m JOIN swarm_devices sd ON sd.swarm_id = m.swarm_id
+                         WHERE sd.device_id = d.id)
+         )
+         SELECT platform, COUNT(*), COUNT(CASE WHEN last_seen_at >= $1 THEN 1 END),
+                COUNT(CASE WHEN last_seen_at >= $2 THEN 1 END),
+                COUNT(CASE WHEN last_seen_at >= $3 THEN 1 END)
+         FROM remote_devices GROUP BY platform ORDER BY platform",
     )
     .bind(ts - DAY)
     .bind(ts - 7 * DAY)
     .bind(ts - 30 * DAY)
-    .fetch_one(&state.app.db)
+    .fetch_all(&state.app.db)
     .await?;
+    let mut devices = 0;
+    let mut active_remote_devices = Activity {
+        daily: 0,
+        weekly: 0,
+        monthly: 0,
+    };
+    let device_platforms = platforms
+        .into_iter()
+        .map(|(platform, total, daily, weekly, monthly)| {
+            devices += total;
+            active_remote_devices.daily += daily;
+            active_remote_devices.weekly += weekly;
+            active_remote_devices.monthly += monthly;
+            DevicePlatform { platform, total }
+        })
+        .collect();
     let server_versions = sqlx::query_as(
         "SELECT platform, app_version, COUNT(*) AS total FROM media_servers GROUP BY platform, app_version",
     ).fetch_all(&state.app.db).await?;
@@ -290,6 +323,9 @@ async fn metrics(
              FROM connection_events WHERE occurred_at >= $1 GROUP BY (occurred_at / 86400) * 86400, transport
          ) AS daily GROUP BY day, transport ORDER BY day, transport",
     ).bind(since).fetch_all(&state.telemetry).await?;
+    let current_quic_connections =
+        telemetry::current_quic_connections(&state.telemetry, ts).await?;
+    let peak_connections = telemetry::peak_connections(&state.telemetry, since, ts).await?;
     sqlx::query(
         "INSERT INTO platform_admin_audit (id, created_at, action) VALUES ($1, $2, 'view_metrics')",
     )
@@ -304,12 +340,11 @@ async fn metrics(
         devices,
         online_servers,
         active_servers,
-        active_remote_devices: Activity {
-            daily,
-            weekly,
-            monthly,
-        },
+        active_remote_devices,
         server_versions,
+        device_platforms,
+        current_quic_connections,
+        peak_connections,
         connection_trend,
     }))
 }

@@ -44,6 +44,7 @@
     <h2>Platform activity</h2>
     <p id="storeStatus" role="status"></p>
     <dl id="totals"></dl>
+    <p>Current counts use recent opt-in QUIC reports. Peak concurrency uses completed opt-in sessions within the retained part of the selected range.</p>
     <h2>Active devices and servers</h2>
     <table>
       <thead><tr><th>Activity</th><th>24 hours</th><th>7 days</th><th>30 days</th></tr></thead>
@@ -59,6 +60,12 @@
     <table>
       <thead><tr><th>Platform</th><th>Version</th><th>Servers</th></tr></thead>
       <tbody id="versions"></tbody>
+    </table>
+    <h2>Remote device platforms</h2>
+    <p id="emptyDevicePlatforms" hidden>No remote paired devices.</p>
+    <table>
+      <thead><tr><th scope="col">Platform</th><th scope="col">Devices</th></tr></thead>
+      <tbody id="devicePlatforms"></tbody>
     </table>
   </section>
 </main>

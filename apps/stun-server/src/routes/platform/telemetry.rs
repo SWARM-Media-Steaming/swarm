@@ -1,4 +1,4 @@
-use super::{bearer_hash, valid_hex, PlatformState};
+use super::{bearer_hash, valid_hex, PlatformState, ONLINE_WINDOW};
 use crate::db::now;
 use crate::error::{ApiResult, AppError};
 use axum::extract::{ConnectInfo, State};
@@ -10,6 +10,79 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 
 pub(super) const DAY: i64 = 86400;
+
+/// Intervals are half-open. Combining all changes at each second avoids
+/// counting a connection ending when another one starts as an overlap.
+pub(super) async fn peak_connections(
+    pool: &AnyPool,
+    since: i64,
+    until: i64,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "WITH intervals AS (
+             SELECT CASE WHEN occurred_at - duration_seconds < $1 THEN $1
+                         ELSE occurred_at - duration_seconds END AS started_at,
+                    occurred_at AS ended_at
+             FROM connection_events
+             WHERE occurred_at > $1 AND occurred_at <= $2 AND duration_seconds > 0
+         ), changes AS (
+             SELECT started_at AS at, 1 AS delta FROM intervals
+             UNION ALL
+             SELECT ended_at, -1 FROM intervals
+         ), by_time AS (
+             SELECT at, SUM(delta) AS delta FROM changes GROUP BY at
+         ), running AS (
+             SELECT SUM(delta) OVER (ORDER BY at) AS connections FROM by_time WHERE at < $2
+         )
+         SELECT CAST(MAX(connections) AS BIGINT) FROM running",
+    )
+    .bind(since)
+    .bind(until)
+    .fetch_one(pool)
+    .await
+}
+
+pub(super) async fn record_quic_count(
+    pool: &AnyPool,
+    user: &str,
+    server: &str,
+    credential_hash: &str,
+    count: u16,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    // Take the same preference lock as opt-out before accepting a sample.
+    let allowed = sqlx::query(
+        "UPDATE user_preferences SET analytics = analytics WHERE user_id = $1 AND analytics = 1",
+    )
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    if allowed.rows_affected() != 0 {
+        sqlx::query(
+            "INSERT INTO server_connection_counts (server_id, sampled_at, active_quic)
+             SELECT id, CAST($1 AS BIGINT), CAST($2 AS BIGINT)
+             FROM media_servers WHERE id = $3 AND credential_hash = $4
+             ON CONFLICT (server_id) DO UPDATE SET
+                 sampled_at = excluded.sampled_at, active_quic = excluded.active_quic",
+        )
+        .bind(now())
+        .bind(i64::from(count))
+        .bind(server)
+        .bind(credential_hash)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+pub(super) async fn current_quic_connections(pool: &AnyPool, ts: i64) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT CAST(SUM(active_quic) AS BIGINT) FROM server_connection_counts WHERE sampled_at >= $1",
+    )
+    .bind(ts - ONLINE_WINDOW)
+    .fetch_one(pool)
+    .await
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +233,10 @@ pub(super) async fn maintain(pool: &AnyPool, ts: i64) -> sqlx::Result<()> {
         .bind(cutoff)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM server_connection_counts WHERE sampled_at < $1")
+        .bind(ts - ONLINE_WINDOW)
+        .execute(&mut *tx)
+        .await?;
     for statement in [
         "DELETE FROM sessions WHERE expires_at < $1",
         "DELETE FROM email_tokens WHERE expires_at < $1",
@@ -210,8 +287,14 @@ mod tests {
              INSERT INTO connection_events VALUES
                 ('server', '11111111111111111111111111111111', 1728000, 'quic', 12),
                 ('server', '22222222222222222222222222222222', 1728050, 'quic', 30),
-                ('server', '33333333333333333333333333333333', 8630000, 'quic', 5);",
+                ('server', '33333333333333333333333333333333', 8630000, 'quic', 5);
+             INSERT INTO server_connection_counts VALUES ('server', 8639900, 3);",
         ).execute(&pool).await.unwrap();
+        assert_eq!(current_quic_connections(&pool, ts).await.unwrap(), Some(3));
+        assert_eq!(
+            current_quic_connections(&pool, ts + 600).await.unwrap(),
+            None
+        );
         maintain(&pool, ts).await.unwrap();
         maintain(&pool, ts + 600).await.unwrap();
         let raw: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connection_events")
@@ -225,6 +308,11 @@ mod tests {
                 .unwrap();
         assert_eq!(raw, 1);
         assert_eq!(daily, vec![(20 * DAY, 2, 42)]);
+        let samples: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM server_connection_counts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(samples, 0);
         pool.close().await;
         std::fs::remove_file(path).unwrap();
     }

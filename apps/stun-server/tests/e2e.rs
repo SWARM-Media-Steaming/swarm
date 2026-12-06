@@ -1152,6 +1152,21 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         .await
         .unwrap();
     assert_eq!(beat["analytics"], false);
+    heartbeat(&credential)
+        .header("x-swarm-quic-connections", 2)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let current_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT active_quic FROM server_connection_counts WHERE server_id = $1",
+        )
+        .bind(server["id"].as_str().unwrap())
+        .fetch_optional(&db)
+    };
+    assert_eq!(current_count().await.unwrap(), None);
     let event = json!({"events": [{
         "id": stun_server::security::new_id(), "ended_at": stun_server::db::now(), "duration_seconds": 60, "transport": "quic"
     }]});
@@ -1170,6 +1185,16 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    for count in [2, 0] {
+        heartbeat(&credential)
+            .header("x-swarm-quic-connections", count)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(current_count().await.unwrap(), Some(count));
+    }
     let mut private = event.clone();
     private["events"][0]["title"] = json!("Private fixture");
     assert_eq!(
@@ -1213,6 +1238,7 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    assert_eq!(current_count().await.unwrap(), None);
     let result: Value = owner
         .request(Method::GET, &stats)
         .send()

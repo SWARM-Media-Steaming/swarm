@@ -278,7 +278,7 @@ async function loadPlatformServers() {
         devices.append(heading);
         for (const device of rows) {
           const row = document.createElement("p");
-          row.textContent = `${device.name} · Last seen ${localDate(device.last_seen_at)} `;
+          row.textContent = `${device.name} · ${device.online ? "Online" : "Offline"} · Last seen ${localDate(device.last_seen_at)} `;
           action("Revoke", async () => {
             if (!confirm(`Revoke "${device.name}" on this server?`)) return;
             await api(path + "/devices/" + encodeURIComponent(device.id), { method: "DELETE" });

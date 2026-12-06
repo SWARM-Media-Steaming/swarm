@@ -238,6 +238,7 @@ struct Heartbeat {
 struct HeartbeatStatus {
     server_id: String,
     analytics: bool,
+    connection_reports: bool,
 }
 
 async fn heartbeat(
@@ -283,6 +284,7 @@ async fn heartbeat(
     Ok(Json(HeartbeatStatus {
         server_id,
         analytics,
+        connection_reports: true,
     }))
 }
 
@@ -520,6 +522,13 @@ async fn set_preferences(
     .execute(&mut *tx)
     .await?;
     if !request.analytics {
+        sqlx::query(
+            "DELETE FROM connection_reports WHERE server_id IN
+                (SELECT id FROM media_servers WHERE owner_user_id = $1)",
+        )
+        .bind(&user.user_id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "DELETE FROM server_connection_counts WHERE server_id IN
                 (SELECT id FROM media_servers WHERE owner_user_id = $1)",

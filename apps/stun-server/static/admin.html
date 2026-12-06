@@ -44,7 +44,10 @@
     <h2>Platform activity</h2>
     <p id="storeStatus" role="status"></p>
     <dl id="totals"></dl>
-    <p>Current counts use recent opt-in QUIC reports. Peak concurrency uses completed opt-in sessions within the retained part of the selected range.</p>
+    <p>Current counts use the last three minutes of QUIC reports. Peak concurrency includes sampled fleet totals and overlaps among retained sessions.</p>
+    <h2>Connection quality</h2>
+    <p>Rates cover opt-in reports with outcome and path counts. Bandwidth uses transferred bytes from completed connections.</p>
+    <dl id="quality"></dl>
     <h2>Active devices and servers</h2>
     <table>
       <thead><tr><th>Activity</th><th>24 hours</th><th>7 days</th><th>30 days</th></tr></thead>
@@ -66,6 +69,22 @@
     <table>
       <thead><tr><th scope="col">Platform</th><th scope="col">Devices</th></tr></thead>
       <tbody id="devicePlatforms"></tbody>
+    </table>
+    <h2>Remote device versions</h2>
+    <table>
+      <thead><tr><th>Platform</th><th>App version</th><th>Devices</th></tr></thead>
+      <tbody id="deviceVersions"></tbody>
+    </table>
+    <h2>Application error trends</h2>
+    <table>
+      <thead><tr><th>UTC date</th><th>Handshake failures</th><th>Hole-punch failures</th><th>Stream errors</th></tr></thead>
+      <tbody id="errors"></tbody>
+    </table>
+    <p id="emptyReports" hidden>No connection reports for this date range.</p>
+    <h2>Registration growth</h2>
+    <table>
+      <thead><tr><th>UTC date</th><th>Accounts</th><th>Servers</th><th>Remote devices</th></tr></thead>
+      <tbody id="population"></tbody>
     </table>
   </section>
 </main>

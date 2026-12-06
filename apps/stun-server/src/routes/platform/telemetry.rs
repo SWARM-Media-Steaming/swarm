@@ -8,6 +8,7 @@ use serde::Deserialize;
 use sqlx::AnyPool;
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use swarm_core::rest::ConnectionReport;
 
 pub(super) const DAY: i64 = 86400;
 
@@ -34,7 +35,10 @@ pub(super) async fn peak_connections(
          ), running AS (
              SELECT SUM(delta) OVER (ORDER BY at) AS connections FROM by_time WHERE at < $2
          )
-         SELECT CAST(MAX(connections) AS BIGINT) FROM running",
+         SELECT CAST(MAX(connections) AS BIGINT) FROM (
+             SELECT connections FROM running UNION ALL
+             SELECT peak FROM daily_peak_connections WHERE day >= $1 AND day <= $2
+         ) AS observed",
     )
     .bind(since)
     .bind(until)
@@ -58,6 +62,16 @@ pub(super) async fn record_quic_count(
     .execute(&mut *tx)
     .await?;
     if allowed.rows_affected() != 0 {
+        let ts = now();
+        let day = ts / DAY * DAY;
+        // Serialize samples across servers before computing the fleet total.
+        sqlx::query(
+            "INSERT INTO daily_peak_connections (day, peak) VALUES ($1, 0)
+             ON CONFLICT (day) DO UPDATE SET peak = daily_peak_connections.peak",
+        )
+        .bind(day)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "INSERT INTO server_connection_counts (server_id, sampled_at, active_quic)
              SELECT id, CAST($1 AS BIGINT), CAST($2 AS BIGINT)
@@ -65,12 +79,18 @@ pub(super) async fn record_quic_count(
              ON CONFLICT (server_id) DO UPDATE SET
                  sampled_at = excluded.sampled_at, active_quic = excluded.active_quic",
         )
-        .bind(now())
+        .bind(ts)
         .bind(i64::from(count))
         .bind(server)
         .bind(credential_hash)
         .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "UPDATE daily_peak_connections SET peak = (
+                SELECT CAST(CASE WHEN SUM(active_quic) > peak THEN SUM(active_quic) ELSE peak END AS BIGINT)
+                FROM server_connection_counts WHERE sampled_at >= $1
+             ) WHERE day = $2",
+        ).bind(ts - ONLINE_WINDOW).bind(day).execute(&mut *tx).await?;
     }
     tx.commit().await
 }
@@ -113,6 +133,8 @@ struct Event {
 #[serde(deny_unknown_fields)]
 pub(super) struct Batch {
     events: Vec<Event>,
+    #[serde(default)]
+    reports: Vec<ConnectionReport>,
 }
 
 pub(super) async fn ingest(
@@ -127,13 +149,26 @@ pub(super) async fn ingest(
     let hash = bearer_hash(&headers)?;
     let ts = now();
     let mut ids = HashSet::new();
-    if batch.events.is_empty()
+    if (batch.events.is_empty() && batch.reports.is_empty())
         || batch.events.len() > 32
         || batch.events.iter().any(|event| {
             !valid_hex(&event.id, 32)
                 || !ids.insert(&event.id)
                 || !(0..=DAY).contains(&event.duration_seconds)
                 || !(ts - DAY..=ts + 300).contains(&event.ended_at)
+        })
+        || batch.reports.len() > 3
+        || batch.reports.iter().any(|report| {
+            let completed = u64::from(report.direct) + u64::from(report.relayed);
+            let observations = completed
+                + u64::from(report.handshake_failures)
+                + u64::from(report.punch_failures)
+                + u64::from(report.stream_errors);
+            !valid_hex(&report.id, 32)
+                || report.day % DAY != 0
+                || !(ts / DAY * DAY - DAY..=ts + 300).contains(&report.day)
+                || !(1..=32).contains(&observations)
+                || report.bytes > completed * (1_u64 << 42)
         })
     {
         return Err(AppError::bad_request(
@@ -161,7 +196,8 @@ pub(super) async fn ingest(
         return Err(AppError::forbidden("optional analytics are disabled"));
     }
     let previous: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM connection_events WHERE server_id = $1 AND occurred_at >= $2",
+        "SELECT (SELECT COUNT(*) FROM connection_events WHERE server_id = $1 AND occurred_at >= $2)
+              + (SELECT COUNT(*) FROM connection_reports WHERE server_id = $1 AND day >= $2)",
     )
     .bind(&server)
     .bind(ts - 2 * DAY)
@@ -170,9 +206,41 @@ pub(super) async fn ingest(
     if previous >= 4096 {
         return Err(AppError::too_many_requests());
     }
-    // Stable client event IDs make retries idempotent. Values are bound.
-    let mut values = Vec::with_capacity(batch.events.len());
-    for index in 0..batch.events.len() {
+    for report in batch.reports {
+        sqlx::query(
+            "INSERT INTO connection_reports (server_id, report_id, day, direct, relayed,
+                handshake_failures, punch_failures, stream_errors, bytes)
+             SELECT id, $1, $2, $3, $4, $5, $6, $7, $8 FROM media_servers
+             WHERE id = $9 AND credential_hash = $10 ON CONFLICT (server_id, report_id) DO NOTHING",
+        )
+        .bind(report.id)
+        .bind(report.day)
+        .bind(i64::from(report.direct))
+        .bind(i64::from(report.relayed))
+        .bind(i64::from(report.handshake_failures))
+        .bind(i64::from(report.punch_failures))
+        .bind(i64::from(report.stream_errors))
+        .bind(report.bytes as i64)
+        .bind(&server)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !batch.events.is_empty() {
+        insert_events(&mut tx, &server, &hash, batch.events).await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn insert_events(
+    tx: &mut sqlx::AnyConnection,
+    server: &str,
+    hash: &str,
+    events: Vec<Event>,
+) -> sqlx::Result<()> {
+    let mut values = Vec::with_capacity(events.len());
+    for index in 0..events.len() {
         let p = index * 4 + 3;
         values.push(format!(
             "({d}{p}, {d}{}, {d}{}, {d}{})",
@@ -191,16 +259,15 @@ pub(super) async fn ingest(
          ON CONFLICT (server_id, event_id) DO NOTHING", values.join(", ")
     );
     let mut query = sqlx::query(&statement).bind(server).bind(hash);
-    for event in batch.events {
+    for event in events {
         query = query
             .bind(event.id)
             .bind(event.ended_at)
             .bind(event.transport.as_str())
             .bind(event.duration_seconds);
     }
-    query.execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    query.execute(tx).await?;
+    Ok(())
 }
 
 pub(super) async fn maintain(pool: &AnyPool, ts: i64) -> sqlx::Result<()> {
@@ -216,6 +283,32 @@ pub(super) async fn maintain(pool: &AnyPool, ts: i64) -> sqlx::Result<()> {
     }
     // Use complete UTC days and leave headroom for the job interval.
     let cutoff = ((ts / DAY) - 28) * DAY;
+    sqlx::query(
+        "INSERT INTO daily_connection_reports (day, direct, relayed, handshake_failures,
+            punch_failures, stream_errors, bytes)
+         SELECT day, SUM(direct), SUM(relayed), SUM(handshake_failures), SUM(punch_failures),
+                SUM(stream_errors), SUM(bytes)
+         FROM connection_reports WHERE day < $1 GROUP BY day",
+    )
+    .bind(cutoff)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM connection_reports WHERE day < $1")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO daily_population (day, accounts, servers, devices)
+         SELECT CAST($1 AS BIGINT),
+          (SELECT COUNT(*) FROM users WHERE NOT EXISTS (SELECT 1 FROM swarms s
+            JOIN managed_swarm_owners o ON o.swarm_id = s.id WHERE s.owner_user_id = users.id)),
+          (SELECT COUNT(*) FROM media_servers), (SELECT COUNT(*) FROM registered_remote_clients)
+         WHERE 1=1 ON CONFLICT (day) DO UPDATE SET accounts = excluded.accounts,
+             servers = excluded.servers, devices = excluded.devices",
+    )
+    .bind(ts / DAY * DAY)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO daily_metrics (day, transport, connections, duration_seconds)
          SELECT (occurred_at / 86400) * 86400, transport, COUNT(*),
@@ -288,7 +381,9 @@ mod tests {
                 ('server', '11111111111111111111111111111111', 1728000, 'quic', 12),
                 ('server', '22222222222222222222222222222222', 1728050, 'quic', 30),
                 ('server', '33333333333333333333333333333333', 8630000, 'quic', 5);
-             INSERT INTO server_connection_counts VALUES ('server', 8639900, 3);",
+             INSERT INTO server_connection_counts VALUES ('server', 8639900, 3);
+             INSERT INTO connection_reports VALUES
+                ('server', '11111111111111111111111111111111', 1728000, 2, 1, 2, 3, 1, 8192);",
         ).execute(&pool).await.unwrap();
         assert_eq!(current_quic_connections(&pool, ts).await.unwrap(), Some(3));
         assert_eq!(
@@ -313,6 +408,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(samples, 0);
+        let report: Vec<(i64, i64, i64)> =
+            sqlx::query_as("SELECT direct, punch_failures, bytes FROM daily_connection_reports")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(report, [(2, 3, 8192)]);
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connection_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
         pool.close().await;
         std::fs::remove_file(path).unwrap();
     }

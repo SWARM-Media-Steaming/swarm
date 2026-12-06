@@ -29,6 +29,19 @@ pub async fn connect(database_path: &str) -> sqlx::Result<sqlx::AnyPool> {
     ))
     .execute(&migrated)
     .await?;
+    let mut tx = migrated.begin_with("BEGIN IMMEDIATE").await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    if version < 5 {
+        sqlx::raw_sql(include_str!("../migrations/0005_operational_metrics.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("PRAGMA user_version=5")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     migrated.close().await;
     sqlx::any::AnyPoolOptions::new()
         .max_connections(8)

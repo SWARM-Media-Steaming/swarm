@@ -13,6 +13,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -191,6 +192,25 @@ struct DevicePlatform {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+struct Population {
+    day: i64,
+    accounts: i64,
+    servers: i64,
+    devices: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ConnectionTotals {
+    day: i64,
+    direct: i64,
+    relayed: i64,
+    handshake_failures: i64,
+    punch_failures: i64,
+    stream_errors: i64,
+    bytes: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
 struct Activity {
     daily: i64,
     weekly: i64,
@@ -208,6 +228,9 @@ struct Metrics {
     active_remote_devices: Activity,
     server_versions: Vec<Distribution>,
     device_platforms: Vec<DevicePlatform>,
+    device_versions: Vec<Distribution>,
+    population_trend: Vec<Population>,
+    connection_reports: Vec<ConnectionTotals>,
     current_quic_connections: Option<i64>,
     peak_connections: Option<i64>,
     connection_trend: Vec<Day>,
@@ -272,21 +295,18 @@ async fn metrics(
     .bind(ts - 30 * DAY)
     .fetch_one(&state.app.db)
     .await?;
-    let platforms: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+    let platforms: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "WITH remote_devices AS (
              SELECT CASE
                  WHEN d.platform IN ('android-tv', 'fire-tv', 'roku', 'tvos', 'android', 'ios',
                                      'macos', 'windows', 'linux', 'web') THEN d.platform
                  ELSE 'other'
-             END AS platform, d.last_seen_at
-             FROM devices d WHERE d.revoked_at IS NULL AND d.device_type IN ('client', 'both')
-             AND EXISTS (SELECT 1 FROM media_servers m JOIN swarm_devices sd ON sd.swarm_id = m.swarm_id
-                         WHERE sd.device_id = d.id)
+             END AS platform, d.app_version, d.last_seen_at FROM registered_remote_clients d
          )
-         SELECT platform, COUNT(*), COUNT(CASE WHEN last_seen_at >= $1 THEN 1 END),
+         SELECT platform, app_version, COUNT(*), COUNT(CASE WHEN last_seen_at >= $1 THEN 1 END),
                 COUNT(CASE WHEN last_seen_at >= $2 THEN 1 END),
                 COUNT(CASE WHEN last_seen_at >= $3 THEN 1 END)
-         FROM remote_devices GROUP BY platform ORDER BY platform",
+         FROM remote_devices GROUP BY platform, app_version",
     )
     .bind(ts - DAY)
     .bind(ts - 7 * DAY)
@@ -299,16 +319,53 @@ async fn metrics(
         weekly: 0,
         monthly: 0,
     };
-    let device_platforms = platforms
+    let mut versions = BTreeMap::new();
+    let mut platform_counts = BTreeMap::new();
+    for (platform, raw_version, total, daily, weekly, monthly) in platforms {
+        devices += total;
+        active_remote_devices.daily += daily;
+        active_remote_devices.weekly += weekly;
+        active_remote_devices.monthly += monthly;
+        *platform_counts.entry(platform.clone()).or_insert(0) += total;
+        let version = raw_version
+            .split(['-', '+'])
+            .next()
+            .filter(|v| super::valid_version(v))
+            .unwrap_or("unknown");
+        *versions.entry((platform, version.to_owned())).or_insert(0) += total;
+    }
+    let device_platforms = platform_counts
         .into_iter()
-        .map(|(platform, total, daily, weekly, monthly)| {
-            devices += total;
-            active_remote_devices.daily += daily;
-            active_remote_devices.weekly += weekly;
-            active_remote_devices.monthly += monthly;
-            DevicePlatform { platform, total }
+        .map(|(platform, total)| DevicePlatform { platform, total })
+        .collect();
+    let device_versions = versions
+        .into_iter()
+        .map(|((platform, app_version), total)| Distribution {
+            platform,
+            app_version,
+            total,
         })
         .collect();
+    let today = ts / DAY * DAY;
+    let mut population_trend: Vec<Population> = sqlx::query_as(
+        "SELECT day, accounts, servers, devices FROM daily_population WHERE day >= $1 AND day < $2 ORDER BY day",
+    ).bind(since).bind(today).fetch_all(&state.telemetry).await?;
+    population_trend.push(Population {
+        day: today,
+        accounts,
+        servers,
+        devices,
+    });
+    let connection_reports = sqlx::query_as(
+        "SELECT day, CAST(SUM(direct) AS BIGINT) AS direct, CAST(SUM(relayed) AS BIGINT) AS relayed,
+                CAST(SUM(handshake_failures) AS BIGINT) AS handshake_failures,
+                CAST(SUM(punch_failures) AS BIGINT) AS punch_failures,
+                CAST(SUM(stream_errors) AS BIGINT) AS stream_errors, CAST(SUM(bytes) AS BIGINT) AS bytes
+         FROM (SELECT day, direct, relayed, handshake_failures, punch_failures, stream_errors, bytes
+               FROM connection_reports WHERE day >= $1
+               UNION ALL SELECT day, direct, relayed, handshake_failures, punch_failures, stream_errors, bytes
+               FROM daily_connection_reports WHERE day >= $1) AS reports GROUP BY day ORDER BY day",
+    ).bind(since).fetch_all(&state.telemetry).await?;
     let server_versions = sqlx::query_as(
         "SELECT platform, app_version, COUNT(*) AS total FROM media_servers GROUP BY platform, app_version",
     ).fetch_all(&state.app.db).await?;
@@ -325,7 +382,9 @@ async fn metrics(
     ).bind(since).fetch_all(&state.telemetry).await?;
     let current_quic_connections =
         telemetry::current_quic_connections(&state.telemetry, ts).await?;
-    let peak_connections = telemetry::peak_connections(&state.telemetry, since, ts).await?;
+    let peak_connections = telemetry::peak_connections(&state.telemetry, since, ts)
+        .await?
+        .max(current_quic_connections);
     sqlx::query(
         "INSERT INTO platform_admin_audit (id, created_at, action) VALUES ($1, $2, 'view_metrics')",
     )
@@ -343,6 +402,9 @@ async fn metrics(
         active_remote_devices,
         server_versions,
         device_platforms,
+        device_versions,
+        population_trend,
+        connection_reports,
         current_quic_connections,
         peak_connections,
         connection_trend,

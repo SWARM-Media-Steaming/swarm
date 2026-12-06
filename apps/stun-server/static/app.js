@@ -57,7 +57,8 @@ document.getElementById("authForm").addEventListener("submit", async (event) => 
       await api("/api/v1/auth/register", { method: "POST", body: { email, password } });
       alertBox("success", "Account created — signing you in…");
     }
-    await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
+    const session = await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
+    if (enrollment) enrollingEmail = session.email;
     await boot();
   } catch (err) {
     alertBox("danger", err.message);
@@ -74,6 +75,7 @@ document.getElementById("forgotLink").addEventListener("click", async (event) =>
 
 document.getElementById("logoutBtn").addEventListener("click", async () => {
   await api("/api/v1/auth/logout", { method: "POST" });
+  enrollingEmail = null;
   location.hash = "";
   await boot();
 });
@@ -215,6 +217,8 @@ async function handleHashTokens() {
 
 // The link is in a fragment so neither the web request nor proxy logs see it.
 let enrollment = location.hash.match(/^#enroll=([0-9a-f]{64})$/)?.[1] || null;
+let enrollingEmail = null;
+let pendingClaim = null;
 if (enrollment) history.replaceState(null, "", location.pathname + location.search);
 const platform = "/api/platform/v1";
 
@@ -292,13 +296,22 @@ async function loadPlatformServers() {
   }
 }
 
+function claimEnrollment() {
+  if (!pendingClaim && enrollment) {
+    pendingClaim = api(platform + "/enrollments/claim", { method: "POST", body: { token: enrollment } })
+      .then(() => {
+        enrollment = null;
+        document.getElementById("enrollmentPanel").classList.add("d-none");
+        alertBox("success", "Media server linked to your account.");
+      })
+      .catch(err => alertBox("danger", err.message))
+      .finally(() => { pendingClaim = null; });
+  }
+  return pendingClaim;
+}
 document.getElementById("confirmEnrollment").onclick = async () => {
-  try {
-    await api(platform + "/enrollments/claim", { method: "POST", body: { token: enrollment } });
-    enrollment = null;
-    alertBox("success", "Media server linked to your account.");
-    await boot();
-  } catch (err) { alertBox("danger", err.message); }
+  await claimEnrollment();
+  await loadPlatformServers().catch(err => alertBox("danger", err.message));
 };
 document.getElementById("resendVerification").onclick = async () => {
   try {
@@ -340,11 +353,14 @@ async function boot() {
   document.getElementById("enrollmentStatus").textContent = session.email_verified
     ? `Register this media server to ${session.email}.`
     : session.authenticated
-      ? "Verify your email, then return to this tab and refresh your account status by signing in again or opening the server link anew."
-      : "Sign in or create an account to continue.";
+      ? "Verify your email, then return to this tab to finish linking your media server."
+      : "Sign in or create an account to register this media server to your account.";
   document.getElementById("resendVerification").classList.toggle("d-none", !!session.email_verified);
   if (session.authenticated) {
     document.getElementById("navEmail").textContent = session.email;
+    if (enrollment && session.email_verified && enrollingEmail && enrollingEmail === session.email) {
+      await claimEnrollment();
+    }
     await Promise.all([loadSwarms(), loadMyDevices(), loadPlatformServers()]);
   }
 }

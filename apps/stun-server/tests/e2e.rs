@@ -1152,6 +1152,7 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         .await
         .unwrap();
     assert_eq!(beat["analytics"], false);
+    assert_eq!(beat["connection_reports"], true);
     heartbeat(&credential)
         .header("x-swarm-quic-connections", 2)
         .send()
@@ -1195,6 +1196,34 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
             .unwrap();
         assert_eq!(current_count().await.unwrap(), Some(count));
     }
+    let peak: i64 = sqlx::query_scalar("SELECT MAX(peak) FROM daily_peak_connections")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(peak, 2);
+    let day = stun_server::db::now() / 86400 * 86400;
+    let report = json!({"events": [], "reports": [{
+        "id": stun_server::security::new_id(), "day": day, "direct": 2, "relayed": 1,
+        "handshake_failures": 1, "punch_failures": 2, "stream_errors": 3, "bytes": 8192
+    }]});
+    for _ in 0..2 {
+        telemetry(&report)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let reports: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT direct, relayed, handshake_failures, punch_failures, stream_errors, bytes FROM connection_reports"
+    ).fetch_all(&db).await.unwrap();
+    assert_eq!(reports, [(2, 1, 1, 2, 3, 8192)]);
+    let mut invalid = report.clone();
+    invalid["reports"][0]["message"] = json!("private diagnostic");
+    assert_eq!(
+        telemetry(&invalid).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let mut private = event.clone();
     private["events"][0]["title"] = json!("Private fixture");
     assert_eq!(
@@ -1239,6 +1268,11 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         .error_for_status()
         .unwrap();
     assert_eq!(current_count().await.unwrap(), None);
+    let reports: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connection_reports")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(reports, 0);
     let result: Value = owner
         .request(Method::GET, &stats)
         .send()

@@ -5,11 +5,14 @@ use crate::ServerCore;
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use swarm_core::rest::ConnectionReport;
+use swarm_media::serve::QuicObservation;
 use tokio::sync::{mpsc, Mutex};
 
 pub(crate) const LINK_FILE: &str = "platform-link";
@@ -33,14 +36,66 @@ struct Enrollment {
 struct Heartbeat {
     server_id: String,
     analytics: bool,
+    #[serde(default)]
+    connection_reports: bool,
+}
+
+struct Observation {
+    id: String,
+    ended_at: u64,
+    activity: QuicObservation,
 }
 
 #[derive(Serialize)]
-struct Event {
-    id: String,
+struct Event<'a> {
+    id: &'a str,
     ended_at: u64,
     duration_seconds: u64,
     transport: &'static str,
+}
+
+#[derive(Serialize)]
+struct Batch<'a> {
+    events: Vec<Event<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<ConnectionReport>,
+}
+
+fn batch(observations: &[Observation], include_reports: bool) -> Batch<'_> {
+    let mut events = Vec::new();
+    let mut reports = BTreeMap::new();
+    for observation in observations {
+        if let QuicObservation::Closed { duration, .. } = observation.activity {
+            events.push(Event {
+                id: &observation.id,
+                ended_at: observation.ended_at,
+                duration_seconds: duration.as_secs().min(86400),
+                transport: "quic",
+            });
+        }
+        if include_reports {
+            let day = (observation.ended_at / 86400 * 86400) as i64;
+            let report = reports.entry(day).or_insert_with(|| ConnectionReport {
+                id: observation.id.clone(),
+                day,
+                ..Default::default()
+            });
+            match observation.activity {
+                QuicObservation::Closed { bytes, .. } => {
+                    // Both the listener and the hole-punch responder terminate direct QUIC.
+                    report.direct += 1;
+                    report.bytes += bytes.min(1 << 42);
+                }
+                QuicObservation::HandshakeFailed => report.handshake_failures += 1,
+                QuicObservation::PunchFailed => report.punch_failures += 1,
+                QuicObservation::StreamError => report.stream_errors += 1,
+            }
+        }
+    }
+    Batch {
+        events,
+        reports: reports.into_values().collect(),
+    }
 }
 
 pub(crate) struct Platform {
@@ -106,13 +161,12 @@ impl Platform {
         let (send, mut events) = mpsc::channel(128);
         let analytics = core.platform.analytics.clone();
         core.service
-            .observe_quic_connections(Arc::new(move |duration| {
+            .observe_quic_activity(Arc::new(move |activity| {
                 if analytics.load(Ordering::Relaxed) {
-                    let _ = send.try_send(Event {
+                    let _ = send.try_send(Observation {
                         id: hex::encode(rand::random::<[u8; 16]>()),
                         ended_at: crate::unix_now(),
-                        duration_seconds: duration.as_secs().min(86400),
-                        transport: "quic",
+                        activity,
                     });
                 }
             }));
@@ -121,6 +175,7 @@ impl Platform {
             let mut last_heartbeat = None;
             let mut last_consent = None;
             let mut last_server = None;
+            let mut include_reports = false;
             let mut pending = Vec::with_capacity(32);
             let mut retries = 0;
             let mut retry_at = Instant::now();
@@ -132,6 +187,7 @@ impl Platform {
                     let share_count =
                         last_consent.is_some_and(|at: Instant| at.elapsed() < ANALYTICS_LEASE);
                     if let Some(heartbeat) = platform.refresh(&core, share_count).await {
+                        include_reports = heartbeat.as_ref().is_some_and(|h| h.connection_reports);
                         let current =
                             heartbeat.map(|heartbeat| (heartbeat.server_id, heartbeat.analytics));
                         if last_server.as_ref() != current.as_ref().map(|(id, _)| id) {
@@ -155,12 +211,13 @@ impl Platform {
                     while events.try_recv().is_ok() {}
                     retries = 0;
                 } else if Instant::now() >= retry_at {
-                    while pending.len() < 32 {
+                    // Freeze the batch on retry so its daily counters and IDs stay paired.
+                    while retries == 0 && pending.len() < 32 {
                         let Ok(event) = events.try_recv() else { break };
                         pending.push(event);
                     }
                     if !pending.is_empty() {
-                        if platform.flush(&core, &pending).await || retries == 4 {
+                        if platform.flush(&core, &pending, include_reports).await || retries == 4 {
                             pending.clear();
                             retries = 0;
                         } else {
@@ -293,7 +350,16 @@ impl Platform {
         Some(None)
     }
 
-    async fn flush(&self, core: &ServerCore, events: &[Event]) -> bool {
+    async fn flush(
+        &self,
+        core: &ServerCore,
+        observations: &[Observation],
+        include_reports: bool,
+    ) -> bool {
+        let payload = batch(observations, include_reports);
+        if payload.events.is_empty() && payload.reports.is_empty() {
+            return true;
+        }
         let (Some(link), Some((url, swarm_id))) = (
             read(&core.data_dir.join(LINK_FILE)).ok().flatten(),
             Self::server_origin(core).await,
@@ -310,7 +376,7 @@ impl Platform {
             .http
             .post(url.join("/api/platform/v1/telemetry").unwrap())
             .bearer_auth(token)
-            .json(&serde_json::json!({ "events": events }))
+            .json(&payload)
             .send()
             .await;
         response.is_ok_and(|response| {
@@ -328,6 +394,57 @@ impl Platform {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_batch_by_utc_day_and_preserve_legacy_events() {
+        let inputs = [
+            Observation {
+                id: "a".into(),
+                ended_at: 86399,
+                activity: QuicObservation::HandshakeFailed,
+            },
+            Observation {
+                id: "b".into(),
+                ended_at: 86400,
+                activity: QuicObservation::Closed {
+                    duration: Duration::from_secs(9),
+                    bytes: 1234,
+                },
+            },
+            Observation {
+                id: "c".into(),
+                ended_at: 86401,
+                activity: QuicObservation::PunchFailed,
+            },
+            Observation {
+                id: "d".into(),
+                ended_at: 86402,
+                activity: QuicObservation::StreamError,
+            },
+        ];
+        let payload = batch(&inputs, true);
+        assert_eq!(payload.events.len(), 1);
+        assert_eq!(payload.reports.len(), 2);
+        assert_eq!(payload.reports[0].handshake_failures, 1);
+        let day = &payload.reports[1];
+        assert_eq!(
+            (
+                day.day,
+                day.direct,
+                day.bytes,
+                day.punch_failures,
+                day.stream_errors
+            ),
+            (86400, 1, 1234, 1, 1)
+        );
+        let legacy = serde_json::to_value(batch(&inputs, false)).unwrap();
+        assert_eq!(
+            legacy,
+            serde_json::json!({"events": [{"id":"b","ended_at":86400,"duration_seconds":9,"transport":"quic"}]})
+        );
+    }
+
     #[test]
     fn enroll_only_at_a_validated_origin() {
         assert!(super::origin("https://service.example").is_some());

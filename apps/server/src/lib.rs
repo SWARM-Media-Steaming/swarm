@@ -1898,6 +1898,7 @@ impl ServerCore {
                         tokio::spawn(serve_connection(connection, Arc::clone(&self.service)));
                     }
                     Err(err) => {
+                        self.service.record_quic_activity(swarm_media::serve::QuicObservation::PunchFailed);
                         tracing::debug!(peer = %from, %err, "hole-punch negotiation failed")
                     }
                 }

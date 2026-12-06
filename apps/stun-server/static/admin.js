@@ -30,6 +30,47 @@ function addRow(parent, ...values) {
   parent.append(row);
 }
 
+function addTotal(parent, label, value) {
+  const group = document.createElement("div");
+  const term = document.createElement("dt");
+  const count = document.createElement("dd");
+  term.textContent = label;
+  count.textContent = value?.toLocaleString() ?? "Unavailable";
+  group.append(term, " ", count);
+  parent.append(group, "\n");
+}
+
+function renderReports(rows, days) {
+  const quality = document.getElementById("quality");
+  const errors = document.getElementById("errors");
+  quality.replaceChildren();
+  errors.replaceChildren();
+  document.getElementById("emptyReports").hidden = rows.length > 0;
+  let direct = 0, relayed = 0, failed = 0, bytes = 0;
+  for (const row of rows) {
+    direct += row.direct;
+    relayed += row.relayed;
+    failed += row.handshake_failures + row.punch_failures;
+    bytes += row.bytes;
+    addRow(errors, utcDate(row.day), row.handshake_failures, row.punch_failures, row.stream_errors);
+  }
+  const completed = direct + relayed;
+  const attempts = completed + failed;
+  const percent = (count, total) => total ? (100 * count / total).toFixed(1) + "%" : null;
+  const now = Date.now() / 1000;
+  const seconds = Math.max(1, (Number(days) - 1) * 86400 + now % 86400);
+  addTotal(quality, "Connection success rate", percent(completed, attempts));
+  addTotal(quality, "Connection failure rate", percent(failed, attempts));
+  addTotal(quality, "Direct connections", percent(direct, completed));
+  addTotal(quality, "Relayed connections", percent(relayed, completed));
+  addTotal(quality, "Aggregate transfer", rows.length ? (bytes / 1048576).toFixed(2) + " MiB" : null);
+  addTotal(quality, "Average bandwidth in range", rows.length ? (bytes * 8 / seconds / 1000000).toFixed(3) + " Mbps" : null);
+}
+
+function utcDate(day) {
+  return new Date(day * 1000).toISOString().slice(0, 10);
+}
+
 async function showMetrics() {
   try {
     const days = document.getElementById("range").value;
@@ -50,13 +91,7 @@ async function showMetrics() {
       ["Current QUIC connections", metrics.current_quic_connections],
       ["Peak concurrent connections", metrics.peak_connections],
     ]) {
-      const group = document.createElement("div");
-      const term = document.createElement("dt");
-      const value = document.createElement("dd");
-      term.textContent = label;
-      value.textContent = count?.toLocaleString() ?? "Unavailable";
-      group.append(term, value);
-      totals.append(group);
+      addTotal(totals, label, count);
     }
     const activity = document.getElementById("activity");
     activity.replaceChildren();
@@ -72,7 +107,7 @@ async function showMetrics() {
       volume.max = maximum;
       volume.value = row.connections;
       volume.setAttribute("aria-label", "Connections relative to the busiest day in range");
-      addRow(trend, new Date(row.day * 1000).toISOString().slice(0, 10), row.transport.toUpperCase(),
+      addRow(trend, utcDate(row.day), row.transport.toUpperCase(),
         row.connections, volume, Math.round(row.duration_seconds / row.connections) + " s");
     }
     const versions = document.getElementById("versions");
@@ -83,6 +118,13 @@ async function showMetrics() {
     devicePlatforms.replaceChildren();
     document.getElementById("emptyDevicePlatforms").hidden = platforms.length > 0;
     for (const row of platforms) addRow(devicePlatforms, row.platform, row.total);
+    const deviceVersions = document.getElementById("deviceVersions");
+    deviceVersions.replaceChildren();
+    for (const row of metrics.device_versions ?? []) addRow(deviceVersions, row.platform, row.app_version, row.total);
+    const population = document.getElementById("population");
+    population.replaceChildren();
+    for (const row of metrics.population_trend ?? []) addRow(population, utcDate(row.day), row.accounts, row.servers, row.devices);
+    renderReports(metrics.connection_reports ?? [], days);
   } catch (error) {
     if (error.status === 401) {
       login.hidden = false;

@@ -85,6 +85,10 @@ async fn import_rendezvous(pool: &PgPool, path: &str) -> sqlx::Result<()> {
         "user_preferences",
         "connection_events",
         "daily_metrics",
+        "connection_reports",
+        "daily_connection_reports",
+        "daily_peak_connections",
+        "daily_population",
         "platform_admin_audit",
     ] {
         let columns: Vec<String> =

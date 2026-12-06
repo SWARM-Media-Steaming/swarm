@@ -46,6 +46,10 @@ jobs:
           terraform -chdir=deploy/terraform/digitalocean validate
           helm lint deploy/stun-server/chart deploy/landing/chart
           node --check deploy/landing/site/app.js
+      - name: Install system dependencies for keyring/dbus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Test STUN server and client
         run: cargo test --locked -p stun-server -p swarm-stun-client
       - name: Build containers without publishing

@@ -64,8 +64,11 @@ For email verification and password resets, create the optional
 `SWARM_EMAIL_FROM` values documented in
 [the example environment file](../../stun-server/.env.example), then restart the
 deployment. Use an SMTP provider that supports an outbound port reachable from
-DigitalOcean, such as 2525 with STARTTLS. Without SMTP, the application logs
-verification and reset links.
+DigitalOcean, such as 2525 with STARTTLS. Account verification and password
+recovery require email delivery. The application does not log email links.
+
+For the opt-in PostgreSQL deployment, follow the
+[platform database runbook](platform/README.md).
 
 ## Verify
 

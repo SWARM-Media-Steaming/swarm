@@ -29,6 +29,19 @@ defaults:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: swarm_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U swarm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -44,14 +57,24 @@ jobs:
           terraform -chdir=deploy/terraform/digitalocean fmt -check
           terraform -chdir=deploy/terraform/digitalocean init -backend=false -input=false -lockfile=readonly
           terraform -chdir=deploy/terraform/digitalocean validate
+          terraform -chdir=deploy/terraform/digitalocean/platform fmt -check
+          terraform -chdir=deploy/terraform/digitalocean/platform init -backend=false -input=false
+          terraform -chdir=deploy/terraform/digitalocean/platform validate
           helm lint deploy/stun-server/chart deploy/landing/chart
+          helm lint deploy/stun-server/chart --set platform.enabled=true
           node --check deploy/landing/site/app.js
+          node --check apps/stun-server/static/app.js
+          node --check apps/stun-server/static/admin.js
       - name: Install system dependencies for keyring/dbus
         run: |
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Test STUN server and client
         run: cargo test --locked -p stun-server -p swarm-stun-client
+      - name: Test rendezvous and migration on isolated PostgreSQL
+        env:
+          SWARM_TEST_POSTGRES_URL: postgres://swarm_test@localhost:${{ job.services.postgres.ports[5432] }}/swarm_test?sslmode=disable
+        run: cargo test --locked -p stun-server
       - name: Build containers without publishing
         if: github.event_name == 'pull_request'
         run: |
@@ -115,6 +138,7 @@ jobs:
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
       SWARM_STUN_HOST: ${{ vars.SWARM_STUN_HOST }}
+      SWARM_POSTGRES_ENABLED: ${{ vars.SWARM_POSTGRES_ENABLED }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       SWARM_STUN_IMAGE: ${{ needs.publish.outputs.image }}
@@ -202,6 +226,7 @@ jobs:
             deployment/swarm-stun --timeout=5m
           kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
           python3 deploy/stun-server/scripts/probe.py "$SWARM_STUN_HOST" --expected-ip "$SWARM_STUN_IP" --timeout 300
+          curl --fail --silent --retry 3 --retry-all-errors --max-time 5 "https://$SWARM_STUN_HOST/ready"
       - name: Verify landing page rollout and HTTPS
         if: ${{ !cancelled() && steps.applications.outcome == 'success' }}
         run: |

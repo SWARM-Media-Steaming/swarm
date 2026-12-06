@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod devices;
 pub mod managed;
+pub mod platform;
 pub mod swarms;
 pub mod ws;
 
@@ -69,11 +70,23 @@ impl Modify for SecuritySchemes {
 }
 
 pub fn build_router(state: SharedState, static_dir: Option<&str>) -> Router {
+    let telemetry = state.db.clone();
+    build_router_with_telemetry(state, static_dir, telemetry)
+}
+
+pub fn build_router_with_telemetry(
+    state: SharedState,
+    static_dir: Option<&str>,
+    telemetry: sqlx::AnyPool,
+) -> Router {
+    let platform = platform::router(state.clone(), telemetry);
     let api = Router::new()
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/session", get(auth::session))
+        .route("/auth/account", delete(auth::delete_account))
+        .route("/auth/resend-verification", post(auth::resend_verification))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/verify", post(auth::verify_email))
         .route("/auth/request-reset", post(auth::request_reset))
@@ -109,7 +122,9 @@ pub fn build_router(state: SharedState, static_dir: Option<&str>) -> Router {
 
     let mut router = Router::new()
         .nest("/api/v1", api)
+        .nest("/api/platform/v1", platform)
         .route("/health", get(|| async { "ok" }))
+        .route("/ready", get(readiness))
         .merge(
             utoipa_swagger_ui::SwaggerUi::new("/api/docs")
                 .url("/api/openapi.json", ApiDoc::openapi()),
@@ -118,5 +133,41 @@ pub fn build_router(state: SharedState, static_dir: Option<&str>) -> Router {
         let index = ServeFile::new(format!("{dir}/index.html"));
         router = router.fallback_service(ServeDir::new(dir).fallback(index));
     }
-    router.with_state(state)
+    router
+        .layer(axum::middleware::from_fn(response_headers))
+        .with_state(state)
+}
+
+async fn readiness(
+    axum::extract::State(state): axum::extract::State<SharedState>,
+) -> axum::http::StatusCode {
+    let check = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM platform_maintenance")
+        .fetch_one(&state.db);
+    match tokio::time::timeout(std::time::Duration::from_secs(1), check).await {
+        Ok(Ok(1)) => axum::http::StatusCode::NO_CONTENT,
+        _ => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+async fn response_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let sensitive = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    if sensitive {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }

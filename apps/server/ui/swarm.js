@@ -217,7 +217,33 @@ function swarmLinkStatusHtml(status) {
   return "";
 }
 
+const platformAccountBtn = document.getElementById("platformAccountBtn");
+platformAccountBtn.addEventListener("click", async () => {
+  platformAccountBtn.disabled = true;
+  try {
+    await invoke("platform_open_enrollment");
+    showToast("Finish linking this server in your browser.", "success");
+  } catch (error) {
+    showToast(String(error), "error");
+  } finally {
+    platformAccountBtn.disabled = false;
+  }
+});
+
+async function refreshPlatformAccountStatus() {
+  try {
+    const registered = await invoke("platform_account_registered");
+    document.getElementById("platformAccountStatus").textContent = registered
+      ? "This server is registered. You can renew its account credential here."
+      : "Link this media server to manage it from your SWARM account.";
+    platformAccountBtn.textContent = registered ? "Renew server credential" : "Link this server";
+  } catch {
+    // Leave the enrollment action available during startup.
+  }
+}
+
 async function refreshSwarmLinkStatus() {
+  void refreshPlatformAccountStatus();
   let status;
   try {
     status = await invoke("get_swarm_link_status");

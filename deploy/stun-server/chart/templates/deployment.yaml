@@ -49,7 +49,21 @@ spec:
               value: "/state/swarm.sqlite"
             - name: SWARM_REFLECTOR_PORTS
               value: "9443,3478"
+            {{- if .Values.platform.enabled }}
+            - name: SWARM_REQUIRE_SERVER_ACCOUNT
+              value: "true"
+            - name: SWARM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: swarm-postgres-runtime
+                  key: url
+            {{- end }}
           envFrom:
+            {{- if .Values.platform.enabled }}
+            - secretRef:
+                name: swarm-platform-admin
+                optional: true
+            {{- end }}
             - secretRef:
                 name: swarm-stun-smtp
                 optional: true
@@ -60,11 +74,11 @@ spec:
             - name: reflector-alt
               containerPort: 3478
               protocol: UDP
-          readinessProbe: &health
+          livenessProbe: &health
             exec:
               command: [curl, --fail, --silent, --max-time, "2", "http://127.0.0.1:8080/health"]
             timeoutSeconds: 3
-          livenessProbe: *health
+          readinessProbe: *health
           startupProbe:
             <<: *health
             failureThreshold: 30
@@ -80,6 +94,11 @@ spec:
               mountPath: /state
             - name: stun-tmp
               mountPath: /tmp
+            {{- if .Values.platform.enabled }}
+            - name: database-ca
+              mountPath: /etc/swarm/postgres
+              readOnly: true
+            {{- end }}
         - name: caddy
           image: caddy:2-alpine
           securityContext: *restricted
@@ -119,3 +138,8 @@ spec:
           emptyDir: {}
         - name: stun-tmp
           emptyDir: {}
+        {{- if .Values.platform.enabled }}
+        - name: database-ca
+          secret:
+            secretName: swarm-postgres-ca
+        {{- end }}

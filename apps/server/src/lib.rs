@@ -9,6 +9,7 @@ mod bandwidth;
 mod http_media;
 pub mod lan;
 pub mod link;
+mod platform;
 pub mod punch_connect;
 pub mod reorganize;
 mod state_db;
@@ -19,6 +20,7 @@ pub mod transcription;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
+use std::time::Duration;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -59,7 +61,8 @@ pub use state_db::{HttpMediaDeviceRecord, LocalPeerRecord, ManagedSwarmIdentity,
 /// yet (that lands with WSS presence in Phase 4) — polling is the Phase 2/3
 /// stand-in, and it keeps AllowedPeers fresh even while the desktop window is
 /// hidden and no GUI action can trigger a manual resync.
-const ROSTER_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const ROSTER_SYNC_INTERVAL: Duration = Duration::from_secs(30);
+const REMOTE_ROSTER_TTL: Duration = Duration::from_secs(24 * 3600);
 
 /// Where the STUN access token is stored at rest. See
 /// `swarm_stun_client::TokenStore`.
@@ -194,6 +197,7 @@ pub struct ServerCore {
     state_db: Arc<state_db::StateDb>,
     lan_service: lan::LanService,
     http_media: http_media::HttpMediaService,
+    platform: platform::Platform,
     /// Fingerprints from `ServerConfig::allowed_fingerprints` — kept
     /// separate so a roster sync can rebuild `allowed` as
     /// `static_fingerprints ∪ swarm_roster` without losing the static set.
@@ -511,6 +515,7 @@ impl ServerCore {
             state_db,
             lan_service,
             http_media,
+            platform: platform::Platform::new(),
             static_fingerprints,
             token_store_mode: config.token_store_mode,
             stun: Mutex::new(None),
@@ -538,6 +543,7 @@ impl ServerCore {
         // `start` returns. A failure here is no longer final: the supervisor
         // keeps retrying and also notices later network changes.
         core.load_swarm_dependents().await;
+        core.load_cached_remote_roster().await;
         if tokio::time::timeout(core.link_policy.startup_wait, core.connect_link())
             .await
             .is_err()
@@ -548,6 +554,7 @@ impl ServerCore {
             core.note_link_failure(None, "the SWARM service did not answer in time");
         }
         core.spawn_connectivity_supervisor();
+        platform::Platform::start(&core);
 
         // Mark Scanning synchronously, before returning, so a caller that
         // calls wait_for_scan() immediately after start() can never observe
@@ -1352,6 +1359,14 @@ impl ServerCore {
                 fallback_path,
             )?),
         }
+    }
+
+    pub fn platform_registered(&self) -> bool {
+        self.platform.registered()
+    }
+
+    pub async fn platform_enrollment_url(&self) -> Result<String, &'static str> {
+        self.platform.enrollment_url(self).await
     }
 
     fn managed_claim_store(&self) -> Result<TokenStore, ServerError> {
@@ -2281,6 +2296,7 @@ impl ServerCore {
         let claim_cleanup = self.managed_claim_store().and_then(|store| Ok(store.delete()?));
         // Nothing reaches this server through SWARM any more.
         self.state_db.replace_swarm_dependents(&[]).await?;
+        self.allowed.replace_remote([]);
         // Rebuilds `allowed` without the swarm roster now that no link exists.
         self.sync_roster().await?;
         self.note_not_linked();
@@ -2327,6 +2343,7 @@ impl ServerCore {
             tracing::debug!(%err, "failed to self-report peer address this cycle");
         }
 
+        let mut remote = HashSet::new();
         // Devices (TVs) that reach this server through SWARM, as opposed to
         // just being on the LAN. Remembered so an outage can be judged by
         // whether it affects anyone.
@@ -2341,13 +2358,15 @@ impl ServerCore {
                                     .insert(device.cert_fingerprint.clone(), device.name.clone());
                             }
                             client_names.insert(device.cert_fingerprint.clone(), device.name);
-                            fingerprints.insert(device.cert_fingerprint);
+                            remote.insert(device.cert_fingerprint);
                         }
                     }
                 }
                 Err(err) if err.is_unauthorized() => {
                     tracing::warn!(swarm = %swarm.name, "STUN access token was rejected (revoked?); clearing it");
                     let _ = ctx.token_store.delete();
+                    self.allowed.replace_remote([]);
+                    let _ = self.state_db.replace_swarm_dependents(&[]).await;
                     return Err(err.into());
                 }
                 Err(err) => {
@@ -2359,8 +2378,10 @@ impl ServerCore {
         // Only reached when every roster was fetched, so a transient failure
         // never wipes what is known.
         self.record_swarm_dependents(dependents).await;
-        let count = fingerprints.len();
         self.allowed.replace(fingerprints);
+        let deadline = std::time::Instant::now() + REMOTE_ROSTER_TTL;
+        self.allowed.replace_remote(remote.into_iter().map(|fingerprint| (fingerprint, deadline)));
+        let count = self.allowed.len();
         self.service.replace_client_names(client_names);
         tracing::debug!(count, "allowed-peer set synced from swarm roster(s)");
         Ok(count)
@@ -2375,6 +2396,22 @@ impl ServerCore {
         names.sort();
         names.dedup();
         self.update_link_status(|status| status.dependents = names);
+    }
+
+    async fn load_cached_remote_roster(&self) {
+        // Only a still-configured SWARM identity can use an offline cache.
+        if !self.link_wanted().await {
+            return;
+        }
+        let ttl = REMOTE_ROSTER_TTL.as_secs() as i64;
+        if let Ok(peers) = self.state_db.cached_swarm_dependents(ttl).await {
+            let now = unix_now() as i64;
+            let checked = std::time::Instant::now();
+            self.allowed.replace_remote(peers.into_iter().filter_map(|(fingerprint, updated)| {
+                let remaining = u64::try_from(updated + ttl - now).ok()?;
+                (remaining <= ttl as u64).then(|| (fingerprint, checked + Duration::from_secs(remaining)))
+            }));
+        }
     }
 
     /// Loads the remembered dependents into the status at startup, before the

@@ -7,6 +7,7 @@ pub mod db;
 pub mod email;
 pub mod error;
 pub mod hub;
+pub mod postgres;
 pub mod reflector;
 pub mod routes;
 pub mod security;

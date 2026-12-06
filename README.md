@@ -2,6 +2,9 @@
 
 A free, secure, strictly peer-to-peer media streaming suite — Plex-like, but your media never touches a cloud. People who own their music and video stream it from their own machines to their own devices, end-to-end encrypted. The hosted STUN server coordinates devices and relays hole-punch signaling only; it cannot see or decrypt media.
 
+Media server owners can [link a SWARM account](docs/guide/managed-platform.md)
+to manage servers and remote devices. TVs still pair with a code.
+
 ## TL;DR — test the Fire TV client against a local STUN + media server
 
 Everything runs on this one machine; the Fire TV just needs to be on the same Wi-Fi/LAN. No mocks — these are the same real binaries the automated tests spawn as subprocesses, just left running.

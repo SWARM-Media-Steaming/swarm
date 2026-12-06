@@ -11,7 +11,39 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
 use std::str::FromStr;
 
-pub async fn connect(database_path: &str) -> sqlx::Result<SqlitePool> {
+pub async fn connect(database_path: &str) -> sqlx::Result<sqlx::AnyPool> {
+    sqlx::any::install_default_drivers();
+    let migrated = connect_sqlite(database_path).await?;
+    sqlx::raw_sql(include_str!("../migrations/0002_platform.sql"))
+        .execute(&migrated)
+        .await?;
+    sqlx::raw_sql(
+        "DELETE FROM device_metadata WHERE key = 'peer_addr';
+         UPDATE device_activations SET metadata_json = json_remove(metadata_json, '$.peer_addr')
+         WHERE json_type(metadata_json, '$.peer_addr') IS NOT NULL;",
+    )
+    .execute(&migrated)
+    .await?;
+    migrated.close().await;
+    sqlx::any::AnyPoolOptions::new()
+        .max_connections(8)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                for pragma in [
+                    "PRAGMA foreign_keys=ON",
+                    "PRAGMA busy_timeout=5000",
+                    "PRAGMA synchronous=FULL",
+                ] {
+                    sqlx::query(pragma).execute(&mut *conn).await?;
+                }
+                Ok(())
+            })
+        })
+        .connect(&format!("sqlite://{database_path}"))
+        .await
+}
+
+pub(crate) async fn connect_sqlite(database_path: &str) -> sqlx::Result<SqlitePool> {
     let options = SqliteConnectOptions::from_str(&format!("sqlite://{database_path}"))?
         .create_if_missing(true)
         .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
@@ -334,7 +366,7 @@ mod tests {
     #[tokio::test]
     async fn schema_enforces_relations_uniqueness_and_cascades() {
         let path = test_database_path("schema");
-        let pool = connect(path.to_str().unwrap()).await.unwrap();
+        let pool = connect_sqlite(path.to_str().unwrap()).await.unwrap();
 
         let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool)
@@ -433,7 +465,7 @@ mod tests {
         .unwrap();
         legacy.close().await;
 
-        let pool = connect(path.to_str().unwrap()).await.unwrap();
+        let pool = connect_sqlite(path.to_str().unwrap()).await.unwrap();
         type ForeignKeyRow = (i64, i64, String, String, String, String, String, String);
         let foreign_keys: Vec<ForeignKeyRow> =
             sqlx::query_as("PRAGMA foreign_key_list('join_codes')")

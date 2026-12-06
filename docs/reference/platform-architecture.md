@@ -1,0 +1,83 @@
+# Managed platform architecture
+
+| Area | Existing implementation | Integration |
+| --- | --- | --- |
+| Account identity | Rendezvous browser sign-in, Argon2id, hashed sessions, verification and reset email | Reuse existing accounts and move their tables to PostgreSQL. Add account deletion and privacy preferences. |
+| Remote server | Desktop-managed swarm and owner claim | Keep the swarm and signaling credential. A verified customer claims a short-lived browser link for a separate platform credential. |
+| Fire TV | Pinned QUIC certificate, local pairing and remote activation, multi-swarm membership | Preserve pairing and memberships. Cache the remote roster with an expiration and allow scoped revocation. |
+| Roku | Media-server-local HTTP pairing and credentials | Keep local roster management, discovery and playback. |
+| Hosting | DigitalOcean NYC1 DOKS, existing load balancer, retained SQLite volume and Helm | Reuse SWARM compute. Prepare a separate PostgreSQL cluster in a dedicated project. |
+| Signaling | WSS forwarding, UDP discovery and peer-to-peer fallback | Preserve the wire contracts. Keep the latest route hints in bounded memory. |
+
+```mermaid
+flowchart LR
+  Owner[Account browser] -->|Session and enrollment| Account[Account and server APIs]
+  Operator[Operator browser] -->|Password and TOTP| Admin[Aggregate dashboard]
+  Desktop[Media server] -->|Platform credential| Account
+  Desktop -->|Optional event batches| Ingest[Telemetry]
+  Account --> PG[(Dedicated SWARM PostgreSQL)]
+  Admin --> PG
+  Ingest -->|Separate pool| PG
+  TV[TV app] --> Rendezvous[WSS and UDP reflector]
+  Desktop --> Rendezvous
+  Rendezvous -->|Membership checks| PG
+  TV <-->|Direct media and local authorization| Desktop
+```
+
+The HTTP responsibilities share the SWARM process and deployment. Request
+handling and telemetry use separate PostgreSQL connection pools with eight and
+two connections respectively. Monitor datastore readiness separately from
+reflector liveness. An unavailable datastore affects new remote handshakes.
+Established direct streams use local authorization.
+
+## Platform HTTP contract
+
+Routes under `/api/platform/v1` require HTTPS outside local development.
+
+| Route | Authentication and purpose |
+| --- | --- |
+| `POST /enrollments` | Managed swarm ID, owner claim and candidate credential hash. Returns a 15-minute browser token. |
+| `POST /enrollments/claim` | Verified session, CSRF header and single-use browser token. Creates or rotates a server registration. |
+| `POST /heartbeat` | Platform bearer and numeric app version. Returns server ID and current consent. |
+| `POST /telemetry` | Platform bearer and active consent. Up to 32 events with random ID, UTC epoch end time, duration and transport. |
+| `GET /servers` | Customer's servers and latest heartbeats. |
+| `PUT` or `DELETE /servers/{id}` | Customer session and CSRF. Rename or deregister an owned server. |
+| `GET /servers/{id}/devices` | Customer's remote memberships for that server. |
+| `DELETE /servers/{id}/devices/{id}` | Customer session and CSRF. Remove one remote membership. |
+| `GET /servers/{id}/statistics` | Customer's optional connection count and duration over the last seven days. |
+| `GET` or `PUT /preferences` | Customer session. Mutations require a CSRF header. |
+| `POST /admin/login`, `POST /admin/logout`, `GET /admin/metrics` | Independent operator session with MFA. Aggregate reads are audited. |
+
+Existing `/api/v1` contracts remain available. Account deletion uses
+`DELETE /api/v1/auth/account` with the current password. Account verification
+can be resent through `POST /api/v1/auth/resend-verification`. Both routes
+require a session and CSRF header.
+
+## Security boundaries
+
+| Threat | Mitigation |
+| --- | --- |
+| Credential theft and replay | Verified TLS, password hashing, hash-only server/session credentials, expiring single-use links, credential rotation and short operator sessions. |
+| Unauthorized enrollment | IP budgets, verified email, owner confirmation and independent managed claim proof. |
+| Cross-account access | Scope database reads and writes to the authenticated owner. Use independent credentials for operators and customer sessions. |
+| Device impersonation and code guessing | Certificate-backed remote pairing, short-lived codes, allocation limits and individually revocable memberships. Bound offline certificate admission to the cached roster expiry. |
+| SQL injection, cross-site scripting and CSRF | Parameter binding, escaped or DOM-text output, CSP, same-site cookies, explicit request headers and API cache controls. |
+| Spoofed metrics and resource exhaustion | Server authentication, strict typed payloads, timestamp limits, idempotency, server quotas, and bounded queues and pools. A compromised server can spoof its own event reports. |
+| Logging leaks | Suppress DB and SMTP payloads. Keep known route hints in memory and disable hosted access logs that include request data. |
+
+## Rollout and remaining validation
+
+1. Prepare the isolated project and PostgreSQL database. Verify private TLS,
+   backups, restore and migration against a staging snapshot.
+2. Deploy account flows and verify SMTP, enrollment, credential rotation,
+   customer management and migration with existing pairings.
+3. Exercise LAN and WAN playback, revocation, restart and service outages on
+   supported TV devices.
+4. Exercise opt-in ingestion and operator visibility. Load-test authentication,
+   signaling, ingestion and retention before choosing the production sizing.
+
+This slice measures QUIC connection duration, latest server heartbeats and
+aggregate activity. Roku transport metrics, connection failure and latency,
+relay and bandwidth breakdowns, concurrency, device version trends and
+support-scoped operator roles require additional work. Live sizing, alerts,
+restore drills and physical TV validation need an authorized environment.

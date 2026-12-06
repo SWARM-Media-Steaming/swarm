@@ -39,7 +39,10 @@ use swarm_core::peer::{
 use swarm_p2p::endpoint::{read_request, write_response_header, P2pError};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+type ConnectionObserver = dyn Fn(Duration) + Send + Sync;
+
 pub struct MediaService {
+    connection_observer: std::sync::OnceLock<Arc<ConnectionObserver>>,
     library: Arc<Library>,
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
@@ -578,6 +581,7 @@ impl MediaService {
             adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
+            connection_observer: std::sync::OnceLock::new(),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -2246,12 +2250,19 @@ impl Drop for PlaybackReservationGuard {
     }
 }
 
+impl MediaService {
+    pub fn observe_quic_connections(&self, observer: Arc<ConnectionObserver>) {
+        let _ = self.connection_observer.set(observer);
+    }
+}
+
 /// Serve every request stream an already-established connection sends,
 /// spawning a task per stream, until the peer closes it. Split out from
 /// [`accept_loop`] so a connection that arrived some other way — a punched
 /// connection from `apps/server`'s `punch_connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
+    let started = std::time::Instant::now();
     let remote = connection.remote_address();
     let is_lan = is_lan_ip(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
@@ -2260,7 +2271,7 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
         .and_then(|fingerprint| service.client_name(fingerprint))
         .unwrap_or_else(|| remote.ip().to_string());
     let playback_owner = fingerprint.unwrap_or_else(|| remote.to_string());
-    tracing::info!(%remote, is_lan, "peer connected");
+    tracing::debug!(is_lan, "peer connected");
     // Loop ends when accept_bi errors, i.e. the connection closed.
     while let Ok((send, recv)) = connection.accept_bi().await {
         let service = Arc::clone(&service);
@@ -2273,6 +2284,9 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
                 tracing::debug!(error = %err, "stream failed");
             }
         });
+    }
+    if let Some(observer) = service.connection_observer.get() {
+        observer(started.elapsed());
     }
 }
 

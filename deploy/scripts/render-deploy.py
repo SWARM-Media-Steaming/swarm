@@ -23,6 +23,12 @@ def application(target):
     name = "swarm-landing" if landing else "swarm-stun"
     chart = "deploy/landing/chart" if landing else "deploy/stun-server/chart"
     env_prefix = "SWARM_LANDING" if landing else "SWARM_STUN"
+    values = {
+        "image": os.environ[f"{env_prefix}_IMAGE"],
+        "host": os.environ[f"{env_prefix}_HOST"],
+    }
+    if not landing:
+        values["platform"] = {"enabled": os.environ.get("SWARM_POSTGRES_ENABLED") == "true"}
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",
@@ -34,10 +40,7 @@ def application(target):
                 "targetRevision": os.environ["GITHUB_SHA"],
                 "path": chart,
                 "helm": {
-                    "valuesObject": {
-                        "image": os.environ[f"{env_prefix}_IMAGE"],
-                        "host": os.environ[f"{env_prefix}_HOST"],
-                    },
+                    "valuesObject": values,
                 },
             },
             "destination": {

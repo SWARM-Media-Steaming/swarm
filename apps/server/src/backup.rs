@@ -69,6 +69,8 @@ struct BackupSecrets {
     stun_token: Option<String>,
     #[serde(default)]
     managed_swarm_claim: Option<String>,
+    #[serde(default)]
+    platform_link: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -277,6 +279,11 @@ fn read_secrets(
     Ok(BackupSecrets {
         stun_token: load("swarm-server", "stun-token")?,
         managed_swarm_claim: load("swarm-server-managed-owner", "managed-swarm-claim")?,
+        platform_link: swarm_stun_client::TokenStore::file_only(
+            data_dir.join(crate::platform::LINK_FILE),
+        )
+        .load_for_backup()
+        .map_err(|error| BackupError::Other(format!("read platform registration: {error}")))?,
     })
 }
 
@@ -304,6 +311,13 @@ fn write_secrets(
         store
             .save(token)
             .map_err(|e| BackupError::Other(format!("save {service} secret: {e}")))?;
+    }
+    if let Some(link) = &secrets.platform_link {
+        swarm_stun_client::TokenStore::file_only(data_dir.join(crate::platform::LINK_FILE))
+            .save(link)
+            .map_err(|error| {
+                BackupError::Other(format!("restore platform registration: {error}"))
+            })?;
     }
     Ok(())
 }
@@ -1110,7 +1124,7 @@ pub fn mark_retired(data_dir: &Path, notice: &str) -> Result<(), BackupError> {
     Ok(())
 }
 
-/// Both credentials must be erased, including copies left by older installs.
+/// Clear the local credentials, including copies left by older installs.
 /// The marker blocks startup even when the OS denies credential cleanup.
 pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupError> {
     mark_retired(data_dir, RETIRING_NOTICE)?;
@@ -1128,6 +1142,11 @@ pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupErr
         if let Err(err) = result {
             failures.push(format!("{service}: {err}"));
         }
+    }
+    if let Err(error) =
+        swarm_stun_client::TokenStore::file_only(data_dir.join(crate::platform::LINK_FILE)).delete()
+    {
+        failures.push(format!("platform registration: {error}"));
     }
     if !failures.is_empty() {
         return Err(BackupError::Other(failures.join(", ")));

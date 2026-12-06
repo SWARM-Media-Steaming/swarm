@@ -5311,6 +5311,29 @@ async fn revoke_http_media_device<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn platform_account_registered<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.core(&app).await?.platform_registered())
+}
+
+#[tauri::command]
+async fn platform_open_enrollment<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    let url = core
+        .platform_enrollment_url()
+        .await
+        .map_err(str::to_owned)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| "Could not open the SWARM account page.".into())
+}
+
+#[tauri::command]
 async fn lookup_tv_activation<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
@@ -5774,6 +5797,8 @@ fn main() {
             approve_http_media_pairing,
             list_http_media_devices,
             revoke_http_media_device,
+            platform_account_registered,
+            platform_open_enrollment,
             lookup_tv_activation,
             approve_tv_activation,
             resync_swarm,

@@ -29,11 +29,50 @@ async fn spawn_server_with_activation_ttl(activation_ttl_secs: i64) -> String {
         "swarm-e2e-{}.sqlite",
         stun_server::security::new_id()
     ));
-    let db = stun_server::db::connect(db_path.to_str().unwrap())
+    let db = test_database(&db_path).await;
+    spawn_with_db(db, activation_ttl_secs).await
+}
+
+async fn test_database(path: &std::path::Path) -> sqlx::AnyPool {
+    let Ok(url) = std::env::var("SWARM_TEST_POSTGRES_URL") else {
+        return stun_server::db::connect(path.to_str().unwrap())
+            .await
+            .unwrap();
+    };
+    sqlx::any::install_default_drivers();
+    let schema = format!("test_{}", stun_server::security::new_id());
+    let root = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
         .await
         .unwrap();
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&root)
+        .await
+        .unwrap();
+    let mut conn = root.acquire().await.unwrap();
+    let search_path = format!("SET search_path TO {schema}");
+    sqlx::query(&search_path).execute(&mut *conn).await.unwrap();
+    sqlx::migrate!().run(&mut *conn).await.unwrap();
+    drop(conn);
+    root.close().await;
+    sqlx::any::AnyPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |conn, _| {
+            let search_path = search_path.clone();
+            Box::pin(async move {
+                sqlx::query(&search_path).execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap()
+}
+
+async fn spawn_with_db(db: sqlx::AnyPool, activation_ttl_secs: i64) -> String {
     let config = Config {
-        database_path: db_path.display().to_string(),
+        database_path: String::new(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         reflector_ports: vec![443, 3478],
         public_url: "http://test.invalid".into(),
@@ -971,4 +1010,325 @@ async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
         .find(|d| d.name == "Family Room TV")
         .unwrap();
     assert_eq!(second_tv.device_id, tv.device_id);
+}
+
+#[tokio::test]
+async fn verified_owner_enrollment_rotation_and_private_metrics() {
+    use reqwest::{Method, StatusCode};
+    use serde_json::{json, Value};
+    use stun_server::security::{generate_token, token_hash};
+    let path = std::env::temp_dir().join(format!("platform-{}.sqlite", generate_token()));
+    let db = test_database(&path).await;
+    let base = spawn_with_db(db.clone(), 600).await;
+    let owner = Browser::login_fresh_account(&base, "owner@example.test").await;
+    let stranger = Browser::login_fresh_account(&base, "other@example.test").await;
+    let http = reqwest::Client::new();
+    let post = |route| http.post(format!("{base}/api/platform/v1/{route}"));
+    let swarm_id = generate_token();
+    let claim = generate_token();
+    let credential = generate_token();
+    let next = generate_token();
+    let mut desktop = registration("Home", DeviceType::Server, "test-server", "ab");
+    desktop
+        .metadata
+        .insert("peer_addr".into(), "192.168.1.2:8544".into());
+    http.post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&json!({
+            "swarm_id": swarm_id, "claim_token": claim, "swarm_name": "Home",
+            "device": desktop,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let saved_addresses: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM device_metadata WHERE key = 'peer_addr'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(saved_addresses, 0);
+    let enrollment = |token: &str| {
+        post("enrollments").json(&json!({
+            "swarm_id": swarm_id, "claim_token": claim, "credential_hash": token_hash(token),
+        }))
+    };
+    let link: Value = enrollment(&credential)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let claim_route = "/api/platform/v1/enrollments/claim";
+    assert_eq!(
+        owner
+            .request(Method::POST, claim_route)
+            .json(&link)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Inject the hash of a known fixture token, as if a test mail delivery
+    // had captured the verification link. No test logs or real SMTP needed.
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at)
+                 SELECT $1, id, 'verify', $2 FROM users WHERE email = $3",
+    )
+    .bind(token_hash("test-verification"))
+    .bind(stun_server::db::now() + 90)
+    .bind("owner@example.test")
+    .execute(&db)
+    .await
+    .unwrap();
+    http.post(format!("{base}/api/v1/auth/verify"))
+        .json(&json!({"token": "test-verification"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let server: Value = owner
+        .request(Method::POST, claim_route)
+        .json(&link)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let server_path = format!(
+        "/api/platform/v1/servers/{}",
+        server["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        owner
+            .request(Method::POST, claim_route)
+            .json(&link)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        stranger
+            .request(Method::PUT, &server_path)
+            .json(&json!({"name": "Stolen"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        stranger
+            .request(Method::DELETE, &server_path)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let heartbeat = |token: &str| {
+        post("heartbeat")
+            .bearer_auth(token)
+            .json(&json!({"app_version":"1.2.3"}))
+    };
+    let beat: Value = heartbeat(&credential)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(beat["analytics"], false);
+    let event = json!({"events": [{
+        "id": stun_server::security::new_id(), "ended_at": stun_server::db::now(), "duration_seconds": 60, "transport": "quic"
+    }]});
+    let telemetry = |batch: &Value| post("telemetry").bearer_auth(&credential).json(batch);
+    assert_eq!(
+        telemetry(&event).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let preferences = "/api/platform/v1/preferences";
+    owner
+        .request(Method::PUT, preferences)
+        .json(&json!({"analytics": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut private = event.clone();
+    private["events"][0]["title"] = json!("Private fixture");
+    assert_eq!(
+        telemetry(&private).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for _ in 0..2 {
+        telemetry(&event)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let stats = format!("{server_path}/statistics");
+    let result: Value = owner
+        .request(Method::GET, &stats)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"connections": 1, "duration_seconds": 60}));
+    assert_eq!(
+        stranger
+            .request(Method::GET, &stats)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    owner
+        .request(Method::PUT, preferences)
+        .json(&json!({"analytics": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let result: Value = owner
+        .request(Method::GET, &stats)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"connections": 0, "duration_seconds": 0}));
+
+    let rotation: Value = enrollment(&next)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rotated: Value = owner
+        .request(Method::POST, claim_route)
+        .json(&rotation)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(server["id"], rotated["id"]);
+    assert_eq!(
+        heartbeat(&credential).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    heartbeat(&next)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    owner
+        .request(Method::DELETE, "/api/v1/auth/account")
+        .json(&json!({"password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        heartbeat(&next).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn password_reset_is_single_use_and_revokes_existing_sessions() {
+    use reqwest::{Method, StatusCode};
+    use serde_json::json;
+    let path = std::env::temp_dir().join(format!(
+        "swarm-reset-{}.sqlite",
+        stun_server::security::new_id()
+    ));
+    let db = test_database(&path).await;
+    let base = spawn_with_db(db.clone(), 600).await;
+    let browser = Browser::login_fresh_account(&base, "recovery@example.test").await;
+    let http = reqwest::Client::new();
+
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at)
+                 SELECT $1, id, 'reset', $2 FROM users WHERE email = $3",
+    )
+    .bind(stun_server::security::token_hash("test-reset"))
+    .bind(stun_server::db::now() + 90)
+    .bind("recovery@example.test")
+    .execute(&db)
+    .await
+    .unwrap();
+    let reset = || {
+        http.post(format!("{base}/api/v1/auth/reset"))
+            .json(&json!({"token": "test-reset", "new_password":"recovered strong password"}))
+    };
+    assert_eq!(reset().send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        reset().send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let session: serde_json::Value = browser
+        .request(Method::GET, "/api/v1/auth/session")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["authenticated"], false);
+    let login = |password| {
+        http.post(format!("{base}/api/v1/auth/login"))
+            .json(&json!({"email": "recovery@example.test", "password": password}))
+    };
+    assert_eq!(
+        login("correct horse battery")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login("recovered strong password")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
 }

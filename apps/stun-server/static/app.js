@@ -32,8 +32,7 @@ async function api(path, options = {}) {
 
 function alertBox(kind, message) {
   const box = document.getElementById("alerts");
-  box.innerHTML = `<div class="alert alert-${kind} alert-dismissible" role="alert">${escapeHtml(message)}
-    <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+  box.innerHTML = `<div class="alert alert-${kind}" role="alert">${escapeHtml(message)}</div>`;
 }
 
 // ---- auth view -----------------------------------------------------------
@@ -70,7 +69,7 @@ document.getElementById("forgotLink").addEventListener("click", async (event) =>
   const email = document.getElementById("authEmail").value;
   if (!email) { alertBox("warning", "Enter your email first, then click Forgot password."); return; }
   await api("/api/v1/auth/request-reset", { method: "POST", body: { email } });
-  alertBox("info", "If that account exists, a reset link was generated (check the server log while email delivery is unconfigured).");
+  alertBox("info", "If that account exists, check your email for a password reset link.");
 });
 
 document.getElementById("logoutBtn").addEventListener("click", async () => {
@@ -89,27 +88,15 @@ async function loadSwarms() {
     return;
   }
   container.classList.remove("p-3");
-  container.innerHTML = `<div class="accordion accordion-flush" id="swarmAccordion">` + swarms.map((swarm, index) => `
-    <div class="accordion-item" style="background: transparent">
-      <h2 class="accordion-header">
-        <button class="accordion-button collapsed" data-bs-toggle="collapse" data-bs-target="#swarm-${index}"
-                style="background: var(--swarm-surface); color: var(--swarm-text)">
-          <i class="bi bi-diagram-3 me-2"></i>${escapeHtml(swarm.name)}
-          <span class="badge text-bg-dark border ms-2">${swarm.device_count} device${swarm.device_count === 1 ? "" : "s"}</span>
-        </button>
-      </h2>
-      <div id="swarm-${index}" class="accordion-collapse collapse" data-bs-parent="#swarmAccordion">
-        <div class="accordion-body">
-          <div class="d-flex gap-2 mb-3">
-            <button class="btn btn-sm btn-swarm" data-action="code" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">
-              <i class="bi bi-key me-1"></i>Generate join code</button>
-            <button class="btn btn-sm btn-outline-danger ms-auto" data-action="delete-swarm" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">
-              <i class="bi bi-trash me-1"></i>Delete swarm</button>
-          </div>
-          <div data-devices-for="${escapeHtml(swarm.id)}" class="text-muted small">Loading devices…</div>
-        </div>
+  container.innerHTML = swarms.map((swarm) => `
+    <details class="p-3 border-bottom">
+      <summary><strong>${escapeHtml(swarm.name)}</strong> · ${swarm.device_count} devices</summary>
+      <div class="d-flex gap-2 my-3">
+        <button class="btn btn-sm btn-swarm" data-action="code" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">Generate join code</button>
+        <button class="btn btn-sm btn-outline-danger" data-action="delete-swarm" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">Delete swarm</button>
       </div>
-    </div>`).join("") + `</div>`;
+      <div data-devices-for="${escapeHtml(swarm.id)}" class="text-muted small">Loading devices…</div>
+    </details>`).join("");
 
   for (const swarm of swarms) loadSwarmDevices(swarm.id);
 }
@@ -189,7 +176,7 @@ document.addEventListener("click", async (event) => {
       document.getElementById("codeSwarmName").textContent = name;
       document.getElementById("codeValue").textContent = result.code.replace(/(\d{4})(\d{4})/, "$1 $2");
       document.getElementById("codeExpiry").textContent = new Date(result.expires_at).toLocaleTimeString();
-      bootstrap.Modal.getOrCreateInstance(document.getElementById("codeModal")).show();
+      document.getElementById("codeModal").showModal();
     } else if (action === "delete-swarm") {
       if (!confirm(`Delete swarm "${name}"? Devices stay registered but leave this swarm.`)) return;
       await api(`/api/v1/swarms/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -226,6 +213,120 @@ async function handleHashTokens() {
   }
 }
 
+// The link is in a fragment so neither the web request nor proxy logs see it.
+let enrollment = location.hash.match(/^#enroll=([0-9a-f]{64})$/)?.[1] || null;
+if (enrollment) history.replaceState(null, "", location.pathname + location.search);
+const platform = "/api/platform/v1";
+
+function localDate(seconds) {
+  return seconds ? new Date(seconds * 1000).toLocaleString() : "Never";
+}
+
+async function loadPlatformServers() {
+  const [servers, preferences] = await Promise.all([api(platform + "/servers"), api(platform + "/preferences")]);
+  document.getElementById("analyticsPreference").checked = preferences.analytics;
+  const list = document.getElementById("platformServers");
+  list.textContent = servers.length ? "" : "Open Swarm in the media server and choose Link this server.";
+  for (const server of servers) {
+    const card = document.createElement("details");
+    card.className = "py-2 border-bottom";
+    const title = document.createElement("summary");
+    const online = server.heartbeat_at && Date.now() / 1000 - server.heartbeat_at < 180;
+    title.textContent = `${server.name} · ${online ? "Online" : "Offline"}`;
+    card.append(title);
+    const status = document.createElement("p");
+    status.className = "text-muted small my-2";
+    status.textContent = `Last heartbeat ${localDate(server.heartbeat_at)}`;
+    card.append(status);
+    const path = platform + "/servers/" + encodeURIComponent(server.id);
+    const devices = document.createElement("div");
+    devices.className = "pt-3";
+    const action = (caption, run, parent = card, danger = false) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = caption;
+      button.className = `btn btn-sm me-2 btn-outline-${danger ? "danger" : "light"}`;
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await run(); } catch (err) { alertBox("danger", err.message); }
+        finally { button.disabled = false; }
+      };
+      parent.append(button);
+    };
+    action("Rename", async () => {
+      const name = prompt("Server name", server.name);
+      if (!name?.trim()) return;
+      await api(path, { method: "PUT", body: { name } });
+      await loadPlatformServers();
+    });
+    action("Deregister", async () => {
+      if (!confirm(`Remove "${server.name}" from your account? Its existing TV pairings stay in place.`)) return;
+      await api(path, { method: "DELETE" });
+      await loadPlatformServers();
+    }, card, true);
+    card.append(devices);
+    card.addEventListener("toggle", async () => {
+      if (!card.open) return;
+      try {
+        const [rows, stats] = await Promise.all([api(path + "/devices"), api(path + "/statistics")]);
+        devices.textContent = "";
+        const summary = document.createElement("p");
+        summary.textContent = `Optional metrics, last 7 days · ${stats.connections} connections · ${Math.round(stats.duration_seconds / 60)} minutes`;
+        devices.append(summary);
+        const heading = document.createElement("p");
+        heading.textContent = rows.length ? "Remote paired devices" : "No remote devices paired.";
+        devices.append(heading);
+        for (const device of rows) {
+          const row = document.createElement("p");
+          row.textContent = `${device.name} · Last seen ${localDate(device.last_seen_at)} `;
+          action("Revoke", async () => {
+            if (!confirm(`Revoke "${device.name}" on this server?`)) return;
+            await api(path + "/devices/" + encodeURIComponent(device.id), { method: "DELETE" });
+            row.remove();
+          }, row, true);
+          devices.append(row);
+        }
+      } catch (err) { alertBox("danger", err.message); }
+    });
+    list.append(card);
+  }
+}
+
+document.getElementById("confirmEnrollment").onclick = async () => {
+  try {
+    await api(platform + "/enrollments/claim", { method: "POST", body: { token: enrollment } });
+    enrollment = null;
+    alertBox("success", "Media server linked to your account.");
+    await boot();
+  } catch (err) { alertBox("danger", err.message); }
+};
+document.getElementById("resendVerification").onclick = async () => {
+  try {
+    await api("/api/v1/auth/resend-verification", { method: "POST" });
+    alertBox("info", "Check your email for a verification link.");
+  } catch (err) { alertBox("danger", err.message); }
+};
+document.getElementById("analyticsPreference").onchange = async (event) => {
+  const analytics = event.target.checked;
+  event.target.disabled = true;
+  try {
+    await api(platform + "/preferences", { method: "PUT", body: { analytics } });
+  } catch (err) {
+    event.target.checked = !analytics;
+    alertBox("danger", err.message);
+  } finally { event.target.disabled = false; }
+};
+document.getElementById("deleteAccount").onclick = async () => {
+  if (!confirm("Permanently delete your account, account-owned swarms and server registrations?")) return;
+  const password = prompt("Enter your SWARM account password to confirm.");
+  if (!password) return;
+  try {
+    await api("/api/v1/auth/account", { method: "DELETE", body: { password } });
+    alertBox("success", "Account deleted.");
+    await boot();
+  } catch (err) { alertBox("danger", err.message); }
+};
+
 // ---- boot ----------------------------------------------------------------
 
 async function boot() {
@@ -234,10 +335,21 @@ async function boot() {
   document.getElementById("authView").classList.toggle("d-none", session.authenticated);
   document.getElementById("dashView").classList.toggle("d-none", !session.authenticated);
   document.getElementById("navRight").classList.toggle("d-none", !session.authenticated);
+  document.getElementById("enrollmentPanel").classList.toggle("d-none", !enrollment);
+  document.getElementById("confirmEnrollment").classList.toggle("d-none", !session.email_verified);
+  document.getElementById("enrollmentStatus").textContent = session.email_verified
+    ? `Register this media server to ${session.email}.`
+    : session.authenticated
+      ? "Verify your email, then return to this tab and refresh your account status by signing in again or opening the server link anew."
+      : "Sign in or create an account to continue.";
+  document.getElementById("resendVerification").classList.toggle("d-none", !!session.email_verified);
   if (session.authenticated) {
     document.getElementById("navEmail").textContent = session.email;
-    await Promise.all([loadSwarms(), loadMyDevices()]);
+    await Promise.all([loadSwarms(), loadMyDevices(), loadPlatformServers()]);
   }
 }
 
+window.addEventListener("focus", () => {
+  if (enrollment) void boot().catch((err) => alertBox("danger", err.message));
+});
 boot().catch((err) => alertBox("danger", err.message));

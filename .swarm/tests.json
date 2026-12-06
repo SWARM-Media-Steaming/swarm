@@ -3051,7 +3051,239 @@
           "servers": []
         },
         "timeoutSeconds": 1800
-      }
+      },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=initial enrollment completes",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-automatic-enrollment",
+      "name": "Issue #583 Verified sign-in completes media server enrollment",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=peak concurrency includes",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-live-peak",
+      "name": "Issue #583 Peak concurrency includes live connections",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=the version distribution includes",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-device-versions",
+      "name": "Issue #583 Operator dashboard shows paired TV app versions",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=exposes connection outcome rates",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-connection-outcomes",
+      "name": "Issue #583 Operator dashboard shows connection success and failure rates",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=exposes direct and relayed percentages",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-connection-paths",
+      "name": "Issue #583 Operator dashboard shows direct and relay percentages",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=exposes aggregate bandwidth utilization",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-bandwidth",
+      "name": "Issue #583 Operator dashboard shows aggregate bandwidth",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=exposes application error trends",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-error-trends",
+      "name": "Issue #583 Operator dashboard shows application error trends",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=exposes registration growth trends",
+        "tests/adversarial/issue_583_platform_boundaries.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-growth-trends",
+      "name": "Issue #583 Operator dashboard shows registration growth trends",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_583_platform_boundaries.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    }
   ],
   "version": 1
 }

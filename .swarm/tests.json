@@ -2964,7 +2964,94 @@
         "servers": []
       },
       "timeoutSeconds": 120
-    }
+    },
+      {
+        "command": [
+          "node",
+          "--test",
+          "--test-name-pattern=customer portal identifies",
+          "tests/adversarial/issue_583_portals.test.js"
+        ],
+        "disruptive": false,
+        "enabled": true,
+        "id": "adversarial-583-customer-current-devices",
+        "name": "Issue #583 customer portal shows connected TV devices",
+        "origin": "adversarial",
+        "requirements": {
+          "credentials": [],
+          "devices": [],
+          "executables": [
+            "node",
+            "cargo"
+          ],
+          "files": [
+            "tests/adversarial/issue_583_portals.test.js",
+            "apps/stun-server/Cargo.toml",
+            "apps/server/ui/test/node_modules/jsdom/package.json"
+          ],
+          "mounts": [],
+          "servers": []
+        },
+        "timeoutSeconds": 1800
+      },
+      {
+        "command": [
+          "node",
+          "--test",
+          "--test-name-pattern=operator dashboard includes the platform",
+          "tests/adversarial/issue_583_portals.test.js"
+        ],
+        "disruptive": false,
+        "enabled": true,
+        "id": "adversarial-583-admin-device-platform",
+        "name": "Issue #583 operator dashboard shows TV device platform distribution",
+        "origin": "adversarial",
+        "requirements": {
+          "credentials": [],
+          "devices": [],
+          "executables": [
+            "node",
+            "cargo"
+          ],
+          "files": [
+            "tests/adversarial/issue_583_portals.test.js",
+            "apps/stun-server/Cargo.toml",
+            "apps/server/ui/test/node_modules/jsdom/package.json"
+          ],
+          "mounts": [],
+          "servers": []
+        },
+        "timeoutSeconds": 1800
+      },
+      {
+        "command": [
+          "node",
+          "--test",
+          "--test-name-pattern=operator dashboard reports peak connections",
+          "tests/adversarial/issue_583_portals.test.js"
+        ],
+        "disruptive": false,
+        "enabled": true,
+        "id": "adversarial-583-admin-peak-connections",
+        "name": "Issue #583 operator dashboard shows peak concurrent connections",
+        "origin": "adversarial",
+        "requirements": {
+          "credentials": [],
+          "devices": [],
+          "executables": [
+            "node",
+            "cargo"
+          ],
+          "files": [
+            "tests/adversarial/issue_583_portals.test.js",
+            "apps/stun-server/Cargo.toml",
+            "apps/server/ui/test/node_modules/jsdom/package.json"
+          ],
+          "mounts": [],
+          "servers": []
+        },
+        "timeoutSeconds": 1800
+      }
   ],
   "version": 1
 }

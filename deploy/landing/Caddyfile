@@ -1,0 +1,23 @@
+{
+	admin off
+	servers {
+		protocols h1
+	}
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+	header {
+		Cache-Control "no-cache"
+		Content-Security-Policy "default-src 'self'; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Content-Type-Options "nosniff"
+	}
+	handle /healthz {
+		respond "ok"
+	}
+	handle {
+		file_server
+	}
+}

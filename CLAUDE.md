@@ -1,0 +1,14 @@
+# SWARM
+
+SWARM serves a user's existing media library from the desktop app to paired
+devices. The public landing page lives in `deploy/landing/site` and the signaling
+and reflector service lives in `apps/stun-server`.
+
+- For the public site, STUN, DNS, or deployment pipeline, use the
+  [DigitalOcean deployment skill](.claude/skills/swarm-digitalocean-deployment/SKILL.md).
+- Follow the [public site conventions](.claude/rules/swarm-public-site.md) for
+  download links, articles about Plex compatibility, and ChompWorks branding.
+- [Desktop UI conventions](.claude/rules/ui-design-system.md) and
+  [release versioning](.claude/rules/versioning.md) apply within their own
+  areas. Follow the existing test-suite skills when working with closed-loop
+  tests.

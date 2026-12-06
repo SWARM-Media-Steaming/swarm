@@ -35,7 +35,7 @@ async fn spawn_server_with_activation_ttl(activation_ttl_secs: i64) -> String {
     let config = Config {
         database_path: db_path.display().to_string(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
-        reflector_ports: vec![],
+        reflector_ports: vec![443, 3478],
         public_url: "http://test.invalid".into(),
         session_ttl_secs: 3600,
         join_code_ttl_secs: 900,
@@ -208,7 +208,12 @@ async fn ws_connect(base: &str, device_id: &str, token: &str) -> WsStream {
         .unwrap();
     let ack = recv_signal(&mut stream).await;
     match ack {
-        SignalMessage::HelloAck { observed_addr, .. } => {
+        SignalMessage::HelloAck {
+            observed_addr,
+            reflector_ports,
+            ..
+        } => {
+            assert_eq!(reflector_ports, vec![443, 3478]);
             assert!(observed_addr.starts_with("127.0.0.1:"));
         }
         other => panic!("expected hello_ack, got {other:?}"),

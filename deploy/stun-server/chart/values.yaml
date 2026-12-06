@@ -1,0 +1,2 @@
+host: stun.example.com
+image: ghcr.io/swarm-media-steaming/swarm-stun-server:local

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: swarm-stun
+description: SWARM rendezvous, signaling, and UDP reflector
+type: application
+version: 0.1.0

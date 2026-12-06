@@ -1,0 +1,5 @@
+**
+!deploy/landing/Caddyfile
+!deploy/landing/site/**
+!apps/server/ui/badge.png
+!clients/tv-android/app/src/main/res/drawable/swarm_hero_portrait.png

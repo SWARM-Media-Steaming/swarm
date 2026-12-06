@@ -34,6 +34,7 @@ services:
       - SWARM_HTTP_BIND=0.0.0.0:8080
       - SWARM_PUBLIC_URL=https://${SWARM_DOMAIN:?set SWARM_DOMAIN in deploy/stun-server/.env}
       - SWARM_REFLECTOR_PORTS=9443,3478
+      - SWARM_PUBLIC_REFLECTOR_PORTS=443,3478
       - SWARM_STATIC_DIR=/opt/swarm/static
       - RUST_LOG=${RUST_LOG:-info,sqlx=warn}
       # Pass through optional SMTP settings only when .env or the shell

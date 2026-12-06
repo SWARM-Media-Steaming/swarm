@@ -1,5 +1,8 @@
 # AWS infrastructure
 
+The STUN deployment on the shared DigitalOcean Kubernetes cluster uses a
+[separate Terraform root](digitalocean/README.md).
+
 This Terraform root provisions a small deployment for SWARM, almost entirely
 on AWS:
 

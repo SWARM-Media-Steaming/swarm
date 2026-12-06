@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swarm-stun-caddy
+data:
+  Caddyfile: |
+    {
+      admin off
+      servers {
+        protocols h1 h2
+      }
+    }
+
+    {{ required "host is required" .Values.host }} {
+      encode zstd gzip
+      reverse_proxy 127.0.0.1:8080 {
+        header_up X-Swarm-Client-Address {remote}
+      }
+    }

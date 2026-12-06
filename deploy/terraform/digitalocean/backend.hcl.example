@@ -1,0 +1,4 @@
+bucket = "YOUR_SWARM_TERRAFORM_STATE_BUCKET"
+endpoints = {
+  s3 = "https://nyc3.digitaloceanspaces.com"
+}

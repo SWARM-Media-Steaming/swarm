@@ -1,0 +1,79 @@
+# Swarm on DigitalOcean Kubernetes
+
+Swarm uses the existing `chomp-doks-minimal` DOKS cluster in NYC1. The
+`deploy-digitalocean.yml` workflow follows the Chomp deployment flow using
+Terraform with remote Spaces state, GHCR images, and Argo CD Applications that
+render Helm charts. Swarm state is stored at `swarm/production.tfstate` in a dedicated
+private bucket. Terraform manages the `swarm` namespace, the retained 8 GiB
+volume claim, and the public load balancer Service. Argo CD manages the
+STUN and landing workloads. Each image is pinned by digest and each chart
+by commit SHA. The landing page uses the shared Chomp HTTPS ingress.
+
+## GitHub Actions configuration
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Variable | `DOKS_CLUSTER_NAME` | `chomp-doks-minimal` |
+| Variable | `SWARM_STUN_HOST` | `stun.swarm-media.tv` |
+| Variable | `SWARM_LANDING_HOST` | `swarm-media.tv` |
+| Variable | `SWARM_RENDEZVOUS_URL` | `https://stun.swarm-media.tv` for the desktop release workflow |
+| Variable | `TF_STATE_BUCKET` | Dedicated private Spaces bucket name |
+| Variable | `TF_STATE_REGION` | State bucket region, such as `nyc3` |
+| Variable | `GHCR_PULL_USERNAME` | GitHub username that owns the image pull token |
+| Secret | `DIGITALOCEAN_ACCESS_TOKEN` | DigitalOcean API token with `kubernetes:read`, `kubernetes:access_cluster`, `regions:read`, `sizes:read`, and `actions:read`. The identity must be able to manage the Swarm Terraform resources and register the Application in `argocd`. |
+| Secret | `TF_STATE_ACCESS_KEY_ID` | Read/Write/Delete key ID scoped to the Swarm state bucket |
+| Secret | `TF_STATE_SECRET_ACCESS_KEY` | Matching Spaces secret key |
+| Secret | `GHCR_PULL_TOKEN` | Classic GitHub token with `read:packages` and read access to the private `swarm-stun-server` and `swarm-landing` packages |
+
+A main push publishes both images with the workflow's built-in `GITHUB_TOKEN`.
+Give the pull-token owner access to both packages if they do not inherit that
+access from the repository. The workflow sends the pull credentials directly
+to the `swarm` namespace and keeps them out of Terraform state.
+
+## First deployment and Namecheap DNS
+
+1. Configure the Actions values and merge the workflow to `main`. Check the
+   workflow summary for the IPv4 addresses after Terraform applies.
+2. In Namecheap Advanced DNS, set an **A Record** with Host `@` to the shared
+   ingress address and an **A Record** with Host `stun` to the STUN load balancer
+   address. Replace any default apex parking redirect when adding the apex
+   A record. Cert-manager issues the landing certificate. Caddy issues the
+   STUN certificate. Each requires working DNS.
+3. Rerun the workflow from `main` if the connectivity check timed out before
+   DNS or the certificate was ready. Subsequent pushes reuse the Service IP.
+
+The DigitalOcean network load balancer needs to preserve client source
+addresses for UDP reflection. TCP 80 and 443 serve HTTP redirects, HTTPS and
+WebSockets. UDP 9443 and 3478 serve Swarm's `bind` protocol and are the ports
+advertised in signaling. DigitalOcean documents a Kubernetes limitation on
+sharing load balancer port numbers across TCP and UDP. Caddy terminates TLS
+inside the pod so one public hostname and address serve both protocols.
+
+The workload uses one replica because SQLite and the signaling hub are local to
+the pod. The volume holds both SQLite and Caddy's certificate data. A rollout
+can briefly interrupt connections as the pod is replaced. For a migration from
+an existing installation, restore a consistent SQLite backup to
+`/state/swarm.sqlite` before moving the existing DNS or clients.
+
+For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
+Use that same URL for Fire TV Appstore builds using the build environment or
+Gradle's `swarmRendezvousUrl` property. In-home discovery works over the LAN.
+
+For email verification and password resets, create the optional
+`swarm-stun-smtp` Secret in namespace `swarm` with the `SWARM_SMTP_*` and
+`SWARM_EMAIL_FROM` values documented in
+[the example environment file](../../stun-server/.env.example), then restart the
+deployment. Use an SMTP provider that supports an outbound port reachable from
+DigitalOcean, such as 2525 with STARTTLS. Without SMTP, the application logs
+verification and reset links.
+
+## Verify
+
+```sh
+python3 deploy/stun-server/scripts/probe.py stun.swarm-media.tv
+curl --fail https://swarm-media.tv/healthz
+```
+
+The probe checks the HTTPS health route, WebSocket protocol upgrade, and the
+reflector replies on both UDP ports. The workflow also checks that the
+deployed container matches the digest published by the run.

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 pub struct Config {
     pub database_path: String,
     pub http_bind: SocketAddr,
-    /// UDP ports for the reflector; empty disables it (tests).
+    /// Public UDP ports advertised to clients.
     pub reflector_ports: Vec<u16>,
     /// External base URL, used in verification/reset links.
     pub public_url: String,
@@ -42,11 +42,9 @@ pub struct SmtpConfig {
 
 impl Config {
     pub fn from_env() -> Self {
-        let reflector_ports = std::env::var("SWARM_REFLECTOR_PORTS")
-            .unwrap_or_else(|_| "9443,3478".into())
-            .split(',')
-            .filter_map(|p| p.trim().parse().ok())
-            .collect();
+        let reflector_ports = std::env::var("SWARM_PUBLIC_REFLECTOR_PORTS")
+            .map(|ports| parse_ports(&ports))
+            .unwrap_or_else(|_| Self::reflector_bind_ports_from_env());
         Self {
             database_path: std::env::var("SWARM_DATABASE_PATH")
                 .unwrap_or_else(|_| "swarm.sqlite".into()),
@@ -65,6 +63,18 @@ impl Config {
             smtp: SmtpConfig::from_env(),
         }
     }
+
+    /// UDP listeners inside the process. A deployment may forward different public ports.
+    pub fn reflector_bind_ports_from_env() -> Vec<u16> {
+        parse_ports(&std::env::var("SWARM_REFLECTOR_PORTS").unwrap_or_else(|_| "9443,3478".into()))
+    }
+}
+
+fn parse_ports(ports: &str) -> Vec<u16> {
+    ports
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect()
 }
 
 impl SmtpConfig {

@@ -4,8 +4,13 @@
 //! - UDP reflectors (`b"bind"` -> `{"ip","port"}`) on the configured ports.
 //! - Static web UI (accounts/swarms/codes/devices) served at `/`.
 //!
-//! Deployed behind Caddy (TLS on 443) via `deploy/stun-server/compose.yaml`.
+//! Runs behind Caddy (TLS on 443) in the Compose and Kubernetes deployments.
 
+use axum::{
+    extract::{ConnectInfo, Request},
+    middleware::{self, Next},
+    response::Response,
+};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use stun_server::config::Config;
@@ -47,12 +52,11 @@ async fn main() {
         .expect("failed to open database");
     tracing::info!(path = %config.database_path, "database ready");
 
-    for port in config.reflector_ports.clone() {
-        tokio::spawn(async move {
-            if let Err(err) = reflector::run(port).await {
-                tracing::error!(port, error = %err, "reflector failed");
-            }
-        });
+    for port in Config::reflector_bind_ports_from_env() {
+        let socket = tokio::net::UdpSocket::bind(("0.0.0.0", port))
+            .await
+            .unwrap_or_else(|error| panic!("failed to bind UDP reflector on {port}: {error}"));
+        tokio::spawn(reflector::serve(socket));
     }
 
     let bind = config.http_bind;
@@ -82,6 +86,15 @@ async fn main() {
         None
     };
     let router = routes::build_router(state, static_dir.as_deref());
+    let router = if std::env::var("SWARM_TRUST_LOOPBACK_PROXY").as_deref() == Ok("true") {
+        assert!(
+            bind.ip().is_loopback(),
+            "trusted proxy requires a loopback HTTP bind"
+        );
+        router.layer(middleware::from_fn(proxy_client_address))
+    } else {
+        router
+    };
 
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -100,4 +113,24 @@ async fn main() {
     )
     .await
     .expect("server error");
+}
+
+async fn proxy_client_address(mut request: Request, next: Next) -> Response {
+    // The pod's Caddy sidecar replaces this header on every proxied request.
+    let forwarded = request
+        .headers()
+        .get("x-swarm-client-address")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<SocketAddr>().ok());
+    if let (Some(ConnectInfo(peer)), Some(client)) = (
+        request
+            .extensions_mut()
+            .get_mut::<ConnectInfo<SocketAddr>>(),
+        forwarded,
+    ) {
+        if peer.ip().is_loopback() {
+            *peer = client;
+        }
+    }
+    next.run(request).await
 }

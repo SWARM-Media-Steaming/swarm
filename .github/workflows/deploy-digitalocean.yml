@@ -1,0 +1,220 @@
+name: Deploy Swarm to DigitalOcean
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/deploy-digitalocean.yml
+      - .dockerignore
+      - apps/stun-server/**
+      - crates/swarm-core/**
+      - crates/swarm-stun-client/**
+      - deploy/stun-server/**
+      - deploy/landing/**
+      - deploy/scripts/**
+      - apps/server/ui/badge.png
+      - clients/tv-android/app/src/main/res/drawable/swarm_hero_portrait.png
+      - deploy/terraform/digitalocean/**
+      - Cargo.*
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.1
+          terraform_wrapper: false
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.17.3
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate Terraform and Helm
+        run: |
+          terraform -chdir=deploy/terraform/digitalocean fmt -check
+          terraform -chdir=deploy/terraform/digitalocean init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=deploy/terraform/digitalocean validate
+          helm lint deploy/stun-server/chart deploy/landing/chart
+          node --check deploy/landing/site/app.js
+      - name: Test STUN server and client
+        run: cargo test --locked -p stun-server -p swarm-stun-client
+      - name: Build containers without publishing
+        if: github.event_name == 'pull_request'
+        run: |
+          docker build --file deploy/stun-server/Dockerfile .
+          docker build --file deploy/landing/Dockerfile .
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+      landing_image: ${{ steps.image.outputs.landing }}@${{ steps.build_landing.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image name
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/swarm-stun-server" >> "$GITHUB_OUTPUT"
+          echo "landing=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/swarm-landing" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          file: deploy/stun-server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=swarm-stun
+          cache-to: type=gha,scope=swarm-stun,mode=max
+      - uses: docker/build-push-action@v6
+        id: build_landing
+        with:
+          context: .
+          file: deploy/landing/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.landing }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    concurrency:
+      group: swarm-stun-production
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      DOKS_CLUSTER_NAME: ${{ vars.DOKS_CLUSTER_NAME }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
+      SWARM_STUN_HOST: ${{ vars.SWARM_STUN_HOST }}
+      SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
+      GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
+      SWARM_STUN_IMAGE: ${{ needs.publish.outputs.image }}
+      SWARM_LANDING_IMAGE: ${{ needs.publish.outputs.landing_image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check current main revision and deployment settings
+        id: settings
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          TF_STATE_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY_ID }}
+          TF_STATE_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_ACCESS_KEY }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          main_sha="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping a deployment superseded by a newer main revision."
+            exit 0
+          fi
+          for setting in DOKS_CLUSTER_NAME TF_STATE_BUCKET TF_STATE_REGION SWARM_STUN_HOST SWARM_LANDING_HOST \
+            GHCR_PULL_USERNAME DIGITALOCEAN_ACCESS_TOKEN TF_STATE_ACCESS_KEY_ID \
+            TF_STATE_SECRET_ACCESS_KEY GHCR_PULL_TOKEN; do
+            if [[ -z "${!setting}" ]]; then
+              echo "::error::Configure $setting in GitHub Actions settings."
+              exit 1
+            fi
+          done
+          [[ "$TF_STATE_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]
+          [[ "$TF_STATE_REGION" =~ ^[a-z]{3}[0-9]+$ ]]
+          for host in "$SWARM_STUN_HOST" "$SWARM_LANDING_HOST"; do
+            [[ "$host" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+          done
+          [[ "$SWARM_STUN_HOST" != "$SWARM_LANDING_HOST" ]]
+          printf 'KUBECONFIG=%s\nTF_VAR_kubeconfig_path=%s\n' \
+            "$RUNNER_TEMP/swarm-kubeconfig" "$RUNNER_TEMP/swarm-kubeconfig" >> "$GITHUB_ENV"
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+      - uses: hashicorp/setup-terraform@v3
+        if: steps.settings.outputs.deploy == 'true'
+        with:
+          terraform_version: 1.11.1
+          terraform_wrapper: false
+      - uses: digitalocean/action-doctl@v2
+        if: steps.settings.outputs.deploy == 'true'
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+      - uses: azure/setup-kubectl@v4
+        if: steps.settings.outputs.deploy == 'true'
+        with:
+          version: v1.37.0
+      - name: Get short-lived cluster credentials
+        if: steps.settings.outputs.deploy == 'true'
+        run: doctl kubernetes cluster kubeconfig save "$DOKS_CLUSTER_NAME" --expiry-seconds 3600
+      - name: Apply Swarm infrastructure
+        if: steps.settings.outputs.deploy == 'true'
+        working-directory: deploy/terraform/digitalocean
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_ACCESS_KEY }}
+        run: |
+          printf 'bucket = "%s"\nendpoints = { s3 = "https://%s.digitaloceanspaces.com" }\n' \
+            "$TF_STATE_BUCKET" "$TF_STATE_REGION" > "$RUNNER_TEMP/swarm-backend.hcl"
+          terraform init -input=false -lockfile=readonly -backend-config="$RUNNER_TEMP/swarm-backend.hcl"
+          terraform plan -input=false -lock-timeout=5m -out="$RUNNER_TEMP/swarm.tfplan"
+          terraform apply -input=false -lock-timeout=5m "$RUNNER_TEMP/swarm.tfplan"
+          stun_ip="$(terraform output -raw stun_public_ip)"
+          landing_ip="$(terraform output -raw landing_public_ip)"
+          printf 'SWARM_STUN_IP=%s\nSWARM_LANDING_IP=%s\n' "$stun_ip" "$landing_ip" >> "$GITHUB_ENV"
+          printf 'DNS A record | IPv4 address\n--- | ---\n`%s` | `%s`\n`%s` | `%s`\n' \
+            "$SWARM_STUN_HOST" "$stun_ip" "$SWARM_LANDING_HOST" "$landing_ip" >> "$GITHUB_STEP_SUMMARY"
+      - name: Register STUN and the landing page with Argo CD
+        id: applications
+        if: steps.settings.outputs.deploy == 'true'
+        env:
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          python3 deploy/scripts/render-deploy.py registry-secret | kubectl apply --server-side -f -
+          for app in stun landing; do
+            python3 deploy/scripts/render-deploy.py "$app" | kubectl apply --server-side -f -
+          done
+      - name: Verify deployed STUN revision and connectivity
+        if: steps.settings.outputs.deploy == 'true'
+        run: |
+          kubectl -n swarm wait --for=create deployment/swarm-stun --timeout=5m
+          kubectl -n swarm wait --for="jsonpath={.spec.template.spec.containers[?(@.name=='stun')].image}=$SWARM_STUN_IMAGE" \
+            deployment/swarm-stun --timeout=5m
+          kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
+          python3 deploy/stun-server/scripts/probe.py "$SWARM_STUN_HOST" --expected-ip "$SWARM_STUN_IP" --timeout 300
+      - name: Verify landing page rollout and HTTPS
+        if: ${{ !cancelled() && steps.applications.outcome == 'success' }}
+        run: |
+          kubectl -n swarm wait --for=create deployment/swarm-landing --timeout=5m
+          kubectl -n swarm wait --for="jsonpath={.spec.template.spec.containers[?(@.name=='site')].image}=$SWARM_LANDING_IMAGE" \
+            deployment/swarm-landing --timeout=5m
+          kubectl -n swarm rollout status deployment/swarm-landing --timeout=5m
+          public_ip=$(dig +short A "$SWARM_LANDING_HOST")
+          if [[ "$public_ip" != "$SWARM_LANDING_IP" ]]; then
+            echo "::error::Point $SWARM_LANDING_HOST at $SWARM_LANDING_IP using its DNS A record."
+            exit 1
+          fi
+          kubectl -n swarm wait --for=create certificate/swarm-landing-tls --timeout=2m
+          kubectl -n swarm wait --for=condition=Ready certificate/swarm-landing-tls --timeout=5m
+          curl --fail --retry 5 --retry-all-errors --max-time 10 "https://$SWARM_LANDING_HOST/" \
+            -o "$RUNNER_TEMP/swarm-landing.html"
+          grep -Fq 'A ChompWorks Automation Product' "$RUNNER_TEMP/swarm-landing.html"
+      - name: Remove private deployment files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/swarm-kubeconfig" "$RUNNER_TEMP/swarm-backend.hcl" "$RUNNER_TEMP/swarm.tfplan"

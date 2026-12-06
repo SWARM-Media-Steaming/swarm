@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#080b14" />
+    <meta
+      name="description"
+      content="SWARM is a free, private media server for streaming your own movies, TV shows, and music to your Fire TV. Bring the Plex-style folders you already use."
+    />
+    <title>SWARM — Movie night, wherever you land</title>
+    <link rel="icon" type="image/png" href="/assets/badge.png" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="shell topbar">
+      <a class="brand" href="/" aria-label="SWARM home"
+        ><img src="/assets/badge.png" width="32" height="38" alt="" />
+        <span>SWARM</span></a
+      >
+      <nav aria-label="Main navigation">
+        <a href="#how-it-works">How it works</a>
+        <a href="#plex">Plex compatibility</a>
+        <a class="nav-download" href="#downloads">Get SWARM</a>
+      </nav>
+    </header>
+    <main>
+      <section class="shell hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="tiny-hex" aria-hidden="true"></span> YOUR PERSONAL
+            MEDIA SERVER
+          </p>
+          <h1 id="hero-title">Movie night,<br /><em>wherever you land.</em></h1>
+          <p class="lede">
+            Your movies, shows, and music. Stream them from the computer you
+            already own to your Fire TV, at home or away.
+          </p>
+          <div class="hero-actions">
+            <a class="button primary" id="hero-download" href="#downloads"
+              >Get SWARM</a
+            >
+            <a class="text-link" href="#downloads">All downloads</a>
+          </div>
+          <p class="download-note" id="hero-note">
+            Free and open source · macOS, Windows, and Linux
+          </p>
+        </div>
+        <figure class="hero-art">
+          <img
+            src="/assets/hero.png"
+            width="1672"
+            height="941"
+            alt="The SWARM bee in flight goggles, holding a remote and sitting on a media server"
+          />
+        </figure>
+      </section>
+
+      <div class="shell benefits" aria-label="SWARM at a glance">
+        <div>
+          <span class="tiny-hex" aria-hidden="true"></span> Your library stays
+          on your computer
+        </div>
+        <div>
+          <span class="tiny-hex" aria-hidden="true"></span> Encrypted
+          device-to-device playback
+        </div>
+        <div>
+          <span class="tiny-hex" aria-hidden="true"></span> Works with
+          Plex-style libraries
+        </div>
+      </div>
+
+      <section
+        class="shell section"
+        id="how-it-works"
+        aria-labelledby="how-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">HOW IT WORKS</p>
+          <h2 id="how-title">From hard drive to popcorn.</h2>
+        </div>
+        <div class="steps">
+          <article>
+            <span aria-hidden="true" class="step-icon">▣</span>
+            <h3>Give your library a home.</h3>
+            <p>
+              Install SWARM on the computer where you keep your files, then add
+              your movie, TV, and music folders.
+            </p>
+          </article>
+          <article>
+            <span aria-hidden="true" class="step-icon">⌗</span>
+            <h3>Pair your Fire TV.</h3>
+            <p>
+              Open SWARM on your Fire TV and follow the pairing prompts. The
+              short code makes sure you approve the right screen.
+            </p>
+          </article>
+          <article>
+            <span aria-hidden="true" class="step-icon">▶</span>
+            <h3>Pick something good.</h3>
+            <p>
+              Browse your library on TV and press play. Keep the computer
+              running so it can send the stream directly to your screen.
+            </p>
+          </article>
+        </div>
+
+        <div class="story">
+          <div class="story-select">
+            <p class="eyebrow">SWARM IN REAL LIFE</p>
+            <div
+              class="switch"
+              role="group"
+              aria-label="Choose a streaming example"
+            >
+              <button type="button" aria-pressed="true" data-story="home">
+                At home
+              </button>
+              <button type="button" aria-pressed="false" data-story="away">
+                Away
+              </button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <article id="story-home">
+              <h3>From your desk to the couch.</h3>
+              <p>
+                Your movies live on a desktop upstairs. Open SWARM on the Fire
+                TV downstairs while both are on your home network. The TV finds
+                the server, and you can start movie night right on the couch.
+              </p>
+            </article>
+            <article id="story-away" hidden>
+              <h3>Take movie night with you.</h3>
+              <p>
+                Leave SWARM running on your computer and take your paired Fire
+                TV to a cabin. The rendezvous service helps your devices find
+                each other over the internet. Your home computer sends the movie
+                directly over an encrypted connection.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section
+        class="shell section compat"
+        id="plex"
+        aria-labelledby="plex-title"
+      >
+        <div>
+          <p class="eyebrow">BRING THE LIBRARY YOU HAVE</p>
+          <h2 id="plex-title">
+            Already organized for Plex?<br />You're right at home.
+          </h2>
+          <p>
+            SWARM reads the Plex naming conventions you already use for movies,
+            TV seasons, music, and extras. Point SWARM at those same folders and
+            let it build its library.
+          </p>
+          <a
+            class="text-link"
+            href="https://support.plex.tv/articles/categories/your-media/"
+            >See Plex’s media naming guides</a
+          >
+        </div>
+        <div class="folder-card" aria-label="Examples of compatible files">
+          <p>
+            <span>Movies</span><code>Moonrise (2024)/Moonrise (2024).mkv</code>
+          </p>
+          <p>
+            <span>TV shows</span
+            ><code>Little Wonders/Season 01/Little Wonders - S01E02.mkv</code>
+          </p>
+          <p>
+            <span>Music</span
+            ><code>The Honeycombs/Golden Hour/01 - Daybreak.flac</code>
+          </p>
+        </div>
+      </section>
+
+      <section
+        class="shell section downloads"
+        id="downloads"
+        aria-labelledby="downloads-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">GET SWARM</p>
+          <h2 id="downloads-title">Get the media server.</h2>
+          <p>
+            Install it on the computer that has your library.
+            <a
+              class="text-link"
+              id="release-link"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/tag/server-v0.2.5"
+              >Release notes <span id="release-version">v0.2.5</span></a
+            >.
+          </p>
+        </div>
+        <div class="download-grid">
+          <article class="download-card" id="macos" data-os="macos">
+            <span class="os-icon" aria-hidden="true">⌘</span>
+            <h3>macOS</h3>
+            <a
+              data-package="mac-arm"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_aarch64.dmg"
+              >Apple silicon <span>.dmg</span></a
+            >
+            <a
+              data-package="mac-intel"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_x64.dmg"
+              >Intel <span>.dmg</span></a
+            >
+          </article>
+          <article class="download-card" id="windows" data-os="windows">
+            <span class="os-icon windows-icon" aria-hidden="true"
+              ><i></i><i></i><i></i><i></i
+            ></span>
+            <h3>Windows</h3>
+            <a
+              data-package="win-exe"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_x64-setup.exe"
+              >Windows 11 setup <span>x64 .exe</span></a
+            >
+            <a
+              data-package="win-msi"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_x64_en-US.msi"
+              >Windows installer <span>x64 .msi</span></a
+            >
+          </article>
+          <article class="download-card" id="linux" data-os="linux">
+            <span class="os-icon" aria-hidden="true">&gt;_</span>
+            <h3>Linux</h3>
+            <a
+              data-package="linux-deb"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_amd64.deb"
+              >Ubuntu / Debian <span>x64 .deb</span></a
+            >
+            <a
+              data-package="linux-app"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server_0.2.5_amd64.AppImage"
+              >AppImage <span>x64</span></a
+            >
+            <a
+              data-package="linux-rpm"
+              href="https://github.com/SWARM-Media-Steaming/swarm/releases/download/server-v0.2.5/SWARM.Server-0.2.5-1.x86_64.rpm"
+              >RPM <span>x64</span></a
+            >
+          </article>
+        </div>
+        <p class="setup-note">
+          Setting up your TV or installing FFmpeg?
+          <a
+            class="text-link"
+            href="https://github.com/SWARM-Media-Steaming/swarm#readme"
+            >Read the setup guide</a
+          >.
+        </p>
+      </section>
+    </main>
+    <footer class="shell footer">
+      <a class="brand" href="/" aria-label="SWARM home"
+        ><img src="/assets/badge.png" width="28" height="34" alt="" />
+        <span>SWARM</span></a
+      >
+      <a href="https://chompbot.ai/">A ChompWorks Automation Product</a>
+      <a href="https://github.com/SWARM-Media-Steaming/swarm"
+        >Source on GitHub</a
+      >
+    </footer>
+  </body>
+</html>

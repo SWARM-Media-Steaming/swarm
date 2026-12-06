@@ -3,7 +3,12 @@
 FROM rust:1-bookworm AS builder
 
 WORKDIR /src
-COPY . .
+# Cargo loads every workspace member manifest, even when building only STUN.
+COPY Cargo.toml Cargo.lock ./
+COPY apps/ apps/
+COPY crates/ crates/
+COPY tests/docs/ tests/docs/
+COPY tests/adversarial/security/issue_562_settings/ tests/adversarial/security/issue_562_settings/
 
 # Cache Cargo downloads and compiled dependencies across BuildKit builds. The
 # finished binary is copied outside the cached target directory so the runtime

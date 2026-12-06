@@ -10,8 +10,12 @@ use swarm_core::signal::{ReflectorResponse, REFLECTOR_BIND_REQUEST};
 use tokio::net::UdpSocket;
 
 pub async fn run(port: u16) -> std::io::Result<()> {
-    let socket = UdpSocket::bind(("0.0.0.0", port)).await?;
-    tracing::info!(port, "reflector listening");
+    serve(UdpSocket::bind(("0.0.0.0", port)).await?).await;
+    Ok(())
+}
+
+pub async fn serve(socket: UdpSocket) {
+    tracing::info!(addr = ?socket.local_addr(), "reflector listening");
     let mut buf = [0u8; 64];
     loop {
         let Ok((len, from)) = socket.recv_from(&mut buf).await else {

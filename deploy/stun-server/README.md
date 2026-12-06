@@ -1,5 +1,7 @@
 # Containerized SWARM rendezvous service
 
+For the shared DOKS cluster, see [the DigitalOcean deployment](../terraform/digitalocean/README.md).
+
 This internet-facing service now hosts both signaling/reflection and the
 short-lived TV activation exchange. Media servers provision their own
 private swarms with a stable local owner claim; TVs display a temporary code

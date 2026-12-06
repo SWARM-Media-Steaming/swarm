@@ -1,0 +1,2 @@
+host: swarm-media.tv
+image: ghcr.io/swarm-media-steaming/swarm-landing:local

@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swarm-stun
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: swarm-stun
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: swarm-stun
+      annotations:
+        checksum/caddy: {{ include (print $.Template.BasePath "/caddy.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: stun
+          image: {{ required "image is required" .Values.image | quote }}
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: SWARM_PUBLIC_URL
+              value: {{ printf "https://%s" .Values.host | quote }}
+            - name: SWARM_HTTP_BIND
+              value: "127.0.0.1:8080"
+            - name: SWARM_TRUST_LOOPBACK_PROXY
+              value: "true"
+            - name: SWARM_DATABASE_PATH
+              value: "/state/swarm.sqlite"
+            - name: SWARM_REFLECTOR_PORTS
+              value: "9443,3478"
+          envFrom:
+            - secretRef:
+                name: swarm-stun-smtp
+                optional: true
+          ports:
+            - name: reflector
+              containerPort: 9443
+              protocol: UDP
+            - name: reflector-alt
+              containerPort: 3478
+              protocol: UDP
+          readinessProbe: &health
+            exec:
+              command: [curl, --fail, --silent, --max-time, "2", "http://127.0.0.1:8080/health"]
+            timeoutSeconds: 3
+          livenessProbe: *health
+          startupProbe:
+            <<: *health
+            failureThreshold: 30
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: stun-tmp
+              mountPath: /tmp
+        - name: caddy
+          image: caddy:2-alpine
+          securityContext: *restricted
+          env:
+            - name: XDG_DATA_HOME
+              value: /state
+          ports:
+            - name: http
+              containerPort: 80
+            - name: https
+              containerPort: 443
+          readinessProbe:
+            tcpSocket:
+              port: https
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: caddy-config
+              mountPath: /config
+            - name: caddyfile
+              mountPath: /etc/caddy
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: swarm-stun-data
+        - name: caddyfile
+          configMap:
+            name: swarm-stun-caddy
+        - name: caddy-config
+          emptyDir: {}
+        - name: stun-tmp
+          emptyDir: {}

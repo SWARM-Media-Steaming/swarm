@@ -40,6 +40,8 @@ let testClientErrors = [];
 let copiedText = null;
 let creditsEnabled = true;
 let testPlatform = "macos";
+let testHasMediaRoots = true;
+let testMediaTools = { ffmpeg: "available", ffprobe: true };
 
 function invokeStub(command, args) {
   invokeCalls.push({ command, args });
@@ -49,7 +51,7 @@ function invokeStub(command, args) {
       // path -- an empty/missing one just shows onboarding, never reaching
       // any of the functions this test exists to guard.
       return {
-        media_roots: testPlatform === "macos" ? [{ label: "test", path: "/tmp/swarm-boot-order-test" }] : [],
+        media_roots: testHasMediaRoots ? [{ label: "test", path: "/tmp/swarm-boot-order-test" }] : [],
         desktop_platform: testPlatform,
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
@@ -68,7 +70,9 @@ function invokeStub(command, args) {
     case "plugin:autostart|disable":
       return null;
     case "check_media_tools":
-      return [];
+      return testMediaTools;
+    case "open_external_url":
+      return null;
     case "get_status":
       return {
         fingerprint: "test-fingerprint",
@@ -247,6 +251,9 @@ async function main() {
   // (the get_settings() promise chain) and enterDashboard()'s further
   // async work, so a short drain of the microtask/timer queue is what's
   // actually being waited on here, not script loading.
+  if (dom.window.document.readyState !== "complete") {
+    await new Promise(resolve => dom.window.addEventListener("load", resolve, { once: true }));
+  }
   await new Promise((resolve) => setTimeout(resolve, 200));
 
   const { document } = dom.window;
@@ -668,6 +675,8 @@ async function main() {
   }
 
   const visible = selector => !document.querySelector(selector).classList.contains("d-none");
+  if (visible("#mediaToolsBanner")) failures.push("Expected healthy media tools to keep the banner hidden.");
+  testHasMediaRoots = false;
   for (const platform of ["windows", "linux"]) {
     testPlatform = platform;
     await dom.window.boot();
@@ -688,6 +697,34 @@ async function main() {
       failures.push(`Expected the start-at-login toggle to enable startup on ${platform}.`);
     }
     await new Promise(resolve => setImmediate(resolve));
+  }
+
+  const downloadDestinations = {
+    windows: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    linux: "https://ffmpeg.org/download.html#build-linux",
+    macos: "https://formulae.brew.sh/formula/ffmpeg",
+  };
+  for (const [platform, url] of Object.entries(downloadDestinations)) {
+    testPlatform = platform;
+    testMediaTools = { ffmpeg: "incompatible", ffprobe: false };
+    await dom.window.boot();
+    await new Promise(resolve => setImmediate(resolve));
+    if (!visible("#mediaToolsBanner") || !visible("#onboardFolderView") ||
+        !document.getElementById("mediaToolsStatus").textContent.includes("libx264") ||
+        !document.getElementById("mediaToolsStatus").textContent.includes("ffprobe")) {
+      failures.push(`Expected a persistent media tools banner during ${platform} onboarding.`);
+    }
+    invokeCalls.length = 0;
+    document.getElementById("downloadMediaToolsBtn").click();
+    if (!invokeCalls.some(call => call.command === "open_external_url" && call.args.url === url)) {
+      failures.push(`Expected the FFmpeg download for ${platform}.`);
+    }
+    testMediaTools = { ffmpeg: "available", ffprobe: true };
+    document.getElementById("recheckMediaToolsBtn").click();
+    await new Promise(resolve => setImmediate(resolve));
+    if (visible("#mediaToolsBanner")) {
+      failures.push(`Expected the banner to clear after a successful recheck on ${platform}.`);
+    }
   }
 
   dom.window.close();

@@ -579,16 +579,91 @@ async function loadStartAtLogin() {
   }
 }
 
-async function checkMediaTools() {
+const mediaToolInstall = {
+  windows: {
+    download: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    command: "winget install --id Gyan.FFmpeg --exact",
+    help: "Run this in PowerShell. If you use the ZIP, add its bin folder to PATH and reopen SWARM.",
+  },
+  macos: {
+    download: "https://formulae.brew.sh/formula/ffmpeg",
+    command: "brew install ffmpeg",
+    help: "Run the Homebrew command in Terminal. If you don’t have Homebrew, the download page links to its setup.",
+  },
+  linux: {
+    download: "https://ffmpeg.org/download.html#build-linux",
+    command: "sudo apt install ffmpeg",
+    help: "Install FFmpeg 6 or newer. On Ubuntu 24.04 or a current Debian release, run the copied command in Terminal.",
+  },
+};
+const mediaToolsBanner = document.getElementById("mediaToolsBanner");
+const recheckMediaToolsBtn = document.getElementById("recheckMediaToolsBtn");
+let mediaToolsCheckInFlight = false;
+let mediaToolsCheckTimer;
+
+async function checkMediaTools(showError = false) {
+  if (mediaToolsCheckInFlight) return;
+  mediaToolsCheckInFlight = true;
   try {
-    const missing = await invoke("check_media_tools");
-    if (missing.length > 0) {
-      showToast(`SWARM could not run ${missing.join(" or ")}. Install FFmpeg and ffprobe, add them to PATH, then restart SWARM.`, "warning", { duration: 12000 });
+    const status = await invoke("check_media_tools");
+    const issues = [];
+    if (status.ffmpeg === "unavailable" && !status.ffprobe) {
+      issues.push("FFmpeg and ffprobe are needed for media scanning and conversion.");
+    } else {
+      if (status.ffmpeg === "unavailable") issues.push("FFmpeg is needed for media conversion.");
+      if (status.ffmpeg === "incompatible") issues.push("SWARM needs an FFmpeg build with libx264 and HLS encoding support.");
+      if (!status.ffprobe) issues.push("ffprobe is needed for media scanning.");
     }
+    const missing = issues.length > 0;
+    if (missing) {
+      const message = issues.join(" ");
+      const statusElement = document.getElementById("mediaToolsStatus");
+      if (statusElement.textContent !== message) statusElement.textContent = message;
+      document.getElementById("mediaToolsInstallCommand").textContent = mediaToolInstall[desktopPlatform].command;
+      document.getElementById("mediaToolsInstallHelp").textContent = mediaToolInstall[desktopPlatform].help;
+      if (!mediaToolsCheckTimer) {
+        mediaToolsCheckTimer = setInterval(() => {
+          if (!document.hidden) void checkMediaTools();
+        }, 15000);
+      }
+    } else {
+      clearInterval(mediaToolsCheckTimer);
+      mediaToolsCheckTimer = undefined;
+    }
+    mediaToolsBanner.classList.toggle("d-none", !missing);
   } catch (error) {
-    showToast(`Could not check media tools: ${error}`, "error");
+    if (showError) showToast(`Could not check media tools: ${error}`, "error");
+  } finally {
+    mediaToolsCheckInFlight = false;
   }
 }
+
+document.getElementById("downloadMediaToolsBtn").addEventListener("click", async () => {
+  try {
+    await invoke("open_external_url", { url: mediaToolInstall[desktopPlatform].download });
+  } catch (error) {
+    showToast(`Could not open the FFmpeg download: ${error}`, "error");
+  }
+});
+document.getElementById("copyMediaToolsCommandBtn").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(mediaToolInstall[desktopPlatform].command);
+    showToast("Install command copied.");
+  } catch (error) {
+    showToast(`Could not copy the install command: ${error}`, "error");
+  }
+});
+recheckMediaToolsBtn.addEventListener("click", async () => {
+  recheckMediaToolsBtn.disabled = true;
+  try {
+    await checkMediaTools(true);
+  } finally {
+    recheckMediaToolsBtn.disabled = false;
+  }
+});
+window.addEventListener("focus", () => {
+  if (mediaToolInstall[desktopPlatform]) void checkMediaTools();
+});
 
 async function boot() {
   const settings = await invoke("get_settings");
@@ -607,8 +682,8 @@ async function boot() {
   if (isMac) document.getElementById("hideToTrayLabel").textContent = "Hide to menu bar";
   if (["windows", "linux"].includes(desktopPlatform)) {
     void loadStartAtLogin();
-    void checkMediaTools();
   }
+  if (mediaToolInstall[desktopPlatform]) void checkMediaTools();
   // Issue #309: the exact published version (with its -beta.<n>/+main.<n>
   // suffix when this build carries one) stays visible without opening
   // Settings — set once here since boot() already fetches settings on

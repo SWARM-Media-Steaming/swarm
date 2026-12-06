@@ -7,8 +7,26 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use swarm_core::peer::{AudioStreamInfo, VideoStreamInfo};
 
+const FFMPEG: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+const FFPROBE: &str = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+
 /// Start media helpers without opening a console window from the desktop app.
 pub fn media_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let program = Path::new(program.as_ref());
+    // A server started before FFmpeg was installed can resolve the default
+    // name again without restarting the core or interrupting streams.
+    let resolved;
+    let program = if program == Path::new(FFMPEG) {
+        let path = resolve_media_tool(FFMPEG, None);
+        resolved = if path == Path::new(FFMPEG) {
+            path
+        } else {
+            std::path::absolute(&path).unwrap_or(path)
+        };
+        resolved.as_path()
+    } else {
+        program
+    };
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -398,57 +416,63 @@ fn parse_ffprobe_rate(field: &str) -> Option<f64> {
     Some(numerator / denominator)
 }
 
+pub fn resolve_ffmpeg_path() -> PathBuf {
+    resolve_media_tool(FFMPEG, std::env::var_os("SWARM_FFMPEG_PATH"))
+}
+
 pub fn ffprobe_path_for(ffmpeg_path: &Path) -> PathBuf {
     if let Some(configured) = std::env::var_os("SWARM_FFPROBE_PATH") {
         return PathBuf::from(configured);
     }
-    let has_explicit_parent = ffmpeg_path
-        .parent()
-        .is_some_and(|parent| !parent.as_os_str().is_empty());
-    if !has_explicit_parent {
-        return resolve_ffprobe_path();
-    }
-    let extension = ffmpeg_path.extension();
-    let name = if extension.is_some_and(|value| value.eq_ignore_ascii_case("exe")) {
-        "ffprobe.exe"
+    let resolved;
+    let ffmpeg_path = if ffmpeg_path == Path::new(FFMPEG) {
+        resolved = resolve_ffmpeg_path();
+        resolved.as_path()
     } else {
-        "ffprobe"
+        ffmpeg_path
     };
-    ffmpeg_path.with_file_name(name)
+    if ffmpeg_path.parent().is_some_and(|parent| !parent.as_os_str().is_empty()) {
+        let sibling = ffmpeg_path.with_file_name(FFPROBE);
+        if is_executable_file(&sibling) {
+            return sibling;
+        }
+    }
+    resolve_media_tool(FFPROBE, None)
 }
 
-/// Locate `ffprobe`, tolerating the reduced `PATH` a macOS GUI app inherits.
-///
-/// A media server opened from Finder or launched at login gets a much smaller
-/// `PATH` than an interactive shell, so a Homebrew or MacPorts `ffprobe` can be
-/// installed and still be invisible — the same failure the server resolves for
-/// `ffmpeg` (#203), which left every scanned entry with no codec/duration facts
-/// and, downstream, no audio in HLS playback. Honour `SWARM_FFPROBE_PATH`
-/// first, then an `ffprobe` sitting next to an explicit `SWARM_FFMPEG_PATH`,
-/// then the inherited `PATH`, then the common package-manager locations used by
-/// both Apple Silicon and Intel Macs.
 fn resolve_ffprobe_path() -> PathBuf {
+    ffprobe_path_for(&resolve_ffmpeg_path())
+}
+
+fn resolve_media_tool(executable: &str, configured: Option<std::ffi::OsString>) -> PathBuf {
+    // Desktop apps inherit a fixed environment. Look in the standard
+    // Homebrew, MacPorts, and WinGet locations even before PATH is refreshed.
     #[cfg(target_os = "macos")]
-    let platform_candidates = [
-        PathBuf::from("/opt/homebrew/bin/ffprobe"),
-        PathBuf::from("/usr/local/bin/ffprobe"),
-        PathBuf::from("/opt/local/bin/ffprobe"),
-    ];
-    #[cfg(not(target_os = "macos"))]
+    let platform_candidates = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+        .map(|directory| Path::new(directory).join(executable));
+    #[cfg(windows)]
+    let platform_candidates: Vec<_> = [
+        ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+        ("ProgramFiles", "WinGet/Links"),
+    ]
+    .into_iter()
+    .filter_map(|(variable, directory)| {
+        std::env::var_os(variable).map(|base| PathBuf::from(base).join(directory).join(executable))
+    })
+    .collect();
+    #[cfg(not(any(target_os = "macos", windows)))]
     let platform_candidates: [PathBuf; 0] = [];
 
-    let configured = std::env::var_os("SWARM_FFPROBE_PATH").or_else(|| {
-        let ffmpeg = PathBuf::from(std::env::var_os("SWARM_FFMPEG_PATH")?);
-        ffmpeg
-            .parent()
-            .is_some_and(|parent| !parent.as_os_str().is_empty())
-            .then(|| ffprobe_path_for(&ffmpeg).into_os_string())
-    });
-
-    resolve_ffprobe_path_from(configured, std::env::var_os("PATH"), &platform_candidates)
+    resolve_media_tool_from(
+        executable,
+        configured,
+        std::env::var_os("PATH"),
+        &platform_candidates,
+    )
 }
 
-fn resolve_ffprobe_path_from(
+fn resolve_media_tool_from(
+    executable: &str,
     configured: Option<std::ffi::OsString>,
     search_path: Option<std::ffi::OsString>,
     platform_candidates: &[PathBuf],
@@ -457,20 +481,14 @@ fn resolve_ffprobe_path_from(
         return PathBuf::from(configured);
     }
 
-    let executable_name = if cfg!(windows) {
-        "ffprobe.exe"
-    } else {
-        "ffprobe"
-    };
-
     search_path
         .as_deref()
         .into_iter()
         .flat_map(std::env::split_paths)
-        .map(|directory| directory.join(executable_name))
+        .map(|directory| directory.join(executable))
         .chain(platform_candidates.iter().cloned())
         .find(|candidate| is_executable_file(candidate))
-        .unwrap_or_else(|| PathBuf::from(executable_name))
+        .unwrap_or_else(|| PathBuf::from(executable))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -665,7 +683,8 @@ mod tests {
     #[test]
     fn configured_ffprobe_path_is_authoritative() {
         let configured = PathBuf::from("/custom/tools/ffprobe");
-        let resolved = resolve_ffprobe_path_from(
+        let resolved = resolve_media_tool_from(
+            FFPROBE,
             Some(configured.clone().into_os_string()),
             None,
             &[PathBuf::from("/another/ffprobe")],
@@ -689,7 +708,7 @@ mod tests {
         std::fs::write(&ffprobe, b"test executable").unwrap();
         make_executable(&ffprobe);
 
-        let resolved = resolve_ffprobe_path_from(None, None, std::slice::from_ref(&ffprobe));
+        let resolved = resolve_media_tool_from(FFPROBE, None, None, std::slice::from_ref(&ffprobe));
         assert_eq!(resolved, ffprobe);
 
         let _ = std::fs::remove_dir_all(&directory);
@@ -697,7 +716,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_a_bare_name_when_nothing_is_found() {
-        let resolved = resolve_ffprobe_path_from(None, None, &[]);
+        let resolved = resolve_media_tool_from(FFPROBE, None, None, &[]);
         let expected = if cfg!(windows) {
             "ffprobe.exe"
         } else {
@@ -708,8 +727,19 @@ mod tests {
 
     #[test]
     fn ffprobe_is_taken_from_beside_an_explicitly_located_ffmpeg() {
-        let sibling = ffprobe_path_for(Path::new("/opt/homebrew/bin/ffmpeg"));
-        assert_eq!(sibling, PathBuf::from("/opt/homebrew/bin/ffprobe"));
+        let directory =
+            std::env::temp_dir().join(format!("swarm-probe-sibling-{}", rand::random::<u64>()));
+        std::fs::create_dir(&directory).unwrap();
+        let ffmpeg = directory.join(FFMPEG);
+        let ffprobe = directory.join(FFPROBE);
+        for path in [&ffmpeg, &ffprobe] {
+            std::fs::write(path, b"test executable").unwrap();
+            make_executable(path);
+        }
+        let search_path = std::env::join_paths([&directory]).unwrap();
+        assert_eq!(resolve_media_tool_from(FFMPEG, None, Some(search_path), &[]), ffmpeg);
+        assert_eq!(ffprobe_path_for(&ffmpeg), ffprobe);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

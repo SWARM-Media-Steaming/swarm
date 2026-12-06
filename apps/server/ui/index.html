@@ -10,6 +10,20 @@
 <body class="boot-pending">
 <div id="splashView"><img src="splash.png" alt="SWARM — Stream Whatever, Anywhere"></div>
 
+<section id="mediaToolsBanner" class="media-tools-banner d-none" aria-labelledby="mediaToolsTitle">
+  <div class="media-tools-copy">
+    <strong id="mediaToolsTitle">FFmpeg setup required</strong>
+    <p id="mediaToolsStatus" role="status"></p>
+    <code id="mediaToolsInstallCommand"></code>
+    <p id="mediaToolsInstallHelp"></p>
+  </div>
+  <div class="media-tools-actions">
+    <button id="downloadMediaToolsBtn" class="primary-button compact"><i class="bi bi-download" aria-hidden="true"></i>Download FFmpeg</button>
+    <button id="copyMediaToolsCommandBtn" class="secondary-button compact">Copy install command</button>
+    <button id="recheckMediaToolsBtn" class="secondary-button compact">Check again</button>
+  </div>
+</section>
+
 <div id="onboardFolderView" class="d-none">
   <div class="onboarding-shell">
   <div class="panel centered-card">

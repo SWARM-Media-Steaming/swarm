@@ -1129,6 +1129,10 @@ impl ServerCore {
         self.transcode_activity.history()
     }
 
+    pub fn ffmpeg_path(&self) -> &Path {
+        self.service.transcode_manager().ffmpeg_path()
+    }
+
     /// Fingerprint of this server's HTTP-media TLS CA (`swarm_p2p::http_tls`
     /// — deliberately not the QUIC peer identity fingerprint), for
     /// dashboard/diagnostic display. `None` when the TLS listener never
@@ -2478,7 +2482,7 @@ pub fn transcode_config_from_env(data_dir: &std::path::Path) -> TranscodeConfig 
         .unwrap_or(4);
     TranscodeConfig {
         enabled: !disabled,
-        ffmpeg_path: resolve_ffmpeg_path(),
+        ffmpeg_path: swarm_media::probe::resolve_ffmpeg_path(),
         session_dir: data_dir.join("transcodes"),
         max_upload_bps: (max_upload_mbps * 1_000_000.0) as u64,
         reserve_percent,
@@ -2490,93 +2494,71 @@ pub fn transcode_config_from_env(data_dir: &std::path::Path) -> TranscodeConfig 
     }
 }
 
-/// Resolve FFmpeg while the process still has its startup environment.
-///
-/// macOS GUI applications normally receive a much smaller `PATH` than an
-/// interactive shell, so a Homebrew or MacPorts FFmpeg can be installed and
-/// still be invisible when the server is opened from Finder or at login. Keep
-/// the documented override authoritative, then search `PATH`, then the common
-/// package-manager locations used by both Apple Silicon and Intel Macs.
-fn resolve_ffmpeg_path() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    let platform_candidates = [
-        PathBuf::from("/opt/homebrew/bin/ffmpeg"),
-        PathBuf::from("/usr/local/bin/ffmpeg"),
-        PathBuf::from("/opt/local/bin/ffmpeg"),
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let platform_candidates: [PathBuf; 0] = [];
-
-    resolve_ffmpeg_path_from(
-        std::env::var_os("SWARM_FFMPEG_PATH"),
-        std::env::var_os("PATH"),
-        &platform_candidates,
-    )
+#[derive(serde::Serialize)]
+pub struct MediaToolStatus {
+    pub ffmpeg: FfmpegStatus,
+    pub ffprobe: bool,
 }
 
-/// Check the same executables that will be used for playback.
-pub async fn missing_media_tools() -> Vec<&'static str> {
-    async fn available(path: &Path) -> bool {
-        let status = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FfmpegStatus {
+    Available,
+    Unavailable,
+    Incompatible,
+}
+
+/// Check the installed tools with the same paths and process setup as playback.
+pub async fn check_media_tools(ffmpeg: &Path) -> MediaToolStatus {
+    async fn run(path: &Path, args: &[&str]) -> Option<bool> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
             swarm_media::probe::media_command(path)
-                .arg("-version")
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .kill_on_drop(true)
-                .output(),
+                .status(),
         )
-        .await;
-        matches!(status, Ok(Ok(output)) if output.status.success())
+        .await
+        .ok()?
+        .ok()
+        .map(|status| status.success())
     }
 
-    let ffmpeg = resolve_ffmpeg_path();
-    let ffprobe = swarm_media::probe::ffprobe_path_for(&ffmpeg);
-    let (ffmpeg_available, ffprobe_available) = tokio::join!(available(&ffmpeg), available(&ffprobe));
-    [("FFmpeg", ffmpeg_available), ("ffprobe", ffprobe_available)]
-        .into_iter()
-        .filter_map(|(name, available)| (!available).then_some(name))
-        .collect()
+    let ffprobe = swarm_media::probe::ffprobe_path_for(ffmpeg);
+    // A tiny encode exercises the software fallback and the same frame-time
+    // option used for HLS. A version check alone misses reduced FFmpeg builds.
+    let encode = [
+        "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+        "color=size=64x64:rate=30", "-frames:v", "1", "-c:v", "libx264",
+        "-fps_mode", "cfr", "-f", "null", "-",
+    ];
+    let (ffmpeg, ffprobe) = tokio::join!(run(ffmpeg, &encode), run(&ffprobe, &["-version"]));
+    MediaToolStatus {
+        ffmpeg: match ffmpeg {
+            Some(true) => FfmpegStatus::Available,
+            Some(false) => FfmpegStatus::Incompatible,
+            None => FfmpegStatus::Unavailable,
+        },
+        ffprobe: ffprobe == Some(true),
+    }
 }
 
-fn resolve_ffmpeg_path_from(
-    configured: Option<std::ffi::OsString>,
-    search_path: Option<std::ffi::OsString>,
-    platform_candidates: &[PathBuf],
-) -> PathBuf {
-    if let Some(configured) = configured {
-        return PathBuf::from(configured);
-    }
+#[cfg(test)]
+mod media_tool_tests {
+    use super::*;
 
-    let executable_name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    search_path
-        .as_deref()
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .map(|directory| directory.join(executable_name))
-        .chain(platform_candidates.iter().cloned())
-        .find(|candidate| is_executable_file(candidate))
-        .unwrap_or_else(|| PathBuf::from(executable_name))
-}
+    #[tokio::test]
+    async fn reports_missing_and_incompatible_ffmpeg_separately() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = check_media_tools(&directory.path().join("missing-ffmpeg")).await;
+        assert_eq!(missing.ffmpeg, FfmpegStatus::Unavailable);
 
-fn is_executable_file(path: &std::path::Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
+        let test_runner = std::env::current_exe().unwrap();
+        let incompatible = check_media_tools(&test_runner).await;
+        assert_eq!(incompatible.ffmpeg, FfmpegStatus::Incompatible);
     }
 }
 
@@ -2599,62 +2581,4 @@ mod reorganization_scan_options_tests {
             }
         );
     }
-}
-
-#[cfg(test)]
-mod ffmpeg_path_tests {
-    use super::*;
-
-    #[test]
-    fn configured_ffmpeg_path_is_authoritative() {
-        let configured = PathBuf::from("/custom/tools/ffmpeg");
-        let resolved = resolve_ffmpeg_path_from(
-            Some(configured.clone().into_os_string()),
-            None,
-            &[PathBuf::from("/another/ffmpeg")],
-        );
-
-        assert_eq!(resolved, configured);
-    }
-
-    #[test]
-    fn finds_ffmpeg_in_search_path() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let ffmpeg = second.path().join(if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        });
-        std::fs::write(&ffmpeg, b"test executable").unwrap();
-        make_executable(&ffmpeg);
-        let search_path = std::env::join_paths([first.path(), second.path()]).unwrap();
-
-        let resolved = resolve_ffmpeg_path_from(None, Some(search_path), &[]);
-
-        assert_eq!(resolved, ffmpeg);
-    }
-
-    #[test]
-    fn finds_ffmpeg_in_platform_locations_when_path_does_not_contain_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let ffmpeg = directory.path().join("ffmpeg");
-        std::fs::write(&ffmpeg, b"test executable").unwrap();
-        make_executable(&ffmpeg);
-
-        let resolved = resolve_ffmpeg_path_from(None, None, std::slice::from_ref(&ffmpeg));
-
-        assert_eq!(resolved, ffmpeg);
-    }
-
-    #[cfg(unix)]
-    fn make_executable(path: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = path.metadata().unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(path, permissions).unwrap();
-    }
-
-    #[cfg(not(unix))]
-    fn make_executable(_path: &std::path::Path) {}
 }

@@ -24,7 +24,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
-body { overflow: hidden; }
+body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 body.boot-pending { visibility: hidden; }
 body.boot-pending #splashView { visibility: visible; }
 button, input, select, textarea { font: inherit; }
@@ -116,7 +116,7 @@ td.mono {
 /* Application shell: the media server now shares SWARM Automation's
    navigation, density, and page hierarchy while retaining its Tauri/vanilla
    implementation and every existing view ID. */
-.app-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100vh; transition: grid-template-columns .18s ease; }
+.app-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; transition: grid-template-columns .18s ease; }
 .sidebar {
   position: relative;
   background: linear-gradient(180deg, color-mix(in srgb, var(--sidebar) 90%, var(--panel-2)), var(--sidebar));
@@ -126,7 +126,7 @@ td.mono {
 .brand strong, .brand small { display: block; }
 .brand strong { font-size: 1.05rem; letter-spacing: .17em; }
 .brand small { color: var(--muted); margin-top: 2px; font-size: .62rem; letter-spacing: .12em; text-transform: uppercase; }
-.tabnav { display: grid; gap: 5px; margin: 0; border: 0; }
+.tabnav { display: grid; gap: 5px; margin: 0; border: 0; overflow-y: auto; }
 .tabnav .nav-item {
   appearance: none; width: 100%; border: 0; background: transparent; padding: 11px 12px; border-radius: 9px;
   color: var(--muted); display: flex; align-items: center; gap: 11px; text-align: left; cursor: pointer;
@@ -181,7 +181,7 @@ td.mono {
 .card-head h2 { font-size: .92rem; }
 .heading-icon { color: var(--violet); }
 .onboarding-shell {
-  width: 100%; min-height: 100vh; padding: 32px; display: grid; place-items: center;
+  width: 100%; min-height: 100%; padding: 32px; display: grid; place-items: center;
   background: radial-gradient(circle at 50% 20%, color-mix(in srgb, var(--violet) 15%, transparent), transparent 34%), var(--bg);
 }
 .onboarding-brand { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 16px; color: var(--muted); font-size: .62rem; font-weight: 800; letter-spacing: .15em; }
@@ -286,7 +286,18 @@ td.mono {
 .link-details summary:hover { color: var(--text); }
 .link-details[open] summary { margin-bottom: 8px; }
 .link-status-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: .8rem; color: var(--muted); }
-#onboardFolderView { height: 100vh; overflow: auto; }
+#onboardFolderView { flex: 1; min-height: 0; overflow: auto; }
+.media-tools-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  flex: 0 0 auto; gap: 12px 20px; padding: 12px clamp(16px, 3vw, 34px);
+  background: color-mix(in srgb, var(--amber) 9%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+.media-tools-copy { flex: 1 1 280px; font-size: .78rem; }
+.media-tools-copy strong { display: block; color: var(--amber); margin-bottom: 3px; }
+.media-tools-copy code { display: block; margin-block: 4px; overflow-wrap: anywhere; }
+#mediaToolsInstallHelp { color: var(--muted); }
+.media-tools-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .icon-button i.bi, .modal-close i.bi, .toast-close i.bi { margin: 0; }
 
 .app-shell.sidebar-collapsed { grid-template-columns: 72px minmax(0, 1fr); }

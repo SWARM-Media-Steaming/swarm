@@ -173,8 +173,10 @@ lower `SWARM_UPLOAD_RESERVE_PERCENT`) if transcoded playback should fit.
 Direct play (no transcode) has no such floor — it only needs the source
 file's own bitrate to fit the pool.
 FFmpeg and ffprobe must be installed on the media server. The server searches
-`PATH` plus the usual Homebrew/MacPorts locations (a macOS GUI launch inherits
-a reduced `PATH`), so a normal install is found automatically; set
+`PATH`, the usual Homebrew and MacPorts directories, and WinGet’s executable
+links. When either tool is missing or FFmpeg cannot encode, the banner at the
+top of SWARM offers **Download FFmpeg**, an install command for the current
+platform, and **Check again**. If you change `PATH`, quit and reopen SWARM. Set
 `SWARM_FFMPEG_PATH` (and, if it lives elsewhere, `SWARM_FFPROBE_PATH`) to
 override. When ffprobe cannot be located, scanned entries carry no codec facts
 and transcoded playback silently drops audio.

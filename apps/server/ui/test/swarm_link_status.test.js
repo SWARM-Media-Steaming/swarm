@@ -36,6 +36,7 @@ function invokeStub(command) {
     case "get_settings":
       return {
         media_roots: [{ label: "test", path: "/tmp/swarm-link-status-test" }],
+        desktop_platform: "macos",
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
         artwork_disk_cache_enabled: true,
@@ -46,6 +47,8 @@ function invokeStub(command) {
         mcp_access_token: null,
         auto_library_watch_enabled: true,
       };
+    case "check_media_tools":
+      return { ffmpeg: "available", ffprobe: true };
     case "get_swarm_link_status":
       return linkStatus;
     case "forget_swarm_link":
@@ -109,6 +112,9 @@ async function main() {
     },
   });
   dom.window.console.error = () => {};
+  if (dom.window.document.readyState !== "complete") {
+    await new Promise(resolve => dom.window.addEventListener("load", resolve, { once: true }));
+  }
   await tick(250); // boot() -> enterDashboard() -> first poll
 
   const { document, refreshSwarmLinkStatus } = dom.window;

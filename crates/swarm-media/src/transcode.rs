@@ -713,6 +713,10 @@ impl TranscodeManager {
         )
     }
 
+    pub fn ffmpeg_path(&self) -> &Path {
+        &self.config.ffmpeg_path
+    }
+
     /// Live cap on transcode output height; `0` disables the server-imposed
     /// ceiling. Only affects sessions negotiated after the change.
     pub fn set_max_transcode_height(&self, height: u32) {

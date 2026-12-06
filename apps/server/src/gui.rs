@@ -1413,8 +1413,14 @@ fn ai_provider_views(providers: &[AiProviderSetting]) -> Vec<AiProviderView> {
 }
 
 #[tauri::command]
-async fn check_media_tools() -> Vec<&'static str> {
-    swarm_server::missing_media_tools().await
+async fn check_media_tools<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> swarm_server::MediaToolStatus {
+    let ffmpeg = app
+        .state::<AppState>()
+        .core
+        .get()
+        .map(|core| core.ffmpeg_path().to_path_buf())
+        .unwrap_or_else(swarm_media::probe::resolve_ffmpeg_path);
+    swarm_server::check_media_tools(&ffmpeg).await
 }
 
 #[tauri::command]

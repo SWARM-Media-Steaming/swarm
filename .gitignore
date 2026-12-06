@@ -21,6 +21,10 @@ clients/tv-android/*/gen/
 clients/tv-android/app/upload.keystore
 *.p12
 *.keystore
+# Apple Developer ID signing material: private key + CSR for the SWARM Server
+# macOS build (scripts/ci/setup-apple-developer-signing.sh). The .cer is
+# public but useless without the key — keep the whole directory out of git.
+/build/apple-signing/
 deploy/**/.env
 # Terraform local/generated state — deploy/terraform/.gitignore covers this
 # too once it exists on a given checkout, but that file only landed on

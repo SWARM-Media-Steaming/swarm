@@ -39,7 +39,19 @@ use swarm_core::peer::{
 use swarm_p2p::endpoint::{read_request, write_response_header, P2pError};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[derive(Debug, Clone, Copy)]
+pub enum QuicObservation {
+    Closed { duration: Duration, bytes: u64 },
+    HandshakeFailed,
+    PunchFailed,
+    StreamError,
+}
+
+type ConnectionObserver = dyn Fn(QuicObservation) + Send + Sync;
+
 pub struct MediaService {
+    connection_observer: std::sync::OnceLock<Arc<ConnectionObserver>>,
+    active_quic_connections: AtomicU64,
     library: Arc<Library>,
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
@@ -578,6 +590,8 @@ impl MediaService {
             adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
+            connection_observer: std::sync::OnceLock::new(),
+            active_quic_connections: AtomicU64::new(0),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -2246,12 +2260,49 @@ impl Drop for PlaybackReservationGuard {
     }
 }
 
+impl MediaService {
+    pub fn observe_quic_connections(&self, observer: Arc<dyn Fn(Duration) + Send + Sync>) {
+        self.observe_quic_activity(Arc::new(move |event| {
+            if let QuicObservation::Closed { duration, .. } = event {
+                observer(duration);
+            }
+        }));
+    }
+
+    pub fn observe_quic_activity(&self, observer: Arc<ConnectionObserver>) {
+        let _ = self.connection_observer.set(observer);
+    }
+
+    pub fn record_quic_activity(&self, event: QuicObservation) {
+        if let Some(observer) = self.connection_observer.get() {
+            observer(event);
+        }
+    }
+
+    pub fn active_quic_connections(&self) -> u64 {
+        self.active_quic_connections.load(Ordering::Relaxed)
+    }
+}
+
+struct ActiveQuicConnection<'a>(&'a AtomicU64);
+
+impl Drop for ActiveQuicConnection<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Serve every request stream an already-established connection sends,
 /// spawning a task per stream, until the peer closes it. Split out from
 /// [`accept_loop`] so a connection that arrived some other way — a punched
 /// connection from `apps/server`'s `punch_connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
+    service
+        .active_quic_connections
+        .fetch_add(1, Ordering::Relaxed);
+    let _active = ActiveQuicConnection(&service.active_quic_connections);
+    let started = std::time::Instant::now();
     let remote = connection.remote_address();
     let is_lan = is_lan_ip(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
@@ -2260,7 +2311,7 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
         .and_then(|fingerprint| service.client_name(fingerprint))
         .unwrap_or_else(|| remote.ip().to_string());
     let playback_owner = fingerprint.unwrap_or_else(|| remote.to_string());
-    tracing::info!(%remote, is_lan, "peer connected");
+    tracing::debug!(is_lan, "peer connected");
     // Loop ends when accept_bi errors, i.e. the connection closed.
     while let Ok((send, recv)) = connection.accept_bi().await {
         let service = Arc::clone(&service);
@@ -2271,9 +2322,15 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
                 handle_stream(&service, send, recv, is_lan, &client, &playback_owner).await
             {
                 tracing::debug!(error = %err, "stream failed");
+                service.record_quic_activity(QuicObservation::StreamError);
             }
         });
     }
+    let stats = connection.stats();
+    service.record_quic_activity(QuicObservation::Closed {
+        duration: started.elapsed(),
+        bytes: stats.udp_tx.bytes.saturating_add(stats.udp_rx.bytes),
+    });
 }
 
 /// Shared LAN/private-address check — used to decide whether the shared
@@ -2305,6 +2362,7 @@ pub async fn accept_loop(endpoint: quinn::Endpoint, service: Arc<MediaService>) 
                 Ok(connection) => connection,
                 Err(err) => {
                     tracing::debug!(error = %err, "connection handshake failed");
+                    service.record_quic_activity(QuicObservation::HandshakeFailed);
                     return;
                 }
             };

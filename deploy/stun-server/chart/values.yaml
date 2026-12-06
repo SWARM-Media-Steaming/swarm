@@ -1,2 +1,6 @@
 host: stun.example.com
 image: ghcr.io/swarm-media-steaming/swarm-stun-server:local
+
+# Gate the PostgreSQL cutover behind explicit operator authorization.
+platform:
+  enabled: false

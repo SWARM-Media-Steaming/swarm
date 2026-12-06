@@ -315,9 +315,23 @@ impl StateDb {
 
     /// `(fingerprint, name)` pairs, ordered by name.
     pub async fn swarm_dependents(&self) -> sqlx::Result<Vec<(String, String)>> {
-        sqlx::query_as("SELECT fingerprint, name FROM swarm_dependent_device ORDER BY name, fingerprint")
-            .fetch_all(&self.pool)
-            .await
+        sqlx::query_as(
+            "SELECT fingerprint, name FROM swarm_dependent_device ORDER BY name, fingerprint",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn cached_swarm_dependents(&self, max_age: i64) -> sqlx::Result<Vec<(String, i64)>> {
+        let timestamp = now();
+        sqlx::query_as(
+            "SELECT fingerprint, updated_at FROM swarm_dependent_device
+             WHERE updated_at > ? AND updated_at <= ?",
+        )
+        .bind(timestamp - max_age)
+        .bind(timestamp)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Forgets the saved SWARM service link and its swarm memberships.

@@ -509,6 +509,7 @@ document.getElementById("chooseFolderBtn").addEventListener("click", async () =>
     if (path) {
       progressToast = showToast("Starting the media server and scanning your folder…", "progress", { duration: 0 });
       await enterDashboard();
+      showTab("swarm");
     }
   } catch (err) {
     showToast(String(err), "error");

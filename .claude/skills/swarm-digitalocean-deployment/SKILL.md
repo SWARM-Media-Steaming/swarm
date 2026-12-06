@@ -23,6 +23,11 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   the WebSocket advertisements. The HTTPS and UDP paths use the same STUN
   hostname, and clients must build with `SWARM_RENDEZVOUS_URL` set to that
   origin for the managed remote pairing flow.
+- The opt-in [platform PostgreSQL root](../../../deploy/terraform/digitalocean/platform/README.md)
+  uses dedicated SWARM state and a separate managed cluster. Keep migration
+  and runtime credentials distinct and import the offline SQLite snapshot before
+  enabling PostgreSQL on an existing deployment. Check datastore readiness
+  independently of STUN liveness.
 - Keep deployment credentials in GitHub Actions secrets and workload
   credentials in the namespace. Use the state bucket and access key dedicated
   to Swarm. Check the run's DNS summary before modifying Namecheap records.

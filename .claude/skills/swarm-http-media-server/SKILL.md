@@ -39,6 +39,10 @@ compensated for, not ignored:
   ceiling, fine when its protocol wasn't browser-reachable, not fine now
   that this one is.
 
+Every HTTP pairing request gets a new activation and poll token, even when
+the name and source address match a pending request. A shared address and
+device name cannot identify the requester.
+
 Everything else (`/play`, `/stream/.../media`, `/media/{key}`,
 `/hls/...`) requires `Authorization: Bearer <token>`, checked via
 `require_bearer` against a per-device hash lookup in `state_db`'s

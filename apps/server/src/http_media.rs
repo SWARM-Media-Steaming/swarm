@@ -109,6 +109,12 @@ impl AllocationLimiter {
         }
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
+        if state.len() >= 4096 && !state.contains_key(&ip) {
+            state.retain(|_, times| times.last().is_some_and(|at| now.duration_since(*at) < self.window));
+            if state.len() >= 4096 {
+                return false;
+            }
+        }
         let entries = state.entry(ip).or_default();
         entries.retain(|at| now.duration_since(*at) < self.window);
         if entries.len() >= self.max {
@@ -189,16 +195,13 @@ impl PairingState {
         requester_ip: IpAddr,
     ) -> Result<ActivationStarted, &'static str> {
         self.purge_expired();
-        if let Some(existing) = self.activations.iter().find(|activation| {
-            activation.name == name && activation.requester_ip == requester_ip
-        }) {
-            return Ok(started_from(existing));
-        }
+        // Device names and source addresses are not an authentication
+        // factor. A duplicate request must never get an earlier poll token.
         if self.activations.len() >= MAX_PENDING_ACTIVATIONS {
             return Err("too_many_pending_activations");
         }
         let code = loop {
-            let candidate = format!("{:08}", rand::random::<u32>() % 100_000_000);
+            let candidate = format!("{:08}", rand::Rng::gen_range(&mut OsRng, 0..100_000_000u32));
             if self
                 .activations
                 .iter()
@@ -869,12 +872,19 @@ mod tests {
     }
 
     #[test]
-    fn repeated_begin_for_the_same_name_and_ip_reuses_one_pending_code() {
+    fn repeated_begin_does_not_disclose_another_requests_poll_token() {
         let mut state = PairingState::default();
         let first = state.begin("Roku".into(), ip()).unwrap();
         let second = state.begin("Roku".into(), ip()).unwrap();
-        assert_eq!(first.code, second.code);
-        assert_eq!(state.activations.len(), 1);
+        assert_ne!(first.code, second.code);
+        assert_ne!(first.poll_token, second.poll_token);
+        state.approve(&first.code).unwrap();
+        assert!(matches!(
+            state.poll(&first.activation_id, &second.poll_token, ip()), PollStatus::Expired
+        ));
+        assert!(matches!(
+            state.poll(&second.activation_id, &second.poll_token, ip()), PollStatus::Pending
+        ));
     }
 
     #[test]

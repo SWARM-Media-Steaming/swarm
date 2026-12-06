@@ -46,11 +46,32 @@ async fn main() {
         )
         .init();
 
+    if std::env::args().any(|arg| arg == "--migrate-postgres") {
+        let url = std::env::var("SWARM_POSTGRES_MIGRATION_URL")
+            .expect("SWARM_POSTGRES_MIGRATION_URL is required");
+        let snapshot = std::env::var("SWARM_SQLITE_IMPORT_SNAPSHOT").ok();
+        if stun_server::postgres::migrate(&url, snapshot.as_deref())
+            .await
+            .is_err()
+        {
+            panic!("platform migration failed; check database access and snapshot compatibility");
+        }
+        return;
+    }
     let config = Config::from_env();
-    let db = db::connect(&config.database_path)
-        .await
-        .expect("failed to open database");
-    tracing::info!(path = %config.database_path, "database ready");
+    let (db, telemetry_db) = if let Ok(url) = std::env::var("SWARM_POSTGRES_URL") {
+        let db = stun_server::postgres::connect(&url, 8)
+            .unwrap_or_else(|_| panic!("platform database unavailable"));
+        let telemetry = stun_server::postgres::connect(&url, 2)
+            .unwrap_or_else(|_| panic!("telemetry database unavailable"));
+        (db, telemetry)
+    } else {
+        let db = db::connect(&config.database_path)
+            .await
+            .expect("failed to open database");
+        (db.clone(), db)
+    };
+    tracing::info!("database pools configured");
 
     for port in Config::reflector_bind_ports_from_env() {
         let socket = tokio::net::UdpSocket::bind(("0.0.0.0", port))
@@ -63,7 +84,7 @@ async fn main() {
     let mailer = Mailer::from_config(config.smtp.as_ref());
     if config.smtp.is_none() {
         tracing::warn!(
-            "SWARM_SMTP_HOST not set; verification/reset links will be logged, not emailed"
+            "SWARM_SMTP_HOST not set; verification and reset email delivery is unavailable"
         );
     }
     let state = Arc::new(AppState {
@@ -85,7 +106,8 @@ async fn main() {
         tracing::warn!(dir = %static_dir, "static UI directory not found; serving API only");
         None
     };
-    let router = routes::build_router(state, static_dir.as_deref());
+    routes::platform::spawn_maintenance(telemetry_db.clone());
+    let router = routes::build_router_with_telemetry(state, static_dir.as_deref(), telemetry_db);
     let router = if std::env::var("SWARM_TRUST_LOOPBACK_PROXY").as_deref() == Ok("true") {
         assert!(
             bind.ip().is_loopback(),

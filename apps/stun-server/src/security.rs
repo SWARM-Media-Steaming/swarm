@@ -104,6 +104,7 @@ pub struct AllocationLimiter {
     state: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     max: usize,
     window: Duration,
+    allow_loopback: bool,
 }
 
 impl AllocationLimiter {
@@ -112,15 +113,33 @@ impl AllocationLimiter {
             state: Mutex::new(HashMap::new()),
             max,
             window,
+            allow_loopback: true,
+        }
+    }
+
+    pub fn strict(max: usize, window: Duration) -> Self {
+        Self {
+            allow_loopback: false,
+            ..Self::new(max, window)
         }
     }
 
     pub fn allow(&self, ip: IpAddr) -> bool {
-        if ip.is_loopback() {
+        if self.allow_loopback && ip.is_loopback() {
             return true;
         }
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
+        if state.len() >= 4096 && !state.contains_key(&ip) {
+            state.retain(|_, times| {
+                times
+                    .last()
+                    .is_some_and(|at| now.duration_since(*at) < self.window)
+            });
+            if state.len() >= 4096 {
+                return false;
+            }
+        }
         let entries = state.entry(ip).or_default();
         entries.retain(|at| now.duration_since(*at) < self.window);
         if entries.len() >= self.max {
@@ -177,6 +196,18 @@ impl BruteForceBlocker {
         }
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
+        if state.len() >= 4096 && !state.contains_key(&ip) {
+            state.retain(|_, entry| {
+                entry.blocked_until.is_some_and(|until| now < until)
+                    || entry
+                        .failures
+                        .last()
+                        .is_some_and(|at| now.duration_since(*at) < WINDOW)
+            });
+            if state.len() >= 4096 {
+                return;
+            }
+        }
         let entry = state.entry(ip).or_insert(Entry {
             failures: Vec::new(),
             blocked_until: None,
@@ -252,4 +283,22 @@ mod tests {
         assert!(limiter.allow(ip));
         assert!(!limiter.allow(ip));
     }
+}
+
+/// Argon2 is deliberately expensive. Bound its combined memory/CPU demand
+/// and keep it off the async runtime that handles signaling.
+pub async fn password_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, crate::error::AppError> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = tokio::time::timeout(Duration::from_secs(5), SLOTS.acquire())
+        .await
+        .map_err(|_| crate::error::AppError::too_many_requests())?
+        .map_err(|_| crate::error::AppError::internal("password processing unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| crate::error::AppError::internal("password processing failed"))
 }

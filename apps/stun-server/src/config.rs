@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub database_path: String,
     pub http_bind: SocketAddr,
@@ -23,12 +23,11 @@ pub struct Config {
     /// not a client-membership expiry.
     pub managed_swarm_lease_secs: i64,
     pub managed_swarm_max_clients: i64,
-    /// `None` when unconfigured — verification/reset links are logged
-    /// instead of emailed (the zero-setup dev/test default; see `email.rs`).
+    /// Email delivery is disabled when no SMTP transport is configured.
     pub smtp: Option<SmtpConfig>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmtpConfig {
     pub host: String,
     pub port: u16,

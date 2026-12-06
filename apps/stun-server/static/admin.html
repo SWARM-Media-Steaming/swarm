@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'">
+<title>SWARM Platform Administration</title>
+<style>
+  :root { color-scheme: dark; font: 1rem/1.5 system-ui, sans-serif; color: #ecf6ff; background: #101828; }
+  body { max-width: 68rem; margin: 2rem auto; padding: 0 1rem; }
+  main { display: grid; gap: 1rem; }
+  section, form { background: #151f32; border: 1px solid #31405f; padding: 1rem; border-radius: .5rem; }
+  form { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap; }
+  form[hidden], section[hidden] { display: none; }
+  label { display: grid; gap: .25rem; }
+  input, button, select { font: inherit; padding: .4rem .65rem; }
+  button { cursor: pointer; }
+  h1, h2, p { margin-top: 0; }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 1rem; }
+  dd { margin: .25rem 0 0; font-size: 1.35rem; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .35rem; border-bottom: 1px solid #31405f; }
+  meter { width: 100%; accent-color: #00c2ff; }
+</style>
+</head>
+<body>
+<header><h1>SWARM Platform Administration</h1></header>
+<main>
+  <p id="message" role="status"></p>
+  <form id="login">
+    <label>Operator password <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>Authenticator code <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+    <button>Sign in</button>
+  </form>
+  <section id="dashboard" hidden>
+    <form id="controls">
+      <label>Connection trend
+        <select id="range"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+      </label>
+      <button>Refresh</button>
+      <button type="button" id="logout">Sign out</button>
+    </form>
+    <h2>Platform activity</h2>
+    <p id="storeStatus" role="status"></p>
+    <dl id="totals"></dl>
+    <p>Current counts use the last three minutes of QUIC reports. Peak concurrency includes sampled fleet totals and overlaps among retained sessions.</p>
+    <h2>Connection quality</h2>
+    <p>Rates cover opt-in reports with outcome and path counts. Bandwidth uses transferred bytes from completed connections.</p>
+    <dl id="quality"></dl>
+    <h2>Active devices and servers</h2>
+    <table>
+      <thead><tr><th>Activity</th><th>24 hours</th><th>7 days</th><th>30 days</th></tr></thead>
+      <tbody id="activity"></tbody>
+    </table>
+    <h2>Daily optional connections</h2>
+    <p id="emptyTrend" hidden>No optional connection metrics for this date range.</p>
+    <table>
+      <thead><tr><th>UTC date</th><th>Transport</th><th>Connections</th><th>Daily volume</th><th>Average duration</th></tr></thead>
+      <tbody id="trend"></tbody>
+    </table>
+    <h2>Server versions</h2>
+    <table>
+      <thead><tr><th>Platform</th><th>Version</th><th>Servers</th></tr></thead>
+      <tbody id="versions"></tbody>
+    </table>
+    <h2>Remote device platforms</h2>
+    <p id="emptyDevicePlatforms" hidden>No remote paired devices.</p>
+    <table>
+      <thead><tr><th scope="col">Platform</th><th scope="col">Devices</th></tr></thead>
+      <tbody id="devicePlatforms"></tbody>
+    </table>
+    <h2>Remote device versions</h2>
+    <table>
+      <thead><tr><th>Platform</th><th>App version</th><th>Devices</th></tr></thead>
+      <tbody id="deviceVersions"></tbody>
+    </table>
+    <h2>Application error trends</h2>
+    <table>
+      <thead><tr><th>UTC date</th><th>Handshake failures</th><th>Hole-punch failures</th><th>Stream errors</th></tr></thead>
+      <tbody id="errors"></tbody>
+    </table>
+    <p id="emptyReports" hidden>No connection reports for this date range.</p>
+    <h2>Registration growth</h2>
+    <table>
+      <thead><tr><th>UTC date</th><th>Accounts</th><th>Servers</th><th>Remote devices</th></tr></thead>
+      <tbody id="population"></tbody>
+    </table>
+  </section>
+</main>
+<script src="/admin.js"></script>
+</body>
+</html>

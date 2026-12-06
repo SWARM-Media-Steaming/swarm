@@ -8,6 +8,21 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Locally aggregated optional metrics for one batch and UTC day. Error
+/// counters are closed categories; the wire format has no diagnostic text.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionReport {
+    pub id: String,
+    pub day: i64,
+    pub direct: u32,
+    pub relayed: u32,
+    pub handshake_failures: u32,
+    pub punch_failures: u32,
+    pub stream_errors: u32,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]

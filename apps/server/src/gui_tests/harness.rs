@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
-use crate::AppState;
+use crate::{AppState, SoftwareUpdates};
 
 /// A running test instance: the mock Tauri app (keeps the isolated temp dir
 /// alive for the harness's lifetime via `_data_dir`) plus a ready-to-use
@@ -57,6 +57,7 @@ pub fn test_app() -> TestApp {
     let data_dir = tempfile::tempdir().expect("create temp data dir");
     let (bind, http_media_bind, http_media_tls_bind) = next_port_pair();
     let app = mock_builder()
+        .manage(SoftwareUpdates::default())
         .manage(AppState {
             core: tokio::sync::OnceCell::new(),
             library_maintenance_cancel: tokio::sync::Mutex::new(None),

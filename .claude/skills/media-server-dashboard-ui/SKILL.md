@@ -207,6 +207,14 @@ Kotlin side too rather than letting one app silently drift off-palette.
 
 ## Long-running progress belongs outside re-rendered content
 
+App-wide notices such as `libraryScanBanner` and `softwareUpdateBanner`
+are static siblings before the tab panels in `.view-stack`. The update
+banner and the Software update card share the same notice in `details.js`.
+Register the update listeners before reading `get_update_notice` so a
+startup check or webview reload cannot lose the notice. Keep Upgrade inline,
+report failures through the shared toast, and let the backend wait for idle
+playback before applying any installer.
+
 The Local subtitle generation panel is the reference pattern for a process
 that can run for hours or days. Its static markup lives in `index.html` above
 `#library`; `renderMediaTab()` may replace the entire library subtree without

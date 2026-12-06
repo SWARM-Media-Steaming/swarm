@@ -157,6 +157,8 @@ pub enum TranscodeError {
     Disabled,
     #[error("server transcode capacity is full")]
     Capacity,
+    #[error("server is installing a software update")]
+    Updating,
     #[error("not enough upload bandwidth is available for the lowest rendition")]
     Bandwidth,
     #[error("the client does not advertise HLS support")]
@@ -502,6 +504,8 @@ struct Session {
 #[derive(Default)]
 struct State {
     sessions: HashMap<String, Session>,
+    playback_transfers: usize,
+    installing_update: bool,
     /// Stable peer fingerprint that reserved each session. Kept outside
     /// `Session` so low-level/unit callers that do not have authenticated
     /// transport context retain the existing behavior.
@@ -631,6 +635,22 @@ pub struct TranscodeManager {
     /// Live copy of `TranscodeConfig::segment_duration_secs`; applies to
     /// sessions started after a change (in-flight sessions keep their value).
     segment_seconds: std::sync::atomic::AtomicU32,
+}
+
+pub(crate) struct PlaybackTransfer(Arc<TranscodeManager>);
+
+impl Drop for PlaybackTransfer {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().playback_transfers -= 1;
+    }
+}
+
+pub struct IdleUpdateGuard(Arc<TranscodeManager>);
+
+impl Drop for IdleUpdateGuard {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().installing_update = false;
+    }
 }
 
 impl TranscodeManager {
@@ -773,6 +793,29 @@ impl TranscodeManager {
             .values()
             .filter(|session| !session.cancelled.load(Ordering::Relaxed))
             .count()
+    }
+
+    pub(crate) fn begin_playback_transfer(self: &Arc<Self>) -> Option<PlaybackTransfer> {
+        let mut state = self.state.lock().unwrap();
+        if state.installing_update {
+            return None;
+        }
+        state.playback_transfers += 1;
+        Some(PlaybackTransfer(Arc::clone(self)))
+    }
+
+    /// Check idleness and close admission under the same lock used by
+    /// direct-play reservations, HLS startup and file transfers.
+    pub fn try_begin_idle_update(self: &Arc<Self>) -> Option<IdleUpdateGuard> {
+        let mut state = self.state.lock().unwrap();
+        if state.installing_update
+            || state.playback_transfers > 0
+            || state.sessions.values().any(|session| !session.cancelled.load(Ordering::Relaxed))
+        {
+            return None;
+        }
+        state.installing_update = true;
+        Some(IdleUpdateGuard(Arc::clone(self)))
     }
 
     pub fn reserved_bps(&self) -> u64 {
@@ -1239,6 +1282,9 @@ impl TranscodeManager {
         };
         let entry_key = entry_key.clone();
         let mut state = self.state.lock().unwrap();
+        if state.installing_update {
+            return Err(TranscodeError::Updating);
+        }
         let already_reserved: u64 = state
             .sessions
             .values()
@@ -1461,6 +1507,10 @@ impl TranscodeManager {
 
         {
             let mut state = self.state.lock().unwrap();
+            if state.installing_update {
+                let _ = std::fs::remove_dir_all(&directory);
+                return Err(TranscodeError::Updating);
+            }
             // Only count other Hls sessions here — a concurrently-open Direct
             // session holds no ffmpeg process and shouldn't spend a slot of
             // this specifically process/CPU-oriented limit.
@@ -2619,6 +2669,36 @@ mod tests {
     use super::*;
     use swarm_core::capability::CapabilityProfile;
     use swarm_core::peer::{AudioStreamInfo, MediaKind, VideoStreamInfo};
+
+    #[test]
+    fn software_update_waits_for_playback_and_closes_admission() {
+        let sessions = std::env::temp_dir().join(format!("swarm-update-test-{}", session_id()));
+        let manager = TranscodeManager::new(TranscodeConfig::disabled(sessions));
+        let reserve_direct = || {
+            manager.reserve(
+                SessionKind::Direct { entry_key: "movie".into() },
+                100,
+                false,
+                true,
+                None,
+                false,
+            )
+        };
+
+        let session = reserve_direct().unwrap();
+        assert!(manager.try_begin_idle_update().is_none());
+        manager.release(&session);
+
+        let transfer = manager.begin_playback_transfer().unwrap();
+        assert!(manager.try_begin_idle_update().is_none());
+        drop(transfer);
+
+        let update = manager.try_begin_idle_update().unwrap();
+        assert!(manager.begin_playback_transfer().is_none());
+        assert!(matches!(reserve_direct(), Err(TranscodeError::Updating)));
+        drop(update);
+        assert!(reserve_direct().is_ok());
+    }
 
     #[test]
     fn vfr_probe_has_a_longer_dedicated_timeout() {

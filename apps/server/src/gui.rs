@@ -1573,14 +1573,18 @@ async fn set_scan_music_tracks<R: tauri::Runtime>(
 
 const GITHUB_REPO: &str = "SWARM-Media-Steaming/swarm";
 const RELEASE_TAG_PREFIX: &str = "server-v";
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const UPDATE_IDLE_RETRY: Duration = Duration::from_secs(30);
 
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct UpdateSummary {
     current_version: String,
     version: String,
     notes: String,
     pub_date: String,
+    prerelease: bool,
+    install_on_quit: bool,
 }
 
 impl UpdateSummary {
@@ -1590,8 +1594,61 @@ impl UpdateSummary {
             version: update.version.clone(),
             notes: update.body.clone().unwrap_or_default(),
             pub_date: update.date.map(|date| date.to_string()).unwrap_or_default(),
+            prerelease: semver::Version::parse(&update.version)
+                .is_ok_and(|version| !version.pre.is_empty()),
+            install_on_quit: cfg!(windows),
         }
     }
+}
+
+#[derive(serde::Serialize, Clone, PartialEq, Eq)]
+#[serde(tag = "status", content = "summary", rename_all = "camelCase")]
+enum UpdateNotice {
+    Available(UpdateSummary),
+    Staged(UpdateSummary),
+}
+
+#[derive(Default)]
+struct SoftwareUpdates {
+    // Keep the latest notice for webviews that start listening after the
+    // startup check (or reload after an update has already been staged).
+    notice: std::sync::Mutex<Option<UpdateNotice>>,
+    check_requested: tokio::sync::Notify,
+    installing: Mutex<()>,
+    // Tauri's Windows installer exits this process as soon as it launches.
+    // Keep the verified download until the user quits SWARM from the tray.
+    #[cfg(windows)]
+    staged_package: std::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
+}
+
+impl SoftwareUpdates {
+    fn set_notice<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, next: Option<UpdateNotice>) {
+        let mut notice = self.notice.lock().unwrap();
+        if *notice == next {
+            return;
+        }
+        match &next {
+            Some(UpdateNotice::Available(summary)) => {
+                let _ = app.emit("update-available", summary);
+            }
+            Some(UpdateNotice::Staged(summary)) => {
+                let _ = app.emit("update-staged", summary);
+            }
+            None => {
+                let _ = app.emit("update-cleared", ());
+            }
+        }
+        *notice = next;
+    }
+
+    fn is_staged(&self) -> bool {
+        matches!(*self.notice.lock().unwrap(), Some(UpdateNotice::Staged(_)))
+    }
+}
+
+#[tauri::command]
+fn get_update_notice(updates: tauri::State<'_, SoftwareUpdates>) -> Option<UpdateNotice> {
+    updates.notice.lock().unwrap().clone()
 }
 
 /// The `semver` crate (which the updater plugin uses for comparison)
@@ -1610,34 +1667,59 @@ fn release_is_newer(current: semver::Version, release: tauri_plugin_updater::Rem
     }
 }
 
-/// Checks the fixed "latest" endpoint from `tauri.conf.json` — used by the
-/// startup check and the "notify"/"Automatically" flows, never by "Check
-/// now" (see [`check_for_update`]).
+/// Stable installations follow the fixed "latest" endpoint. An installation
+/// already on Beta can also follow newer beta releases, which GitHub keeps
+/// out of that endpoint.
 async fn pending_update<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
-    app.updater_builder()
+    let stable = app
+        .updater_builder()
+        // Windows launches the installer before exiting. Keep Tauri running
+        // normally if the installer fails to launch.
+        .on_before_exit(|| {})
         .version_comparator(release_is_newer)
         .build()
         .map_err(|e| e.to_string())?
         .check()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    let current = &app.package_info().version;
+    if !current.pre.as_str().starts_with("beta.") {
+        return stable;
+    }
+    // If one channel is temporarily unavailable, keep the other usable.
+    let releases = match github_releases().await {
+        Ok(releases) => releases,
+        Err(error) if matches!(&stable, Ok(None)) => return Err(error),
+        Err(_) => return stable,
+    };
+    let stable_version = stable
+        .as_ref()
+        .ok()
+        .and_then(|update| update.as_ref())
+        .and_then(|update| semver::Version::parse(&update.version).ok());
+    if let Some(tag) = newer_beta_tag(&releases, current, stable_version.as_ref()) {
+        match release_update(app, tag).await {
+            Ok(Some(update)) => return Ok(Some(update)),
+            Ok(None) => {}
+            Err(error) if !matches!(&stable, Ok(Some(_))) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    stable
 }
 
 /// Zero when no `ServerCore` has started yet (unconfigured, or simply not
 /// built yet) — no core running means nothing could possibly be playing.
 /// Reuses the exact session count the Metrics tab already shows (issue
 /// #309 explicitly calls out not inventing a second "busy" concept).
-async fn active_playback_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> usize {
+fn active_playback_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> usize {
     let Some(state) = app.try_state::<AppState>() else {
         return 0;
     };
-    match state.core(app).await {
-        Ok(core) => core.active_playback_sessions(),
-        Err(_) => 0,
-    }
+    state.core.get().map_or(0, |core| core.active_playback_sessions())
 }
 
 #[cfg(target_os = "macos")]
@@ -1669,8 +1751,15 @@ async fn set_auto_update<R: tauri::Runtime>(
     let dir = app_data_dir(&app)?;
     let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
+    let automatic = mode == "auto";
     settings.auto_update = mode;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())
+    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    let updates = app.state::<SoftwareUpdates>();
+    if automatic && !updates.is_staged() {
+        updates.set_notice(&app, None);
+    }
+    updates.check_requested.notify_one();
+    Ok(())
 }
 
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -1680,6 +1769,28 @@ struct GithubRelease {
     draft: bool,
     prerelease: bool,
     published_at: Option<String>,
+}
+
+fn newer_beta_tag<'a>(
+    releases: &'a [GithubRelease],
+    current: &semver::Version,
+    stable: Option<&semver::Version>,
+) -> Option<&'a str> {
+    releases
+        .iter()
+        .filter(|release| !release.draft && release.prerelease)
+        .filter_map(|release| {
+            let tag_version = release.tag_name.strip_prefix(RELEASE_TAG_PREFIX)?;
+            let version = semver::Version::parse(tag_version).ok()?;
+            Some((version, release.tag_name.as_str()))
+        })
+        .filter(|(version, _)| {
+            version.pre.as_str().starts_with("beta.")
+                && version > current
+                && stable.is_none_or(|stable| version > stable)
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, tag)| tag)
 }
 
 /// One of the six versions "Check now" offers: the 3 most recent stable
@@ -1729,19 +1840,21 @@ fn update_candidates(releases: &[GithubRelease], current_version: &semver::Versi
         .collect()
 }
 
-/// "Check now": unlike [`pending_update`] (which only ever sees whichever
-/// release GitHub currently calls "latest"), this lists real candidates
-/// straight from the Releases API so the user can pick any of the last 3
-/// stable or last 3 beta builds — see [`install_update`] for how a specific
-/// pick is actually installed.
+/// "Check now" lists candidates so the user can pick a specific stable or
+/// beta release, regardless of the channel of the current installation.
 #[tauri::command]
 async fn check_for_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<UpdateCandidate>, String> {
-    let current_version = app.package_info().version.clone();
+    let releases = github_releases().await?;
+    Ok(update_candidates(&releases, &app.package_info().version))
+}
+
+async fn github_releases() -> Result<Vec<GithubRelease>, String> {
     let client = reqwest::Client::builder()
         .user_agent("swarm-server-updater")
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
-    let releases: Vec<GithubRelease> = client
+    client
         .get(format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"))
         .send()
         .await
@@ -1750,26 +1863,29 @@ async fn check_for_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result
         .map_err(|e| e.to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(update_candidates(&releases, &current_version))
+        .map_err(|e| e.to_string())
 }
 
-/// Builds an `Updater` pointed at one specific release's own manifest —
-/// always "an update", regardless of version ordering, since the UI already
-/// enforces "not older than what's running" before this is ever called.
+/// Builds an updater for a repo release's own manifest. Validate the tag
+/// before building the URL, and reject a different manifest or a downgrade.
 async fn release_update<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     tag: &str,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    let version = tag
+        .strip_prefix(RELEASE_TAG_PREFIX)
+        .and_then(|version| semver::Version::parse(version).ok())
+        .ok_or_else(|| "Invalid SWARM Server release tag.".to_string())?;
     let endpoint = reqwest::Url::parse(&format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{tag}/latest.json"
     ))
     .map_err(|e| e.to_string())?;
     app.updater_builder()
+        .on_before_exit(|| {})
         .endpoints(vec![endpoint])
         .map_err(|e| e.to_string())?
-        .version_comparator(|_, _| true)
+        .version_comparator(move |current, release| release.version == version && version >= current)
         .build()
         .map_err(|e| e.to_string())?
         .check()
@@ -1777,78 +1893,169 @@ async fn release_update<R: tauri::Runtime>(
         .map_err(|e| e.to_string())
 }
 
-/// Downloads and applies the update, then relaunches. `tag` selects a
-/// specific "Check now" candidate; omitted, this installs whatever the
-/// fixed "latest" endpoint currently answers with (the plain "Install &
-/// restart" button on a "notify"-mode banner). The caller is expected to
-/// warn the user first — this drops any live playback connection, unlike
-/// the "Automatically" path in `install_when_idle`, which waits one out.
+/// Downloads a signed update and restarts once the playback admission gate
+/// can be closed. Both Settings actions and the app-wide Upgrade use this.
 #[tauri::command]
 async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>, tag: Option<String>) -> Result<(), String> {
+    let updates = app.state::<SoftwareUpdates>();
+    let _install = updates.installing.try_lock()
+        .map_err(|_| "A software update is already in progress.".to_string())?;
     let update = match &tag {
         Some(tag) => release_update(&app, tag).await?,
         None => pending_update(&app).await?,
     };
     let Some(update) = update else {
+        if tag.is_none() && !updates.is_staged() {
+            updates.set_notice(&app, None);
+        }
         return Err("No update is available.".into());
     };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    strip_quarantine();
-    app.restart()
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    install_when_idle(&app, &update, &bytes, false).await
 }
 
-/// Never install "Automatically" over a live client stream/transcode: wait
-/// for zero active sessions, then re-check immediately before the actual
-/// install — not just once at the top of the wait — since a session can
-/// start during the (potentially slow) download itself. A session starting
-/// in that gap sends this back to waiting rather than installing.
-async fn install_when_idle<R: tauri::Runtime>(app: tauri::AppHandle<R>, update: tauri_plugin_updater::Update) {
+/// Acquire the same admission gate used by new playback and file transfers.
+/// SERVER_LIFECYCLE also keeps a core that is still starting from admitting
+/// playback between the idle check and installation.
+async fn install_when_idle<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+    automatic: bool,
+) -> Result<(), String> {
+    let dir = app_data_dir(app)?;
+    let state = app.state::<AppState>();
+    let mut waiting_announced = false;
     loop {
-        while active_playback_sessions(&app).await > 0 {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }
-        let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
-            return;
-        };
-        if active_playback_sessions(&app).await == 0 {
-            if update.install(&bytes).is_ok() {
-                strip_quarantine();
-                let _ = app.emit("update-staged", UpdateSummary::from_update(&update));
+        {
+            let _lifecycle = SERVER_LIFECYCLE.lock().await;
+            let _settings = settings::write_lock().await;
+            if automatic && settings::load(&dir).auto_update != "auto" {
+                return Ok(());
             }
-            return;
+
+            let core = state.core.get();
+            let idle = core.and_then(|core| {
+                core.media_service().transcode_manager().try_begin_idle_update()
+            });
+            if core.is_none() || idle.is_some() {
+                update.install(bytes).map_err(|e| e.to_string())?;
+                strip_quarantine();
+                if !automatic {
+                    app.restart();
+                }
+                app.state::<SoftwareUpdates>().set_notice(
+                    app,
+                    Some(UpdateNotice::Staged(UpdateSummary::from_update(update))),
+                );
+                return Ok(());
+            }
         }
-        // A session started during the download above — drop these bytes
-        // and go back to waiting instead of installing over it.
+        if !automatic && !waiting_announced {
+            let _ = app.emit("update-waiting-for-idle", ());
+            waiting_announced = true;
+        }
+        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
     }
 }
 
-/// Honour `auto_update` once at startup, off the main thread. `"auto"`
-/// ("Automatically" in the UI) waits for playback to go idle before
-/// installing (see `install_when_idle`); `"notify"` just emits
-/// `update-available` and lets the user install from the banner.
-fn spawn_startup_update_check<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+async fn refresh_update_notice<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &std::path::Path) -> Result<(), String> {
+    let updates = app.state::<SoftwareUpdates>();
+    if updates.is_staged() {
+        return Ok(());
+    }
+    let pending = pending_update(app).await?;
+    {
+        let _settings = settings::write_lock().await;
+        if updates.is_staged() {
+            return Ok(());
+        }
+        if settings::load(dir).auto_update != "auto" {
+            updates.set_notice(app, pending.as_ref().map(|update| {
+                UpdateNotice::Available(UpdateSummary::from_update(update))
+            }));
+            return Ok(());
+        }
+        updates.set_notice(app, None);
+    }
+    let Some(update) = pending else {
+        return Ok(());
+    };
+    while active_playback_sessions(app) > 0 {
+        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
+    }
+    let _install = updates.installing.lock().await;
+    if settings::load(dir).auto_update != "auto" {
+        return Ok(());
+    }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+
+    #[cfg(not(windows))]
+    return install_when_idle(app, &update, &bytes, true).await;
+
+    #[cfg(windows)]
+    {
+        let _settings = settings::write_lock().await;
+        if settings::load(dir).auto_update == "auto" {
+            let summary = UpdateSummary::from_update(&update);
+            *updates.staged_package.lock().unwrap() = Some((update, bytes));
+            updates.set_notice(app, Some(UpdateNotice::Staged(summary)));
+        }
+        Ok(())
+    }
+}
+
+fn spawn_update_checks<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
-        let mode = match app_data_dir(&app) {
-            Ok(dir) => settings::load(&dir).auto_update,
-            Err(_) => return,
-        };
-        let Ok(Some(update)) = pending_update(&app).await else {
+        let Ok(dir) = app_data_dir(&app) else {
             return;
         };
-        if mode == "auto" {
-            install_when_idle(app, update).await;
-        } else {
-            let _ = app.emit("update-available", UpdateSummary::from_update(&update));
+        let updates = app.state::<SoftwareUpdates>();
+        loop {
+            let next_check = tokio::time::sleep(UPDATE_CHECK_INTERVAL);
+            tokio::pin!(next_check);
+            tokio::select! {
+                result = refresh_update_notice(&app, &dir) => {
+                    if result.is_err() {
+                        tracing::warn!("Background software update check or staging failed");
+                    }
+                }
+                _ = &mut next_check => continue,
+                _ = updates.check_requested.notified() => continue,
+            }
+            tokio::select! {
+                _ = next_check => {},
+                _ = updates.check_requested.notified() => {},
+            }
         }
     });
 }
 
+fn quit_with_staged_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(windows)]
+    if app.state::<SoftwareUpdates>().is_staged() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let updates = app.state::<SoftwareUpdates>();
+            let _install = updates.installing.lock().await;
+            let package = updates.staged_package.lock().unwrap().take();
+            if let Some((update, bytes)) = package {
+                let update = update.restart_after_install(false);
+                if let Err(error) = install_when_idle(&app, &update, &bytes, false).await {
+                    *updates.staged_package.lock().unwrap() = Some((update, bytes));
+                    let _ = app.emit("update-install-error", error);
+                }
+            }
+        });
+        return;
+    }
+
+    app.exit(0);
+}
+
 #[cfg(test)]
 mod software_update_tests {
-    use super::{release_is_newer, update_candidates, GithubRelease};
+    use super::{newer_beta_tag, release_is_newer, update_candidates, GithubRelease};
 
     fn v(s: &str) -> semver::Version {
         semver::Version::parse(s).unwrap()
@@ -1862,6 +2069,20 @@ mod software_update_tests {
             prerelease,
             published_at: Some("2026-01-01T00:00:00Z".to_string()),
         }
+    }
+
+    #[test]
+    fn beta_check_prefers_the_newest_release_across_channels() {
+        let releases = vec![
+            release("server-v1.3.0-beta.5", true, true),
+            release("server-v1.2.1-beta.2", true, false),
+            release("other-v1.3.1-beta.1", true, false),
+            release("server-v1.2.1-beta.10", true, false),
+        ];
+        let current = v("1.2.0-beta.1");
+        assert_eq!(newer_beta_tag(&releases, &current, None), Some("server-v1.2.1-beta.10"));
+        assert_eq!(newer_beta_tag(&releases, &current, Some(&v("1.2.1"))), None);
+        assert_eq!(newer_beta_tag(&releases, &v("1.2.1-beta.10"), None), None);
     }
 
     #[test]
@@ -5656,7 +5877,7 @@ fn install_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_main_window(app),
-            "tray-quit" => app.exit(0),
+            "tray-quit" => quit_with_staged_update(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -5705,7 +5926,7 @@ fn main() {
             }
             init_logging(app.handle());
             install_tray(app)?;
-            spawn_startup_update_check(app.handle().clone());
+            spawn_update_checks(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -5716,6 +5937,7 @@ fn main() {
                 }
             }
         })
+        .manage(SoftwareUpdates::default())
         .manage(AppState {
             core: OnceCell::new(),
             library_maintenance_cancel: Mutex::new(None),
@@ -5754,6 +5976,7 @@ fn main() {
             set_scan_music_tracks,
             set_auto_update,
             check_for_update,
+            get_update_notice,
             install_update,
             set_video_encoder_mode,
             set_max_transcode_height,

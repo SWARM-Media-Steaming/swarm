@@ -158,7 +158,7 @@ const INFO_TOPICS = {
   },
   "software-update": {
     icon: "bi-arrow-repeat", title: "Software update",
-    body: "New versions of SWARM Server publish automatically after each change passes tests — a stable build from the main line, or a beta from active development. \"Notify me\" surfaces a message here when one is available and you choose when to install. \"Automatically\" waits until nothing is actively streaming or transcoding, then downloads and swaps it in place — a live stream is never interrupted, and the new version runs the next time the server restarts. \"Check now\" works in either mode and lists the three most recent stable and three most recent beta releases so you can pick a specific one; picking anything older than what's currently installed is disabled here — downgrading isn't supported yet. Builds are signed with a self-signed certificate (not an Apple Developer ID); an in-place update keeps the macOS file-access grants you already gave, but a fresh install from a .dmg still needs one right-click → Open.",
+    body: 'SWARM checks for new versions at startup and every six hours. In "Notify me" mode, Upgrade appears above every tab and restarts SWARM once playback is idle. In "Automatically" mode, macOS and Linux apply the update when idle for the next restart. On Windows, quit SWARM from the system tray to apply the downloaded update when idle. "Check now" still lists the latest three Stable and three Beta releases for manual selection.',
     link: "", linkLabel: "",
   },
   "opensubtitles-downloads": {

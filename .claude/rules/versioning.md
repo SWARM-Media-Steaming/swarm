@@ -22,6 +22,9 @@ rules so it stays a strictly increasing plain semver (`MAJOR.MINOR.PATCH`).
   commit on the branch, but a release publishes only when the server or what it
   depends on changed, so published versions can skip a number. They never
   repeat or go backwards. Releases are tagged `server-v<version>`.
+- Keep Beta releases marked as prereleases. Stable installations use GitHub's
+  latest-release manifest, and installations already on Beta also check for
+  newer prereleases. The manual picker in Settings offers both channels.
 
 ### Who changes `VERSION`
 

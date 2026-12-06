@@ -284,12 +284,24 @@ use the beta channel. Each release includes these installers:
 - **macOS** — disk images for Apple Silicon and Intel
 
 GitHub publishes the release after all four builds are ready and the updater
-manifest contains their package signatures. The **Software update** card can
-notify you about a new version or install it automatically when playback is
-idle. Fire TV client updates are delivered through the Amazon Appstore.
+manifest contains their package signatures. SWARM checks the latest release
+at startup and every six hours. In **Notify me** mode, **Upgrade** appears
+above every tab. It downloads the signed update and restarts SWARM when
+playback and transcoding are idle. Stable installations check Stable releases.
+Beta installations also check for newer Beta releases. **Settings → Software
+update → Check now** lists recent Stable and Beta versions for manual selection.
 
-macOS builds are **not** notarized (self-signed only); a fresh `.dmg` install
-needs one right-click → Open, but in-place updates of an approved app do not.
+In **Automatically** mode, the banner appears after the update is staged.
+On macOS and Linux the new version takes effect at the next restart. On
+Windows, use **Quit SWARM** in the system tray to apply the downloaded update
+when idle, then open SWARM again. Tauri uses the package matching the
+installation (NSIS or MSI on Windows, AppImage, DEB or RPM on Linux). DEB and
+RPM updates need package-manager privileges and can also be installed with
+the system package manager. Fire TV client updates arrive through the Amazon
+Appstore.
+
+The macOS release workflow signs and notarizes the application when Apple
+Developer ID signing is configured.
 
 One-time setup: `scripts/ci/generate-signing-material.sh` generates the macOS
 certificate, the server updater keypair, and the Android upload keystore, and

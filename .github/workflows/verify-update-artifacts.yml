@@ -1,0 +1,93 @@
+name: Verify update artifacts
+
+# Issue #587 (follow-up to #586): checks, on real Windows and Linux runners,
+# that a published SWARM Server release is consumable by the in-app updater.
+# It does NOT drive the in-app Upgrade button or the restart: the updater
+# endpoint is fixed in apps/server/tauri.conf.json and there is no headless
+# trigger, so that step still needs a human-run install. This workflow is
+# the evidence for the manifest, signature files and installer integrity.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify (for example server-v0.2.11-beta.113)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            extra: windows-x86_64-nsis
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            extra: linux-x86_64-appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Download manifest and installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl \
+            -p latest.json -p '*.sig' -p '*.exe' -p '*.msi' -p '*.AppImage'
+          ls -l dl
+      - name: Check manifest entries, signatures and checksums
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          PLATFORMS: ${{ matrix.platform }} ${{ matrix.extra }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const crypto = require('crypto');
+          const tag = process.env.TAG;
+          const version = tag.replace(/^server-v/, '');
+          const m = JSON.parse(fs.readFileSync('dl/latest.json', 'utf8'));
+          if (m.version !== version) throw new Error(`manifest version ${m.version} != ${version}`);
+          for (const p of process.env.PLATFORMS.split(' ')) {
+            const e = m.platforms[p];
+            if (!e) throw new Error(`manifest has no ${p} entry`);
+            const file = decodeURIComponent(path.basename(new URL(e.url).pathname));
+            if (!e.url.includes(`/releases/download/${tag}/`)) throw new Error(`${p} url is not in ${tag}`);
+            const sig = fs.readFileSync(`dl/${file}.sig`, 'utf8').trim();
+            if (sig !== e.signature.trim()) throw new Error(`${p}: manifest signature differs from ${file}.sig`);
+            const size = fs.statSync(`dl/${file}`).size;
+            const sha = crypto.createHash('sha256').update(fs.readFileSync(`dl/${file}`)).digest('hex');
+            console.log(`${p}: ${file} ${size} bytes sha256=${sha}`);
+          }
+          EOF
+      - name: Windows silent install smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dl -Filter '*x64-setup.exe' | Select-Object -First 1
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          Get-ChildItem -Recurse "$env:LOCALAPPDATA\SWARM Server*" -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object FullName
+      - name: Linux AppImage extraction smoke test
+        if: runner.os == 'Linux'
+        run: |
+          f=$(ls dl/*.AppImage | head -n1)
+          chmod +x "$f"
+          (cd dl && "../$f" --appimage-extract >/dev/null)
+          ls dl/squashfs-root | head
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-verification-${{ matrix.os }}
+          path: dl/latest.json

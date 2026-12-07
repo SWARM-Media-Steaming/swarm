@@ -12,24 +12,49 @@ async function refreshSettings() {
   ]);
 }
 
-let softwareUpdatePending = null;
+let softwareUpdateNotice = null;
+let runningSoftwareVersion = "";
 
 async function refreshSoftwareUpdate() {
   const settings = await invoke("get_settings");
   const select = document.getElementById("autoUpdateModeSelect");
   select.value = settings.auto_update || "notify";
   select.dataset.previous = select.value;
-  const status = document.getElementById("softwareUpdateStatus");
-  if (!softwareUpdatePending) {
-    status.textContent = `Running version ${settings.app_version}.`;
+  runningSoftwareVersion = settings.app_version;
+  if (!softwareUpdateNotice) {
+    document.getElementById("softwareUpdateStatus").textContent = `Running version ${runningSoftwareVersion}.`;
   }
 }
 
-function showPendingUpdate(summary) {
-  softwareUpdatePending = summary;
-  const status = document.getElementById("softwareUpdateStatus");
-  status.textContent = `Version ${summary.version} is available.` + (summary.notes ? ` ${summary.notes.trim().split("\n")[0]}` : "");
-  document.getElementById("installUpdateBtn").classList.remove("d-none");
+function renderSoftwareUpdateNotice(notice) {
+  const previous = softwareUpdateNotice;
+  softwareUpdateNotice = notice;
+  const banner = document.getElementById("softwareUpdateBanner");
+  const bannerText = document.getElementById("softwareUpdateBannerText");
+  const upgrade = document.getElementById("upgradeUpdateBtn");
+  const settingsStatus = document.getElementById("softwareUpdateStatus");
+  const available = notice?.status === "available";
+  banner.classList.toggle("d-none", !notice);
+  upgrade.classList.toggle("d-none", !available);
+  document.getElementById("installUpdateBtn").classList.toggle("d-none", !available);
+  if (!notice) {
+    bannerText.textContent = "";
+    const version = runningSoftwareVersion || previous?.summary.currentVersion;
+    if (version) settingsStatus.textContent = `Running version ${version}.`;
+    return;
+  }
+  const { version, notes, prerelease, installOnQuit } = notice.summary;
+  if (available) {
+    bannerText.textContent = `Version ${version} (${prerelease ? "Beta" : "Stable"}) is available.`;
+    const firstNote = (notes || "").trim().split("\n")[0];
+    settingsStatus.textContent = `Version ${version} is available.${firstNote ? ` ${firstNote}` : ""}`;
+  } else {
+    const message = installOnQuit
+      ? `Version ${version} is ready. Quit SWARM from the system tray to install it.`
+      : `Version ${version} is installed and will run after the next restart.`;
+    bannerText.textContent = message;
+    settingsStatus.textContent = message;
+  }
 }
 
 document.getElementById("autoUpdateModeSelect").addEventListener("change", async (event) => {
@@ -98,7 +123,7 @@ function renderUpdateCandidates(candidates) {
   list.querySelectorAll("[data-install-tag]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      showToast("Downloading update… the server will restart when it's ready.", "success");
+      showToast("Downloading update… the server will restart when playback is idle.", "success");
       try {
         await invoke("install_update", { tag: btn.dataset.installTag }); // process restarts on success
       } catch (err) {
@@ -109,22 +134,55 @@ function renderUpdateCandidates(candidates) {
   });
 }
 
-document.getElementById("installUpdateBtn").addEventListener("click", async (event) => {
-  event.currentTarget.disabled = true;
-  showToast("Downloading update… the server will restart when it's ready.", "success");
+const upgradeUpdateBtn = document.getElementById("upgradeUpdateBtn");
+const installUpdateBtn = document.getElementById("installUpdateBtn");
+
+async function upgradePendingUpdate(event) {
+  if (upgradeUpdateBtn.disabled) return;
+  upgradeUpdateBtn.disabled = true;
+  installUpdateBtn.disabled = true;
+  upgradeUpdateBtn.textContent = "Downloading…";
+  if (event.currentTarget === installUpdateBtn) {
+    showToast("Downloading update… the server will restart when playback is idle.", "success");
+  }
   try {
     await invoke("install_update", { tag: null }); // process restarts on success
   } catch (err) {
-    event.currentTarget.disabled = false;
+    upgradeUpdateBtn.disabled = false;
+    installUpdateBtn.disabled = false;
+    upgradeUpdateBtn.textContent = "Upgrade";
     showToast(String(err), "error");
   }
-});
+}
 
-listen("update-available", (event) => showPendingUpdate(event.payload));
-listen("update-staged", (event) => {
-  document.getElementById("softwareUpdateStatus").textContent =
-    `Version ${event.payload.version} is installed and will run after the next restart.`;
-});
+upgradeUpdateBtn.addEventListener("click", upgradePendingUpdate);
+installUpdateBtn.addEventListener("click", upgradePendingUpdate);
+
+async function watchSoftwareUpdates() {
+  let receivedEvent = false;
+  const renderEvent = (notice) => {
+    receivedEvent = true;
+    renderSoftwareUpdateNotice(notice);
+  };
+  try {
+    await Promise.all([
+      listen("update-available", ({ payload }) => renderEvent({ status: "available", summary: payload })),
+      listen("update-staged", ({ payload }) => renderEvent({ status: "staged", summary: payload })),
+      listen("update-cleared", () => renderEvent(null)),
+      listen("update-waiting-for-idle", () => {
+        if (upgradeUpdateBtn.disabled) upgradeUpdateBtn.textContent = "Waiting for playback…";
+      }),
+      listen("update-install-error", ({ payload }) => showToast(String(payload), "error")),
+    ]);
+    receivedEvent = false;
+    const notice = await invoke("get_update_notice");
+    if (!receivedEvent) renderSoftwareUpdateNotice(notice?.summary ? notice : null);
+  } catch (err) {
+    showToast(String(err), "error");
+  }
+}
+
+watchSoftwareUpdates();
 
 async function refreshTranscodingControls() {
   const settings = await invoke("get_settings");

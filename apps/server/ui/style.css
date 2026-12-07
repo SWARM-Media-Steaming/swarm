@@ -407,12 +407,15 @@ td.mono {
    .media-root-warning above, just informational (accent, not amber) and
    with a spinning icon — reuses the toast-progress spinner's `toast-spin`
    keyframe rather than defining a second one. */
-.library-scan-banner {
+.library-scan-banner, .software-update-banner {
   display: flex; align-items: center; gap: 12px; margin: -4px 0 18px;
   padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-left: 4px solid var(--accent);
   border-radius: 10px; background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text);
 }
-.library-scan-banner.d-none { display: none; }
+.library-scan-banner.d-none, .software-update-banner.d-none { display: none; }
+.software-update-banner { padding-block: 6px; flex-wrap: wrap; }
+.software-update-banner-icon { flex: 0 0 auto; color: var(--accent); font-size: 1.1rem; }
+#softwareUpdateBannerText { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .82rem; }
 .library-scan-banner-icon { flex: 0 0 auto; color: var(--accent); font-size: 1.35rem; animation: toast-spin .9s linear infinite; }
 .library-scan-banner-copy { flex: 1; min-width: 0; font-size: .82rem; line-height: 1.4; }
 .library-scan-banner-copy strong { display: block; margin-bottom: 2px; color: color-mix(in srgb, var(--accent) 65%, var(--text)); }

@@ -87,6 +87,12 @@
     </header>
     <div class="view-stack">
 
+  <div id="softwareUpdateBanner" class="software-update-banner d-none">
+    <i class="bi bi-arrow-up-circle software-update-banner-icon" aria-hidden="true"></i>
+    <strong id="softwareUpdateBannerText" role="status"></strong>
+    <button id="upgradeUpdateBtn" class="primary-button compact" type="button">Upgrade</button>
+  </div>
+
   <div id="libraryScanBanner" class="library-scan-banner d-none" role="status" aria-live="polite">
     <i class="bi bi-arrow-repeat library-scan-banner-icon"></i>
     <div class="library-scan-banner-copy">
@@ -283,7 +289,7 @@
 
     <div class="panel">
       <h2 class="info-trigger" data-info="software-update" tabindex="0" role="button"><i class="bi bi-arrow-repeat heading-icon"></i>Software update <i class="bi bi-info-circle info-affordance"></i></h2>
-      <p class="muted compact-help">New versions publish automatically after each change passes tests. "Automatically" waits until nothing is actively streaming before installing, then swaps in place — the new version takes effect on the next restart.</p>
+      <p class="muted compact-help">SWARM checks for new versions at startup and every six hours. Updates wait until playback is idle.</p>
       <div class="row">
         <select id="autoUpdateModeSelect">
           <option value="notify">Notify me when one is available</option>

@@ -17,7 +17,8 @@ use crate::roots::{RootResolver, SharedRootResolver};
 use crate::scrape::ScrapeConfig;
 use crate::store::{ArtworkKind, ArtworkRefreshEnqueue, Library};
 use crate::transcode::{
-    hls_content_type, SessionRateLimiter, TranscodeConfig, TranscodeError, TranscodeManager,
+    hls_content_type, PlaybackTransfer, SessionRateLimiter, TranscodeConfig, TranscodeError,
+    TranscodeManager,
 };
 use bytes::Bytes;
 use flate2::write::GzEncoder;
@@ -348,8 +349,8 @@ pub enum Body {
 pub struct Resolved {
     pub header: PeerResponseHeader,
     pub body: Body,
-    /// Playback session held in-use until `handle_stream` finishes writing.
-    session_id: Option<String>,
+    /// Playback admission stays claimed until the body finishes or is dropped.
+    playback: Option<SessionGuard>,
 }
 
 /// Tuning is deliberately much smaller than `scan::TRANSIENT_STAT_RETRIES`/
@@ -445,7 +446,7 @@ fn status(status: u16) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(Vec::new()),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -460,7 +461,7 @@ fn json_response(status: u16, value: &impl serde::Serialize) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(bytes),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -478,7 +479,7 @@ fn gzip_json_response(status: u16, value: &impl serde::Serialize) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(bytes),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -1298,7 +1299,11 @@ impl MediaService {
         let Some(entry) = self.get_entry_for_playback(entry_key).await else {
             return status(404);
         };
-        self.media_entry(entry, request, None, self.rate_limiters(is_lan, None))
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
+        let playback = SessionGuard::new(&self.transcodes, None, transfer);
+        self.media_entry(entry, request, playback, self.rate_limiters(is_lan, None))
             .await
     }
 
@@ -1306,7 +1311,7 @@ impl MediaService {
         &self,
         entry: crate::store::EntryRecord,
         request: &PeerRequest,
-        session_id: Option<String>,
+        playback: SessionGuard,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
     ) -> Resolved {
         let Some((path, metadata)) =
@@ -1331,7 +1336,7 @@ impl MediaService {
                     len,
                     rate_limiters,
                 },
-                session_id,
+                playback: Some(playback),
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1349,15 +1354,10 @@ impl MediaService {
                         len,
                         rate_limiters,
                     },
-                    session_id,
+                    playback: Some(playback),
                 }
             }
-            ResolvedRange::Unsatisfiable => {
-                if let Some(session_id) = session_id {
-                    self.transcodes.finish_use(&session_id);
-                }
-                status(416)
-            }
+            ResolvedRange::Unsatisfiable => status(416),
         }
     }
 
@@ -1489,7 +1489,7 @@ impl MediaService {
                     etag: None,
                 },
                 body: Body::Bytes(bytes),
-                session_id: None,
+                playback: None,
             },
             None => status(404),
         }
@@ -1502,17 +1502,20 @@ impl MediaService {
         if tail != "media" {
             return status(404);
         }
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
         let Some((entry_key, rate_limiter)) = self.transcodes.open_direct(session_id) else {
             return status(404);
         };
+        let playback = SessionGuard::new(&self.transcodes, Some(session_id.to_string()), transfer);
         let Ok(Some(entry)) = self.library.get(&entry_key).await else {
-            self.transcodes.finish_use(session_id);
             return status(404);
         };
         self.media_entry(
             entry,
             request,
-            Some(session_id.to_string()),
+            playback,
             self.rate_limiters(is_lan, Some(rate_limiter)),
         )
         .await
@@ -1522,11 +1525,14 @@ impl MediaService {
         let Some((session_id, relative_path)) = rest.split_once('/') else {
             return status(404);
         };
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
         let Some(file) = self.transcodes.open_hls(session_id, relative_path) else {
             return status(404);
         };
+        let playback = SessionGuard::new(&self.transcodes, Some(file.session_id), transfer);
         let Ok(metadata) = std::fs::metadata(&file.path) else {
-            self.transcodes.finish_use(session_id);
             return status(404);
         };
         let total = metadata.len();
@@ -1546,7 +1552,7 @@ impl MediaService {
                     len,
                     rate_limiters: self.rate_limiters(is_lan, Some(file.rate_limiter)),
                 },
-                session_id: Some(file.session_id),
+                playback: Some(playback),
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1564,13 +1570,10 @@ impl MediaService {
                         len,
                         rate_limiters: self.rate_limiters(is_lan, Some(file.rate_limiter)),
                     },
-                    session_id: Some(file.session_id),
+                    playback: Some(playback),
                 }
             }
-            ResolvedRange::Unsatisfiable => {
-                self.transcodes.finish_use(session_id);
-                status(416)
-            }
+            ResolvedRange::Unsatisfiable => status(416),
         }
     }
 
@@ -1631,7 +1634,7 @@ impl MediaService {
                     etag: Some(etag),
                 },
                 body: Body::Bytes(Vec::new()),
-                session_id: None,
+                playback: None,
             };
         }
         // Artwork paths are catalog values too. On SMB mounts a later
@@ -1686,7 +1689,7 @@ impl MediaService {
                     len,
                     rate_limiters: Vec::new(),
                 },
-                session_id: None,
+                playback: None,
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1706,7 +1709,7 @@ impl MediaService {
                         len,
                         rate_limiters: Vec::new(),
                     },
-                    session_id: None,
+                    playback: None,
                 }
             }
             ResolvedRange::Unsatisfiable => status(416),
@@ -1984,14 +1987,28 @@ fn image_content_type(relative_path: &str) -> &'static str {
 /// genuinely crashed claim (abandoned mid-body, `/stop` never arrives) apart
 /// from the ordinary gap between two range requests of one continuous,
 /// still-being-watched playback (each one runs to a clean end). Kept
-/// private: [`Resolved::session_id`] is private for the same reason —
+/// private: [`Resolved::playback`] is private for the same reason —
 /// nothing outside [`stream_body`] should be able to forget to release it.
 struct SessionGuard {
     manager: Arc<TranscodeManager>,
     session_id: Option<String>,
+    _transfer: PlaybackTransfer,
 }
 
 impl SessionGuard {
+    fn new(
+        manager: &Arc<TranscodeManager>,
+        session_id: Option<String>,
+        transfer: PlaybackTransfer,
+    ) -> Self {
+        Self {
+            manager: Arc::clone(manager),
+            session_id,
+            _transfer: transfer,
+        }
+    }
+
+
     /// Called only when this request's own declared body has been read to
     /// its natural end — never on early abandonment or error.
     fn release_clean(mut self) {
@@ -2012,7 +2029,7 @@ impl Drop for SessionGuard {
 enum BodyState {
     Bytes {
         bytes: Bytes,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     FilePending {
         path: PathBuf,
@@ -2020,18 +2037,18 @@ enum BodyState {
         remaining: u64,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
         bandwidth: Arc<BandwidthMeter>,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     FileOpen {
         file: tokio::fs::File,
         remaining: u64,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
         bandwidth: Arc<BandwidthMeter>,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     Finished {
         #[allow(dead_code)]
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
 }
 
@@ -2073,7 +2090,7 @@ async fn read_next(
     remaining: u64,
     rate_limiters: Vec<Arc<SessionRateLimiter>>,
     bandwidth: Arc<BandwidthMeter>,
-    guard: SessionGuard,
+    guard: Option<SessionGuard>,
 ) -> Option<(std::io::Result<Bytes>, BodyState)> {
     match read_file_chunk(&mut file, remaining, &rate_limiters, &bandwidth).await {
         Ok(Some(bytes)) => {
@@ -2096,7 +2113,9 @@ async fn read_next(
         // request's own declared byte range all the way to its natural end,
         // so it reports a clean release rather than an abandonment.
         Ok(None) => {
-            guard.release_clean();
+            if let Some(guard) = guard {
+                guard.release_clean();
+            }
             None
         }
         Err(err) => Some((Err(err), BodyState::Finished { guard })),
@@ -2144,10 +2163,7 @@ pub fn stream_body(
     resolved: Resolved,
     service: &Arc<MediaService>,
 ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
-    let guard = SessionGuard {
-        manager: Arc::clone(service.transcode_manager()),
-        session_id: resolved.session_id,
-    };
+    let guard = resolved.playback;
     let initial = match resolved.body {
         Body::Bytes(bytes) => BodyState::Bytes {
             bytes: Bytes::from(bytes),

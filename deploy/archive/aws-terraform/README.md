@@ -1,7 +1,12 @@
-# AWS infrastructure
+# AWS infrastructure (retired)
 
-The STUN deployment on the shared DigitalOcean Kubernetes cluster uses a
-[separate Terraform root](digitalocean/README.md).
+> **Retired and archived. Do not apply this root.** Production runs on the
+> shared DigitalOcean Kubernetes cluster and is managed by the
+> [active Terraform root](../../terraform/digitalocean/README.md). No workflow
+> references this directory. It stays in the repository only so that any
+> resources an earlier `terraform apply` created can still be inspected or
+> removed with `terraform destroy` from a machine that holds the matching
+> state. Do not create new resources here.
 
 This Terraform root provisions a small deployment for SWARM, almost entirely
 on AWS:
@@ -38,26 +43,25 @@ UDP 443 and fallback UDP 3478.
 
 ## Deploy
 
+Do not apply this root. The copy-paste procedure that used to live here has
+been removed so it cannot be run against the old directory by habit. The
+files now live in `deploy/archive/aws-terraform`.
+
+If an earlier apply left AWS or Oracle resources and they must be removed,
+work in this directory, review the plan, and stop unless it only deletes
+those retired resources:
+
 ```sh
-cd deploy/terraform
-cp terraform.tfvars.example terraform.tfvars
-# Set domain_name, the oci_* variables (see "Oracle relay" below), and,
-# when applicable, hosted_zone_id.
+cd deploy/archive/aws-terraform
 terraform init
-terraform plan
-terraform apply
+terraform plan -destroy
+terraform destroy
 ```
 
-When creating the hosted zone, DNS must be delegated before ACM can validate
-the certificate. Bootstrap the zone first, update the registrar to use the
-output, wait for delegation to resolve, and then apply the complete stack:
-
-```sh
-terraform apply -target=aws_route53_zone.this
-terraform output route53_name_servers
-# Update the registrar, then verify the new NS records resolve.
-terraform apply
-```
+The notes below describe how this root used to be applied. They are history,
+not a current procedure. Creating the hosted zone used to require DNS
+delegation before certificate validation, and a later apply brought up the
+rest of the stack.
 
 Build and push each container using the URLs in `ecr_repository_urls`. All
 three use `ecr_image_tag` (`latest` by default). A systemd timer checks every
@@ -65,12 +69,14 @@ five minutes and deploys each available image independently. To deploy a later
 image with the same tag immediately, start a Systems Manager session and run:
 
 ```sh
+# Historical. Do not run.
 sudo systemctl restart swarm-containers
 ```
 
 Upload the future HTML/CSS/JavaScript landing site and invalidate the CDN:
 
 ```sh
+# Historical. Do not run.
 aws s3 sync ./site "s3://$(terraform output -raw static_site_bucket)" --delete
 aws cloudfront create-invalidation \
   --distribution-id "$(terraform output -raw cloudfront_distribution_id)" \
@@ -102,7 +108,7 @@ AWS EC2 instance. To authenticate Terraform against OCI:
    set `oci_registry_region_key` to the short region key OCI uses for OCIR
    hostnames.
 
-`terraform apply` provisions the relay's own VCN, subnet, and security list;
+An earlier apply provisioned the relay's own VCN, subnet, and security list;
 a reserved public IP; a `relay.<domain_name>` Route 53 record pointing at it;
 an OCIR repository; and an OCI auth token the instance uses to pull images.
 Push the relay image with the `relay_registry_image` output as the tag and
@@ -110,6 +116,7 @@ Push the relay image with the `relay_registry_image` output as the tag and
 `docker login`:
 
 ```sh
+# Historical. Do not run.
 terraform output -raw relay_registry_token | \
   docker login "$(terraform output -raw relay_registry_image | cut -d/ -f1)" \
   --username "$(terraform output -raw relay_registry_username)" --password-stdin

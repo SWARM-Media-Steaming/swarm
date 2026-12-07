@@ -13,6 +13,28 @@ database attributes in state even when outputs are hidden. Restrict state and
 backup access and keep credentials out of tfvars, terminal output and build
 artifacts.
 
+## Scope decision (issue #590)
+
+Production stays on the retained 8 GiB SQLite volume and one replica. This
+root is the supported path to a managed database, and nothing applies it
+automatically.
+
+The application already opens PostgreSQL when `SWARM_POSTGRES_URL` is set.
+The chart sets that address only when the deploy variable
+`SWARM_POSTGRES_ENABLED` is `true`. No further application change is required
+to adopt the database this root describes.
+
+- **Stay on SQLite** when the only need is more disk. Raise the claim size in
+  the main DigitalOcean root. The volume can grow in place and still holds a
+  single replica.
+- **Move to managed PostgreSQL** when more than one replica, managed backups,
+  or point-in-time recovery are needed. The starting size is one
+  `db-s-1vcpu-1gb` node. Raise `database_size` only after watching connection
+  pool pressure and storage. Matching "the same size as the existing Chomp
+  database" has to be confirmed outside this repository, because that size is
+  not recorded here. Do not apply this root until that size and the monthly
+  cost are approved.
+
 ## Database preparation and cutover
 
 1. Supply the VPC and workload cluster IDs. Verify region, scope, size and

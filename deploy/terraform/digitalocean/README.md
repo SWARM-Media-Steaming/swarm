@@ -59,13 +59,28 @@ For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
 Use that same URL for Fire TV Appstore builds using the build environment or
 Gradle's `swarmRendezvousUrl` property. In-home discovery works over the LAN.
 
-For email verification and password resets, create the optional
-`swarm-stun-smtp` Secret in namespace `swarm` with the `SWARM_SMTP_*` and
-`SWARM_EMAIL_FROM` values documented in
-[the example environment file](../../stun-server/.env.example), then restart the
-deployment. Use an SMTP provider that supports an outbound port reachable from
-DigitalOcean, such as 2525 with STARTTLS. Account verification and password
-recovery require email delivery. The application does not log email links.
+For email verification and password resets, every production deploy copies
+these GitHub Actions secrets into the `swarm-stun-smtp` Secret in the `swarm`
+namespace. The names match
+[the example environment file](../../stun-server/.env.example). The mailbox
+password stays in GitHub secrets and is never written into the repository.
+
+| GitHub secret | Production value |
+| --- | --- |
+| `SWARM_SMTP_HOST` | `smtp.purelymail.com` |
+| `SWARM_SMTP_PORT` | `465` |
+| `SWARM_SMTP_USERNAME` | `support@swarm-media.tv` |
+| `SWARM_SMTP_PASSWORD` | Purelymail mailbox password |
+| `SWARM_SMTP_STARTTLS` | `false`. Port 465 is implicit TLS, so STARTTLS stays off |
+| `SWARM_EMAIL_FROM` | `support@swarm-media.tv` |
+
+The workflow restarts the account service only when that secret changes.
+A missing secret fails the deploy instead of saving an empty mailbox.
+Account verification and password recovery require a message from
+`support@swarm-media.tv`. The application does not log email links. If a
+message never arrives, DigitalOcean may be blocking outbound port 465. The
+fallback is port 587 with `SWARM_SMTP_STARTTLS` set to `true`, then a new
+deploy. Confirm delivery by registering a test account on the live site.
 
 For the opt-in PostgreSQL deployment, follow the
 [platform database runbook](platform/README.md).

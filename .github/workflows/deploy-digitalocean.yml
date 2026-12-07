@@ -119,6 +119,12 @@ jobs:
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       SWARM_STUN_IMAGE: ${{ needs.publish.outputs.image }}
       SWARM_LANDING_IMAGE: ${{ needs.publish.outputs.landing_image }}
+      SWARM_SMTP_HOST: ${{ secrets.SWARM_SMTP_HOST }}
+      SWARM_SMTP_PORT: ${{ secrets.SWARM_SMTP_PORT }}
+      SWARM_SMTP_USERNAME: ${{ secrets.SWARM_SMTP_USERNAME }}
+      SWARM_SMTP_PASSWORD: ${{ secrets.SWARM_SMTP_PASSWORD }}
+      SWARM_SMTP_STARTTLS: ${{ secrets.SWARM_SMTP_STARTTLS }}
+      SWARM_EMAIL_FROM: ${{ secrets.SWARM_EMAIL_FROM }}
     steps:
       - uses: actions/checkout@v4
       - name: Check current main revision and deployment settings
@@ -184,6 +190,24 @@ jobs:
           printf 'SWARM_STUN_IP=%s\nSWARM_LANDING_IP=%s\n' "$stun_ip" "$landing_ip" >> "$GITHUB_ENV"
           printf 'DNS A record | IPv4 address\n--- | ---\n`%s` | `%s`\n`%s` | `%s`\n' \
             "$SWARM_STUN_HOST" "$stun_ip" "$SWARM_LANDING_HOST" "$landing_ip" >> "$GITHUB_STEP_SUMMARY"
+      - name: Sync STUN SMTP secret
+        if: steps.settings.outputs.deploy == 'true'
+        run: |
+          before="$(kubectl -n swarm get secret swarm-stun-smtp -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
+          kubectl -n swarm create secret generic swarm-stun-smtp \
+            --from-literal=SWARM_SMTP_HOST="$SWARM_SMTP_HOST" \
+            --from-literal=SWARM_SMTP_PORT="$SWARM_SMTP_PORT" \
+            --from-literal=SWARM_SMTP_USERNAME="$SWARM_SMTP_USERNAME" \
+            --from-literal=SWARM_SMTP_PASSWORD="$SWARM_SMTP_PASSWORD" \
+            --from-literal=SWARM_SMTP_STARTTLS="$SWARM_SMTP_STARTTLS" \
+            --from-literal=SWARM_EMAIL_FROM="$SWARM_EMAIL_FROM" \
+            --from-literal=SWARM_EMAIL_FROM_DISPLAY_NAME="SWARM" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          after="$(kubectl -n swarm get secret swarm-stun-smtp -o jsonpath='{.metadata.resourceVersion}')"
+          if [[ "$before" != "$after" ]] && kubectl -n swarm get deployment swarm-stun >/dev/null 2>&1; then
+            kubectl -n swarm rollout restart deployment/swarm-stun
+            kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
+          fi
       - name: Register STUN and the landing page with Argo CD
         id: applications
         if: steps.settings.outputs.deploy == 'true'

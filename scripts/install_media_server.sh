@@ -41,6 +41,17 @@
 #   SWARM_HTTP_MEDIA_PORT  HTTP media port (default 8546)
 #   SWARM_APP_DIR          where to install the .app (default: /Applications,
 #                          falling back to ~/Applications)
+#   SWARM_SIGNING_IDENTITY how to sign the .app (default: auto):
+#                            auto  — use a "Developer ID Application" identity
+#                                    from the keychain if there is one, else
+#                                    the self-signed local identity
+#                            local — always use the self-signed local identity
+#                            <name> — this exact codesigning identity
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+#                          when all three are set and the app is Developer ID
+#                          signed, Tauri also notarizes and staples it (same
+#                          variables CI uses; APPLE_PASSWORD is an app-specific
+#                          password). Without them the build is signed only.
 
 set -euo pipefail
 
@@ -120,6 +131,26 @@ remove_old_launchagent() {
     fi
 }
 
+# Prints the codesigning identity the build should use, or nothing to fall
+# back to the self-signed local identity (macos_stable_signing.sh).
+resolve_signing_identity() {
+    local want="${SWARM_SIGNING_IDENTITY:-auto}"
+    case "$want" in
+        local) return 0 ;;
+        auto)
+            security find-identity -v -p codesigning 2>/dev/null \
+                | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1
+            ;;
+        *)
+            if ! security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"$want\""; then
+                echo "SWARM_SIGNING_IDENTITY '$want' is not a valid codesigning identity in the keychain" >&2
+                exit 1
+            fi
+            echo "$want"
+            ;;
+    esac
+}
+
 # --- subcommands -----------------------------------------------------------
 
 do_status() {
@@ -163,6 +194,27 @@ do_install() {
     # the cmake crate caches CMAKE_OSX_DEPLOYMENT_TARGET on its first configure,
     # so drop that crate's build dir in case an earlier build used 10.13.
     cargo clean --release -p whisper-rs-sys 2>/dev/null || true
+
+    # Developer ID signing: Tauri signs the .app (hardened runtime) itself when
+    # APPLE_SIGNING_IDENTITY is set, and notarizes when APPLE_ID /
+    # APPLE_PASSWORD / APPLE_TEAM_ID are set too. Unset them otherwise so a
+    # stray value in the shell can't switch either on by accident.
+    local signing_identity notarize=0
+    signing_identity="$(resolve_signing_identity)"
+    if [ -n "$signing_identity" ]; then
+        export APPLE_SIGNING_IDENTITY="$signing_identity"
+        echo "==> Signing with: $signing_identity"
+        if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            notarize=1
+            echo "   APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID set — the build will also be notarized"
+        else
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            echo "   not notarizing (set APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID to notarize)"
+        fi
+    else
+        unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+        echo "==> No Developer ID identity in use — the app gets the self-signed local identity"
+    fi
 
     echo
     echo "==> Building the release app + DMG (~10-20 min the first time) ..."
@@ -209,8 +261,23 @@ do_install() {
     # Disk Access) instead of re-asking after every update — GitHub #196.
     # Best-effort: a failure here just leaves Tauri's ad-hoc signature in
     # place and the app still runs.
-    echo "==> Stabilising the code signature for remembered file-access grants ..."
-    "$REPO_ROOT/scripts/macos_stable_signing.sh" "$APP_PATH" || true
+    # A Developer ID signature is already stable, and re-signing would strip
+    # it (and break notarization), so only fall back for unsigned builds.
+    if [ -n "$signing_identity" ]; then
+        echo "==> Checking the Developer ID signature ..."
+        if codesign --verify --deep --strict "$APP_PATH" 2>/dev/null; then
+            codesign -dv "$APP_PATH" 2>&1 | grep -E '^(Authority=Developer ID Application|TeamIdentifier)' | sed 's/^/   /'
+            if [ "$notarize" = "1" ]; then
+                spctl -a -vv "$APP_PATH" 2>&1 | sed 's/^/   /' || true
+            fi
+        else
+            echo "   Developer ID signature did not verify — falling back to the local identity" >&2
+            "$REPO_ROOT/scripts/macos_stable_signing.sh" "$APP_PATH" || true
+        fi
+    else
+        echo "==> Stabilising the code signature for remembered file-access grants ..."
+        "$REPO_ROOT/scripts/macos_stable_signing.sh" "$APP_PATH" || true
+    fi
 
     echo "==> Installing the 'swarm-server' command to $CMD_DST ..."
     mkdir -p "$(dirname "$CMD_DST")"

@@ -59,13 +59,24 @@ For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
 Use that same URL for Fire TV Appstore builds using the build environment or
 Gradle's `swarmRendezvousUrl` property. In-home discovery works over the LAN.
 
-For email verification and password resets, create the optional
-`swarm-stun-smtp` Secret in namespace `swarm` with the `SWARM_SMTP_*` and
-`SWARM_EMAIL_FROM` values documented in
-[the example environment file](../../stun-server/.env.example), then restart the
-deployment. Use an SMTP provider that supports an outbound port reachable from
-DigitalOcean, such as 2525 with STARTTLS. Without SMTP, the application logs
-verification and reset links.
+For email verification and password resets, the deploy workflow syncs the
+`swarm-stun-smtp` Secret in namespace `swarm` from these GitHub Actions
+secrets on every `main` push, using the `SWARM_SMTP_*` and `SWARM_EMAIL_FROM`
+keys documented in [the example environment file](../../stun-server/.env.example):
+
+| GitHub secret | Value in use |
+| --- | --- |
+| `SWARM_SMTP_HOST` | `smtp.purelymail.com` |
+| `SWARM_SMTP_PORT` | `465` |
+| `SWARM_SMTP_USERNAME` | `support@swarm-media.tv` |
+| `SWARM_SMTP_PASSWORD` | Purelymail mailbox password (see `secrets.env`) |
+| `SWARM_SMTP_STARTTLS` | `false` — port 465 uses implicit TLS, so STARTTLS must stay off |
+| `SWARM_EMAIL_FROM` | `support@swarm-media.tv` |
+
+The workflow restarts the STUN deployment only when the synced secret
+actually changes. If the secrets are ever rotated by hand instead, restart the
+deployment afterward. Without SMTP, the application logs verification and
+reset links.
 
 ## Verify
 

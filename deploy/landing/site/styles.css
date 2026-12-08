@@ -445,7 +445,7 @@ h3 {
   .topbar nav {
     gap: 14px;
   }
-  .topbar nav a:not(.nav-download) {
+  .topbar nav a:not(.nav-download):not(.nav-account) {
     display: none;
   }
   .hero {

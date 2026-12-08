@@ -43,9 +43,13 @@ document.getElementById("authTabs").addEventListener("click", (event) => {
   const tab = event.target.closest("[data-tab]");
   if (!tab) return;
   authMode = tab.dataset.tab;
-  document.querySelectorAll("#authTabs .nav-link").forEach((el) => el.classList.toggle("active", el === tab));
+  document.querySelectorAll("#authTabs .nav-link").forEach((el) => {
+    el.classList.toggle("active", el === tab);
+    el.setAttribute("aria-selected", String(el === tab));
+  });
   document.getElementById("authSubmit").textContent = authMode === "login" ? "Sign in" : "Create account";
   document.getElementById("authHint").textContent = authMode === "login" ? "" : "At least 10 characters.";
+  document.getElementById("authPassword").autocomplete = authMode === "login" ? "current-password" : "new-password";
 });
 
 document.getElementById("authForm").addEventListener("submit", async (event) => {

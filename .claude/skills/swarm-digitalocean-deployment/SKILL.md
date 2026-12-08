@@ -14,8 +14,9 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   and STUN on `main`. Terraform owns the `swarm` namespace, retained SQLite
   volume claim, and STUN LoadBalancer Service. Argo CD owns the app manifests.
   Keep the deployable images pinned by digest and charts by commit in the two
-  Applications. The DigitalOcean Terraform root has its own state and can
-  run independently of the AWS and Oracle root.
+  Applications. The DigitalOcean Terraform root is the only active root.
+  The old AWS and Oracle root is archived under `deploy/archive/aws-terraform`
+  and must not be applied.
 - `swarm-media.tv` uses the existing Chomp ingress and cert-manager.
   `stun.swarm-media.tv` uses a separate regional network load balancer with
   HTTPS and WSS on TCP 443 and UDP reflection on 9443 and 3478. The reflector
@@ -24,10 +25,21 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   hostname, and clients must build with `SWARM_RENDEZVOUS_URL` set to that
   origin for the managed remote pairing flow.
 - The opt-in [platform PostgreSQL root](../../../deploy/terraform/digitalocean/platform/README.md)
-  uses dedicated SWARM state and a separate managed cluster. Keep migration
-  and runtime credentials distinct and import the offline SQLite snapshot before
-  enabling PostgreSQL on an existing deployment. Check datastore readiness
-  independently of STUN liveness.
+  uses dedicated SWARM state and a separate managed cluster. Production stays
+  on the retained 8 GiB SQLite volume until a managed database is explicitly
+  approved. The application uses PostgreSQL only when `SWARM_POSTGRES_URL` is
+  set, which the chart does when `SWARM_POSTGRES_ENABLED` is `true`. Do not
+  apply the platform root until the Chomp database size and the monthly cost
+  are confirmed. Keep migration and runtime credentials distinct and import
+  the offline SQLite snapshot before enabling PostgreSQL on an existing
+  deployment. Check datastore readiness independently of STUN liveness.
+- The deploy workflow copies the `SWARM_SMTP_*` and `SWARM_EMAIL_FROM` GitHub
+  secrets into `swarm-stun-smtp` and restarts STUN only when the secret
+  changes. Port 465 is implicit TLS, so `SWARM_SMTP_STARTTLS` stays `false`.
+  Never commit mailbox credentials or log verification links.
+- The account site in `apps/stun-server/static` uses the landing page palette,
+  the ChompWorks footer, and links to `swarm-media.tv`. The landing page links
+  back to account sign-in. Keep those links in both directions.
 - Keep deployment credentials in GitHub Actions secrets and workload
   credentials in the namespace. Use the state bucket and access key dedicated
   to Swarm. Check the run's DNS summary before modifying Namecheap records.

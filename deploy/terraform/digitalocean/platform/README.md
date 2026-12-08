@@ -13,27 +13,13 @@ database attributes in state even when outputs are hidden. Restrict state and
 backup access and keep credentials out of tfvars, terminal output and build
 artifacts.
 
-## Scope decision (issue #590)
+## Production database
 
-Production stays on the retained 8 GiB SQLite volume and one replica. This
-root is the supported path to a managed database, and nothing applies it
-automatically.
-
-The application already opens PostgreSQL when `SWARM_POSTGRES_URL` is set.
-The chart sets that address only when the deploy variable
-`SWARM_POSTGRES_ENABLED` is `true`. No further application change is required
-to adopt the database this root describes.
-
-- **Stay on SQLite** when the only need is more disk. Raise the claim size in
-  the main DigitalOcean root. The volume can grow in place and still holds a
-  single replica.
-- **Move to managed PostgreSQL** when more than one replica, managed backups,
-  or point-in-time recovery are needed. The starting size is one
-  `db-s-1vcpu-1gb` node. Raise `database_size` only after watching connection
-  pool pressure and storage. Matching "the same size as the existing Chomp
-  database" has to be confirmed outside this repository, because that size is
-  not recorded here. Do not apply this root until that size and the monthly
-  cost are approved.
+The [main DigitalOcean root](../README.md) manages production's
+`swarm-postgres` cluster and supplies `SWARM_DATABASE_URL` through `swarm-db`.
+This independent root provisions an optional platform cluster. The chart sets
+`SWARM_POSTGRES_URL` when the deploy variable `SWARM_POSTGRES_ENABLED` is
+`true`, and the server uses that URL in preference to `SWARM_DATABASE_URL`.
 
 ## Database preparation and cutover
 
@@ -57,12 +43,15 @@ to adopt the database this root describes.
    encoded as hex in `SWARM_ADMIN_TOTP_HEX`. Store both in
    `swarm-platform-admin`. Enroll the operator's authenticator offline
    with SHA-256, six digits and a 30-second period.
-5. Quiesce SQLite writes and take a consistent backup using the SQLite
-   backup API. Retain the previous volume and protect the snapshot as
-   account data. Run the SWARM image with `--migrate-postgres`, the
-   migration URL, and `SWARM_SQLITE_IMPORT_SNAPSHOT` pointing to the
-   mounted read-only snapshot. The import uses one transaction and
-   preserves existing IDs, credential hashes and memberships.
+5. For a legacy deployment that still writes to SQLite, quiesce writes and
+   take a consistent backup using the SQLite backup API. Retain the previous
+   volume and protect the snapshot as account data. Run the SWARM image with
+   `--migrate-postgres`, the migration URL, and `SWARM_SQLITE_IMPORT_SNAPSHOT`
+   pointing to the mounted read-only snapshot. The import uses one transaction
+   and preserves existing IDs, credential hashes and memberships. For a move
+   from production's `swarm-postgres`, prepare and validate a separate migration
+   from the live PostgreSQL datastore. The retained SQLite file predates the
+   production cutover.
 6. When staging data parity is confirmed, set `SWARM_POSTGRES_ENABLED=true`
    and roll out an approved production revision. Argo CD runs versioned
    migrations before updating the workload. Automatic deployments do not

@@ -93,8 +93,9 @@ message never arrives, DigitalOcean may be blocking outbound port 465. The
 fallback is port 587 with `SWARM_SMTP_STARTTLS` set to `true`, then a new
 deploy. Confirm delivery by registering a test account on the live site.
 
-For the opt-in PostgreSQL deployment, follow the
-[platform database runbook](platform/README.md).
+For the separate, opt-in platform database, follow the
+[platform database runbook](platform/README.md). Production uses
+`swarm-postgres` through `SWARM_DATABASE_URL`.
 
 ## Verify
 
@@ -106,3 +107,8 @@ curl --fail https://swarm-media.tv/healthz
 The probe checks the HTTPS health route, WebSocket protocol upgrade, and the
 reflector replies on both UDP ports. The workflow also checks that the
 deployed container matches the digest published by the run.
+
+To verify the account redesign after a rollout, open **Account** on the
+landing page. The sign-in page should use the same dark background and gold
+accents, show the ChompWorks footer, and provide a link back to the landing
+page.

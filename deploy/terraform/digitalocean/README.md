@@ -8,7 +8,11 @@ private bucket. Terraform manages the `swarm` namespace, the managed Postgres
 database (`swarm-postgres`: PostgreSQL 16, 1 GB RAM / 10 GiB disk, single node
 in NYC1, mirroring the Chomp database), the `swarm-db` connection secret, the
 retained 8 GiB volume claim (kept as a backup of the pre-Postgres SQLite file),
-and the public load balancer Service. Argo CD manages the
+and the public load balancer Service. After the database is created, the
+`swarm` user needs one grant the provider cannot set: connect as the cluster
+admin once and run `GRANT CREATE ON SCHEMA public TO swarm;` (Postgres 15+
+withholds it by default and the server crashloops without it). Repeat this if
+the database or user is ever recreated. Argo CD manages the
 STUN and landing workloads. Each image is pinned by digest and each chart
 by commit SHA. The landing page uses the shared Chomp HTTPS ingress.
 

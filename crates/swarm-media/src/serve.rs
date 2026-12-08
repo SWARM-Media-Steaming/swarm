@@ -49,6 +49,9 @@ pub struct MediaService {
     artwork_cache_fills: [tokio::sync::Mutex<()>; 32],
     artwork_cache_monitor: ArtworkCacheMonitor,
     client_names: std::sync::RwLock<HashMap<String, String>>,
+    /// Called with the certificate fingerprint of every authenticated peer
+    /// connection, so the app can record when each TV last connected.
+    peer_seen_hook: std::sync::RwLock<Option<PeerSeenHook>>,
     catalog_snapshots: std::sync::Mutex<VecDeque<CatalogSnapshot>>,
     bandwidth: Arc<BandwidthMeter>,
     /// TMDb-backed adhoc refresh for TV artwork problem reports (see
@@ -573,6 +576,7 @@ impl MediaService {
             artwork_cache_fills: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             artwork_cache_monitor,
             client_names: std::sync::RwLock::new(HashMap::new()),
+            peer_seen_hook: std::sync::RwLock::new(None),
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
             adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
@@ -684,6 +688,17 @@ impl MediaService {
         self.artwork_cache_monitor
             .snapshot(self.artwork_cache_enabled.load(Ordering::Relaxed))
             .await
+    }
+
+    pub fn set_peer_seen_hook(&self, hook: PeerSeenHook) {
+        *self.peer_seen_hook.write().unwrap() = Some(hook);
+    }
+
+    fn note_peer_seen(&self, fingerprint: &str) {
+        let hook = self.peer_seen_hook.read().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(fingerprint.to_string());
+        }
     }
 
     pub fn replace_client_names(&self, clients: impl IntoIterator<Item = (String, String)>) {
@@ -2251,10 +2266,15 @@ impl Drop for PlaybackReservationGuard {
 /// [`accept_loop`] so a connection that arrived some other way — a punched
 /// connection from `apps/server`'s `punch_connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
+pub type PeerSeenHook = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
     let remote = connection.remote_address();
     let is_lan = is_lan_ip(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
+    if let Some(fingerprint) = fingerprint.as_deref() {
+        service.note_peer_seen(fingerprint);
+    }
     let client = fingerprint
         .as_deref()
         .and_then(|fingerprint| service.client_name(fingerprint))

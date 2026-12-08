@@ -52,6 +52,14 @@ spec:
                   key: SWARM_DATABASE_URL
             - name: SWARM_REFLECTOR_PORTS
               value: "9443,3478"
+            # Encrypts sign-in provider secrets at rest. Generated once in
+            # the cluster by the deploy workflow and never rotated by it.
+            - name: SWARM_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: swarm-stun-app
+                  key: SWARM_SECRET_KEY
+                  optional: true
           envFrom:
             - secretRef:
                 name: swarm-stun-smtp

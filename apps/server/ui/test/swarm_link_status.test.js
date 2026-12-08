@@ -58,6 +58,9 @@ function invokeStub(command) {
       return null;
     case "get_swarm_link":
       return null;
+    case "get_account_status":
+      // Builds without the account gate report "not_required"; boot continues.
+      return { phase: "not_required" };
     case "notification_count":
     case "client_error_count":
       return 0;

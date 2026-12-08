@@ -532,6 +532,7 @@ async fn require_bearer(
     let hash = token_hash(token);
     match state.state_db.http_media_device_name(&hash).await {
         Ok(Some(name)) => {
+            note_http_device_seen(&state, &hash, &headers);
             request
                 .extensions_mut()
                 .insert(AuthenticatedDevice(name, hash));
@@ -543,6 +544,54 @@ async fn require_bearer(
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+/// Best-effort device kind from a User-Agent, for the SWARM admin view.
+fn platform_from_user_agent(user_agent: &str) -> &'static str {
+    let ua = user_agent.to_ascii_lowercase();
+    if ua.contains("roku") {
+        "Roku"
+    } else if ua.contains("aft") || ua.contains("fire tv") {
+        "Fire TV"
+    } else if ua.contains("android") {
+        "Android TV"
+    } else if ua.contains("tvos") || ua.contains("appletv") {
+        "Apple TV"
+    } else {
+        "HTTP client"
+    }
+}
+
+/// Record "last connected" at most once a minute per device, off the
+/// request path.
+fn note_http_device_seen(state: &AppState, hash: &str, headers: &HeaderMap) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    {
+        let mut last = LAST.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        if last
+            .get(hash)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        last.insert(hash.to_string(), Instant::now());
+    }
+    let platform = platform_from_user_agent(
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
+    let db = Arc::clone(&state.state_db);
+    let hash = hash.to_string();
+    tokio::spawn(async move {
+        if let Err(err) = db.touch_http_media_device(&hash, platform).await {
+            tracing::debug!(%err, "could not record HTTP device activity");
+        }
+    });
 }
 
 #[derive(serde::Deserialize)]

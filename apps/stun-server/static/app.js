@@ -1,8 +1,15 @@
 "use strict";
 
-// ---- helpers -------------------------------------------------------------
+// SWARM account site: sign-in, dashboard, account, desktop approval, admin.
+// Plain JS, no framework. Views are <section id="view-*"> toggled by the
+// hash router; every list is rendered from the JSON API.
 
-function escapeHtml(value) {
+// ---------- helpers ----------
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[ch]);
@@ -25,219 +32,951 @@ async function api(path, options = {}) {
   let payload = null;
   try { payload = await response.json(); } catch { /* bodyless */ }
   if (!response.ok) {
-    throw new Error(payload?.message || `request failed (${response.status})`);
+    const error = new Error(payload?.message || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
 
-function alertBox(kind, message) {
-  const box = document.getElementById("alerts");
-  box.innerHTML = `<div class="alert alert-${kind} alert-dismissible" role="alert">${escapeHtml(message)}
-    <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+function toast(message, kind = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), kind === "error" ? 8000 : 4500);
 }
 
-// ---- auth view -----------------------------------------------------------
+function confirmAction(title, text, okLabel = "Confirm") {
+  const dialog = $("#confirm-dialog");
+  $("#confirm-title").textContent = title;
+  $("#confirm-text").textContent = text;
+  $("#confirm-ok").textContent = okLabel;
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const done = (value) => {
+      dialog.close();
+      $("#confirm-ok").onclick = null;
+      $("#confirm-cancel").onclick = null;
+      resolve(value);
+    };
+    $("#confirm-ok").onclick = () => done(true);
+    $("#confirm-cancel").onclick = () => done(false);
+    dialog.oncancel = () => done(false);
+  });
+}
 
+function ago(iso) {
+  if (!iso) return "never";
+  const secs = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (secs < 0) return "just now";
+  if (secs < 60) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  if (secs < 86400 * 30) return `${Math.floor(secs / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function when(iso) {
+  if (!iso) return `<span class="subtle">never</span>`;
+  return `<span title="${esc(new Date(iso).toLocaleString())}">${esc(ago(iso))}</span>`;
+}
+
+function date(iso) {
+  return iso ? `<span title="${esc(new Date(iso).toLocaleString())}">${esc(new Date(iso).toLocaleDateString())}</span>` : "—";
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+const PROVIDER_NAMES = { google: "Google", microsoft: "Microsoft", github: "GitHub", password: "Password", desktop: "Desktop app" };
+const PROVIDER_MARKS = { google: "G", microsoft: "⊞", github: "◆" };
+const DEVICE_TYPES = { server: "Media server", client: "TV / client", both: "Server + client" };
+
+const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android", "android-tv": "Android TV", firetv: "Fire TV", roku: "Roku", ios: "iOS", test: "Test" };
+function platform(value) {
+  return PLATFORMS[String(value || "").toLowerCase()] || value || "";
+}
+
+function deviceIcon(type) {
+  return type === "client"
+    ? `<span class="item-icon" aria-hidden="true">▭</span>`
+    : `<span class="item-icon server" aria-hidden="true">▣</span>`;
+}
+
+function status(online) {
+  return `<span class="dot${online ? " on" : ""}" title="${online ? "Online now" : "Offline"}"></span>`;
+}
+
+// ---------- state & routing ----------
+
+let session = { authenticated: false };
+let providers = [];
 let authMode = "login";
+let adminTab = "overview";
+let adminData = {};
 
-document.getElementById("authTabs").addEventListener("click", (event) => {
-  const tab = event.target.closest("[data-tab]");
-  if (!tab) return;
-  authMode = tab.dataset.tab;
-  document.querySelectorAll("#authTabs .nav-link").forEach((el) => el.classList.toggle("active", el === tab));
-  document.getElementById("authSubmit").textContent = authMode === "login" ? "Sign in" : "Create account";
-  document.getElementById("authHint").textContent = authMode === "login" ? "" : "At least 10 characters.";
-});
+const VIEWS = ["loading", "auth", "reset", "desktop", "dashboard", "account", "admin"];
+const TITLES = {
+  auth: "Sign in", reset: "Reset password", desktop: "Approve sign-in",
+  dashboard: "Dashboard", account: "Account", admin: "Admin",
+};
 
-document.getElementById("authForm").addEventListener("submit", async (event) => {
+function showView(name) {
+  for (const view of VIEWS) $(`#view-${view}`).hidden = view !== name;
+  document.title = `SWARM — ${TITLES[name] || "Account"}`;
+  for (const link of $$("[data-nav]")) {
+    link.toggleAttribute("aria-current", link.dataset.nav === name);
+    if (link.dataset.nav === name) link.setAttribute("aria-current", "page");
+  }
+}
+
+function pendingDesktopFlow() {
+  return sessionStorage.getItem("swarm-desktop-flow");
+}
+
+// One-shot hash tokens from emails and provider redirects are consumed
+// here, then replaced with a normal route.
+async function consumeHashTokens() {
+  const hash = location.hash.slice(1);
+  const verify = hash.match(/^verify=([0-9a-f]+)$/);
+  if (verify) {
+    try {
+      await api("/api/v1/auth/verify", { method: "POST", body: { token: verify[1] } });
+      toast("Email confirmed. Thanks!", "success");
+    } catch (err) { toast(err.message, "error"); }
+    history.replaceState(null, "", "#/dashboard");
+  }
+  const desktop = hash.match(/^desktop=([0-9a-f]{32})$/);
+  if (desktop) {
+    sessionStorage.setItem("swarm-desktop-flow", desktop[1]);
+    history.replaceState(null, "", "#/desktop");
+  }
+  const oauthError = hash.match(/^oauth_error=([a-z_]+)$/);
+  if (oauthError) {
+    const messages = {
+      cancelled: "Sign-in was cancelled.",
+      email_unverified: "That email already has a SWARM account. Sign in with your password, then link this provider from your Account page.",
+      already_linked: "That provider account is already linked to a different SWARM account.",
+      disabled: "This account has been disabled.",
+      provider_unavailable: "That sign-in option isn't available right now.",
+      login_required: "Sign in first, then link the provider.",
+    };
+    toast(messages[oauthError[1]] || "Sign-in didn't complete. Please try again.", "error");
+    history.replaceState(null, "", pendingDesktopFlow() ? "#/desktop" : "#/");
+  }
+  const linked = hash.match(/^linked=([a-z]+)$/);
+  if (linked) {
+    toast(`${PROVIDER_NAMES[linked[1]] || linked[1]} is now linked.`, "success");
+    history.replaceState(null, "", "#/account");
+  }
+  if (hash === "signed-in") history.replaceState(null, "", pendingDesktopFlow() ? "#/desktop" : "#/dashboard");
+}
+
+async function route() {
+  await consumeHashTokens();
+  const hash = location.hash.slice(1);
+  const reset = hash.match(/^reset=([0-9a-f]+)$/);
+  if (reset) {
+    showView("reset");
+    $("#reset-form").dataset.token = reset[1];
+    return;
+  }
+  const signedIn = session.authenticated;
+  $("#nav-signed-in").hidden = !signedIn;
+  $("#nav-signed-out").hidden = signedIn;
+  if (!signedIn) {
+    $("#desktop-hint").hidden = !pendingDesktopFlow();
+    renderSso();
+    showView("auth");
+    return;
+  }
+  const path = hash.replace(/^\//, "") || "dashboard";
+  if (pendingDesktopFlow() && path !== "account" && path !== "admin") {
+    showView("desktop");
+    await renderDesktopApproval();
+    return;
+  }
+  if (path.startsWith("admin") && session.is_admin) {
+    showView("admin");
+    await renderAdmin();
+  } else if (path === "account") {
+    showView("account");
+    await renderAccount();
+  } else {
+    if (path !== "dashboard") history.replaceState(null, "", "#/dashboard");
+    showView("dashboard");
+    await renderDashboard();
+  }
+}
+
+async function refreshSession() {
+  session = await api("/api/v1/auth/session");
+  if (session.authenticated) {
+    $("#nav-email").textContent = session.email;
+    $("#nav-avatar").textContent = (session.email || "?").slice(0, 1).toUpperCase();
+    $("#nav-admin").hidden = !session.is_admin;
+  }
+}
+
+// ---------- sign in ----------
+
+function renderSso() {
+  const box = $("#sso-buttons");
+  const ret = pendingDesktopFlow() ? `?return=${encodeURIComponent(`desktop=${pendingDesktopFlow()}`)}` : "";
+  box.innerHTML = providers.map((p) => `
+    <a class="button secondary" href="/api/v1/oauth/${p}/start${ret}">
+      <span class="sso-mark" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
+      Continue with ${PROVIDER_NAMES[p]}</a>`).join("");
+  $("#sso-divider").hidden = providers.length === 0;
+}
+
+for (const button of $$("[data-auth-mode]")) {
+  button.addEventListener("click", () => {
+    authMode = button.dataset.authMode;
+    for (const b of $$("[data-auth-mode]")) b.setAttribute("aria-pressed", String(b === button));
+    $("#auth-submit").textContent = authMode === "login" ? "Sign in" : "Create account";
+    $("#auth-hint").hidden = authMode === "login";
+    $("#auth-password").autocomplete = authMode === "login" ? "current-password" : "new-password";
+    $("#forgot").hidden = authMode !== "login";
+  });
+}
+
+$("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const email = document.getElementById("authEmail").value;
-  const password = document.getElementById("authPassword").value;
+  const email = $("#auth-email").value.trim();
+  const password = $("#auth-password").value;
+  if (!email || !password) { toast("Enter your email and password.", "error"); return; }
+  const submit = $("#auth-submit");
+  submit.disabled = true;
   try {
     if (authMode === "register") {
       await api("/api/v1/auth/register", { method: "POST", body: { email, password } });
-      alertBox("success", "Account created — signing you in…");
     }
     await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
-    await boot();
+    $("#auth-password").value = "";
+    await refreshSession();
+    if (authMode === "register") toast("Welcome to SWARM! Check your inbox to confirm your email.", "success");
+    if (!pendingDesktopFlow()) history.replaceState(null, "", "#/dashboard");
+    await route();
   } catch (err) {
-    alertBox("danger", err.message);
+    toast(err.message, "error");
+  } finally {
+    submit.disabled = false;
   }
 });
 
-document.getElementById("forgotLink").addEventListener("click", async (event) => {
+$("#forgot").addEventListener("click", async () => {
+  const email = $("#auth-email").value.trim();
+  if (!email) { toast("Enter your email first, then choose Forgot your password.", "error"); return; }
+  try {
+    await api("/api/v1/auth/request-reset", { method: "POST", body: { email } });
+    toast("If that account exists, a reset link is on its way.", "success");
+  } catch (err) { toast(err.message, "error"); }
+});
+
+$("#reset-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const email = document.getElementById("authEmail").value;
-  if (!email) { alertBox("warning", "Enter your email first, then click Forgot password."); return; }
-  await api("/api/v1/auth/request-reset", { method: "POST", body: { email } });
-  alertBox("info", "If that account exists, a reset link was generated (check the server log while email delivery is unconfigured).");
+  try {
+    await api("/api/v1/auth/reset", {
+      method: "POST",
+      body: { token: event.target.dataset.token, new_password: $("#reset-password").value },
+    });
+    toast("Password saved. Sign in with your new password.", "success");
+    history.replaceState(null, "", "#/");
+    await refreshSession();
+    await route();
+  } catch (err) { toast(err.message, "error"); }
 });
 
-document.getElementById("logoutBtn").addEventListener("click", async () => {
-  await api("/api/v1/auth/logout", { method: "POST" });
-  location.hash = "";
-  await boot();
+$("#logout").addEventListener("click", async () => {
+  await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
+  session = { authenticated: false };
+  history.replaceState(null, "", "#/");
+  await route();
 });
 
-// ---- dashboard -----------------------------------------------------------
+// ---------- desktop approval ----------
 
-async function loadSwarms() {
-  const { swarms } = await api("/api/v1/swarms");
-  const container = document.getElementById("swarmList");
-  if (!swarms.length) {
-    container.innerHTML = `<span class="text-muted">No swarms yet — create one above, then generate a join code for each device.</span>`;
+async function renderDesktopApproval() {
+  const flowId = pendingDesktopFlow();
+  const body = $("#desktop-body");
+  body.innerHTML = `<div class="loading">Loading request…</div>`;
+  let flow;
+  try {
+    flow = await api(`/api/v1/desktop-auth/${flowId}`);
+  } catch (err) {
+    sessionStorage.removeItem("swarm-desktop-flow");
+    body.innerHTML = `
+      <p class="eyebrow violet" style="justify-content:center">DESKTOP SIGN-IN</p>
+      <h2 id="desktop-title">This request has expired.</h2>
+      <p class="muted" style="margin:12px 0 20px">${esc(err.message)}</p>
+      <a class="button secondary" href="#/dashboard">Go to dashboard</a>`;
     return;
   }
-  container.classList.remove("p-3");
-  container.innerHTML = `<div class="accordion accordion-flush" id="swarmAccordion">` + swarms.map((swarm, index) => `
-    <div class="accordion-item" style="background: transparent">
-      <h2 class="accordion-header">
-        <button class="accordion-button collapsed" data-bs-toggle="collapse" data-bs-target="#swarm-${index}"
-                style="background: var(--swarm-surface); color: var(--swarm-text)">
-          <i class="bi bi-diagram-3 me-2"></i>${escapeHtml(swarm.name)}
-          <span class="badge text-bg-dark border ms-2">${swarm.device_count} device${swarm.device_count === 1 ? "" : "s"}</span>
-        </button>
-      </h2>
-      <div id="swarm-${index}" class="accordion-collapse collapse" data-bs-parent="#swarmAccordion">
-        <div class="accordion-body">
-          <div class="d-flex gap-2 mb-3">
-            <button class="btn btn-sm btn-swarm" data-action="code" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">
-              <i class="bi bi-key me-1"></i>Generate join code</button>
-            <button class="btn btn-sm btn-outline-danger ms-auto" data-action="delete-swarm" data-id="${escapeHtml(swarm.id)}" data-name="${escapeHtml(swarm.name)}">
-              <i class="bi bi-trash me-1"></i>Delete swarm</button>
-          </div>
-          <div data-devices-for="${escapeHtml(swarm.id)}" class="text-muted small">Loading devices…</div>
-        </div>
+  if (flow.approved) {
+    sessionStorage.removeItem("swarm-desktop-flow");
+    desktopDone(flow);
+    return;
+  }
+  body.innerHTML = `
+    <p class="eyebrow violet" style="justify-content:center">DESKTOP SIGN-IN</p>
+    <h2 id="desktop-title">Sign in to SWARM on <em class="gold-text">${esc(flow.device_name)}</em>?</h2>
+    <p class="muted" style="margin-top:10px">Check that this code matches the one in the SWARM app.</p>
+    <div class="code-display">${esc(flow.user_code)}</div>
+    <p class="subtle" style="margin-bottom:20px">${esc(platform(flow.platform))} · SWARM ${esc(flow.app_version)} · signing in as <b>${esc(session.email)}</b></p>
+    <div class="row-actions" style="justify-content:center">
+      <button type="button" class="button ghost" id="desktop-deny">Not me</button>
+      <button type="button" class="button primary" id="desktop-approve">Approve</button>
+    </div>`;
+  $("#desktop-approve").addEventListener("click", async () => {
+    try {
+      await api(`/api/v1/desktop-auth/${flowId}/approve`, { method: "POST" });
+      sessionStorage.removeItem("swarm-desktop-flow");
+      desktopDone(flow);
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#desktop-deny").addEventListener("click", () => {
+    sessionStorage.removeItem("swarm-desktop-flow");
+    toast("Request ignored. Nothing was signed in.");
+    history.replaceState(null, "", "#/dashboard");
+    route();
+  });
+}
+
+function desktopDone(flow) {
+  $("#desktop-body").innerHTML = `
+    <p class="eyebrow" style="justify-content:center"><span class="tiny-hex"></span> ALL SET</p>
+    <h2 id="desktop-title">${esc(flow.device_name)} is signed in.</h2>
+    <p class="muted" style="margin:12px 0 22px">Head back to the SWARM app. It continues on its own, and you can close this tab.</p>
+    <a class="button secondary" href="#/dashboard">Open my dashboard</a>`;
+}
+
+// ---------- dashboard ----------
+
+async function renderDashboard() {
+  $("#verify-banner").hidden = session.email_verified !== false;
+  $("#dash-devices").innerHTML = `<div class="loading">Loading…</div>`;
+  const [{ swarms }, { devices }] = await Promise.all([
+    api("/api/v1/swarms"),
+    api("/api/v1/me/devices"),
+  ]);
+  const servers = devices.filter((d) => d.device_type !== "client");
+  const lanTvs = servers.reduce((n, d) => n + d.lan_clients.length, 0);
+  const online = devices.filter((d) => d.online).length;
+  $("#dash-stats").innerHTML = `
+    <div class="stat gold"><b>${servers.length}</b><span>Media servers</span></div>
+    <div class="stat"><b>${online}<span class="subtle"> / ${devices.length}</span></b><span>Devices online</span></div>
+    <div class="stat"><b>${lanTvs}</b><span>TVs on home networks</span></div>
+    <div class="stat"><b>${swarms.length}</b><span>Swarms</span></div>`;
+
+  // Servers first, each with its home-network TVs nested; then clients.
+  const ordered = [...servers, ...devices.filter((d) => d.device_type === "client")];
+  $("#dash-devices").innerHTML = ordered.length ? ordered.map((d) => `
+    <div class="item">
+      ${deviceIcon(d.device_type)}
+      <div>
+        <div class="item-title">${status(d.online)} ${esc(d.name)}
+          <span class="pill">${esc(DEVICE_TYPES[d.device_type] || d.device_type)}</span></div>
+        <div class="item-meta">${esc(platform(d.platform))} · v${esc(d.app_version)} · seen ${esc(ago(d.last_seen_at))}${d.swarms.length ? ` · ${esc(d.swarms.map((s) => s.name).join(", "))}` : ""}</div>
       </div>
-    </div>`).join("") + `</div>`;
+      <button type="button" class="button small danger" data-revoke="${esc(d.device_id)}" data-name="${esc(d.name)}">Sign out</button>
+      ${d.lan_clients.length ? `<div class="nested">${d.lan_clients.map((c) => `
+        <div class="nested-row"><span class="dot${c.last_seen_at && Date.now() - new Date(c.last_seen_at) < 600000 ? " on" : ""}"></span>
+          <b>${esc(c.name)}</b><span>${esc(c.platform)} · home network</span><span class="subtle">last connected ${esc(ago(c.last_seen_at))}</span></div>`).join("")}</div>` : ""}
+    </div>`).join("")
+    : `<div class="empty">No devices yet. <a class="text-link" href="https://swarm-media.tv/#downloads">Install the media server</a> and sign in from the app.</div>`;
 
-  for (const swarm of swarms) loadSwarmDevices(swarm.id);
+  $("#dash-swarms").innerHTML = swarms.length ? swarms.map((s) => `
+    <div class="item">
+      <span class="item-icon" aria-hidden="true">⬡</span>
+      <div>
+        <div class="item-title">${esc(s.name)} ${s.managed ? `<span class="pill gold">Media server</span>` : ""}</div>
+        <div class="item-meta">${plural(s.device_count, "device")} · created ${esc(new Date(s.created_at).toLocaleDateString())}</div>
+      </div>
+      ${s.managed
+        ? `<span class="subtle hide-sm" title="Add TVs from the SWARM app on that computer">Managed in app</span>`
+        : `<div class="row-actions">
+            <button type="button" class="button small secondary" data-code="${esc(s.id)}" data-name="${esc(s.name)}">Join code</button>
+            <button type="button" class="button small danger" data-delete-swarm="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Delete ${esc(s.name)}">✕</button>
+          </div>`}
+    </div>`).join("")
+    : `<div class="empty">No swarms yet. Your media server creates one when it signs in.</div>`;
 }
 
-async function loadSwarmDevices(swarmId) {
-  const target = document.querySelector(`[data-devices-for="${CSS.escape(swarmId)}"]`);
-  if (!target) return;
-  const { devices } = await api(`/api/v1/swarms/${encodeURIComponent(swarmId)}/devices`);
-  if (!devices.length) {
-    target.textContent = "No devices in this swarm yet.";
-    return;
-  }
-  target.classList.remove("small", "text-muted");
-  target.innerHTML = `<div class="table-responsive"><table class="table table-sm align-middle mb-0">
-    <thead><tr class="text-muted small"><th>Device</th><th>Type</th><th>Status</th><th>Last seen</th><th>Fingerprint</th></tr></thead>
-    <tbody>` + devices.map((device) => `
-      <tr>
-        <td>${escapeHtml(device.name)}</td>
-        <td><span class="badge text-bg-dark border">${escapeHtml(device.device_type)}</span></td>
-        <td><span class="badge ${device.online ? "badge-online" : "badge-offline"}">${device.online ? "online" : "offline"}</span></td>
-        <td class="small text-muted">${escapeHtml(device.last_seen_at || "never")}</td>
-        <td class="fingerprint" title="${escapeHtml(device.cert_fingerprint)}">${escapeHtml(device.cert_fingerprint.slice(0, 16))}…</td>
-      </tr>`).join("") + `</tbody></table></div>`;
-}
-
-async function loadMyDevices() {
-  const { devices } = await api("/api/v1/me/devices");
-  const container = document.getElementById("deviceList");
-  if (!devices.length) {
-    container.innerHTML = `<span class="text-muted">No devices registered. Generate a join code in a swarm and enter it on a device.</span>`;
-    return;
-  }
-  container.classList.remove("p-3");
-  container.innerHTML = `<div class="table-responsive"><table class="table table-sm align-middle mb-0">
-    <thead><tr class="text-muted small"><th>Device</th><th>Type</th><th>Platform</th><th>Status</th><th>Swarms</th><th></th></tr></thead>
-    <tbody>` + devices.map((device) => `
-      <tr>
-        <td>${escapeHtml(device.name)}</td>
-        <td><span class="badge text-bg-dark border">${escapeHtml(device.device_type)}</span></td>
-        <td class="small">${escapeHtml(device.platform)}</td>
-        <td><span class="badge ${device.online ? "badge-online" : "badge-offline"}">${device.online ? "online" : "offline"}</span></td>
-        <td class="small">${device.swarms.map((s) => escapeHtml(s.name)).join(", ") || "—"}</td>
-        <td class="text-end"><button class="btn btn-sm btn-outline-danger" data-action="revoke" data-id="${escapeHtml(device.device_id)}" data-name="${escapeHtml(device.name)}">Revoke</button></td>
-      </tr>`).join("") + `</tbody></table></div>`;
-}
-
-document.getElementById("createSwarmForm").addEventListener("submit", async (event) => {
+$("#create-swarm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const input = document.getElementById("newSwarmName");
   try {
-    await api("/api/v1/swarms", { method: "POST", body: { name: input.value } });
-    input.value = "";
-    await loadSwarms();
-  } catch (err) { alertBox("danger", err.message); }
+    await api("/api/v1/swarms", { method: "POST", body: { name: $("#new-swarm-name").value } });
+    $("#new-swarm-name").value = "";
+    await renderDashboard();
+  } catch (err) { toast(err.message, "error"); }
 });
 
-document.getElementById("passwordForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
+$("#resend-verify").addEventListener("click", async () => {
   try {
-    await api("/api/v1/auth/password", { method: "POST", body: {
-      current_password: document.getElementById("curPassword").value,
-      new_password: document.getElementById("newPassword").value,
-    }});
-    document.getElementById("curPassword").value = "";
-    document.getElementById("newPassword").value = "";
-    alertBox("success", "Password changed. Other sessions were signed out.");
-  } catch (err) { alertBox("danger", err.message); }
+    await api("/api/v1/auth/resend-verification", { method: "POST" });
+    toast("Confirmation email sent.", "success");
+  } catch (err) { toast(err.message, "error"); }
 });
 
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-action]");
-  if (!button) return;
-  const { action, id, name } = button.dataset;
+  const target = event.target.closest("[data-revoke],[data-code],[data-delete-swarm],[data-desktop-revoke],[data-unlink]");
+  if (!target) return;
   try {
-    if (action === "code") {
-      const result = await api(`/api/v1/swarms/${encodeURIComponent(id)}/codes`, { method: "POST", body: {} });
-      document.getElementById("codeSwarmName").textContent = name;
-      document.getElementById("codeValue").textContent = result.code.replace(/(\d{4})(\d{4})/, "$1 $2");
-      document.getElementById("codeExpiry").textContent = new Date(result.expires_at).toLocaleTimeString();
-      bootstrap.Modal.getOrCreateInstance(document.getElementById("codeModal")).show();
-    } else if (action === "delete-swarm") {
-      if (!confirm(`Delete swarm "${name}"? Devices stay registered but leave this swarm.`)) return;
-      await api(`/api/v1/swarms/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await loadSwarms();
-    } else if (action === "revoke") {
-      if (!confirm(`Revoke device "${name}"? Its access token stops working immediately.`)) return;
-      await api(`/api/v1/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await Promise.all([loadMyDevices(), loadSwarms()]);
+    if (target.dataset.revoke) {
+      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "It loses access right away and must be set up again to reconnect.", "Sign out device")) return;
+      await api(`/api/v1/devices/${encodeURIComponent(target.dataset.revoke)}`, { method: "DELETE" });
+      toast(`${target.dataset.name} was signed out.`, "success");
+      await renderDashboard();
+    } else if (target.dataset.code) {
+      const result = await api(`/api/v1/swarms/${encodeURIComponent(target.dataset.code)}/codes`, { method: "POST", body: {} });
+      await confirmAction(
+        `Join code for ${target.dataset.name}`,
+        `${result.code.replace(/(\d{4})(\d{4})/, "$1 $2")}. Enter it on the device you want to add. It works once and expires at ${new Date(result.expires_at).toLocaleTimeString()}.`,
+        "Done",
+      );
+    } else if (target.dataset.deleteSwarm) {
+      if (!await confirmAction(`Delete ${target.dataset.name}?`, "Its devices stay registered but can no longer reach each other through this swarm.", "Delete swarm")) return;
+      await api(`/api/v1/swarms/${encodeURIComponent(target.dataset.deleteSwarm)}`, { method: "DELETE" });
+      await renderDashboard();
+    } else if (target.dataset.desktopRevoke) {
+      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "The media server on that computer stops until someone signs in again.", "Sign out computer")) return;
+      await api(`/api/v1/me/desktop-sessions/${encodeURIComponent(target.dataset.desktopRevoke)}`, { method: "DELETE" });
+      await renderAccount();
+    } else if (target.dataset.unlink) {
+      if (!await confirmAction(`Unlink ${PROVIDER_NAMES[target.dataset.unlink]}?`, "You won't be able to sign in with it until you link it again.", "Unlink")) return;
+      await api(`/api/v1/me/providers/${target.dataset.unlink}`, { method: "DELETE" });
+      await refreshSession();
+      await renderAccount();
     }
-  } catch (err) { alertBox("danger", err.message); }
+  } catch (err) { toast(err.message, "error"); }
 });
 
-// ---- verify / reset deep links (#verify=…, #reset=…) ---------------------
+// ---------- account ----------
 
-async function handleHashTokens() {
-  const verifyMatch = location.hash.match(/^#verify=([0-9a-f]+)$/);
-  if (verifyMatch) {
-    try {
-      await api("/api/v1/auth/verify", { method: "POST", body: { token: verifyMatch[1] } });
-      alertBox("success", "Email verified.");
-    } catch (err) { alertBox("danger", err.message); }
-    location.hash = "";
+async function renderAccount() {
+  $("#account-profile").innerHTML = `
+    <div><span>Email</span><b>${esc(session.email)}</b></div>
+    <div><span>Status</span><b>${session.email_verified ? "Confirmed" : "Not confirmed"}</b></div>
+    <div><span>Role</span><b>${session.is_admin ? "Administrator" : "Member"}</b></div>`;
+  const linked = session.linked_providers || [];
+  const available = providers.filter((p) => !linked.includes(p));
+  $("#account-providers").innerHTML = [
+    `<div class="item"><span class="item-icon" aria-hidden="true">✱</span><div><div class="item-title">Password</div>
+      <div class="item-meta">${session.has_password ? "Set" : "Not set. Add one below to sign in with email."}</div></div><span></span></div>`,
+    ...linked.map((p) => `<div class="item"><span class="item-icon" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
+      <div><div class="item-title">${PROVIDER_NAMES[p]} <span class="pill green">Linked</span></div></div>
+      <button type="button" class="button small ghost" data-unlink="${p}">Unlink</button></div>`),
+    ...available.map((p) => `<div class="item"><span class="item-icon" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
+      <div><div class="item-title">${PROVIDER_NAMES[p]}</div><div class="item-meta">Not linked</div></div>
+      <a class="button small secondary" href="/api/v1/oauth/${p}/start?mode=link">Link</a></div>`),
+  ].join("");
+  $("#password-title").textContent = session.has_password ? "Change password" : "Set a password";
+  $("#current-password-field").hidden = !session.has_password;
+
+  const { sessions } = await api("/api/v1/me/desktop-sessions");
+  $("#account-desktops").innerHTML = sessions.length ? sessions.map((s) => `
+    <div class="item">${deviceIcon("server")}
+      <div><div class="item-title">${esc(s.device_name)}</div>
+        <div class="item-meta">${esc(platform(s.platform))} · v${esc(s.app_version)} · last checked in ${esc(ago(s.last_verified_at))}</div></div>
+      <button type="button" class="button small danger" data-desktop-revoke="${esc(s.id)}" data-name="${esc(s.device_name)}">Sign out</button>
+    </div>`).join("")
+    : `<div class="empty">No computers yet. Open the SWARM media server app to sign in.</div>`;
+}
+
+$("#password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/v1/auth/password", { method: "POST", body: {
+      current_password: $("#current-password").value,
+      new_password: $("#new-password").value,
+    } });
+    $("#current-password").value = "";
+    $("#new-password").value = "";
+    toast("Password saved. Other browsers were signed out.", "success");
+    await refreshSession();
+    await renderAccount();
+  } catch (err) { toast(err.message, "error"); }
+});
+
+// ---------- admin ----------
+
+for (const tab of $$("[data-admin-tab]")) {
+  tab.addEventListener("click", () => {
+    adminTab = tab.dataset.adminTab;
+    for (const t of $$("[data-admin-tab]")) t.setAttribute("aria-selected", String(t === tab));
+    renderAdminTab();
+  });
+}
+$("#admin-refresh").addEventListener("click", () => { adminData = {}; renderAdmin(); });
+
+async function renderAdmin() {
+  const body = $("#admin-body");
+  if (!adminData.overview) body.innerHTML = `<div class="loading">Loading…</div>`;
+  try {
+    const [overview, users, devices, swarms] = await Promise.all([
+      api("/api/v1/admin/overview"),
+      api("/api/v1/admin/users"),
+      api("/api/v1/admin/devices"),
+      api("/api/v1/admin/swarms"),
+    ]);
+    adminData = { ...adminData, overview, users: users.users, devices: devices.devices, swarms: swarms.swarms };
+  } catch (err) {
+    body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    return;
   }
-  const resetMatch = location.hash.match(/^#reset=([0-9a-f]+)$/);
-  if (resetMatch) {
-    const newPassword = prompt("Enter a new password (at least 10 characters):");
-    if (newPassword) {
-      try {
-        await api("/api/v1/auth/reset", { method: "POST", body: { token: resetMatch[1], new_password: newPassword } });
-        alertBox("success", "Password reset — sign in with the new password.");
-      } catch (err) { alertBox("danger", err.message); }
+  $("#count-users").textContent = adminData.users.length;
+  $("#count-devices").textContent = adminData.devices.filter((d) => !d.revoked).length;
+  $("#count-swarms").textContent = adminData.swarms.length;
+  renderAdminTab();
+}
+
+function renderAdminTab() {
+  const renderers = { overview: adminOverview, users: adminUsers, devices: adminDevices, swarms: adminSwarms, logins: adminLogins, providers: adminProviders };
+  renderers[adminTab]();
+}
+
+function barChart(title, total, series, key) {
+  const max = Math.max(1, ...series.map((d) => d[key]));
+  return `<div class="panel chart" data-chart>
+    <div class="chart-title"><span class="subtle">${esc(title)} · last 14 days</span><b>${total}</b></div>
+    <div class="bars">${series.map((d) => `
+      <div class="bar-slot" tabindex="0" data-tip="${esc(new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }))}: ${d[key]}"
+        aria-label="${esc(d.day)}: ${d[key]}"><div class="bar" style="height:${(d[key] / max) * 100}%"></div></div>`).join("")}
+    </div>
+    <div class="bar-axis"><span>${esc(series[0]?.day.slice(5) || "")}</span><span>${esc(series.at(-1)?.day.slice(5) || "")}</span></div>
+  </div>`;
+}
+
+function wireChartTips(root) {
+  for (const chart of $$("[data-chart]", root)) {
+    const bars = $(".bars", chart);
+    const tip = document.createElement("div");
+    tip.className = "chart-tip";
+    tip.hidden = true;
+    bars.append(tip);
+    const show = (slot) => {
+      tip.textContent = slot.dataset.tip;
+      tip.style.left = `${slot.offsetLeft + slot.offsetWidth / 2}px`;
+      tip.style.top = `${slot.offsetTop + slot.offsetHeight - slot.firstElementChild.offsetHeight}px`;
+      tip.hidden = false;
+    };
+    for (const slot of $$(".bar-slot", bars)) {
+      slot.addEventListener("mouseenter", () => show(slot));
+      slot.addEventListener("focus", () => show(slot));
+      slot.addEventListener("mouseleave", () => { tip.hidden = true; });
+      slot.addEventListener("blur", () => { tip.hidden = true; });
     }
-    location.hash = "";
   }
 }
 
-// ---- boot ----------------------------------------------------------------
+function adminOverview() {
+  const o = adminData.overview;
+  const signups = o.daily.reduce((n, d) => n + d.signups, 0);
+  const logins = o.daily.reduce((n, d) => n + d.logins, 0);
+  $("#admin-body").innerHTML = `
+    <div class="stats six">
+      <div class="stat gold"><b>${o.users}</b><span>Users</span><small>${o.verified_users} confirmed · ${o.admins} admin</small></div>
+      <div class="stat"><b>${o.active_users_7d}</b><span>Active this week</span><small>${o.new_users_7d} new</small></div>
+      <div class="stat"><b>${o.media_servers}</b><span>Media servers</span><small>${o.signed_in_desktops} signed-in apps</small></div>
+      <div class="stat"><b>${o.devices_online}<span class="subtle"> / ${o.devices}</span></b><span>Devices online</span><small>${o.clients} clients</small></div>
+      <div class="stat"><b>${o.lan_clients}</b><span>Home-network TVs</span><small>reported by servers</small></div>
+      <div class="stat"><b>${o.swarms}</b><span>Swarms</span><small>${o.managed_swarms} from media servers</small></div>
+    </div>
+    <div class="charts">
+      ${barChart("Sign-ups", signups, o.daily, "signups")}
+      ${barChart("Sign-ins", logins, o.daily, "logins")}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>Last 24 hours</h3></div>
+      <div class="kv" style="margin-top:0">
+        <div><span>Successful sign-ins</span><b>${o.logins_24h}</b></div>
+        <div><span>Failed sign-ins</span><b>${o.failed_logins_24h}</b></div>
+        <div><span>Disabled accounts</span><b>${o.disabled_users}</b></div>
+      </div>
+    </div>`;
+  wireChartTips($("#admin-body"));
+}
 
-async function boot() {
-  await handleHashTokens();
-  const session = await api("/api/v1/auth/session");
-  document.getElementById("authView").classList.toggle("d-none", session.authenticated);
-  document.getElementById("dashView").classList.toggle("d-none", !session.authenticated);
-  document.getElementById("navRight").classList.toggle("d-none", !session.authenticated);
-  if (session.authenticated) {
-    document.getElementById("navEmail").textContent = session.email;
-    await Promise.all([loadSwarms(), loadMyDevices()]);
+// Sortable, searchable table shared by the admin lists.
+function dataTable({ id, columns, rows, search, rowHtml, empty }) {
+  const state = (dataTable.state[id] ||= { q: "", sort: columns.find((c) => c.default)?.key, dir: -1 });
+  let list = rows.filter((r) => !state.q || search(r).toLowerCase().includes(state.q.toLowerCase()));
+  const col = columns.find((c) => c.key === state.sort);
+  if (col?.value) {
+    list = [...list].sort((a, b) => {
+      const av = col.value(a) ?? "";
+      const bv = col.value(b) ?? "";
+      return (av > bv ? 1 : av < bv ? -1 : 0) * state.dir;
+    });
+  }
+  return `<div class="table-wrap"><table data-table="${id}">
+    <thead><tr>${columns.map((c) => `<th${c.value ? ` data-sort="${c.key}"` : ""}${c.num ? ` class="num"` : ""}
+      ${state.sort === c.key ? ` aria-sort="${state.dir > 0 ? "ascending" : "descending"}"` : ""}>${esc(c.label)}</th>`).join("")}</tr></thead>
+    <tbody>${list.length ? list.map(rowHtml).join("") : `<tr><td colspan="${columns.length}" class="empty">${esc(empty)}</td></tr>`}</tbody>
+  </table></div>`;
+}
+dataTable.state = {};
+
+function wireTable(id, rerender) {
+  const table = $(`[data-table="${id}"]`);
+  if (!table) return;
+  for (const th of $$("th[data-sort]", table)) {
+    th.addEventListener("click", () => {
+      const state = dataTable.state[id];
+      if (state.sort === th.dataset.sort) state.dir *= -1;
+      else { state.sort = th.dataset.sort; state.dir = -1; }
+      rerender();
+    });
   }
 }
 
-boot().catch((err) => alertBox("danger", err.message));
+function searchBox(id, placeholder, rerender, extra = "") {
+  const value = dataTable.state[id]?.q || "";
+  setTimeout(() => {
+    const input = $(`#search-${id}`);
+    if (!input) return;
+    input.addEventListener("input", () => {
+      (dataTable.state[id] ||= {}).q = input.value;
+      rerender();
+      const again = $(`#search-${id}`);
+      again.focus();
+      again.setSelectionRange(again.value.length, again.value.length);
+    });
+  });
+  return `<div class="toolbar"><input type="search" id="search-${id}" placeholder="${esc(placeholder)}" value="${esc(value)}" aria-label="${esc(placeholder)}" />${extra}</div>`;
+}
+
+function userBadges(u) {
+  return [
+    u.is_admin ? `<span class="pill violet">Admin</span>` : "",
+    u.disabled ? `<span class="pill red">Disabled</span>` : "",
+    !u.email_verified ? `<span class="pill amber">Unconfirmed</span>` : "",
+  ].join(" ");
+}
+
+function adminUsers() {
+  const rerender = () => adminUsers();
+  const table = dataTable({
+    id: "users",
+    rows: adminData.users,
+    search: (u) => `${u.email} ${u.providers.join(" ")} ${u.last_login_ip || ""}`,
+    empty: "No users match.",
+    columns: [
+      { key: "email", label: "User", value: (u) => u.email },
+      { key: "created", label: "Registered", value: (u) => u.created_at, default: true },
+      { key: "last", label: "Last sign-in", value: (u) => u.last_login_at || "" },
+      { key: "count", label: "Sign-ins", num: true, value: (u) => u.login_count },
+      { key: "devices", label: "Devices", num: true, value: (u) => u.device_count },
+      { key: "swarms", label: "Swarms", num: true, value: (u) => u.swarm_count },
+      { key: "methods", label: "Sign-in with" },
+      { key: "actions", label: "" },
+    ],
+    rowHtml: (u) => `<tr class="clickable" data-user="${esc(u.id)}">
+      <td><div class="cell-main">${esc(u.email)} ${userBadges(u)}</div>
+        <div class="cell-sub">${u.last_login_ip ? `last IP ${esc(u.last_login_ip)}` : "never signed in"}${u.failed_logins_30d ? ` · ${u.failed_logins_30d} failed (30d)` : ""}</div></td>
+      <td>${date(u.created_at)}</td>
+      <td>${when(u.last_login_at)}</td>
+      <td class="num">${u.login_count}</td>
+      <td class="num">${u.device_count}</td>
+      <td class="num">${u.swarm_count}</td>
+      <td class="cell-sub">${[u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p])].filter(Boolean).join(", ")}</td>
+      <td><div class="row-actions">${userActions(u)}</div></td>
+    </tr>`,
+  });
+  $("#admin-body").innerHTML = `<div class="panel">${searchBox("users", "Search by email, provider, or IP", rerender)}${table}</div>`;
+  wireTable("users", rerender);
+}
+
+function userActions(u) {
+  if (u.protected || u.email === session.email) return `<span class="subtle">${u.protected ? "Protected" : "You"}</span>`;
+  return `
+    <button type="button" class="button small ghost" data-user-action="admin" data-id="${esc(u.id)}" data-on="${!u.is_admin}" data-email="${esc(u.email)}">${u.is_admin ? "Remove admin" : "Make admin"}</button>
+    <button type="button" class="button small ghost" data-user-action="disable" data-id="${esc(u.id)}" data-on="${!u.disabled}" data-email="${esc(u.email)}">${u.disabled ? "Enable" : "Disable"}</button>
+    <button type="button" class="button small danger" data-user-action="delete" data-id="${esc(u.id)}" data-email="${esc(u.email)}" aria-label="Delete ${esc(u.email)}">✕</button>`;
+}
+
+$("#admin-body").addEventListener("click", async (event) => {
+  const action = event.target.closest("[data-user-action],[data-device-revoke],[data-expand]");
+  if (action) {
+    event.stopPropagation();
+    await handleAdminAction(action);
+    return;
+  }
+  const row = event.target.closest("tr[data-user]");
+  if (row) openUserDrawer(row.dataset.user);
+});
+
+async function handleAdminAction(el) {
+  try {
+    if (el.dataset.expand) {
+      const sub = $$(`[data-parent="${CSS.escape(el.dataset.expand)}"]`);
+      const open = el.getAttribute("aria-expanded") === "true";
+      for (const r of sub) r.hidden = open;
+      el.setAttribute("aria-expanded", String(!open));
+      return;
+    }
+    if (el.dataset.deviceRevoke) {
+      if (!await confirmAction(`Revoke ${el.dataset.name}?`, "Its access stops immediately and it leaves every swarm.", "Revoke device")) return;
+      await api(`/api/v1/admin/devices/${encodeURIComponent(el.dataset.deviceRevoke)}`, { method: "DELETE" });
+      toast(`${el.dataset.name} was revoked.`, "success");
+    } else {
+      const { userAction: kind, id, email } = el.dataset;
+      const on = el.dataset.on === "true";
+      if (kind === "admin") {
+        if (!await confirmAction(on ? `Make ${email} an admin?` : `Remove admin from ${email}?`,
+          on ? "They will see every user, device, and swarm, and can change accounts." : "They lose access to this Admin page.", on ? "Make admin" : "Remove admin")) return;
+        await api(`/api/v1/admin/users/${id}/admin`, { method: "POST", body: { admin: on } });
+      } else if (kind === "disable") {
+        if (on && !await confirmAction(`Disable ${email}?`, "They are signed out everywhere, and their media servers stop at next launch.", "Disable account")) return;
+        await api(`/api/v1/admin/users/${id}/disabled`, { method: "POST", body: { disabled: on } });
+      } else if (kind === "delete") {
+        if (!await confirmAction(`Delete ${email}?`, "This permanently removes the account, its swarms, and its devices. This cannot be undone.", "Delete account")) return;
+        await api(`/api/v1/admin/users/${id}`, { method: "DELETE" });
+        closeDrawer();
+      }
+      toast("Saved.", "success");
+    }
+    await renderAdmin();
+    if ($(".drawer")) openUserDrawer($(".drawer").dataset.user);
+  } catch (err) { toast(err.message, "error"); }
+}
+
+function deviceTypeCell(d) {
+  return `<span class="pill${d.device_type === "client" ? "" : " gold"}">${esc(DEVICE_TYPES[d.device_type] || d.device_type)}</span>`;
+}
+
+let deviceFilter = "all";
+function adminDevices() {
+  const rerender = () => adminDevices();
+  const filters = { all: "All", servers: "Media servers", clients: "Clients", online: "Online", revoked: "Revoked" };
+  const rows = adminData.devices.filter((d) => ({
+    all: !d.revoked,
+    servers: !d.revoked && d.device_type !== "client",
+    clients: !d.revoked && d.device_type === "client",
+    online: d.online,
+    revoked: d.revoked,
+  })[deviceFilter]);
+  const table = dataTable({
+    id: "devices",
+    rows,
+    search: (d) => `${d.name} ${d.owner_email || ""} ${d.platform} ${d.swarms || ""} ${d.media_servers || ""} ${d.lan_clients.map((c) => c.name).join(" ")}`,
+    empty: "No devices match.",
+    columns: [
+      { key: "name", label: "Device", value: (d) => d.name.toLowerCase() },
+      { key: "type", label: "Type", value: (d) => d.device_type },
+      { key: "owner", label: "Owner", value: (d) => d.owner_email || "" },
+      { key: "where", label: "Swarm / server" },
+      { key: "created", label: "Registered", value: (d) => d.created_at },
+      { key: "seen", label: "Last connected", value: (d) => d.last_seen_at || "", default: true },
+      { key: "actions", label: "" },
+    ],
+    rowHtml: (d) => `<tr>
+      <td><div class="cell-main">${status(d.online)} ${esc(d.name)}</div><div class="cell-sub">${esc(platform(d.platform))} · v${esc(d.app_version)}</div></td>
+      <td>${deviceTypeCell(d)}</td>
+      <td>${d.owner_email ? esc(d.owner_email) : `<span class="subtle">${d.managed ? "Media server (no account yet)" : "—"}</span>`}</td>
+      <td class="cell-sub">${d.device_type === "client" && d.media_servers ? `via ${esc(d.media_servers)}` : esc(d.swarms || "—")}</td>
+      <td>${date(d.created_at)}</td>
+      <td>${when(d.last_seen_at)}</td>
+      <td><div class="row-actions">
+        ${d.lan_clients.length ? `<button type="button" class="button small ghost" data-expand="lan-${esc(d.id)}" aria-expanded="false">${plural(d.lan_clients.length, "home TV")}</button>` : ""}
+        ${d.revoked ? `<span class="pill red">Revoked</span>` : `<button type="button" class="button small danger" data-device-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Revoke</button>`}
+      </div></td>
+    </tr>${d.lan_clients.map((c) => `<tr class="sub" data-parent="lan-${esc(d.id)}" hidden>
+      <td>↳ ${esc(c.name)}</td><td><span class="pill">${esc(c.transport === "http" ? "HTTP client" : "TV app")}</span></td>
+      <td class="cell-sub">${esc(c.platform)}</td><td class="cell-sub">home network of ${esc(d.name)}</td>
+      <td>${date(c.paired_at)}</td><td>${when(c.last_seen_at)}</td><td class="cell-sub">reported ${esc(ago(c.reported_at))}</td></tr>`).join("")}`,
+  });
+  const pills = `<div class="switch" role="group" aria-label="Filter devices">${Object.entries(filters).map(([k, v]) =>
+    `<button type="button" data-device-filter="${k}" aria-pressed="${k === deviceFilter}">${v}</button>`).join("")}</div>`;
+  $("#admin-body").innerHTML = `<div class="panel">${searchBox("devices", "Search devices, owners, TVs", rerender, pills)}${table}</div>`;
+  for (const b of $$("[data-device-filter]")) b.addEventListener("click", () => { deviceFilter = b.dataset.deviceFilter; rerender(); });
+  wireTable("devices", rerender);
+}
+
+function adminSwarms() {
+  const rerender = () => adminSwarms();
+  const table = dataTable({
+    id: "swarms",
+    rows: adminData.swarms,
+    search: (s) => `${s.name} ${s.owner_email || ""} ${s.server_name || ""} ${s.members.map((m) => m.name).join(" ")}`,
+    empty: "No swarms match.",
+    columns: [
+      { key: "name", label: "Swarm", value: (s) => s.name.toLowerCase() },
+      { key: "owner", label: "Owner", value: (s) => s.owner_email || "" },
+      { key: "members", label: "Members", num: true, value: (s) => s.members.length },
+      { key: "online", label: "Online", num: true, value: (s) => s.online },
+      { key: "created", label: "Created", value: (s) => s.created_at, default: true },
+      { key: "activity", label: "Last activity", value: (s) => s.last_activity_at || "" },
+      { key: "actions", label: "" },
+    ],
+    rowHtml: (s) => `<tr>
+      <td><div class="cell-main">${esc(s.name)} ${s.managed ? `<span class="pill gold">Media server</span>` : `<span class="pill">Join codes</span>`}</div>
+        <div class="cell-sub">${s.server_name ? `run by ${esc(s.server_name)}` : ""}</div></td>
+      <td>${s.owner_email ? esc(s.owner_email) : `<span class="subtle">No account yet</span>`}</td>
+      <td class="num">${s.members.length}</td>
+      <td class="num">${s.online}</td>
+      <td>${date(s.created_at)}</td>
+      <td>${when(s.last_activity_at)}</td>
+      <td><div class="row-actions">${s.members.length ? `<button type="button" class="button small ghost" data-expand="sw-${esc(s.id)}" aria-expanded="false">Members</button>` : ""}</div></td>
+    </tr>${s.members.map((m) => `<tr class="sub" data-parent="sw-${esc(s.id)}" hidden>
+      <td>↳ ${status(m.online)} ${esc(m.name)}</td><td>${deviceTypeCell(m)}</td><td class="num"></td><td class="num"></td>
+      <td>joined ${date(m.joined_at)}</td><td>${when(m.last_seen_at)}</td><td class="cell-sub">${esc(platform(m.platform))}</td></tr>`).join("")}`,
+  });
+  $("#admin-body").innerHTML = `<div class="panel">${searchBox("swarms", "Search swarms, owners, members", rerender)}${table}</div>`;
+  wireTable("swarms", rerender);
+}
+
+async function adminLogins() {
+  $("#admin-body").innerHTML = `<div class="loading">Loading…</div>`;
+  const { logins } = await api("/api/v1/admin/logins?limit=300");
+  const rerender = () => {
+    const table = dataTable({
+      id: "logins",
+      rows: logins,
+      search: (e) => `${e.email} ${e.method} ${e.ip} ${e.user_agent}`,
+      empty: "No sign-ins yet.",
+      columns: [
+        { key: "at", label: "When", value: (e) => e.at, default: true },
+        { key: "email", label: "User", value: (e) => e.email },
+        { key: "method", label: "Method", value: (e) => e.method },
+        { key: "result", label: "Result", value: (e) => String(e.success) },
+        { key: "ip", label: "IP", value: (e) => e.ip },
+        { key: "ua", label: "Browser" },
+      ],
+      rowHtml: (e) => `<tr>
+        <td>${when(e.at)}</td><td>${esc(e.email)}</td><td>${esc(PROVIDER_NAMES[e.method] || e.method)}</td>
+        <td>${e.success ? `<span class="pill green">Success</span>` : `<span class="pill red">Failed</span>`}</td>
+        <td class="mono">${esc(e.ip)}</td><td class="cell-sub" title="${esc(e.user_agent)}">${esc(e.user_agent.slice(0, 60))}</td></tr>`,
+    });
+    $("#admin-body").innerHTML = `<div class="panel">${searchBox("logins", "Search sign-ins", rerender)}${table}</div>`;
+    wireTable("logins", rerender);
+  };
+  rerender();
+}
+
+async function adminProviders() {
+  $("#admin-body").innerHTML = `<div class="loading">Loading…</div>`;
+  const settings = await api("/api/v1/admin/sso");
+  const help = {
+    google: "Google Cloud Console → APIs &amp; Services → Credentials → OAuth client (Web application).",
+    microsoft: "Microsoft Entra admin center → App registrations → New registration (Web platform). Use tenant <code>common</code> for any Microsoft account.",
+    github: "GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.",
+  };
+  $("#admin-body").innerHTML = `
+    ${settings.encryption_available ? "" : `<div class="banner">The service has no encryption key (SWARM_SECRET_KEY), so provider secrets can't be saved yet.</div>`}
+    <div class="provider-grid">${settings.providers.map((p) => `
+      <form class="panel" data-provider="${p.provider}">
+        <div class="panel-head">
+          <h3><span class="sso-mark" aria-hidden="true">${PROVIDER_MARKS[p.provider]}</span> ${PROVIDER_NAMES[p.provider]}</h3>
+          <label class="toggle"><input type="checkbox" name="enabled" ${p.enabled ? "checked" : ""} /> Enabled</label>
+        </div>
+        <p class="subtle" style="margin-bottom:12px">${help[p.provider]}</p>
+        <div class="field"><label>Redirect URL to register</label>
+          <div class="copy-row"><code>${esc(p.redirect_uri)}</code><button type="button" class="button small ghost" data-copy="${esc(p.redirect_uri)}">Copy</button></div></div>
+        <div class="field"><label for="cid-${p.provider}">Client ID</label>
+          <input type="text" id="cid-${p.provider}" name="client_id" value="${esc(p.client_id)}" autocomplete="off" /></div>
+        <div class="field"><label for="sec-${p.provider}">Client secret</label>
+          <input type="password" id="sec-${p.provider}" name="client_secret" placeholder="${p.secret_set ? "Saved. Leave blank to keep it." : "Paste the secret"}" autocomplete="new-password" /></div>
+        ${p.provider === "microsoft" ? `<div class="field"><label for="ten-${p.provider}">Tenant</label>
+          <input type="text" id="ten-${p.provider}" name="tenant" value="${esc(p.tenant)}" /></div>` : ""}
+        <button class="button small primary" type="submit">Save ${PROVIDER_NAMES[p.provider]}</button>
+      </form>`).join("")}
+    </div>`;
+  for (const form of $$("[data-provider]")) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await api(`/api/v1/admin/sso/${form.dataset.provider}`, { method: "PUT", body: {
+          enabled: form.elements.enabled.checked,
+          client_id: data.get("client_id") || "",
+          client_secret: data.get("client_secret") || null,
+          tenant: data.get("tenant") || null,
+        } });
+        toast(`${PROVIDER_NAMES[form.dataset.provider]} saved.`, "success");
+        providers = (await api("/api/v1/auth/providers")).providers;
+        adminProviders();
+      } catch (err) { toast(err.message, "error"); }
+    });
+  }
+  for (const b of $$("[data-copy]")) {
+    b.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(b.dataset.copy);
+      toast("Copied.");
+    });
+  }
+}
+
+// ---------- user drawer ----------
+
+function closeDrawer() {
+  $("#drawer-root").innerHTML = "";
+}
+
+async function openUserDrawer(userId) {
+  let detail;
+  try {
+    detail = await api(`/api/v1/admin/users/${encodeURIComponent(userId)}`);
+  } catch (err) { toast(err.message, "error"); return; }
+  const u = detail.user;
+  $("#drawer-root").innerHTML = `
+    <div class="drawer-backdrop" data-close></div>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" data-user="${esc(u.id)}">
+      <button type="button" class="button small ghost close" data-close aria-label="Close">✕</button>
+      <p class="eyebrow violet">USER</p>
+      <h2 id="drawer-title" style="font-size:1.5rem">${esc(u.email)}</h2>
+      <div style="margin-top:8px">${userBadges(u)}</div>
+      <div class="kv">
+        <div><span>Registered</span><b>${esc(new Date(u.created_at).toLocaleString())}</b></div>
+        <div><span>Last sign-in</span><b>${u.last_login_at ? esc(new Date(u.last_login_at).toLocaleString()) : "Never"}</b></div>
+        <div><span>Sign-ins</span><b>${u.login_count}</b></div>
+        <div><span>Last IP</span><b>${esc(u.last_login_ip || "—")}</b></div>
+        <div><span>Failed (30 days)</span><b>${u.failed_logins_30d}</b></div>
+        <div><span>Sign-in with</span><b>${esc([u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p])].filter(Boolean).join(", ") || "—")}</b></div>
+      </div>
+      <div class="row-actions" style="justify-content:flex-start;margin-top:14px">${userActions(u)}</div>
+      <section><h3>Swarms (${detail.swarms.length})</h3><div class="list">${detail.swarms.map((s) => `
+        <div class="item"><span class="item-icon">⬡</span><div><div class="item-title">${esc(s.name)} ${s.managed ? `<span class="pill gold">Media server</span>` : ""}</div>
+        <div class="item-meta">${plural(s.members.length, "member")} · ${s.online} online · created ${esc(new Date(s.created_at).toLocaleDateString())}</div></div><span></span></div>`).join("") || `<div class="empty">None</div>`}</div></section>
+      <section><h3>Devices (${detail.devices.length})</h3><div class="list">${detail.devices.map((d) => `
+        <div class="item">${deviceIcon(d.device_type)}<div><div class="item-title">${status(d.online)} ${esc(d.name)} ${deviceTypeCell(d)}</div>
+        <div class="item-meta">${esc(platform(d.platform))} · last connected ${esc(ago(d.last_seen_at))}${d.lan_clients.length ? ` · ${plural(d.lan_clients.length, "home TV")}` : ""}</div></div>
+        <button type="button" class="button small danger" data-device-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Revoke</button></div>`).join("") || `<div class="empty">None</div>`}</div></section>
+      <section><h3>Signed-in media server apps (${detail.desktops.length})</h3><div class="list">${detail.desktops.map((s) => `
+        <div class="item">${deviceIcon("server")}<div><div class="item-title">${esc(s.device_name)}</div>
+        <div class="item-meta">${esc(platform(s.platform))} · v${esc(s.app_version)} · last checked in ${esc(ago(s.last_verified_at))}</div></div><span></span></div>`).join("") || `<div class="empty">None</div>`}</div></section>
+      <section><h3>Recent sign-ins</h3><div class="table-wrap"><table><thead><tr><th>When</th><th>Method</th><th>Result</th><th>IP</th></tr></thead><tbody>
+        ${detail.logins.map((e) => `<tr><td>${when(e.at)}</td><td>${esc(PROVIDER_NAMES[e.method] || e.method)}</td>
+          <td>${e.success ? `<span class="pill green">Success</span>` : `<span class="pill red">Failed</span>`}</td><td class="mono">${esc(e.ip)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">None yet</td></tr>`}
+      </tbody></table></div></section>
+    </aside>`;
+  const drawer = $(".drawer");
+  drawer.addEventListener("click", async (event) => {
+    const action = event.target.closest("[data-user-action],[data-device-revoke]");
+    if (action) await handleAdminAction(action);
+  });
+  for (const el of $$("[data-close]")) el.addEventListener("click", closeDrawer);
+  $(".close", drawer).focus();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $(".drawer")) closeDrawer();
+});
+
+// ---------- boot ----------
+
+window.addEventListener("hashchange", () => route().catch((err) => toast(err.message, "error")));
+
+(async () => {
+  try {
+    const [, list] = await Promise.all([refreshSession(), api("/api/v1/auth/providers")]);
+    providers = list.providers;
+    await route();
+  } catch (err) {
+    showView("auth");
+    toast(err.message, "error");
+  }
+})();

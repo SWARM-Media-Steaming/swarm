@@ -25,6 +25,7 @@ const TOUCH_THROTTLE_SECS: i64 = 6 * 3600;
 pub struct SessionUser {
     pub user_id: String,
     pub email: String,
+    pub is_admin: bool,
 }
 
 /// Resolve the session cookie to a user, sliding the expiry forward
@@ -38,17 +39,17 @@ pub async fn session_user(
     };
     let hash = token_hash(cookie.value());
     let ts = now();
-    let row: Option<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT u.id, u.email, s.expires_at, s.last_seen_at FROM sessions s \
+    let row: Option<(String, String, i64, i64, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT u.id, u.email, s.expires_at, s.last_seen_at, u.is_admin, u.disabled_at FROM sessions s \
          JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
     )
     .bind(&hash)
     .fetch_optional(&state.db)
     .await?;
-    let Some((user_id, email, expires_at, last_seen_at)) = row else {
+    let Some((user_id, email, expires_at, last_seen_at, is_admin, disabled_at)) = row else {
         return Ok(None);
     };
-    if expires_at < ts {
+    if expires_at < ts || disabled_at.is_some() {
         sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(&hash)
             .execute(&state.db)
@@ -63,7 +64,11 @@ pub async fn session_user(
             .execute(&state.db)
             .await?;
     }
-    Ok(Some(SessionUser { user_id, email }))
+    Ok(Some(SessionUser {
+        user_id,
+        email,
+        is_admin,
+    }))
 }
 
 pub async fn require_session(
@@ -73,6 +78,19 @@ pub async fn require_session(
     session_user(state, jar)
         .await?
         .ok_or_else(|| AppError::unauthorized("login required"))
+}
+
+/// A signed-in administrator, or 403. Callers of mutating routes still run
+/// [`require_csrf`] first.
+pub async fn require_admin(
+    state: &SharedState,
+    jar: &CookieJar,
+) -> Result<SessionUser, AppError> {
+    let user = require_session(state, jar).await?;
+    if !user.is_admin {
+        return Err(AppError::forbidden("administrator access required"));
+    }
+    Ok(user)
 }
 
 /// Double-submit CSRF check for mutating session-authenticated routes.

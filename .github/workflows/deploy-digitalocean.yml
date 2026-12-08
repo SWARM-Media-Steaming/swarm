@@ -225,6 +225,19 @@ jobs:
             kubectl -n swarm rollout restart deployment/swarm-stun
             kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
           fi
+      - name: Ensure STUN application key
+        if: steps.settings.outputs.deploy == 'true'
+        run: |
+          # Created once and kept: rotating it would make saved sign-in
+          # provider secrets unreadable.
+          if ! kubectl -n swarm get secret swarm-stun-app >/dev/null 2>&1; then
+            kubectl -n swarm create secret generic swarm-stun-app \
+              --from-literal=SWARM_SECRET_KEY="$(openssl rand -hex 32)"
+            if kubectl -n swarm get deployment swarm-stun >/dev/null 2>&1; then
+              kubectl -n swarm rollout restart deployment/swarm-stun
+              kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
+            fi
+          fi
       - name: Register STUN and the landing page with Argo CD
         id: applications
         if: steps.settings.outputs.deploy == 'true'

@@ -6,6 +6,7 @@
 //! zero-setup dev/test default). Accounts are usable before verification;
 //! the flag only gates a "verified" badge for now.
 
+use crate::accounts::{client_meta as record_meta, record_login, sync_bootstrap_admins};
 use crate::authn::{require_csrf, require_session, session_user, CSRF_COOKIE, SESSION_COOKIE};
 use crate::db::now;
 use crate::error::{ApiResult, AppError};
@@ -35,13 +36,28 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, Default)]
 pub struct SessionResponse {
     pub authenticated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email_verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_admin: Option<bool>,
+    /// False for accounts created through a sign-in provider that never set
+    /// a password; the account page then offers "Set a password".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_password: Option<bool>,
+    /// Sign-in providers linked to this account (google, microsoft, github).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_providers: Option<Vec<String>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProvidersResponse {
+    /// Providers an administrator has enabled, in display order.
+    pub providers: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -52,6 +68,8 @@ pub struct StatusResponse {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordChangeRequest {
+    /// Ignored (may be empty) when the account has no password yet.
+    #[serde(default)]
     pub current_password: String,
     pub new_password: String,
 }
@@ -88,7 +106,7 @@ fn valid_email(email: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.ends_with('.') && email.len() <= 254
 }
 
-fn session_cookies(
+pub(crate) fn session_cookies(
     state: &SharedState,
     session_token: &str,
     csrf_token: &str,
@@ -109,7 +127,7 @@ fn session_cookies(
     (session, csrf)
 }
 
-async fn create_session(state: &SharedState, user_id: &str) -> ApiResult<(String, String)> {
+pub(crate) async fn create_session(state: &SharedState, user_id: &str) -> ApiResult<(String, String)> {
     let token = generate_token();
     let csrf = generate_token();
     let ts = now();
@@ -129,6 +147,58 @@ async fn create_session(state: &SharedState, user_id: &str) -> ApiResult<(String
     .execute(&state.db)
     .await?;
     Ok((token, csrf))
+}
+
+/// Create a session for `user_id` and add its cookies to `jar`.
+pub(crate) async fn start_session(
+    state: &SharedState,
+    jar: CookieJar,
+    user_id: &str,
+) -> ApiResult<CookieJar> {
+    let (session_token, csrf_token) = create_session(state, user_id).await?;
+    let (session_cookie, csrf_cookie) = session_cookies(state, &session_token, &csrf_token);
+    Ok(jar.add(session_cookie).add(csrf_cookie))
+}
+
+/// The session payload the UI renders from: identity, admin flag, and
+/// which sign-in methods the account has.
+pub(crate) async fn describe_session(state: &SharedState, user_id: &str) -> ApiResult<SessionResponse> {
+    let (email, verified_at, is_admin, has_password): (String, Option<i64>, bool, bool) =
+        sqlx::query_as("SELECT email, email_verified_at, is_admin, has_password FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await?;
+    let linked: Vec<String> = sqlx::query_scalar(
+        "SELECT provider FROM oauth_identities WHERE user_id = $1 ORDER BY provider",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(SessionResponse {
+        authenticated: true,
+        email: Some(email),
+        email_verified: Some(verified_at.is_some()),
+        is_admin: Some(is_admin),
+        has_password: Some(has_password),
+        linked_providers: Some(linked),
+    })
+}
+
+async fn send_verification_email(state: &SharedState, user_id: &str, email: &str) -> ApiResult<()> {
+    sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+    let verify_token = generate_token();
+    sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', $3)")
+        .bind(token_hash(&verify_token))
+        .bind(user_id)
+        .bind(now() + 24 * 3600)
+        .execute(&state.db)
+        .await?;
+    let verify_url = format!("{}/#verify={verify_token}", state.config.public_url);
+    state.mailer.send_verification(email, &verify_url).await;
+    Ok(())
 }
 
 #[utoipa::path(post, path = "/api/v1/auth/register", request_body = RegisterUserRequest,
@@ -161,15 +231,7 @@ pub async fn register(
         // Same response as success — don't leak which emails exist.
         return Ok((axum::http::StatusCode::CREATED, ok()));
     }
-    let verify_token = generate_token();
-    sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', $3)")
-        .bind(token_hash(&verify_token))
-        .bind(&user_id)
-        .bind(now() + 24 * 3600)
-        .execute(&state.db)
-        .await?;
-    let verify_url = format!("{}/#verify={verify_token}", state.config.public_url);
-    state.mailer.send_verification(&email, &verify_url).await;
+    send_verification_email(&state, &user_id, &email).await?;
     Ok((axum::http::StatusCode::CREATED, ok()))
 }
 
@@ -178,19 +240,23 @@ pub async fn register(
 pub async fn login(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<(CookieJar, Json<SessionResponse>)> {
     if state.blocker.is_blocked(addr.ip()) {
         return Err(AppError::too_many_requests());
     }
+    let (ip, user_agent) = record_meta(&headers, &addr);
     let email = req.email.trim().to_lowercase();
-    let row: Option<(String, String, Option<i64>)> =
-        sqlx::query_as("SELECT id, password_hash, email_verified_at FROM users WHERE email = $1")
-            .bind(&email)
-            .fetch_optional(&state.db)
-            .await?;
-    let Some((user_id, password_hash, verified_at)) = row else {
+    let row: Option<(String, String, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, disabled_at, is_managed FROM users WHERE email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
+    let row = row.filter(|(_, _, _, managed)| !managed);
+    let Some((user_id, password_hash, disabled_at, _)) = row else {
         // Burn comparable time so unknown emails aren't distinguishable.
         let _ = verify_password(&req.password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
         state.blocker.record_failure(addr.ip());
@@ -198,19 +264,17 @@ pub async fn login(
     };
     if !verify_password(&req.password, &password_hash) {
         state.blocker.record_failure(addr.ip());
+        record_login(&state.db, &user_id, "password", false, &ip, &user_agent).await?;
         return Err(AppError::unauthorized("invalid email or password"));
     }
     state.blocker.record_success(addr.ip());
-    let (session_token, csrf_token) = create_session(&state, &user_id).await?;
-    let (session_cookie, csrf_cookie) = session_cookies(&state, &session_token, &csrf_token);
-    Ok((
-        jar.add(session_cookie).add(csrf_cookie),
-        Json(SessionResponse {
-            authenticated: true,
-            email: Some(email),
-            email_verified: Some(verified_at.is_some()),
-        }),
-    ))
+    if disabled_at.is_some() {
+        record_login(&state.db, &user_id, "password", false, &ip, &user_agent).await?;
+        return Err(AppError::forbidden("this account has been disabled"));
+    }
+    record_login(&state.db, &user_id, "password", true, &ip, &user_agent).await?;
+    let jar = start_session(&state, jar, &user_id).await?;
+    Ok((jar, Json(describe_session(&state, &user_id).await?)))
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/session", responses((status = 200, body = SessionResponse)), tag = "auth")]
@@ -219,23 +283,8 @@ pub async fn session(
     jar: CookieJar,
 ) -> ApiResult<Json<SessionResponse>> {
     match session_user(&state, &jar).await? {
-        Some(user) => {
-            let verified: Option<(Option<i64>,)> =
-                sqlx::query_as("SELECT email_verified_at FROM users WHERE id = $1")
-                    .bind(&user.user_id)
-                    .fetch_optional(&state.db)
-                    .await?;
-            Ok(Json(SessionResponse {
-                authenticated: true,
-                email: Some(user.email),
-                email_verified: Some(verified.and_then(|(v,)| v).is_some()),
-            }))
-        }
-        None => Ok(Json(SessionResponse {
-            authenticated: false,
-            email: None,
-            email_verified: None,
-        })),
+        Some(user) => Ok(Json(describe_session(&state, &user.user_id).await?)),
+        None => Ok(Json(SessionResponse::default())),
     }
 }
 
@@ -267,17 +316,18 @@ pub async fn change_password(
 ) -> ApiResult<Json<StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
-    let (stored,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
-        .bind(&user.user_id)
-        .fetch_one(&state.db)
-        .await?;
-    if !verify_password(&req.current_password, &stored) {
+    let (stored, has_password): (String, bool) =
+        sqlx::query_as("SELECT password_hash, has_password FROM users WHERE id = $1")
+            .bind(&user.user_id)
+            .fetch_one(&state.db)
+            .await?;
+    if has_password && !verify_password(&req.current_password, &stored) {
         return Err(AppError::unauthorized("current password is incorrect"));
     }
     validate_password(&req.new_password).map_err(|m| AppError::bad_request("weak_password", m))?;
     let new_hash =
         hash_password(&req.new_password).map_err(|_| AppError::internal("hashing failed"))?;
-    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+    sqlx::query("UPDATE users SET password_hash = $1, has_password = TRUE WHERE id = $2")
         .bind(&new_hash)
         .bind(&user.user_id)
         .execute(&state.db)
@@ -323,7 +373,36 @@ pub async fn verify_email(
         .bind(&user_id)
         .execute(&state.db)
         .await?;
+    sync_bootstrap_admins(&state.db, &state.config).await?;
     Ok(ok())
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/resend-verification",
+    responses((status = 200, body = StatusResponse)), tag = "auth")]
+pub async fn resend_verification(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> ApiResult<Json<StatusResponse>> {
+    require_csrf(&jar, &headers)?;
+    let user = require_session(&state, &jar).await?;
+    let verified: Option<i64> =
+        sqlx::query_scalar("SELECT email_verified_at FROM users WHERE id = $1")
+            .bind(&user.user_id)
+            .fetch_one(&state.db)
+            .await?;
+    if verified.is_none() {
+        send_verification_email(&state, &user.user_id, &user.email).await?;
+    }
+    Ok(ok())
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/providers",
+    responses((status = 200, body = ProvidersResponse)), tag = "auth")]
+pub async fn providers(State(state): State<SharedState>) -> ApiResult<Json<ProvidersResponse>> {
+    Ok(Json(ProvidersResponse {
+        providers: crate::routes::oauth::enabled_providers(&state).await?,
+    }))
 }
 
 #[utoipa::path(post, path = "/api/v1/auth/request-reset", request_body = RequestResetRequest,
@@ -378,7 +457,7 @@ pub async fn reset_password(
     validate_password(&req.new_password).map_err(|m| AppError::bad_request("weak_password", m))?;
     let new_hash =
         hash_password(&req.new_password).map_err(|_| AppError::internal("hashing failed"))?;
-    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+    sqlx::query("UPDATE users SET password_hash = $1, has_password = TRUE WHERE id = $2")
         .bind(&new_hash)
         .bind(&user_id)
         .execute(&state.db)
@@ -390,6 +469,38 @@ pub async fn reset_password(
         .await?;
     sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'reset'")
         .bind(&user_id)
+        .execute(&state.db)
+        .await?;
+    Ok(ok())
+}
+
+/// `DELETE /api/v1/me/providers/{provider}` — unlink a sign-in provider.
+/// Refused when it is the account's only way to sign in.
+pub async fn unlink_provider(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+) -> ApiResult<Json<StatusResponse>> {
+    require_csrf(&jar, &headers)?;
+    let user = require_session(&state, &jar).await?;
+    let (has_password,): (bool,) = sqlx::query_as("SELECT has_password FROM users WHERE id = $1")
+        .bind(&user.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    let linked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_identities WHERE user_id = $1")
+        .bind(&user.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !has_password && linked <= 1 {
+        return Err(AppError::bad_request(
+            "last_sign_in_method",
+            "set a password or link another provider before removing this one",
+        ));
+    }
+    sqlx::query("DELETE FROM oauth_identities WHERE user_id = $1 AND provider = $2")
+        .bind(&user.user_id)
+        .bind(&provider)
         .execute(&state.db)
         .await?;
     Ok(ok())

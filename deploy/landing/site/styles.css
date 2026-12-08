@@ -83,6 +83,9 @@ button {
 .footer a:hover {
   color: var(--gold);
 }
+.topbar .nav-login {
+  color: var(--text);
+}
 .topbar .nav-download {
   border: 1px solid #65502e;
   border-radius: 8px;
@@ -445,7 +448,7 @@ h3 {
   .topbar nav {
     gap: 14px;
   }
-  .topbar nav a:not(.nav-download) {
+  .topbar nav a:not(.nav-download):not(.nav-login) {
     display: none;
   }
   .hero {

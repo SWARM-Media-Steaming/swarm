@@ -200,6 +200,14 @@ pub struct ServerCore {
     static_fingerprints: Vec<String>,
     token_store_mode: TokenStoreMode,
     stun: Mutex<Option<StunContext>>,
+    /// Desktop account token from the app's SWARM sign-in, if signed in.
+    /// Used to attach this server's managed swarm to that account.
+    account_token: std::sync::Mutex<Option<String>>,
+    /// The account token whose claim already succeeded (or was refused for
+    /// good), so the claim runs once per sign-in.
+    account_claimed: std::sync::Mutex<Option<String>>,
+    /// Fingerprint of the last LAN client report and when it was sent.
+    last_lan_report: std::sync::Mutex<Option<(String, std::time::Instant)>>,
     /// Managed rendezvous URL from the environment/build, if any. Kept so the
     /// supervisor can re-resolve it on every attempt: it wins over anything
     /// saved, so fixing the environment fixes the link without a re-pair.
@@ -514,6 +522,9 @@ impl ServerCore {
             static_fingerprints,
             token_store_mode: config.token_store_mode,
             stun: Mutex::new(None),
+            account_token: std::sync::Mutex::new(None),
+            account_claimed: std::sync::Mutex::new(None),
+            last_lan_report: std::sync::Mutex::new(None),
             configured_managed_url,
             link_status,
             link_policy: LinkPolicy::from_env(),
@@ -534,6 +545,30 @@ impl ServerCore {
             comprehensive_check: AtomicBool::new(config.scan_options.comprehensive_check),
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
         });
+        {
+            // Remember when each app-paired TV last connected (throttled to
+            // one write a minute per TV) for the SWARM admin view.
+            let db = Arc::clone(&core.state_db);
+            let last: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>> = Arc::default();
+            core.service.set_peer_seen_hook(Arc::new(move |fingerprint: String| {
+                {
+                    let mut last = last.lock().unwrap();
+                    if last
+                        .get(&fingerprint)
+                        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60))
+                    {
+                        return;
+                    }
+                    last.insert(fingerprint.clone(), std::time::Instant::now());
+                }
+                let db = Arc::clone(&db);
+                tokio::spawn(async move {
+                    if let Err(err) = db.touch_local_peer(&fingerprint).await {
+                        tracing::debug!(%err, "could not record TV activity");
+                    }
+                });
+            }));
+        }
         // First attempt runs inline so a working link is in place by the time
         // `start` returns. A failure here is no longer final: the supervisor
         // keeps retrying and also notices later network changes.
@@ -2327,6 +2362,9 @@ impl ServerCore {
             tracing::debug!(%err, "failed to self-report peer address this cycle");
         }
 
+        self.report_lan_clients(ctx).await;
+        self.claim_account(ctx).await;
+
         // Devices (TVs) that reach this server through SWARM, as opposed to
         // just being on the LAN. Remembered so an outage can be judged by
         // whether it affects anyone.
@@ -2364,6 +2402,68 @@ impl ServerCore {
         self.service.replace_client_names(client_names);
         tracing::debug!(count, "allowed-peer set synced from swarm roster(s)");
         Ok(count)
+    }
+
+    /// Set (or clear) the desktop account token from the app's sign-in.
+    pub fn set_account_token(&self, token: Option<String>) {
+        *self.account_token.lock().unwrap() = token;
+    }
+
+    /// Best-effort: tell the SWARM service which TVs are paired directly
+    /// with this server, when the list changed or every 10 minutes.
+    async fn report_lan_clients(&self, ctx: &StunContext) {
+        const REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
+        let clients = match self.state_db.lan_client_report().await {
+            Ok(clients) => clients,
+            Err(err) => {
+                tracing::debug!(%err, "could not read LAN clients");
+                return;
+            }
+        };
+        let fingerprint = serde_json::to_string(&clients).unwrap_or_default();
+        if let Some((last, at)) = self.last_lan_report.lock().unwrap().as_ref() {
+            if *last == fingerprint && at.elapsed() < REFRESH {
+                return;
+            }
+        }
+        match ctx
+            .client
+            .report_lan_clients(&ctx.access_token, &ctx.link.device_id, clients)
+            .await
+        {
+            Ok(()) => {
+                *self.last_lan_report.lock().unwrap() =
+                    Some((fingerprint, std::time::Instant::now()));
+            }
+            Err(err) => tracing::debug!(%err, "could not report LAN clients this cycle"),
+        }
+    }
+
+    /// Best-effort, once per sign-in: attach this server's managed swarm to
+    /// the account the app is signed in with.
+    async fn claim_account(&self, ctx: &StunContext) {
+        let Some(token) = self.account_token.lock().unwrap().clone() else {
+            return;
+        };
+        if self.account_claimed.lock().unwrap().as_deref() == Some(token.as_str()) {
+            return;
+        }
+        match ctx
+            .client
+            .claim_managed_swarm_account(&ctx.access_token, &token)
+            .await
+        {
+            Ok(()) => {
+                tracing::info!("attached this server's swarm to the signed-in account");
+                *self.account_claimed.lock().unwrap() = Some(token);
+            }
+            // Not a managed-swarm owner, or the token was rejected: retrying
+            // every cycle would not change the answer.
+            Err(swarm_stun_client::StunClientError::Api { status, .. }) if (400..500).contains(&status) => {
+                *self.account_claimed.lock().unwrap() = Some(token);
+            }
+            Err(err) => tracing::debug!(%err, "could not attach swarm to account this cycle"),
+        }
     }
 
     async fn record_swarm_dependents(&self, dependents: BTreeMap<String, String>) {

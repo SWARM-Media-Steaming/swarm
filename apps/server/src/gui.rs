@@ -13,6 +13,7 @@
 //! torn down, only the shared `SharedRootResolver` both the core and its
 //! `MediaService` hold is swapped and a scan run against the new set.
 
+mod gui_account;
 mod mcp;
 mod settings;
 
@@ -266,6 +267,14 @@ impl AppState {
     /// instead of a raw error.
     async fn core<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<Arc<ServerCore>, String> {
         if let Some(core) = self.core.get() { return Ok(Arc::clone(core)); }
+        // Nothing loads until the SWARM sign-in is verified on this launch.
+        // Only main() registers the account state, so tests are ungated.
+        let account = app.try_state::<Arc<gui_account::AccountState>>().map(|s| Arc::clone(&s));
+        if let Some(account) = &account {
+            if !account.is_signed_in().await {
+                return Err("account_required".to_string());
+            }
+        }
         let _lifecycle = SERVER_LIFECYCLE.lock().await;
         self.core
             .get_or_try_init(|| async {
@@ -370,6 +379,9 @@ impl AppState {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+                if let Some(account) = &account {
+                    core.set_account_token(account.token().await);
+                }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
                 core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
                 // Lets TV "Report a problem → Artwork" reports trigger a
@@ -5595,6 +5607,71 @@ fn open_external_url<R: tauri::Runtime>(app: tauri::AppHandle<R>, url: String) -
 
 const MAIN_WINDOW_LABEL: &str = "main";
 
+// ---------- SWARM account ----------
+
+fn account_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<Arc<gui_account::AccountState>> {
+    app.try_state::<Arc<gui_account::AccountState>>().map(|s| Arc::clone(&s))
+}
+
+/// The UI calls this before anything else. `refresh` re-verifies with the
+/// service (the Retry button); the first call on a launch always verifies.
+#[tauri::command]
+async fn get_account_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    refresh: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let Some(account) = account_state(&app) else {
+        return Ok(serde_json::json!({ "phase": "not_required" }));
+    };
+    let current = account.status().await;
+    let status = if refresh.unwrap_or(false) || current.phase == gui_account::AccountPhase::Checking {
+        account.verify().await
+    } else {
+        current
+    };
+    serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn begin_account_sign_in<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<gui_account::AccountStatus, String> {
+    let account = account_state(&app).ok_or("sign-in is not required in this build")?;
+    account.begin_sign_in(app).await
+}
+
+#[tauri::command]
+async fn cancel_account_sign_in<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<gui_account::AccountStatus, String> {
+    let account = account_state(&app).ok_or("sign-in is not required in this build")?;
+    Ok(account.cancel_sign_in().await)
+}
+
+/// Sign this computer out. The running media server stops serving new
+/// requests only when the app next starts; the window returns to sign-in.
+#[tauri::command]
+async fn account_sign_out<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<gui_account::AccountStatus, String> {
+    let account = account_state(&app).ok_or("sign-in is not required in this build")?;
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(core) = state.core.get() {
+            core.set_account_token(None);
+        }
+    }
+    Ok(account.sign_out().await)
+}
+
+#[tauri::command]
+fn open_account_dashboard<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    let url = account_state(&app)
+        .map(|a| a.service_url().to_string())
+        .unwrap_or_else(|| gui_account::DEFAULT_SERVICE_URL.to_string());
+    app.opener().open_url(format!("{url}/#/dashboard"), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Release builds always require sign-in. A debug build can skip it with
+/// `SWARM_ACCOUNT_GATE=off` for local development and the closed-loop
+/// suites that drive an unattended debug server.
+fn account_gate_enabled() -> bool {
+    !(cfg!(debug_assertions) && std::env::var("SWARM_ACCOUNT_GATE").as_deref() == Ok("off"))
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.show();
@@ -5681,6 +5758,15 @@ fn main() {
                 app.manage(notice);
             }
             init_logging(app.handle());
+            if account_gate_enabled() {
+                let data_dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
+                app.manage(Arc::new(gui_account::AccountState::new(
+                    data_dir,
+                    configured_rendezvous_url(),
+                )));
+            } else {
+                tracing::warn!("SWARM account sign-in is disabled (debug build, SWARM_ACCOUNT_GATE=off)");
+            }
             install_tray(app)?;
             spawn_startup_update_check(app.handle().clone());
             Ok(())
@@ -5706,6 +5792,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             check_media_tools,
+            get_account_status,
+            begin_account_sign_in,
+            cancel_account_sign_in,
+            account_sign_out,
+            open_account_dashboard,
             get_settings,
             get_media_root_health,
             hide_to_tray,

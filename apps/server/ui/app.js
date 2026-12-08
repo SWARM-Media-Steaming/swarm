@@ -52,6 +52,12 @@ function esc(v) {
 const TOAST_ICONS = { success: "bi-check-circle-fill", warning: "bi-exclamation-triangle-fill", error: "bi-x-circle-fill", progress: "bi-arrow-repeat" };
 
 function showToast(message, type = "success", opts = {}) {
+  // The server refuses to run without a signed-in account; send the user back
+  // to the sign-in screen instead of showing the raw error code.
+  if (String(message).includes("account_required") && typeof refreshAccountStatus === "function") {
+    void refreshAccountStatus(true);
+    return;
+  }
   const stack = document.getElementById("toastStack");
   if (!stack) return; // toast fired before the DOM's ready (shouldn't happen) — never throw over a notification
   const duration = opts.duration ?? (type === "error" ? 7000 : 4500);
@@ -314,7 +320,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function show(id) {
-  for (const el of document.querySelectorAll("#onboardFolderView, #dashView")) {
+  for (const el of document.querySelectorAll("#accountGateView, #onboardFolderView, #dashView")) {
     el.classList.toggle("d-none", el.id !== id);
   }
   // The CSS boot guard prevents the wrong persisted view flashing before
@@ -665,6 +671,147 @@ window.addEventListener("focus", () => {
   if (mediaToolInstall[desktopPlatform]) void checkMediaTools();
 });
 
+// ---------- SWARM account gate ----------
+// The media server only starts for a signed-in SWARM account. Sign-in happens
+// in the system browser on the account site; the backend polls for approval
+// and emits "account-status" when it lands, so this window returns on its own.
+// The gate here is presentation only: ServerCore refuses to start without a
+// verified sign-in ("account_required") whatever this page shows.
+const ACCOUNT_READY = new Set(["signed_in", "not_required"]);
+let accountStatus = null;
+let accountBooted = false;
+
+function renderAccountGate(status) {
+  const phase = status?.phase;
+  const title = document.getElementById("accountGateTitle");
+  const message = document.getElementById("accountGateMessage");
+  const waiting = phase === "waiting";
+  const copy = {
+    checking: ["Checking your sign-in…", "Contacting SWARM to confirm this computer is signed in."],
+    signed_out: ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."],
+    waiting: ["Finish signing in", "We opened SWARM in your browser. Sign in there and approve this computer; this window continues on its own."],
+    unreachable: ["Can't reach SWARM", "SWARM needs to confirm your sign-in each time it starts. Check your internet connection, then try again."],
+    disabled: ["Account disabled", "This SWARM account has been disabled. Contact your SWARM administrator, or sign in with another account."],
+  }[phase] || ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."];
+  title.textContent = copy[0];
+  // The backend's own message (e.g. why a sign-in failed) beats the generic copy.
+  message.textContent = status?.message || copy[1];
+  const code = status?.user_code;
+  document.getElementById("accountGateCode").classList.toggle("d-none", !(waiting && code));
+  document.getElementById("accountGateCodeValue").textContent = code || "";
+  document.getElementById("accountSignInBtn").classList.toggle("d-none", waiting || phase === "checking" || phase === "unreachable");
+  document.getElementById("accountReopenBtn").classList.toggle("d-none", !(waiting && status?.verification_url));
+  document.getElementById("accountCancelBtn").classList.toggle("d-none", !waiting);
+  document.getElementById("accountRetryBtn").classList.toggle("d-none", phase !== "unreachable");
+  document.getElementById("accountGateSignupHint").classList.toggle("d-none", waiting || phase === "checking" || phase === "unreachable");
+}
+
+function renderAccountFoot(status) {
+  const signedIn = status?.phase === "signed_in" && status.email;
+  document.getElementById("accountFoot").classList.toggle("d-none", !signedIn);
+  const email = document.getElementById("accountFootEmail");
+  email.textContent = signedIn ? status.email : "";
+  email.title = signedIn ? `Signed in as ${status.email}` : "";
+}
+
+/** Apply a status from the backend: continue booting once signed in, else show the gate. */
+function applyAccountStatus(status) {
+  accountStatus = status;
+  renderAccountFoot(status);
+  if (ACCOUNT_READY.has(status?.phase)) {
+    if (!accountBooted) {
+      accountBooted = true;
+      boot().catch(err => {
+        showToast(String(err), "error");
+        show("onboardFolderView");
+      });
+    }
+    return;
+  }
+  renderAccountGate(status);
+  show("accountGateView");
+}
+
+async function refreshAccountStatus(refresh) {
+  try {
+    applyAccountStatus(await invoke("get_account_status", { refresh }));
+  } catch (err) {
+    showToast(String(err), "error");
+    applyAccountStatus({ phase: "unreachable" });
+  }
+}
+
+async function runAccountAction(button, command) {
+  button.disabled = true;
+  try {
+    applyAccountStatus(await invoke(command));
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.getElementById("accountSignInBtn").addEventListener("click", event =>
+  runAccountAction(event.currentTarget, "begin_account_sign_in"));
+document.getElementById("accountCancelBtn").addEventListener("click", event =>
+  runAccountAction(event.currentTarget, "cancel_account_sign_in"));
+document.getElementById("accountRetryBtn").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  renderAccountGate({ phase: "checking" });
+  await refreshAccountStatus(true);
+  button.disabled = false;
+});
+document.getElementById("accountReopenBtn").addEventListener("click", async () => {
+  const url = accountStatus?.verification_url;
+  if (!url) return;
+  try {
+    await invoke("open_external_url", { url });
+  } catch (err) {
+    showToast(`Could not open the browser: ${err}`, "error");
+  }
+});
+document.getElementById("accountDashboardBtn").addEventListener("click", async () => {
+  try {
+    await invoke("open_account_dashboard");
+  } catch (err) {
+    showToast(`Could not open your SWARM account: ${err}`, "error");
+  }
+});
+document.getElementById("accountSignOutBtn").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const status = await invoke("account_sign_out");
+    showToast("Signed out. Sign in again to keep serving media after SWARM restarts.", "success");
+    accountStatus = status;
+    renderAccountFoot(status);
+    renderAccountGate(status);
+    show("accountGateView");
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function startApp() {
+  // Live updates: the browser approval (or its expiry) arrives as an event.
+  await listen("account-status", event => {
+    // Once the server has started, a later sign-in only refreshes the sidebar.
+    // A sign-in after this window already booted (sign out, then back in)
+    // reloads the page so every view starts from a clean boot.
+    if (accountBooted && ACCOUNT_READY.has(event.payload?.phase)) {
+      if (accountStatus?.phase !== "signed_in") location.reload();
+      return;
+    }
+    applyAccountStatus(event.payload);
+  });
+  renderAccountGate({ phase: "checking" });
+  await refreshAccountStatus(false);
+}
+
 async function boot() {
   const settings = await invoke("get_settings");
   desktopPlatform = settings.desktop_platform;
@@ -728,7 +875,8 @@ async function boot() {
 // so nothing boot() reaches can possibly still be undefined by the time it
 // runs. Regression test: apps/server/ui/test/boot_order.test.js.
 document.addEventListener("DOMContentLoaded", () => {
-  boot().catch(err => {
+  // startApp() confirms the SWARM sign-in first, then runs boot().
+  startApp().catch(err => {
     showToast(String(err), "error");
     show("onboardFolderView");
   });

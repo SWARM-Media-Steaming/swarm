@@ -28,8 +28,13 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 argon2 = "0.5"
 rand = "0.8"
 lettre = { workspace = true }
+reqwest = { workspace = true }
+aes-gcm = "0.10"
+base64 = "0.22"
+url = "2"
 
 [dev-dependencies]
+sha2 = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }

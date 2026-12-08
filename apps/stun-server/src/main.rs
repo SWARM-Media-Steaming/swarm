@@ -51,6 +51,9 @@ async fn main() {
         .await
         .expect("failed to open database");
     tracing::info!("database ready");
+    stun_server::accounts::sync_bootstrap_admins(&db, &config)
+        .await
+        .expect("failed to apply administrator list");
 
     for port in Config::reflector_bind_ports_from_env() {
         let socket = tokio::net::UdpSocket::bind(("0.0.0.0", port))
@@ -73,6 +76,11 @@ async fn main() {
         blocker: BruteForceBlocker::new(),
         activation_allocations: AllocationLimiter::new(20, std::time::Duration::from_secs(3600)),
         managed_swarm_allocations: AllocationLimiter::new(5, std::time::Duration::from_secs(3600)),
+        desktop_auth_allocations: AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
+        http: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .expect("HTTP client"),
         mailer,
     });
     let static_dir = std::env::var("SWARM_STATIC_DIR").unwrap_or_else(|_| "static".into());

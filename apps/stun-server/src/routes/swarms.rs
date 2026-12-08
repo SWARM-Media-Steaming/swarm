@@ -20,6 +20,10 @@ pub struct SwarmListEntry {
     pub id: String,
     pub name: String,
     pub device_count: i64,
+    /// Created and run by a media server; membership is approved from that
+    /// server, so the web UI shows it read-only.
+    pub managed: bool,
+    pub created_at: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -85,10 +89,11 @@ pub async fn list(
     jar: CookieJar,
 ) -> ApiResult<Json<SwarmListResponse>> {
     let user = require_session(&state, &jar).await?;
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT s.id, s.name, COUNT(sd.device_id) FROM swarms s \
-         LEFT JOIN swarm_devices sd ON sd.swarm_id = s.id \
-         WHERE s.owner_user_id = $1 GROUP BY s.id ORDER BY s.created_at",
+    let rows: Vec<(String, String, i64, bool, i64)> = sqlx::query_as(
+        "SELECT s.id, s.name, COUNT(sd.device_id), \
+                EXISTS (SELECT 1 FROM managed_swarm_owners m WHERE m.swarm_id = s.id), s.created_at \
+         FROM swarms s LEFT JOIN swarm_devices sd ON sd.swarm_id = s.id \
+         WHERE s.owner_user_id = $1 OR s.account_user_id = $1 GROUP BY s.id ORDER BY s.created_at",
     )
     .bind(&user.user_id)
     .fetch_all(&state.db)
@@ -96,10 +101,12 @@ pub async fn list(
     Ok(Json(SwarmListResponse {
         swarms: rows
             .into_iter()
-            .map(|(id, name, device_count)| SwarmListEntry {
+            .map(|(id, name, device_count, managed, created_at)| SwarmListEntry {
                 id,
                 name,
                 device_count,
+                managed,
+                created_at: rfc3339(created_at),
             })
             .collect(),
     }))
@@ -224,7 +231,16 @@ pub async fn devices(
     // that is itself a member of the swarm — the roster is what peers pin
     // fingerprints from.
     let swarm = if let Some(user) = session_user(&state, &jar).await? {
-        owned_swarm(&state, &user.user_id, &swarm_id).await?
+        // The account owner of a media server's swarm may view its roster.
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT id, name FROM swarms WHERE id = $1 AND (owner_user_id = $2 OR account_user_id = $2)",
+        )
+        .bind(&swarm_id)
+        .bind(&user.user_id)
+        .fetch_optional(&state.db)
+        .await?;
+        row.map(|(id, name)| SwarmSummary { id, name })
+            .ok_or_else(|| AppError::not_found("no such swarm"))?
     } else {
         let device = require_device(&state, &headers).await?;
         let row: Option<(String, String)> = sqlx::query_as(

@@ -82,15 +82,13 @@ impl RunningService {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let db_path = std::env::temp_dir().join(format!(
-                    "swarm-link-supervision-stun-{}.sqlite",
-                    stun_server::security::new_id()
-                ));
-                let db = stun_server::db::connect(db_path.to_str().unwrap())
+                let admin_url = std::env::var("SWARM_TEST_DATABASE_URL")
+                    .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
+                let (db, _scratch) = stun_server::db::connect_scratch_db(&admin_url, "swarm-link-supervision-stun")
                     .await
                     .unwrap();
                 let config = StunConfig {
-                    database_path: db_path.display().to_string(),
+                    database_url: "scratch".into(),
                     http_bind: addr,
                     // Advertised like a real service does; the server only
                     // resolves the address, it does not contact the reflector.

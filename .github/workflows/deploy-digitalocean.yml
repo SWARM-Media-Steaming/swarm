@@ -31,14 +31,16 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:16-alpine
         env:
-          POSTGRES_USER: swarm_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 5432/tcp
+          - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U swarm_test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -70,10 +72,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Test STUN server and client
+        env:
+          SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: cargo test --locked -p stun-server -p swarm-stun-client
       - name: Test rendezvous and migration on isolated PostgreSQL
         env:
-          SWARM_TEST_POSTGRES_URL: postgres://swarm_test@localhost:${{ job.services.postgres.ports[5432] }}/swarm_test?sslmode=disable
+          SWARM_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
         run: cargo test --locked -p stun-server
       - name: Build containers without publishing
         if: github.event_name == 'pull_request'
@@ -141,6 +145,7 @@ jobs:
       SWARM_POSTGRES_ENABLED: ${{ vars.SWARM_POSTGRES_ENABLED }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
+      TF_VAR_digitalocean_token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
       SWARM_STUN_IMAGE: ${{ needs.publish.outputs.image }}
       SWARM_LANDING_IMAGE: ${{ needs.publish.outputs.landing_image }}
       SWARM_SMTP_HOST: ${{ secrets.SWARM_SMTP_HOST }}

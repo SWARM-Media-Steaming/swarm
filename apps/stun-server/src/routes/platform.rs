@@ -12,7 +12,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,13 +27,13 @@ const ONLINE_WINDOW: i64 = 180;
 #[derive(Clone)]
 pub(super) struct PlatformState {
     app: SharedState,
-    telemetry: AnyPool,
+    telemetry: PgPool,
     enrollment_limit: Arc<AllocationLimiter>,
     telemetry_limit: Arc<AllocationLimiter>,
     admin: Option<Arc<admin::Credentials>>,
 }
 
-pub(super) fn router(app: SharedState, telemetry: AnyPool) -> Router<SharedState> {
+pub(super) fn router(app: SharedState, telemetry: PgPool) -> Router<SharedState> {
     let state = PlatformState {
         app,
         telemetry,
@@ -57,7 +57,7 @@ pub(super) fn router(app: SharedState, telemetry: AnyPool) -> Router<SharedState
         .with_state(state)
 }
 
-pub fn spawn_maintenance(pool: AnyPool) {
+pub fn spawn_maintenance(pool: PgPool) {
     tokio::spawn(async move {
         loop {
             if telemetry::maintain(&pool, now()).await.is_err() {
@@ -485,7 +485,7 @@ struct Preferences {
     analytics: bool,
 }
 
-async fn read_preference(pool: &AnyPool, user_id: &str) -> ApiResult<bool> {
+async fn read_preference(pool: &PgPool, user_id: &str) -> ApiResult<bool> {
     let value: Option<i64> =
         sqlx::query_scalar("SELECT analytics FROM user_preferences WHERE user_id = $1")
             .bind(user_id)

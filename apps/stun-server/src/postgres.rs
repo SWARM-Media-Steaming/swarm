@@ -1,9 +1,8 @@
 //! Dedicated platform database and offline rendezvous migration.
 
-use sqlx::any::{AnyConnectOptions, AnyPoolOptions};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{AnyPool, ConnectOptions, PgPool};
+use sqlx::{ConnectOptions, PgPool};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -20,13 +19,12 @@ fn options(url: &str, allow_insecure_local: bool) -> sqlx::Result<PgConnectOptio
     Ok(options.disable_statement_logging())
 }
 
-pub fn connect(url: &str, max_connections: u32) -> sqlx::Result<AnyPool> {
-    options(url, false)?;
-    sqlx::any::install_default_drivers();
-    Ok(AnyPoolOptions::new()
+pub async fn connect(url: &str, max_connections: u32) -> sqlx::Result<PgPool> {
+    PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(3))
-        .connect_lazy_with(AnyConnectOptions::from_str(url)?.disable_statement_logging()))
+        .connect_with(options(url, false)?.disable_statement_logging())
+        .await
 }
 
 pub async fn migrate(url: &str, sqlite_snapshot: Option<&str>) -> sqlx::Result<()> {
@@ -181,7 +179,7 @@ mod tests {
         MIGRATIONS.run(&pool).await.unwrap();
         let path =
             std::env::temp_dir().join(format!("swarm-import-{}.sqlite", crate::security::new_id()));
-        let sqlite = crate::db::connect(path.to_str().unwrap()).await.unwrap();
+        let sqlite = crate::db::connect_sqlite(path.to_str().unwrap()).await.unwrap();
         sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES ('fixture', 'fixture@example.test', 'fixture-hash', 5)")
             .execute(&sqlite).await.unwrap();
         sqlite.close().await;
@@ -191,12 +189,10 @@ mod tests {
         assert!(import_rendezvous(&pool, path.to_str().unwrap())
             .await
             .is_err());
-        sqlx::any::install_default_drivers();
-        let runtime = AnyPool::connect(&url).await.unwrap();
         let row: (String, Option<i64>) =
             sqlx::query_as("SELECT email, email_verified_at FROM users WHERE id = $1")
                 .bind("fixture")
-                .fetch_one(&runtime)
+                .fetch_one(&pool)
                 .await
                 .unwrap();
         assert_eq!(row, ("fixture@example.test".into(), None));

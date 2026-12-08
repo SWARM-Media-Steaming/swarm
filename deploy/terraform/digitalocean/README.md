@@ -4,8 +4,11 @@ Swarm uses the existing `chomp-doks-minimal` DOKS cluster in NYC1. The
 `deploy-digitalocean.yml` workflow follows the Chomp deployment flow using
 Terraform with remote Spaces state, GHCR images, and Argo CD Applications that
 render Helm charts. Swarm state is stored at `swarm/production.tfstate` in a dedicated
-private bucket. Terraform manages the `swarm` namespace, the retained 8 GiB
-volume claim, and the public load balancer Service. Argo CD manages the
+private bucket. Terraform manages the `swarm` namespace, the managed Postgres
+database (`swarm-postgres`: PostgreSQL 16, 1 GB RAM / 10 GiB disk, single node
+in NYC1, mirroring the Chomp database), the `swarm-db` connection secret, the
+retained 8 GiB volume claim (kept as a backup of the pre-Postgres SQLite file),
+and the public load balancer Service. Argo CD manages the
 STUN and landing workloads. Each image is pinned by digest and each chart
 by commit SHA. The landing page uses the shared Chomp HTTPS ingress.
 
@@ -20,7 +23,7 @@ by commit SHA. The landing page uses the shared Chomp HTTPS ingress.
 | Variable | `TF_STATE_BUCKET` | Dedicated private Spaces bucket name |
 | Variable | `TF_STATE_REGION` | State bucket region, such as `nyc3` |
 | Variable | `GHCR_PULL_USERNAME` | GitHub username that owns the image pull token |
-| Secret | `DIGITALOCEAN_ACCESS_TOKEN` | DigitalOcean API token with `kubernetes:read`, `kubernetes:access_cluster`, `regions:read`, `sizes:read`, and `actions:read`. The identity must be able to manage the Swarm Terraform resources and register the Application in `argocd`. |
+| Secret | `DIGITALOCEAN_ACCESS_TOKEN` | DigitalOcean API token with `kubernetes:read`, `kubernetes:access_cluster`, `regions:read`, `sizes:read`, `actions:read`, plus database read/write scopes for the managed Postgres cluster. The identity must be able to manage the Swarm Terraform resources and register the Application in `argocd`. |
 | Secret | `TF_STATE_ACCESS_KEY_ID` | Read/Write/Delete key ID scoped to the Swarm state bucket |
 | Secret | `TF_STATE_SECRET_ACCESS_KEY` | Matching Spaces secret key |
 | Secret | `GHCR_PULL_TOKEN` | Classic GitHub token with `read:packages` and read access to the private `swarm-stun-server` and `swarm-landing` packages |
@@ -49,17 +52,20 @@ advertised in signaling. DigitalOcean documents a Kubernetes limitation on
 sharing load balancer port numbers across TCP and UDP. Caddy terminates TLS
 inside the pod so one public hostname and address serve both protocols.
 
-The workload uses one replica because SQLite and the signaling hub are local to
-the pod. The volume holds both SQLite and Caddy's certificate data. A rollout
-can briefly interrupt connections as the pod is replaced. For a migration from
-an existing installation, restore a consistent SQLite backup to
-`/state/swarm.sqlite` before moving the existing DNS or clients.
+The workload uses one replica because the signaling hub is local to
+the pod. Account, device, and swarm data lives in the managed Postgres
+cluster; the retained volume holds Caddy's certificate data plus the old
+SQLite file as a backup. A rollout
+can briefly interrupt connections as the pod is replaced. The Postgres cutover
+starts from an empty database: any accounts created while the server ran on
+SQLite must be recreated, or their rows exported from the retained
+`/state/swarm.sqlite` backup.
 
 For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
 Use that same URL for Fire TV Appstore builds using the build environment or
 Gradle's `swarmRendezvousUrl` property. In-home discovery works over the LAN.
 
-For email verification and password resets, every production deploy copies
+For email verification and password resets, every production deploy syncs
 these GitHub Actions secrets into the `swarm-stun-smtp` Secret in the `swarm`
 namespace. The names match
 [the example environment file](../../stun-server/.env.example). The mailbox
@@ -75,6 +81,7 @@ password stays in GitHub secrets and is never written into the repository.
 | `SWARM_EMAIL_FROM` | `support@swarm-media.tv` |
 
 The workflow restarts the account service only when that secret changes.
+If the secrets are rotated by hand instead, restart the deployment afterward.
 A missing secret fails the deploy instead of saving an empty mailbox.
 Account verification and password recovery require a message from
 `support@swarm-media.tv`. The application does not log email links. If a

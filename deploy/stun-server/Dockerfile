@@ -34,8 +34,10 @@ COPY --from=builder --chown=swarm:swarm /src/apps/stun-server/static/ /opt/swarm
 USER swarm
 WORKDIR /data
 
-ENV SWARM_DATABASE_PATH=/data/swarm.sqlite \
-    SWARM_HTTP_BIND=0.0.0.0:8080 \
+# SWARM_DATABASE_URL is required at runtime (wired by the Helm chart from the
+# swarm-db secret); the container fails fast without it rather than starting
+# against a wrong or missing database.
+ENV SWARM_HTTP_BIND=0.0.0.0:8080 \
     SWARM_REFLECTOR_PORTS=9443,3478 \
     SWARM_STATIC_DIR=/opt/swarm/static
 

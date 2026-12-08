@@ -14,7 +14,7 @@ use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use sqlx::AnyConnection;
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::LazyLock;
@@ -87,7 +87,7 @@ async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(Str
 }
 
 async fn upsert_device(
-    connection: &mut AnyConnection,
+    connection: &mut PgConnection,
     user_id: &str,
     device: &DeviceRegistration,
     access_token_hash: &str,

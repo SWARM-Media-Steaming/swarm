@@ -58,7 +58,7 @@ The container sets these stable internal paths and listeners:
 
 | Setting | Container value |
 |---|---|
-| `SWARM_DATABASE_PATH` | `/data/swarm.sqlite` |
+| `SWARM_DATABASE_URL` | `postgres://swarm:<SWARM_DB_PASSWORD>@db:5432/swarm?sslmode=disable` |
 | `SWARM_HTTP_BIND` | `0.0.0.0:8080` |
 | `SWARM_PUBLIC_URL` | `https://${SWARM_DOMAIN}` |
 | `SWARM_REFLECTOR_PORTS` | `9443,3478` |
@@ -69,7 +69,7 @@ fallback reflector uses UDP 3478 on both sides.
 
 ## Data and operations
 
-- `stun-data` contains SQLite, including its WAL and shared-memory files.
+- `pg-data` contains the Postgres data directory for the `db` service.
 - `caddy-data` contains certificates and private keys.
 - `caddy-config` contains Caddy runtime state.
 
@@ -81,15 +81,12 @@ docker compose build --pull stun-server
 docker compose up -d
 ```
 
-Back up `stun-data` with a SQLite-aware backup or with the service stopped. Do
-not copy only `swarm.sqlite` while the container is running because committed
-transactions may still be present in its WAL file.
-
-To stop without deleting data:
+Back up `pg-data` with `pg_dump` or a volume snapshot. To stop without
+deleting data:
 
 ```sh
 docker compose down
 ```
 
-Do not add `--volumes` unless the SQLite database and Caddy state are intended
+Do not add `--volumes` unless the Postgres database and Caddy state are intended
 to be permanently deleted.

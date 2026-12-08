@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS daily_population (
     servers BIGINT NOT NULL,
     devices BIGINT NOT NULL
 );
-CREATE VIEW registered_remote_clients AS
+CREATE OR REPLACE VIEW registered_remote_clients AS
     SELECT d.platform, d.app_version, d.last_seen_at FROM devices d
     WHERE d.revoked_at IS NULL AND d.device_type IN ('client', 'both')
       AND EXISTS (SELECT 1 FROM media_servers m JOIN swarm_devices sd ON sd.swarm_id = m.swarm_id

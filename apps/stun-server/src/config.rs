@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 #[derive(Clone)]
 pub struct Config {
-    pub database_path: String,
+    pub database_url: String,
     pub http_bind: SocketAddr,
     /// Public UDP ports advertised to clients.
     pub reflector_ports: Vec<u16>,
@@ -45,8 +45,8 @@ impl Config {
             .map(|ports| parse_ports(&ports))
             .unwrap_or_else(|_| Self::reflector_bind_ports_from_env());
         Self {
-            database_path: std::env::var("SWARM_DATABASE_PATH")
-                .unwrap_or_else(|_| "swarm.sqlite".into()),
+            database_url: std::env::var("SWARM_DATABASE_URL")
+                .expect("SWARM_DATABASE_URL must be set to the Postgres connection URL"),
             http_bind: std::env::var("SWARM_HTTP_BIND")
                 .unwrap_or_else(|_| "127.0.0.1:8080".into())
                 .parse()

@@ -20,26 +20,60 @@ use swarm_core::signal::{Candidate, CandidateKind, SignalMessage, SignalPayload}
 use swarm_core::PROTOCOL_VERSION;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-async fn spawn_server() -> String {
+async fn spawn_server() -> (String, stun_server::db::ScratchDb) {
     spawn_server_with_activation_ttl(600).await
 }
 
-async fn spawn_server_with_activation_ttl(activation_ttl_secs: i64) -> String {
-    let db_path = std::env::temp_dir().join(format!(
-        "swarm-e2e-{}.sqlite",
-        stun_server::security::new_id()
-    ));
-    let db = test_database(&db_path).await;
-    spawn_with_db(db, activation_ttl_secs).await
+fn e2e_admin_url() -> String {
+    std::env::var("SWARM_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into())
 }
 
-async fn test_database(path: &std::path::Path) -> sqlx::AnyPool {
+async fn spawn_server_with_activation_ttl(
+    activation_ttl_secs: i64,
+) -> (String, stun_server::db::ScratchDb) {
+    let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "e2e")
+        .await
+        .unwrap();
+    let base = spawn_with_db(db, activation_ttl_secs).await;
+    (base, scratch)
+}
+
+enum DirectCleanup {
+    Scratch(stun_server::db::ScratchDb),
+    Schema { url: String, name: String },
+}
+
+impl DirectCleanup {
+    async fn cleanup(self) {
+        match self {
+            Self::Scratch(scratch) => scratch.cleanup().await,
+            Self::Schema { url, name } => {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&url)
+                    .await
+                    .unwrap();
+                sqlx::query(&format!("DROP SCHEMA IF EXISTS {name} CASCADE"))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                pool.close().await;
+            }
+        }
+    }
+}
+
+/// Database the account tests can query directly. `SWARM_TEST_POSTGRES_URL`
+/// exercises the versioned migrations in an isolated schema. Otherwise each
+/// test gets a scratch database with the startup schema.
+async fn open_direct_db() -> (sqlx::PgPool, DirectCleanup) {
     let Ok(url) = std::env::var("SWARM_TEST_POSTGRES_URL") else {
-        return stun_server::db::connect(path.to_str().unwrap())
+        let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "platform")
             .await
             .unwrap();
+        return (db, DirectCleanup::Scratch(scratch));
     };
-    sqlx::any::install_default_drivers();
     let schema = format!("test_{}", stun_server::security::new_id());
     let root = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -56,23 +90,30 @@ async fn test_database(path: &std::path::Path) -> sqlx::AnyPool {
     sqlx::migrate!().run(&mut *conn).await.unwrap();
     drop(conn);
     root.close().await;
-    sqlx::any::AnyPoolOptions::new()
+    let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
         .after_connect(move |conn, _| {
             let search_path = search_path.clone();
             Box::pin(async move {
-                sqlx::query(&search_path).execute(conn).await?;
+                sqlx::query(&search_path).execute(&mut *conn).await?;
                 Ok(())
             })
         })
         .connect(&url)
         .await
-        .unwrap()
+        .unwrap();
+    (
+        pool,
+        DirectCleanup::Schema {
+            url,
+            name: schema,
+        },
+    )
 }
 
-async fn spawn_with_db(db: sqlx::AnyPool, activation_ttl_secs: i64) -> String {
+async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
     let config = Config {
-        database_path: String::new(),
+        database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         reflector_ports: vec![443, 3478],
         public_url: "http://test.invalid".into(),
@@ -114,7 +155,7 @@ async fn spawn_with_db(db: sqlx::AnyPool, activation_ttl_secs: i64) -> String {
 
 #[tokio::test]
 async fn expired_activation_cannot_be_approved_or_looked_up() {
-    let base = spawn_server_with_activation_ttl(-1).await;
+    let (base, scratch) = spawn_server_with_activation_ttl(-1).await;
     let http = reqwest::Client::new();
     let owner: ProvisionManagedSwarmResponse = http
         .post(format!("{base}/api/v1/managed-swarms/provision"))
@@ -168,6 +209,7 @@ async fn expired_activation_cannot_be_approved_or_looked_up() {
         .await
         .unwrap();
     assert_eq!(lookup.status(), reqwest::StatusCode::NOT_FOUND);
+    scratch.cleanup().await;
 }
 
 struct Browser {
@@ -292,7 +334,7 @@ fn registration(
 
 #[tokio::test]
 async fn full_phase1_flow() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "jerrod@example.com").await;
 
     // Create a swarm and two single-use join codes.
@@ -488,11 +530,12 @@ async fn full_phase1_flow() {
             other => panic!("expected revoked error, got {other:?}"),
         }
     }
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn leave_swarm_removes_only_that_membership() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "multi-swarm@example.com").await;
     let anon = reqwest::Client::new();
 
@@ -620,11 +663,12 @@ async fn leave_swarm_removes_only_that_membership() {
         .await
         .unwrap();
     assert_eq!(denied.status(), 403);
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn leave_swarm_is_self_only() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "self-only@example.com").await;
     let anon = reqwest::Client::new();
 
@@ -716,11 +760,12 @@ async fn leave_swarm_is_self_only() {
         .devices
         .iter()
         .any(|d| d.device_id == device_b.device_id));
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn ws_rejects_bad_token_and_wrong_protocol() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let ws_url = base.replace("http://", "ws://") + "/api/v1/ws";
 
     let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
@@ -754,11 +799,12 @@ async fn ws_rejects_bad_token_and_wrong_protocol() {
         SignalMessage::Error { code, .. } => assert_eq!(code, "protocol_version"),
         other => panic!("expected protocol_version error, got {other:?}"),
     }
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn csrf_and_auth_gates() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "gates@example.com").await;
 
     // Mutation without the CSRF header is refused.
@@ -795,11 +841,12 @@ async fn csrf_and_auth_gates() {
         .await
         .unwrap();
     assert_eq!(weak.status(), 400);
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let http = reqwest::Client::new();
     let swarm_id = "ab".repeat(32);
     let claim = "cd".repeat(32);
@@ -1010,6 +1057,7 @@ async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
         .find(|d| d.name == "Family Room TV")
         .unwrap();
     assert_eq!(second_tv.device_id, tv.device_id);
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
@@ -1017,8 +1065,7 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
     use reqwest::{Method, StatusCode};
     use serde_json::{json, Value};
     use stun_server::security::{generate_token, token_hash};
-    let path = std::env::temp_dir().join(format!("platform-{}.sqlite", generate_token()));
-    let db = test_database(&path).await;
+    let (db, cleanup) = open_direct_db().await;
     let base = spawn_with_db(db.clone(), 600).await;
     let owner = Browser::login_fresh_account(&base, "owner@example.test").await;
     let stranger = Browser::login_fresh_account(&base, "other@example.test").await;
@@ -1328,17 +1375,14 @@ async fn verified_owner_enrollment_rotation_and_private_metrics() {
         heartbeat(&next).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+    cleanup.cleanup().await;
 }
 
 #[tokio::test]
 async fn password_reset_is_single_use_and_revokes_existing_sessions() {
     use reqwest::{Method, StatusCode};
     use serde_json::json;
-    let path = std::env::temp_dir().join(format!(
-        "swarm-reset-{}.sqlite",
-        stun_server::security::new_id()
-    ));
-    let db = test_database(&path).await;
+    let (db, cleanup) = open_direct_db().await;
     let base = spawn_with_db(db.clone(), 600).await;
     let browser = Browser::login_fresh_account(&base, "recovery@example.test").await;
     let http = reqwest::Client::new();
@@ -1391,4 +1435,5 @@ async fn password_reset_is_single_use_and_revokes_existing_sessions() {
             .status(),
         StatusCode::OK
     );
+    cleanup.cleanup().await;
 }

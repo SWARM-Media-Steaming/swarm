@@ -1,5 +1,5 @@
 //! SWARM STUN server — single tokio process composing:
-//! - Axum REST API under `/api/v1` (Swagger UI at `/api/docs`), SQLite (WAL).
+//! - Axum REST API under `/api/v1` (Swagger UI at `/api/docs`), Postgres.
 //! - WSS signaling hub at `/api/v1/ws` (presence + hole-punch signal routing).
 //! - UDP reflectors (`b"bind"` -> `{"ip","port"}`) on the configured ports.
 //! - Static web UI (accounts/swarms/codes/devices) served at `/`.
@@ -59,19 +59,27 @@ async fn main() {
         return;
     }
     let config = Config::from_env();
+    // The opt-in platform cluster (verify-full TLS, migrations applied by the
+    // pre-sync job) wins when it is configured. Otherwise the managed
+    // rendezvous database from SWARM_DATABASE_URL is opened and migrated here.
     let (db, telemetry_db) = if let Ok(url) = std::env::var("SWARM_POSTGRES_URL") {
         let db = stun_server::postgres::connect(&url, 8)
+            .await
             .unwrap_or_else(|_| panic!("platform database unavailable"));
         let telemetry = stun_server::postgres::connect(&url, 2)
+            .await
             .unwrap_or_else(|_| panic!("telemetry database unavailable"));
         (db, telemetry)
     } else {
-        let db = db::connect(&config.database_path)
+        let db = db::connect(&config.database_url)
             .await
             .expect("failed to open database");
-        (db.clone(), db)
+        let telemetry = db::connect_pool(&config.database_url, 2)
+            .await
+            .expect("failed to open telemetry database");
+        (db, telemetry)
     };
-    tracing::info!("database pools configured");
+    tracing::info!("database ready");
 
     for port in Config::reflector_bind_ports_from_env() {
         let socket = tokio::net::UdpSocket::bind(("0.0.0.0", port))

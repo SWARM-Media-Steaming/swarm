@@ -4,11 +4,11 @@ use crate::config::Config;
 use crate::email::Mailer;
 use crate::hub::Hub;
 use crate::security::{AllocationLimiter, BruteForceBlocker};
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::sync::Arc;
 
 pub struct AppState {
-    pub db: AnyPool,
+    pub db: PgPool,
     pub hub: Hub,
     pub config: Config,
     pub blocker: BruteForceBlocker,

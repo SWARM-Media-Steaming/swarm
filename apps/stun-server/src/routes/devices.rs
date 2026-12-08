@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use axum_extra::extract::cookie::CookieJar;
 use serde::Serialize;
-use sqlx::AnyConnection;
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use swarm_core::rest::{
@@ -87,7 +87,7 @@ pub(crate) fn validate_registration(device: &DeviceRegistration) -> Result<(), A
 /// SHA-256 lookup is effectively constant-time over the candidate set; the
 /// UPDATE's `redeemed_by_device IS NULL` guard closes the double-redeem race.
 async fn redeem_code(
-    connection: &mut AnyConnection,
+    connection: &mut PgConnection,
     code: &str,
     device_id: &str,
 ) -> ApiResult<SwarmSummary> {
@@ -124,7 +124,7 @@ async fn redeem_code(
 }
 
 pub(crate) async fn add_membership(
-    connection: &mut AnyConnection,
+    connection: &mut PgConnection,
     swarm_id: &str,
     device_id: &str,
 ) -> ApiResult<()> {
@@ -140,7 +140,7 @@ pub(crate) async fn add_membership(
 }
 
 pub(crate) async fn replace_metadata(
-    connection: &mut AnyConnection,
+    connection: &mut PgConnection,
     device_id: &str,
     metadata: &BTreeMap<String, String>,
 ) -> ApiResult<()> {

@@ -30,15 +30,13 @@ use swarm_server::punch_connect::{
 use swarm_stun_client::{SignalingClient, StunClient};
 
 async fn spawn_stun_server() -> String {
-    let db_path = std::env::temp_dir().join(format!(
-        "swarm-punch-connect-stun-{}.sqlite",
-        stun_server::security::new_id()
-    ));
-    let db = stun_server::db::connect(db_path.to_str().unwrap())
+    let admin_url = std::env::var("SWARM_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
+    let (db, _scratch) = stun_server::db::connect_scratch_db(&admin_url, "swarm-punch-connect-stun")
         .await
         .unwrap();
     let config = StunConfig {
-        database_path: db_path.display().to_string(),
+        database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         reflector_ports: vec![],
         public_url: "http://test.invalid".into(),

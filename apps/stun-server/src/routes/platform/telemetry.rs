@@ -5,7 +5,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use swarm_core::rest::ConnectionReport;
@@ -15,7 +15,7 @@ pub(super) const DAY: i64 = 86400;
 /// Intervals are half-open. Combining all changes at each second avoids
 /// counting a connection ending when another one starts as an overlap.
 pub(super) async fn peak_connections(
-    pool: &AnyPool,
+    pool: &PgPool,
     since: i64,
     until: i64,
 ) -> sqlx::Result<Option<i64>> {
@@ -47,7 +47,7 @@ pub(super) async fn peak_connections(
 }
 
 pub(super) async fn record_quic_count(
-    pool: &AnyPool,
+    pool: &PgPool,
     user: &str,
     server: &str,
     credential_hash: &str,
@@ -95,7 +95,7 @@ pub(super) async fn record_quic_count(
     tx.commit().await
 }
 
-pub(super) async fn current_quic_connections(pool: &AnyPool, ts: i64) -> sqlx::Result<Option<i64>> {
+pub(super) async fn current_quic_connections(pool: &PgPool, ts: i64) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar(
         "SELECT CAST(SUM(active_quic) AS BIGINT) FROM server_connection_counts WHERE sampled_at >= $1",
     )
@@ -234,7 +234,7 @@ pub(super) async fn ingest(
 }
 
 async fn insert_events(
-    tx: &mut sqlx::AnyConnection,
+    tx: &mut sqlx::PgConnection,
     server: &str,
     hash: &str,
     events: Vec<Event>,
@@ -270,7 +270,7 @@ async fn insert_events(
     Ok(())
 }
 
-pub(super) async fn maintain(pool: &AnyPool, ts: i64) -> sqlx::Result<()> {
+pub(super) async fn maintain(pool: &PgPool, ts: i64) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     let lock =
         sqlx::query("UPDATE platform_maintenance SET last_run = $1 WHERE id = 1 AND last_run < $2")

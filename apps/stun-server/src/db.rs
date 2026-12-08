@@ -1,111 +1,157 @@
-//! SQLite persistence. Schema is created and upgraded idempotently on startup.
-//! Additive changes use `IF NOT EXISTS`; the one legacy table rebuild below
-//! upgrades databases created before `join_codes.redeemed_by_device` became a
-//! real foreign key.
+//! Postgres persistence. Schema is created idempotently on startup with
+//! `IF NOT EXISTS`, so restarts and concurrent pod starts are safe.
 //!
 //! Secrets never land in the database in the clear: passwords are Argon2id
 //! hashes; session tokens, device access tokens, join codes, and email tokens
 //! are stored as SHA-256 hashes of the random value handed out.
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::SqlitePool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
 use std::str::FromStr;
 
-pub async fn connect(database_path: &str) -> sqlx::Result<sqlx::AnyPool> {
-    sqlx::any::install_default_drivers();
-    let migrated = connect_sqlite(database_path).await?;
-    sqlx::raw_sql(include_str!("../migrations/0002_platform.sql"))
-        .execute(&migrated)
-        .await?;
-    sqlx::raw_sql(
-        "DELETE FROM device_metadata WHERE key = 'peer_addr';
-         UPDATE device_activations SET metadata_json = json_remove(metadata_json, '$.peer_addr')
-         WHERE json_type(metadata_json, '$.peer_addr') IS NOT NULL;",
-    )
-    .execute(&migrated)
-    .await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/0004_server_connection_counts.sql"
-    ))
-    .execute(&migrated)
-    .await?;
-    let mut tx = migrated.begin_with("BEGIN IMMEDIATE").await?;
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *tx)
-        .await?;
-    if version < 5 {
-        sqlx::raw_sql(include_str!("../migrations/0005_operational_metrics.sql"))
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("PRAGMA user_version=5")
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
-    migrated.close().await;
-    sqlx::any::AnyPoolOptions::new()
-        .max_connections(8)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                for pragma in [
-                    "PRAGMA foreign_keys=ON",
-                    "PRAGMA busy_timeout=5000",
-                    "PRAGMA synchronous=FULL",
-                ] {
-                    sqlx::query(pragma).execute(&mut *conn).await?;
-                }
-                Ok(())
-            })
-        })
-        .connect(&format!("sqlite://{database_path}"))
-        .await
+pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
+    connect_pool(database_url, 8).await
 }
 
-pub(crate) async fn connect_sqlite(database_path: &str) -> sqlx::Result<SqlitePool> {
-    let options = SqliteConnectOptions::from_str(&format!("sqlite://{database_path}"))?
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        // Favor durability for account and device credentials. Write volume
-        // is low enough that WAL + FULL synchronization is the right trade.
-        .synchronous(SqliteSynchronous::Full)
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .foreign_keys(true);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(8)
+/// Open Postgres and apply the rendezvous plus platform schema.
+/// `max_connections` lets the telemetry maintenance pool stay small.
+pub async fn connect_pool(database_url: &str, max_connections: u32) -> sqlx::Result<PgPool> {
+    let options = PgConnectOptions::from_str(database_url)?;
+    let pool = PgPoolOptions::new()
+        .max_connections(max_connections)
         .connect_with(options)
         .await?;
     init_schema(&pool).await?;
     Ok(pool)
 }
 
-async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
+/// Open a SQLite file for an offline snapshot fixture. Production traffic uses
+/// Postgres; this exists so the import path and its test can build a source file.
+pub(crate) async fn connect_sqlite(database_path: &str) -> sqlx::Result<sqlx::SqlitePool> {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let options = SqliteConnectOptions::from_str(&format!("sqlite://{database_path}"))?
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
     sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS users (
+        "CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             email_verified_at INTEGER,
             created_at INTEGER NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    Ok(pool)
+}
+
+/// Handle to a scratch database created for one test. Call [`ScratchDb::cleanup`]
+/// when the test finishes; it force-drops the database, so leftover pools held
+/// by a spawned test server do not block it.
+pub struct ScratchDb {
+    admin_url: String,
+    name: String,
+}
+
+impl ScratchDb {
+    pub async fn cleanup(self) {
+        let admin_options = match PgConnectOptions::from_str(&self.admin_url) {
+            Ok(options) => options,
+            Err(_) => return,
+        };
+        let admin = match PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(admin_options)
+            .await
+        {
+            Ok(admin) => admin,
+            Err(_) => return,
+        };
+        let _ = sqlx::query(&format!(
+            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+            self.name
+        ))
+        .execute(&admin)
+        .await;
+        admin.close().await;
+    }
+}
+
+/// Connect to the admin database, create a freshly-named scratch database for
+/// one test, and return a pool to it plus its cleanup handle. `admin_url` must
+/// point at an existing database on a server where the user may
+/// `CREATE DATABASE` (local Postgres and the CI service use a superuser).
+pub async fn connect_scratch_db(
+    admin_url: &str,
+    label: &str,
+) -> sqlx::Result<(PgPool, ScratchDb)> {
+    let suffix = format!(
+        "{}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        label.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+    );
+    let db_name = format!("swarm_test_{suffix}");
+    let admin_options = PgConnectOptions::from_str(admin_url)?;
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(admin_options)
+        .await?;
+    sqlx::query(&format!("CREATE DATABASE \"{db_name}\""))
+        .execute(&admin)
+        .await?;
+    admin.close().await;
+    let base = admin_url.trim_end_matches('/');
+    let url = match base.rfind('/') {
+        Some(idx) if idx > base.find("://").map(|i| i + 3).unwrap_or(0) => {
+            format!("{}/{}", &base[..idx], db_name)
+        }
+        _ => format!("{base}/{db_name}"),
+    };
+    let pool = connect(&url).await?;
+    let scratch = ScratchDb {
+        admin_url: admin_url.into(),
+        name: db_name,
+    };
+    Ok((pool, scratch))
+}
+
+async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            email_verified_at BIGINT,
+            created_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            created_at INTEGER NOT NULL,
-            last_seen_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL
+            created_at BIGINT NOT NULL,
+            last_seen_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS email_tokens (
             token_hash TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
-            expires_at INTEGER NOT NULL
+            expires_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS swarms (
             id TEXT PRIMARY KEY,
             owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS devices (
             id TEXT PRIMARY KEY,
@@ -117,9 +163,9 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
             platform TEXT NOT NULL,
             app_version TEXT NOT NULL,
             access_token_hash TEXT NOT NULL,
-            revoked_at INTEGER,
-            last_seen_at INTEGER,
-            created_at INTEGER NOT NULL,
+            revoked_at BIGINT,
+            last_seen_at BIGINT,
+            created_at BIGINT NOT NULL,
             UNIQUE(user_id, machine_id)
         );
         CREATE TABLE IF NOT EXISTS device_metadata (
@@ -131,7 +177,7 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
         CREATE TABLE IF NOT EXISTS swarm_devices (
             swarm_id TEXT NOT NULL REFERENCES swarms(id) ON DELETE CASCADE,
             device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-            joined_at INTEGER NOT NULL,
+            joined_at BIGINT NOT NULL,
             PRIMARY KEY (swarm_id, device_id)
         );
         CREATE TABLE IF NOT EXISTS join_codes (
@@ -142,17 +188,17 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
             device_type_hint TEXT CHECK (
                 device_type_hint IS NULL OR device_type_hint IN ('client','server','both')
             ),
-            expires_at INTEGER NOT NULL,
+            expires_at BIGINT NOT NULL,
             redeemed_by_device TEXT REFERENCES devices(id) ON DELETE CASCADE,
-            created_at INTEGER NOT NULL
+            created_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS managed_swarm_owners (
             swarm_id TEXT PRIMARY KEY REFERENCES swarms(id) ON DELETE CASCADE,
             owner_device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
             claim_token_hash TEXT NOT NULL UNIQUE,
-            lease_expires_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            lease_expires_at BIGINT NOT NULL,
+            created_at BIGINT NOT NULL,
+            updated_at BIGINT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS device_activations (
             id TEXT PRIMARY KEY,
@@ -170,9 +216,9 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
             status TEXT NOT NULL CHECK (status IN ('pending','approved')),
             approved_swarm_id TEXT REFERENCES swarms(id) ON DELETE CASCADE,
             completed_device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,
-            expires_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            approved_at INTEGER,
+            expires_at BIGINT NOT NULL,
+            created_at BIGINT NOT NULL,
+            approved_at BIGINT,
             CHECK ((status = 'pending' AND approved_swarm_id IS NULL AND completed_device_id IS NULL AND approved_at IS NULL)
                 OR (status = 'approved' AND approved_swarm_id IS NOT NULL AND completed_device_id IS NOT NULL AND approved_at IS NOT NULL))
         );
@@ -181,13 +227,10 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
     .execute(pool)
     .await?;
 
-    migrate_join_code_device_relation(pool).await?;
-    ensure_activation_requester_column(pool).await?;
-
-    // SQLite does not automatically index foreign-key child columns. Besides
-    // accelerating the application's hot lookups, these indexes keep parent
-    // deletes from scanning whole child tables while enforcing cascades.
-    sqlx::query(
+    // Postgres enforces foreign keys natively, but unlike the old SQLite
+    // setup it does not index foreign-key child columns automatically. These
+    // keep parent deletes from scanning whole child tables.
+    sqlx::raw_sql(
         r#"
         CREATE INDEX IF NOT EXISTS idx_sessions_expiry
             ON sessions(expires_at);
@@ -230,99 +273,68 @@ async fn init_schema(pool: &SqlitePool) -> sqlx::Result<()> {
     .execute(pool)
     .await?;
 
-    let violations: Vec<(String, Option<i64>, String, i64)> =
-        sqlx::query_as("PRAGMA foreign_key_check")
-            .fetch_all(pool)
-            .await?;
-    if !violations.is_empty() {
-        return Err(sqlx::Error::Protocol(format!(
-            "database contains {} foreign-key violation(s); first violation: {:?}",
-            violations.len(),
-            violations[0]
-        )));
-    }
-    sqlx::query("PRAGMA optimize").execute(pool).await?;
-    Ok(())
-}
-
-async fn ensure_activation_requester_column(pool: &SqlitePool) -> sqlx::Result<()> {
-    let columns: Vec<(i64, String, String, i64, Option<String>, i64)> =
-        sqlx::query_as("PRAGMA table_info('device_activations')")
-            .fetch_all(pool)
-            .await?;
-    if !columns
-        .iter()
-        .any(|(_, name, _, _, _, _)| name == "requesting_device_id")
-    {
-        sqlx::query(
-            "ALTER TABLE device_activations ADD COLUMN requesting_device_id TEXT REFERENCES devices(id) ON DELETE CASCADE",
-        )
+    // Account, enrollment, and telemetry tables. The same statements are the
+    // versioned migrations used when cutting over to the opt-in platform
+    // database, so a startup-initialized rendezvous database can serve both.
+    sqlx::raw_sql(include_str!("../migrations/0002_platform.sql"))
         .execute(pool)
         .await?;
-    }
-    Ok(())
-}
-
-/// SQLite cannot add a foreign key to an existing column. Detect the legacy
-/// `join_codes` layout and rebuild it transactionally, preserving valid data.
-async fn migrate_join_code_device_relation(pool: &SqlitePool) -> sqlx::Result<()> {
-    type ForeignKeyRow = (i64, i64, String, String, String, String, String, String);
-    let foreign_keys: Vec<ForeignKeyRow> = sqlx::query_as("PRAGMA foreign_key_list('join_codes')")
-        .fetch_all(pool)
-        .await?;
-    if foreign_keys.iter().any(|(_, _, table, from, to, _, _, _)| {
-        table == "devices" && from == "redeemed_by_device" && to == "id"
-    }) {
-        return Ok(());
-    }
-
-    let mut tx = pool.begin().await?;
-    sqlx::query("DROP TABLE IF EXISTS join_codes_rebuild")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        r#"
-        CREATE TABLE join_codes_rebuild (
-            id TEXT PRIMARY KEY,
-            swarm_id TEXT NOT NULL REFERENCES swarms(id) ON DELETE CASCADE,
-            created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            code_hash TEXT NOT NULL,
-            device_type_hint TEXT CHECK (
-                device_type_hint IS NULL OR device_type_hint IN ('client','server','both')
-            ),
-            expires_at INTEGER NOT NULL,
-            redeemed_by_device TEXT REFERENCES devices(id) ON DELETE CASCADE,
-            created_at INTEGER NOT NULL
-        )
-        "#,
-    )
-    .execute(&mut *tx)
+    sqlx::raw_sql(include_str!(
+        "../migrations/0003_remove_persisted_route_hints.sql"
+    ))
+    .execute(pool)
     .await?;
-    // A pre-constraint database could theoretically contain an orphaned
-    // redeemed-device value. Treat that code as consumed and discard it
-    // rather than making it redeemable again by nulling the value.
-    sqlx::query(
-        r#"
-        INSERT INTO join_codes_rebuild
-            (id, swarm_id, created_by, code_hash, device_type_hint, expires_at,
-             redeemed_by_device, created_at)
-        SELECT jc.id, jc.swarm_id, jc.created_by, jc.code_hash,
-               jc.device_type_hint, jc.expires_at, jc.redeemed_by_device,
-               jc.created_at
-        FROM join_codes jc
-        WHERE jc.redeemed_by_device IS NULL
-           OR EXISTS (SELECT 1 FROM devices d WHERE d.id = jc.redeemed_by_device)
-        "#,
-    )
-    .execute(&mut *tx)
+    sqlx::raw_sql(include_str!(
+        "../migrations/0004_server_connection_counts.sql"
+    ))
+    .execute(pool)
     .await?;
-    sqlx::query("DROP TABLE join_codes")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("ALTER TABLE join_codes_rebuild RENAME TO join_codes")
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0005_operational_metrics.sql"
+    ))
+    .execute(pool)
+    .await?;
+
+    // Smoke check: every table the application touches must exist, so a
+    // half-applied schema fails fast instead of surfacing as odd runtime errors.
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for expected in [
+        "users",
+        "sessions",
+        "email_tokens",
+        "swarms",
+        "devices",
+        "device_metadata",
+        "swarm_devices",
+        "join_codes",
+        "managed_swarm_owners",
+        "device_activations",
+        "media_servers",
+        "server_enrollments",
+        "user_preferences",
+        "connection_events",
+        "daily_metrics",
+        "platform_admin_audit",
+        "platform_admin_sessions",
+        "platform_admin_steps",
+        "platform_maintenance",
+        "managed_server_registration_policy",
+        "server_connection_counts",
+        "connection_reports",
+        "daily_connection_reports",
+        "daily_peak_connections",
+        "daily_population",
+    ] {
+        if !tables.iter().any(|t| t == expected) {
+            return Err(sqlx::Error::Protocol(
+                format!("database is missing expected table {expected}").into(),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -354,26 +366,15 @@ pub fn rfc3339(secs: i64) -> String {
 }
 
 #[cfg(test)]
+fn test_database_url() -> String {
+    std::env::var("SWARM_TEST_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://postgres:postgres@localhost:5432/postgres".into()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_database_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "swarm-{label}-{}-{}.sqlite",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
-
-    async fn remove_test_database(path: &std::path::Path, pool: SqlitePool) {
-        pool.close().await;
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-    }
 
     #[test]
     fn rfc3339_formats_known_instants() {
@@ -383,20 +384,11 @@ mod tests {
 
     #[tokio::test]
     async fn schema_enforces_relations_uniqueness_and_cascades() {
-        let path = test_database_path("schema");
-        let pool = connect_sqlite(path.to_str().unwrap()).await.unwrap();
+        let admin = test_database_url();
+        let (pool, scratch) = connect_scratch_db(&admin, "schema").await.unwrap();
 
-        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(foreign_keys, 1);
-        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(journal_mode, "wal");
-
+        sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES ('u', 'u@example.com', 'hash', 1)")
+            .execute(&pool).await.unwrap();
         let invalid_child = sqlx::query(
             "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES ('s', 'missing', 1, 1, 2)",
         )
@@ -407,8 +399,6 @@ mod tests {
             "sessions.user_id must be a real user"
         );
 
-        sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES ('u', 'u@example.com', 'hash', 1)")
-            .execute(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES ('w', 'u', 'Home', 1)",
         )
@@ -417,12 +407,13 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, access_token_hash, created_at) VALUES ('d', 'u', 'TV', 'client', 'm', 'fp', 'test', '1', 'access', 1)",
-        )
-        .execute(&pool).await.unwrap();
+        ).execute(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO join_codes (id, swarm_id, created_by, code_hash, expires_at, redeemed_by_device, created_at) VALUES ('j', 'w', 'u', 'code', 2, 'd', 1)",
         )
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let duplicate_token = sqlx::query(
             "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, access_token_hash, created_at) VALUES ('d2', 'u', 'TV 2', 'client', 'm2', 'fp2', 'test', '1', 'access', 1)",
@@ -448,66 +439,19 @@ mod tests {
             "redeemed join codes must follow their device cascade"
         );
 
-        remove_test_database(&path, pool).await;
+        pool.close().await;
+        scratch.cleanup().await;
     }
 
     #[tokio::test]
-    async fn legacy_join_codes_table_is_upgraded() {
-        let path = test_database_path("migration");
-        let url = format!("sqlite://{}", path.display());
-        let options = SqliteConnectOptions::from_str(&url)
-            .unwrap()
-            .create_if_missing(true)
-            .foreign_keys(true);
-        let legacy = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .unwrap();
-        sqlx::query(
-            r#"
-            CREATE TABLE join_codes (
-                id TEXT PRIMARY KEY,
-                swarm_id TEXT NOT NULL,
-                created_by TEXT NOT NULL,
-                code_hash TEXT NOT NULL,
-                device_type_hint TEXT,
-                expires_at INTEGER NOT NULL,
-                redeemed_by_device TEXT,
-                created_at INTEGER NOT NULL
-            )
-            "#,
-        )
-        .execute(&legacy)
-        .await
-        .unwrap();
-        legacy.close().await;
-
-        let pool = connect_sqlite(path.to_str().unwrap()).await.unwrap();
-        type ForeignKeyRow = (i64, i64, String, String, String, String, String, String);
-        let foreign_keys: Vec<ForeignKeyRow> =
-            sqlx::query_as("PRAGMA foreign_key_list('join_codes')")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert!(foreign_keys
-            .iter()
-            .any(|(_, _, table, from, to, _, on_delete, _)| {
-                table == "devices"
-                    && from == "redeemed_by_device"
-                    && to == "id"
-                    && on_delete == "CASCADE"
-            }));
-
-        let indexes: Vec<(i64, String, i64, String, i64)> =
-            sqlx::query_as("PRAGMA index_list('join_codes')")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert!(indexes.iter().any(|(_, name, unique, _, partial)| {
-            name == "idx_join_codes_unredeemed_code" && *unique == 1 && *partial == 1
-        }));
-
-        remove_test_database(&path, pool).await;
+    async fn schema_is_idempotent() {
+        let admin = test_database_url();
+        let (pool, scratch) = connect_scratch_db(&admin, "idem").await.unwrap();
+        // Running the schema a second time against the same database must be
+        // a no-op, so concurrent pod starts are safe.
+        init_schema(&pool).await.unwrap();
+        init_schema(&pool).await.unwrap();
+        pool.close().await;
+        scratch.cleanup().await;
     }
 }

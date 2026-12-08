@@ -77,7 +77,7 @@ pub fn build_router(state: SharedState, static_dir: Option<&str>) -> Router {
 pub fn build_router_with_telemetry(
     state: SharedState,
     static_dir: Option<&str>,
-    telemetry: sqlx::AnyPool,
+    telemetry: sqlx::PgPool,
 ) -> Router {
     let platform = platform::router(state.clone(), telemetry);
     let api = Router::new()

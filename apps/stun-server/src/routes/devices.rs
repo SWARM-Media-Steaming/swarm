@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use axum_extra::extract::cookie::CookieJar;
 use serde::Serialize;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use swarm_core::rest::{
@@ -87,14 +87,14 @@ pub(crate) fn validate_registration(device: &DeviceRegistration) -> Result<(), A
 /// SHA-256 lookup is effectively constant-time over the candidate set; the
 /// UPDATE's `redeemed_by_device IS NULL` guard closes the double-redeem race.
 async fn redeem_code(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     code: &str,
     device_id: &str,
 ) -> ApiResult<SwarmSummary> {
     let hash = token_hash(code.trim());
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT jc.id, s.id, s.name FROM join_codes jc JOIN swarms s ON s.id = jc.swarm_id \
-         WHERE jc.code_hash = ? AND jc.expires_at >= ? AND jc.redeemed_by_device IS NULL",
+         WHERE jc.code_hash = $1 AND jc.expires_at >= $2 AND jc.redeemed_by_device IS NULL",
     )
     .bind(&hash)
     .bind(now())
@@ -106,7 +106,7 @@ async fn redeem_code(
         ));
     };
     let claimed = sqlx::query(
-        "UPDATE join_codes SET redeemed_by_device = ? WHERE id = ? AND redeemed_by_device IS NULL",
+        "UPDATE join_codes SET redeemed_by_device = $1 WHERE id = $2 AND redeemed_by_device IS NULL",
     )
     .bind(device_id)
     .bind(&code_id)
@@ -124,12 +124,12 @@ async fn redeem_code(
 }
 
 pub(crate) async fn add_membership(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     swarm_id: &str,
     device_id: &str,
 ) -> ApiResult<()> {
     sqlx::query(
-        "INSERT OR IGNORE INTO swarm_devices (swarm_id, device_id, joined_at) VALUES (?, ?, ?)",
+        "INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     )
     .bind(swarm_id)
     .bind(device_id)
@@ -140,16 +140,16 @@ pub(crate) async fn add_membership(
 }
 
 pub(crate) async fn replace_metadata(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     device_id: &str,
     metadata: &BTreeMap<String, String>,
 ) -> ApiResult<()> {
-    sqlx::query("DELETE FROM device_metadata WHERE device_id = ?")
+    sqlx::query("DELETE FROM device_metadata WHERE device_id = $1")
         .bind(device_id)
         .execute(&mut *connection)
         .await?;
     for (key, value) in metadata {
-        sqlx::query("INSERT INTO device_metadata (device_id, key, value) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO device_metadata (device_id, key, value) VALUES ($1, $2, $3)")
             .bind(device_id)
             .bind(key)
             .bind(value)
@@ -181,7 +181,7 @@ pub async fn register(
     let hash = token_hash(req.code.trim());
     let owner: Option<(String,)> = sqlx::query_as(
         "SELECT s.owner_user_id FROM join_codes jc JOIN swarms s ON s.id = jc.swarm_id \
-         WHERE jc.code_hash = ? AND jc.expires_at >= ? AND jc.redeemed_by_device IS NULL",
+         WHERE jc.code_hash = $1 AND jc.expires_at >= $2 AND jc.redeemed_by_device IS NULL",
     )
     .bind(&hash)
     .bind(now())
@@ -201,7 +201,7 @@ pub async fn register(
     // Overmind claim/re-register behavior.
     let device_id: String = {
         let existing: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM devices WHERE user_id = ? AND machine_id = ?")
+            sqlx::query_as("SELECT id FROM devices WHERE user_id = $1 AND machine_id = $2")
                 .bind(&user_id)
                 .bind(&req.device.machine_id)
                 .fetch_optional(&mut *tx)
@@ -209,8 +209,8 @@ pub async fn register(
         match existing {
             Some((id,)) => {
                 sqlx::query(
-                    "UPDATE devices SET name = ?, device_type = ?, cert_fingerprint = ?, platform = ?, \
-                     app_version = ?, access_token_hash = ?, revoked_at = NULL, last_seen_at = ? WHERE id = ?",
+                    "UPDATE devices SET name = $1, device_type = $2, cert_fingerprint = $3, platform = $4, \
+                     app_version = $5, access_token_hash = $6, revoked_at = NULL, last_seen_at = $7 WHERE id = $8",
                 )
                 .bind(req.device.name.trim())
                 .bind(device_type_str(req.device.device_type))
@@ -229,7 +229,7 @@ pub async fn register(
                 sqlx::query(
                     "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, \
                      platform, app_version, access_token_hash, last_seen_at, created_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 )
                 .bind(&id)
                 .bind(&user_id)
@@ -297,7 +297,7 @@ pub async fn my_devices(
     let user = require_session(&state, &jar).await?;
     let rows: Vec<(String, String, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT id, name, device_type, platform, last_seen_at FROM devices \
-         WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at",
+         WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at",
     )
     .bind(&user.user_id)
     .fetch_all(&state.db)
@@ -305,7 +305,7 @@ pub async fn my_devices(
     let mut devices = Vec::with_capacity(rows.len());
     for (device_id, name, device_type, platform, last_seen_at) in rows {
         let swarms: Vec<(String, String)> = sqlx::query_as(
-            "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id WHERE sd.device_id = ?",
+            "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id WHERE sd.device_id = $1",
         )
         .bind(&device_id)
         .fetch_all(&state.db)
@@ -336,7 +336,7 @@ pub async fn revoke(
 ) -> ApiResult<Json<super::auth::StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
-    let updated = sqlx::query("UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ?")
+    let updated = sqlx::query("UPDATE devices SET revoked_at = $1 WHERE id = $2 AND user_id = $3")
         .bind(now())
         .bind(&device_id)
         .bind(&user.user_id)
@@ -346,7 +346,7 @@ pub async fn revoke(
         return Err(AppError::not_found("no such device"));
     }
     // Drop it from rosters and kick any live signaling session.
-    sqlx::query("DELETE FROM swarm_devices WHERE device_id = ?")
+    sqlx::query("DELETE FROM swarm_devices WHERE device_id = $1")
         .bind(&device_id)
         .execute(&state.db)
         .await?;
@@ -384,14 +384,14 @@ pub async fn patch_metadata(
             ));
         }
         if value.is_empty() {
-            sqlx::query("DELETE FROM device_metadata WHERE device_id = ? AND key = ?")
+            sqlx::query("DELETE FROM device_metadata WHERE device_id = $1 AND key = $2")
                 .bind(&device_id)
                 .bind(key)
                 .execute(&state.db)
                 .await?;
         } else {
             sqlx::query(
-                "INSERT INTO device_metadata (device_id, key, value) VALUES (?, ?, ?) \
+                "INSERT INTO device_metadata (device_id, key, value) VALUES ($1, $2, $3) \
                  ON CONFLICT(device_id, key) DO UPDATE SET value = excluded.value",
             )
             .bind(&device_id)

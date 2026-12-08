@@ -40,8 +40,21 @@ GUI_PEER_PORT="${SWARM_GUI_PEER_PORT:-8544}"
 REFLECTOR_PORTS="9443 3478"
 export RUST_LOG="${RUST_LOG:-info}"
 
-mkdir -p "$RUN_DIR/stun-data"
 rm -f "$TV_E2E_CONTROL_FILE"
+
+# The rendezvous server needs Postgres. Keep a disposable local instance
+# around in Docker (Rancher Desktop provides `docker` on dev Macs) and reuse
+# it across runs; data is throwaway test scaffolding.
+if ! docker exec swarm-run-now-pg pg_isready -U postgres >/dev/null 2>&1; then
+    docker rm -f swarm-run-now-pg >/dev/null 2>&1 || true
+    docker run -d --name swarm-run-now-pg \
+        -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+        -p 127.0.0.1:5432:5432 postgres:16-alpine >/dev/null
+    for _ in $(seq 1 30); do
+        docker exec swarm-run-now-pg pg_isready -U postgres >/dev/null 2>&1 && break
+        sleep 0.5
+    done
+fi
 
 # Prefers a real network interface over a VPN tunnel's virtual address.
 # swarm_p2p::local_addr's routing-table-probe trick (UDP "connect" to a
@@ -157,7 +170,7 @@ echo "==> Starting SWARM rendezvous service on 0.0.0.0:$STUN_PORT ..."
 # directory. Left unset, that relative path silently misses the real UI at
 # apps/stun-server/static, and the server falls back to API-only (every
 # non-API path, including "/", 404s) with only a log warning to show for it.
-SWARM_DATABASE_PATH="$RUN_DIR/stun-data/swarm.sqlite" \
+SWARM_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/postgres" \
 SWARM_HTTP_BIND="0.0.0.0:$STUN_PORT" \
 SWARM_PUBLIC_URL="$SWARM_URL" \
 SWARM_STATIC_DIR="apps/stun-server/static" \

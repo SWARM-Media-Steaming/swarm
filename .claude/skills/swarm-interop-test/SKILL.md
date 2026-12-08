@@ -42,7 +42,7 @@ coverage is required, add an explicitly test-only Rust harness that owns
 
 Configure `swarm-stun-server` with test-owned values:
 
-- `SWARM_DATABASE_PATH`
+- `SWARM_DATABASE_URL` (Postgres; tests use per-test scratch databases via `SWARM_TEST_DATABASE_URL`)
 - `SWARM_HTTP_BIND=127.0.0.1:0`
 - `SWARM_REFLECTOR_PORTS` (empty when reflection is not needed)
 - `SWARM_PUBLIC_URL`

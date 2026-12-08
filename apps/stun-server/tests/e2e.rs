@@ -20,20 +20,24 @@ use swarm_core::signal::{Candidate, CandidateKind, SignalMessage, SignalPayload}
 use swarm_core::PROTOCOL_VERSION;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-async fn spawn_server() -> String {
+async fn spawn_server() -> (String, stun_server::db::ScratchDb) {
     spawn_server_with_activation_ttl(600).await
 }
 
-async fn spawn_server_with_activation_ttl(activation_ttl_secs: i64) -> String {
-    let db_path = std::env::temp_dir().join(format!(
-        "swarm-e2e-{}.sqlite",
-        stun_server::security::new_id()
-    ));
-    let db = stun_server::db::connect(db_path.to_str().unwrap())
+fn e2e_admin_url() -> String {
+    std::env::var("SWARM_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into())
+}
+
+async fn spawn_server_with_activation_ttl(
+    activation_ttl_secs: i64,
+) -> (String, stun_server::db::ScratchDb) {
+    let admin_url = e2e_admin_url();
+    let (db, scratch) = stun_server::db::connect_scratch_db(&admin_url, "e2e")
         .await
         .unwrap();
     let config = Config {
-        database_path: db_path.display().to_string(),
+        database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         reflector_ports: vec![443, 3478],
         public_url: "http://test.invalid".into(),
@@ -70,12 +74,12 @@ async fn spawn_server_with_activation_ttl(activation_ttl_secs: i64) -> String {
         .await
         .unwrap();
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), scratch)
 }
 
 #[tokio::test]
 async fn expired_activation_cannot_be_approved_or_looked_up() {
-    let base = spawn_server_with_activation_ttl(-1).await;
+    let (base, scratch) = spawn_server_with_activation_ttl(-1).await;
     let http = reqwest::Client::new();
     let owner: ProvisionManagedSwarmResponse = http
         .post(format!("{base}/api/v1/managed-swarms/provision"))
@@ -129,6 +133,7 @@ async fn expired_activation_cannot_be_approved_or_looked_up() {
         .await
         .unwrap();
     assert_eq!(lookup.status(), reqwest::StatusCode::NOT_FOUND);
+    scratch.cleanup().await;
 }
 
 struct Browser {
@@ -253,7 +258,7 @@ fn registration(
 
 #[tokio::test]
 async fn full_phase1_flow() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "jerrod@example.com").await;
 
     // Create a swarm and two single-use join codes.
@@ -449,11 +454,12 @@ async fn full_phase1_flow() {
             other => panic!("expected revoked error, got {other:?}"),
         }
     }
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn leave_swarm_removes_only_that_membership() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "multi-swarm@example.com").await;
     let anon = reqwest::Client::new();
 
@@ -581,11 +587,12 @@ async fn leave_swarm_removes_only_that_membership() {
         .await
         .unwrap();
     assert_eq!(denied.status(), 403);
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn leave_swarm_is_self_only() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "self-only@example.com").await;
     let anon = reqwest::Client::new();
 
@@ -677,11 +684,12 @@ async fn leave_swarm_is_self_only() {
         .devices
         .iter()
         .any(|d| d.device_id == device_b.device_id));
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn ws_rejects_bad_token_and_wrong_protocol() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let ws_url = base.replace("http://", "ws://") + "/api/v1/ws";
 
     let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
@@ -715,11 +723,12 @@ async fn ws_rejects_bad_token_and_wrong_protocol() {
         SignalMessage::Error { code, .. } => assert_eq!(code, "protocol_version"),
         other => panic!("expected protocol_version error, got {other:?}"),
     }
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn csrf_and_auth_gates() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let browser = Browser::login_fresh_account(&base, "gates@example.com").await;
 
     // Mutation without the CSRF header is refused.
@@ -756,11 +765,12 @@ async fn csrf_and_auth_gates() {
         .await
         .unwrap();
     assert_eq!(weak.status(), 400);
+    scratch.cleanup().await;
 }
 
 #[tokio::test]
 async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
-    let base = spawn_server().await;
+    let (base, scratch) = spawn_server().await;
     let http = reqwest::Client::new();
     let swarm_id = "ab".repeat(32);
     let claim = "cd".repeat(32);
@@ -971,4 +981,5 @@ async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
         .find(|d| d.name == "Family Room TV")
         .unwrap();
     assert_eq!(second_tv.device_id, tv.device_id);
+    scratch.cleanup().await;
 }

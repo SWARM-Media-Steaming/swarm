@@ -14,7 +14,7 @@ use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use swarm_core::rest::{
@@ -70,7 +70,7 @@ async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(Str
     let device = require_device(state, headers).await?;
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT m.swarm_id, s.name FROM managed_swarm_owners m JOIN swarms s ON s.id = m.swarm_id \
-         WHERE m.owner_device_id = ? AND m.lease_expires_at >= ?",
+         WHERE m.owner_device_id = $1 AND m.lease_expires_at >= $2",
     )
     .bind(&device.device_id)
     .bind(now())
@@ -80,22 +80,22 @@ async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(Str
 }
 
 async fn upsert_device(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     user_id: &str,
     device: &DeviceRegistration,
     access_token_hash: &str,
 ) -> ApiResult<String> {
     let ts = now();
     let existing: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM devices WHERE user_id = ? AND machine_id = ?")
+        sqlx::query_as("SELECT id FROM devices WHERE user_id = $1 AND machine_id = $2")
             .bind(user_id)
             .bind(&device.machine_id)
             .fetch_optional(&mut *connection)
             .await?;
     let id = if let Some((id,)) = existing {
         sqlx::query(
-            "UPDATE devices SET name = ?, device_type = ?, cert_fingerprint = ?, platform = ?, app_version = ?, \
-             access_token_hash = ?, revoked_at = NULL, last_seen_at = ? WHERE id = ?",
+            "UPDATE devices SET name = $1, device_type = $2, cert_fingerprint = $3, platform = $4, app_version = $5, \
+             access_token_hash = $6, revoked_at = NULL, last_seen_at = $7 WHERE id = $8",
         )
         .bind(device.name.trim())
         .bind(device_type_str(device.device_type))
@@ -112,7 +112,7 @@ async fn upsert_device(
         let id = new_id();
         sqlx::query(
             "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, \
-             access_token_hash, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             access_token_hash, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(&id)
         .bind(user_id)
@@ -160,7 +160,7 @@ pub async fn provision(
     let claim_hash = token_hash(&req.claim_token);
     let existing: Option<(String, String, String)> = sqlx::query_as(
         "SELECT m.owner_device_id, d.machine_id, d.cert_fingerprint FROM managed_swarm_owners m \
-         JOIN devices d ON d.id = m.owner_device_id WHERE m.swarm_id = ? AND m.claim_token_hash = ?",
+         JOIN devices d ON d.id = m.owner_device_id WHERE m.swarm_id = $1 AND m.claim_token_hash = $2",
     )
     .bind(&req.swarm_id)
     .bind(&claim_hash)
@@ -173,7 +173,7 @@ pub async fn provision(
         // memberships and owner row, so leases actually bound storage.
         sqlx::query(
             "DELETE FROM users WHERE id IN (SELECT s.owner_user_id FROM swarms s \
-             JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < ?)",
+             JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1)",
         )
         .bind(now())
         .execute(&state.db)
@@ -188,7 +188,7 @@ pub async fn provision(
                 "managed swarm capacity is currently full",
             ));
         }
-        let occupied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM swarms WHERE id = ?")
+        let occupied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM swarms WHERE id = $1")
             .bind(&req.swarm_id)
             .fetch_one(&state.db)
             .await?;
@@ -215,7 +215,7 @@ pub async fn provision(
     let mut tx = state.db.begin().await?;
     let (user_id, status) = if is_new {
         let user_id = new_id();
-        sqlx::query("INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)")
             .bind(&user_id)
             .bind(format!("managed+{}@internal.invalid", req.swarm_id))
             .bind(token_hash(&generate_token()))
@@ -223,7 +223,7 @@ pub async fn provision(
             .bind(ts)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES ($1, $2, $3, $4)")
             .bind(&req.swarm_id)
             .bind(&user_id)
             .bind(name)
@@ -232,11 +232,11 @@ pub async fn provision(
             .await?;
         (user_id, StatusCode::CREATED)
     } else {
-        let user_id: String = sqlx::query_scalar("SELECT owner_user_id FROM swarms WHERE id = ?")
+        let user_id: String = sqlx::query_scalar("SELECT owner_user_id FROM swarms WHERE id = $1")
             .bind(&req.swarm_id)
             .fetch_one(&mut *tx)
             .await?;
-        sqlx::query("UPDATE swarms SET name = ? WHERE id = ?")
+        sqlx::query("UPDATE swarms SET name = $1 WHERE id = $2")
             .bind(name)
             .bind(&req.swarm_id)
             .execute(&mut *tx)
@@ -247,7 +247,7 @@ pub async fn provision(
     add_membership(&mut tx, &req.swarm_id, &device_id).await?;
     sqlx::query(
         "INSERT INTO managed_swarm_owners (swarm_id, owner_device_id, claim_token_hash, lease_expires_at, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(swarm_id) DO UPDATE SET lease_expires_at = excluded.lease_expires_at, \
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT(swarm_id) DO UPDATE SET lease_expires_at = excluded.lease_expires_at, \
          updated_at = excluded.updated_at",
     )
     .bind(&req.swarm_id).bind(&device_id).bind(&claim_hash).bind(lease).bind(ts).bind(ts)
@@ -288,8 +288,8 @@ pub async fn create_activation(
     }
     let ts = now();
     sqlx::query(
-        "DELETE FROM device_activations WHERE (expires_at < ? AND status = 'pending') \
-         OR (status = 'approved' AND approved_at < ?)",
+        "DELETE FROM device_activations WHERE (expires_at < $1 AND status = 'pending') \
+         OR (status = 'approved' AND approved_at < $2)",
     )
     .bind(ts)
     .bind(ts - APPROVED_ACTIVATION_AUDIT_SECS)
@@ -314,7 +314,7 @@ pub async fn create_activation(
         let result = sqlx::query(
             "INSERT INTO device_activations (id, code_hash, poll_token_hash, access_token_hash, requesting_device_id, device_name, device_type, \
              machine_id, cert_fingerprint, platform, app_version, metadata_json, status, expires_at, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14)",
         )
         .bind(&id).bind(token_hash(&code)).bind(token_hash(&poll_token)).bind(token_hash(&access_token)).bind(&requesting_device_id)
         .bind(req.device.name.trim()).bind(device_type_str(req.device.device_type)).bind(&req.device.machine_id)
@@ -360,7 +360,7 @@ pub async fn lookup_activation(
     owner_swarm(&state, &headers).await?;
     let row: Option<(String, String, String, i64)> = sqlx::query_as(
         "SELECT id, device_name, platform, expires_at FROM device_activations \
-         WHERE code_hash = ? AND status = 'pending' AND expires_at >= ?",
+         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2",
     )
     .bind(token_hash(req.code.trim()))
     .bind(now())
@@ -392,7 +392,7 @@ pub async fn approve_activation(
     let mut tx = state.db.begin().await?;
     let row: Option<ActivationApprovalRow> = sqlx::query_as(
         "SELECT device_name, device_type, machine_id, cert_fingerprint, platform, app_version, metadata_json, access_token_hash, requesting_device_id, \
-         status, expires_at, approved_swarm_id, completed_device_id FROM device_activations WHERE id = ?",
+         status, expires_at, approved_swarm_id, completed_device_id FROM device_activations WHERE id = $1",
     ).bind(&activation_id).fetch_optional(&mut *tx).await?;
     let Some(ActivationApprovalRow {
         device_name: name,
@@ -433,7 +433,7 @@ pub async fn approve_activation(
     }
     let client_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM swarm_devices sd JOIN devices d ON d.id = sd.device_id \
-         WHERE sd.swarm_id = ? AND d.device_type IN ('client','both') AND d.revoked_at IS NULL",
+         WHERE sd.swarm_id = $1 AND d.device_type IN ('client','both') AND d.revoked_at IS NULL",
     )
     .bind(&swarm_id)
     .fetch_one(&mut *tx)
@@ -447,7 +447,7 @@ pub async fn approve_activation(
     }
     let device_id = if let Some(requesting_device_id) = requesting_device_id {
         let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT cert_fingerprint FROM devices WHERE id = ? AND revoked_at IS NULL",
+            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(&requesting_device_id)
         .fetch_optional(&mut *tx)
@@ -459,7 +459,7 @@ pub async fn approve_activation(
         }
         requesting_device_id
     } else {
-        let user_id: String = sqlx::query_scalar("SELECT owner_user_id FROM swarms WHERE id = ?")
+        let user_id: String = sqlx::query_scalar("SELECT owner_user_id FROM swarms WHERE id = $1")
             .bind(&swarm_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -482,8 +482,8 @@ pub async fn approve_activation(
     };
     add_membership(&mut tx, &swarm_id, &device_id).await?;
     let changed = sqlx::query(
-        "UPDATE device_activations SET status = 'approved', approved_swarm_id = ?, completed_device_id = ?, approved_at = ? \
-         WHERE id = ? AND status = 'pending'",
+        "UPDATE device_activations SET status = 'approved', approved_swarm_id = $1, completed_device_id = $2, approved_at = $3 \
+         WHERE id = $4 AND status = 'pending'",
     ).bind(&swarm_id).bind(&device_id).bind(now()).bind(&activation_id).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::new(
@@ -493,7 +493,7 @@ pub async fn approve_activation(
         ));
     }
     sqlx::query(
-        "UPDATE managed_swarm_owners SET lease_expires_at = ?, updated_at = ? WHERE swarm_id = ?",
+        "UPDATE managed_swarm_owners SET lease_expires_at = $1, updated_at = $2 WHERE swarm_id = $3",
     )
     .bind(now() + state.config.managed_swarm_lease_secs)
     .bind(now())
@@ -526,7 +526,7 @@ pub async fn activation_status(
         .ok_or_else(|| AppError::unauthorized("poll token required"))?;
     let row: Option<ActivationStatusRow> = sqlx::query_as(
         "SELECT a.status, a.expires_at, a.completed_device_id, s.id AS swarm_id, s.name AS swarm_name FROM device_activations a \
-         LEFT JOIN swarms s ON s.id = a.approved_swarm_id WHERE a.id = ? AND a.poll_token_hash = ?",
+         LEFT JOIN swarms s ON s.id = a.approved_swarm_id WHERE a.id = $1 AND a.poll_token_hash = $2",
     ).bind(&activation_id).bind(token_hash(token)).fetch_optional(&state.db).await?;
     let Some(ActivationStatusRow {
         status,

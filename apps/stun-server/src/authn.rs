@@ -40,7 +40,7 @@ pub async fn session_user(
     let ts = now();
     let row: Option<(String, String, i64, i64)> = sqlx::query_as(
         "SELECT u.id, u.email, s.expires_at, s.last_seen_at FROM sessions s \
-         JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+         JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
     )
     .bind(&hash)
     .fetch_optional(&state.db)
@@ -49,14 +49,14 @@ pub async fn session_user(
         return Ok(None);
     };
     if expires_at < ts {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(&hash)
             .execute(&state.db)
             .await?;
         return Ok(None);
     }
     if ts - last_seen_at > TOUCH_THROTTLE_SECS {
-        sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?")
+        sqlx::query("UPDATE sessions SET last_seen_at = $1, expires_at = $2 WHERE token_hash = $3")
             .bind(ts)
             .bind(ts + state.config.session_ttl_secs)
             .bind(&hash)
@@ -106,13 +106,13 @@ pub async fn require_device(
         .ok_or_else(|| AppError::unauthorized("bearer token required"))?;
     let hash = token_hash(token);
     let row: Option<(String, Option<i64>)> =
-        sqlx::query_as("SELECT id, revoked_at FROM devices WHERE access_token_hash = ?")
+        sqlx::query_as("SELECT id, revoked_at FROM devices WHERE access_token_hash = $1")
             .bind(&hash)
             .fetch_optional(&state.db)
             .await?;
     match row {
         Some((device_id, None)) => {
-            sqlx::query("UPDATE devices SET last_seen_at = ? WHERE id = ?")
+            sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2")
                 .bind(now())
                 .bind(&device_id)
                 .execute(&state.db)

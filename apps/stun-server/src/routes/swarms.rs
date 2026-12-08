@@ -70,7 +70,7 @@ async fn owned_swarm(
     swarm_id: &str,
 ) -> ApiResult<SwarmSummary> {
     let row: Option<(String, String)> =
-        sqlx::query_as("SELECT id, name FROM swarms WHERE id = ? AND owner_user_id = ?")
+        sqlx::query_as("SELECT id, name FROM swarms WHERE id = $1 AND owner_user_id = $2")
             .bind(swarm_id)
             .bind(user_id)
             .fetch_optional(&state.db)
@@ -88,7 +88,7 @@ pub async fn list(
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT s.id, s.name, COUNT(sd.device_id) FROM swarms s \
          LEFT JOIN swarm_devices sd ON sd.swarm_id = s.id \
-         WHERE s.owner_user_id = ? GROUP BY s.id ORDER BY s.created_at",
+         WHERE s.owner_user_id = $1 GROUP BY s.id ORDER BY s.created_at",
     )
     .bind(&user.user_id)
     .fetch_all(&state.db)
@@ -123,7 +123,7 @@ pub async fn create(
         ));
     }
     let id = new_id();
-    sqlx::query("INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES (?, ?, ?, ?)")
+    sqlx::query("INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES ($1, $2, $3, $4)")
         .bind(&id)
         .bind(&user.user_id)
         .bind(&name)
@@ -147,7 +147,7 @@ pub async fn delete(
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
     owned_swarm(&state, &user.user_id, &swarm_id).await?;
-    sqlx::query("DELETE FROM swarms WHERE id = ?")
+    sqlx::query("DELETE FROM swarms WHERE id = $1")
         .bind(&swarm_id)
         .execute(&state.db)
         .await?;
@@ -170,7 +170,7 @@ pub async fn create_code(
     owned_swarm(&state, &user.user_id, &swarm_id).await?;
     // Sweep expired codes, then mint (the drone rotates codes aggressively;
     // here every code is independent and single-use).
-    sqlx::query("DELETE FROM join_codes WHERE expires_at < ?")
+    sqlx::query("DELETE FROM join_codes WHERE expires_at < $1")
         .bind(now())
         .execute(&state.db)
         .await?;
@@ -184,7 +184,7 @@ pub async fn create_code(
         let inserted = sqlx::query(
             "INSERT INTO join_codes \
              (id, swarm_id, created_by, code_hash, device_type_hint, expires_at, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              ON CONFLICT(code_hash) WHERE redeemed_by_device IS NULL DO NOTHING",
         )
         .bind(new_id())
@@ -229,7 +229,7 @@ pub async fn devices(
         let device = require_device(&state, &headers).await?;
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id \
-             WHERE s.id = ? AND sd.device_id = ?",
+             WHERE s.id = $1 AND sd.device_id = $2",
         )
         .bind(&swarm_id)
         .bind(&device.device_id)
@@ -242,14 +242,14 @@ pub async fn devices(
     let rows: Vec<(String, String, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT d.id, d.name, d.device_type, d.cert_fingerprint, d.last_seen_at FROM devices d \
          JOIN swarm_devices sd ON sd.device_id = d.id \
-         WHERE sd.swarm_id = ? AND d.revoked_at IS NULL ORDER BY d.created_at",
+         WHERE sd.swarm_id = $1 AND d.revoked_at IS NULL ORDER BY d.created_at",
     )
     .bind(&swarm_id)
     .fetch_all(&state.db)
     .await?;
     let meta_rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT dm.device_id, dm.key, dm.value FROM device_metadata dm \
-         JOIN swarm_devices sd ON sd.device_id = dm.device_id WHERE sd.swarm_id = ?",
+         JOIN swarm_devices sd ON sd.device_id = dm.device_id WHERE sd.swarm_id = $1",
     )
     .bind(&swarm_id)
     .fetch_all(&state.db)
@@ -293,7 +293,7 @@ pub async fn leave(
             "a device may only remove its own swarm membership",
         ));
     }
-    sqlx::query("DELETE FROM swarm_devices WHERE swarm_id = ? AND device_id = ?")
+    sqlx::query("DELETE FROM swarm_devices WHERE swarm_id = $1 AND device_id = $2")
         .bind(&swarm_id)
         .bind(&device_id)
         .execute(&state.db)

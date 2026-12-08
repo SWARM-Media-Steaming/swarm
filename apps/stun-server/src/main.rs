@@ -1,5 +1,5 @@
 //! SWARM STUN server — single tokio process composing:
-//! - Axum REST API under `/api/v1` (Swagger UI at `/api/docs`), SQLite (WAL).
+//! - Axum REST API under `/api/v1` (Swagger UI at `/api/docs`), Postgres.
 //! - WSS signaling hub at `/api/v1/ws` (presence + hole-punch signal routing).
 //! - UDP reflectors (`b"bind"` -> `{"ip","port"}`) on the configured ports.
 //! - Static web UI (accounts/swarms/codes/devices) served at `/`.
@@ -47,10 +47,10 @@ async fn main() {
         .init();
 
     let config = Config::from_env();
-    let db = db::connect(&config.database_path)
+    let db = db::connect(&config.database_url)
         .await
         .expect("failed to open database");
-    tracing::info!(path = %config.database_path, "database ready");
+    tracing::info!("database ready");
 
     for port in Config::reflector_bind_ports_from_env() {
         let socket = tokio::net::UdpSocket::bind(("0.0.0.0", port))

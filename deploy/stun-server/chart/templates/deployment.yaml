@@ -45,8 +45,11 @@ spec:
               value: "127.0.0.1:8080"
             - name: SWARM_TRUST_LOOPBACK_PROXY
               value: "true"
-            - name: SWARM_DATABASE_PATH
-              value: "/state/swarm.sqlite"
+            - name: SWARM_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: swarm-db
+                  key: SWARM_DATABASE_URL
             - name: SWARM_REFLECTOR_PORTS
               value: "9443,3478"
           envFrom:

@@ -114,12 +114,12 @@ async fn create_session(state: &SharedState, user_id: &str) -> ApiResult<(String
     let csrf = generate_token();
     let ts = now();
     // Opportunistic sweep of expired rows (auth.py pattern).
-    sqlx::query("DELETE FROM sessions WHERE expires_at < ?")
+    sqlx::query("DELETE FROM sessions WHERE expires_at < $1")
         .bind(ts)
         .execute(&state.db)
         .await?;
     sqlx::query(
-        "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(token_hash(&token))
     .bind(user_id)
@@ -149,7 +149,7 @@ pub async fn register(
         hash_password(&req.password).map_err(|_| AppError::internal("hashing failed"))?;
     let user_id = new_id();
     let inserted = sqlx::query(
-        "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING",
+        "INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT(email) DO NOTHING",
     )
     .bind(&user_id)
     .bind(&email)
@@ -162,7 +162,7 @@ pub async fn register(
         return Ok((axum::http::StatusCode::CREATED, ok()));
     }
     let verify_token = generate_token();
-    sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, 'verify', ?)")
+    sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', $3)")
         .bind(token_hash(&verify_token))
         .bind(&user_id)
         .bind(now() + 24 * 3600)
@@ -186,7 +186,7 @@ pub async fn login(
     }
     let email = req.email.trim().to_lowercase();
     let row: Option<(String, String, Option<i64>)> =
-        sqlx::query_as("SELECT id, password_hash, email_verified_at FROM users WHERE email = ?")
+        sqlx::query_as("SELECT id, password_hash, email_verified_at FROM users WHERE email = $1")
             .bind(&email)
             .fetch_optional(&state.db)
             .await?;
@@ -221,7 +221,7 @@ pub async fn session(
     match session_user(&state, &jar).await? {
         Some(user) => {
             let verified: Option<(Option<i64>,)> =
-                sqlx::query_as("SELECT email_verified_at FROM users WHERE id = ?")
+                sqlx::query_as("SELECT email_verified_at FROM users WHERE id = $1")
                     .bind(&user.user_id)
                     .fetch_optional(&state.db)
                     .await?;
@@ -245,7 +245,7 @@ pub async fn logout(
     jar: CookieJar,
 ) -> ApiResult<(CookieJar, Json<StatusResponse>)> {
     if let Some(cookie) = jar.get(SESSION_COOKIE) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(token_hash(cookie.value()))
             .execute(&state.db)
             .await?;
@@ -267,7 +267,7 @@ pub async fn change_password(
 ) -> ApiResult<Json<StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
-    let (stored,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = ?")
+    let (stored,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
         .bind(&user.user_id)
         .fetch_one(&state.db)
         .await?;
@@ -277,7 +277,7 @@ pub async fn change_password(
     validate_password(&req.new_password).map_err(|m| AppError::bad_request("weak_password", m))?;
     let new_hash =
         hash_password(&req.new_password).map_err(|_| AppError::internal("hashing failed"))?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(&new_hash)
         .bind(&user.user_id)
         .execute(&state.db)
@@ -287,7 +287,7 @@ pub async fn change_password(
         .get(SESSION_COOKIE)
         .map(|c| token_hash(c.value()))
         .unwrap_or_default();
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(&user.user_id)
         .bind(&keep)
         .execute(&state.db)
@@ -302,7 +302,7 @@ pub async fn verify_email(
     Json(req): Json<VerifyEmailRequest>,
 ) -> ApiResult<Json<StatusResponse>> {
     let row: Option<(String,)> = sqlx::query_as(
-        "SELECT user_id FROM email_tokens WHERE token_hash = ? AND purpose = 'verify' AND expires_at >= ?",
+        "SELECT user_id FROM email_tokens WHERE token_hash = $1 AND purpose = 'verify' AND expires_at >= $2",
     )
     .bind(token_hash(&req.token))
     .bind(now())
@@ -314,12 +314,12 @@ pub async fn verify_email(
             "verification link is invalid or expired",
         ));
     };
-    sqlx::query("UPDATE users SET email_verified_at = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET email_verified_at = $1 WHERE id = $2")
         .bind(now())
         .bind(&user_id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'verify'")
+    sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
         .bind(&user_id)
         .execute(&state.db)
         .await?;
@@ -337,14 +337,14 @@ pub async fn request_reset(
         return Err(AppError::too_many_requests());
     }
     let email = req.email.trim().to_lowercase();
-    let row: Option<(String,)> = sqlx::query_as("SELECT id FROM users WHERE email = ?")
+    let row: Option<(String,)> = sqlx::query_as("SELECT id FROM users WHERE email = $1")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?;
     // Always answer ok — never reveal whether the email exists.
     if let Some((user_id,)) = row {
         let reset_token = generate_token();
-        sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, 'reset', ?)")
+        sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'reset', $3)")
             .bind(token_hash(&reset_token))
             .bind(&user_id)
             .bind(now() + 3600)
@@ -363,7 +363,7 @@ pub async fn reset_password(
     Json(req): Json<ResetPasswordRequest>,
 ) -> ApiResult<Json<StatusResponse>> {
     let row: Option<(String,)> = sqlx::query_as(
-        "SELECT user_id FROM email_tokens WHERE token_hash = ? AND purpose = 'reset' AND expires_at >= ?",
+        "SELECT user_id FROM email_tokens WHERE token_hash = $1 AND purpose = 'reset' AND expires_at >= $2",
     )
     .bind(token_hash(&req.token))
     .bind(now())
@@ -378,17 +378,17 @@ pub async fn reset_password(
     validate_password(&req.new_password).map_err(|m| AppError::bad_request("weak_password", m))?;
     let new_hash =
         hash_password(&req.new_password).map_err(|_| AppError::internal("hashing failed"))?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(&new_hash)
         .bind(&user_id)
         .execute(&state.db)
         .await?;
     // Reset invalidates every session and outstanding reset token.
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(&user_id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'reset'")
+    sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'reset'")
         .bind(&user_id)
         .execute(&state.db)
         .await?;

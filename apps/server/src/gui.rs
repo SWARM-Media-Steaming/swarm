@@ -230,6 +230,46 @@ fn configured_rendezvous_url() -> Option<String> {
         })
 }
 
+/// Serializes [`sync_core_with_account`], so the last account change always
+/// decides whether the core serves.
+static ACCOUNT_SYNC: Mutex<()> = Mutex::const_new(());
+
+/// Makes a running media server match the SWARM sign-in. Signed in: it
+/// serves, with the account token. Anything else (signed out, account
+/// disabled): it stops serving everything at once — see
+/// `ServerCore::stop_serving` — and the background subtitle and credits
+/// workers pause. Called after every account change; a no-op when no core
+/// has started or no account gate is registered (debug `SWARM_ACCOUNT_GATE=off`,
+/// the backend test harness).
+pub(crate) async fn sync_core_with_account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(account) = account_state(app) else { return };
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let _sync = ACCOUNT_SYNC.lock().await;
+    let Some(core) = state.core.get() else { return };
+    match account.credential().await {
+        Some(credential) => {
+            core.set_account_token(Some(credential));
+            if !core.is_serving() {
+                core.resume_serving();
+                if let Ok(dir) = app_data_dir(app) {
+                    let settings = settings::load(&dir);
+                    core.set_local_transcription_enabled(settings.local_transcription_enabled);
+                    core.set_local_credits_detection_enabled(settings.local_credits_detection_enabled);
+                }
+            }
+        }
+        None => {
+            core.set_account_token(None);
+            if core.is_serving() {
+                core.stop_serving();
+                // In memory only: the saved preferences come back on resume.
+                core.set_local_transcription_enabled(false);
+                core.set_local_credits_detection_enabled(false);
+            }
+        }
+    }
+}
+
 /// Serialize core initialization with an inline restore or retirement. The
 /// desktop process owns one install, and running commands keep their Arc.
 static SERVER_LIFECYCLE: Mutex<()> = Mutex::const_new(());
@@ -265,16 +305,45 @@ impl AppState {
     /// sentinel `"not_configured"` when no media folder has been chosen yet
     /// — the frontend checks for that exact string to show onboarding
     /// instead of a raw error.
+    ///
+    /// Also fails with `"account_required"` whenever the SWARM sign-in is not
+    /// verified — before the first start, and after a sign-out or a rejected
+    /// recheck stopped the running core (see [`sync_core_with_account`]).
     async fn core<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<Arc<ServerCore>, String> {
-        if let Some(core) = self.core.get() { return Ok(Arc::clone(core)); }
         // Nothing loads until the SWARM sign-in is verified on this launch.
         // Only main() registers the account state, so tests are ungated.
-        let account = app.try_state::<Arc<gui_account::AccountState>>().map(|s| Arc::clone(&s));
+        let account = account_state(app);
         if let Some(account) = &account {
             if !account.is_signed_in().await {
                 return Err("account_required".to_string());
             }
         }
+        if let Some(core) = self.core.get() {
+            if account.is_some() && !core.is_serving() {
+                // Signed in again after a stop nothing has undone yet.
+                sync_core_with_account(app).await;
+                if !core.is_serving() {
+                    return Err("account_required".to_string());
+                }
+            }
+            return Ok(Arc::clone(core));
+        }
+        let core = self.start_core(app, account.as_ref()).await?;
+        if account.is_some() {
+            // A sign-out that landed while the core was starting stops it now.
+            sync_core_with_account(app).await;
+            if !core.is_serving() {
+                return Err("account_required".to_string());
+            }
+        }
+        Ok(core)
+    }
+
+    async fn start_core<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        account: Option<&Arc<gui_account::AccountState>>,
+    ) -> Result<Arc<ServerCore>, String> {
         let _lifecycle = SERVER_LIFECYCLE.lock().await;
         self.core
             .get_or_try_init(|| async {
@@ -379,8 +448,8 @@ impl AppState {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                if let Some(account) = &account {
-                    core.set_account_token(account.token().await);
+                if let Some(account) = account {
+                    core.set_account_token(account.credential().await);
                 }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
                 core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
@@ -5869,11 +5938,46 @@ async fn get_account_status<R: tauri::Runtime>(
     };
     let current = account.status().await;
     let status = if refresh.unwrap_or(false) || current.phase == gui_account::AccountPhase::Checking {
-        account.verify().await
+        let status = account.verify().await;
+        sync_core_with_account(&app).await;
+        status
     } else {
         current
     };
     serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+/// Re-confirms the sign-in of a signed-in app with the service and applies
+/// the answer to the running server: a rejection (401/403) stops it, and the
+/// window (if open) shows the matching sign-in screen. An unreachable service
+/// changes nothing. Returns `None` when not signed in (nothing to recheck).
+async fn recheck_account<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<gui_account::AccountStatus> {
+    let account = account_state(app)?;
+    if !account.is_signed_in().await {
+        return None;
+    }
+    let status = account.verify().await;
+    sync_core_with_account(app).await;
+    let _ = app.emit(gui_account::STATUS_EVENT, &status);
+    Some(status)
+}
+
+/// Rechecks the sign-in every `RECHECK_INTERVAL` for the life of the
+/// process, whether the window is open or hidden to the tray.
+fn spawn_account_recheck<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let interval = gui_account::RECHECK_INTERVAL;
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            if let Some(status) = recheck_account(&app).await {
+                tracing::debug!(phase = ?status.phase, "rechecked SWARM sign-in");
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -5888,17 +5992,19 @@ async fn cancel_account_sign_in<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> 
     Ok(account.cancel_sign_in().await)
 }
 
-/// Sign this computer out. The running media server stops serving new
-/// requests only when the app next starts; the window returns to sign-in.
+/// Sign this computer out. The media server stops serving at once (streams
+/// in progress end, new requests are refused) and the window returns to
+/// sign-in; signing in again starts it without a relaunch.
 #[tauri::command]
 async fn account_sign_out<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<gui_account::AccountStatus, String> {
     let account = account_state(&app).ok_or("sign-in is not required in this build")?;
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Some(core) = state.core.get() {
-            core.set_account_token(None);
-        }
+    let (status, token) = account.sign_out_locally().await;
+    sync_core_with_account(&app).await;
+    if let Some(token) = token {
+        // Revoking needs the network; the server has already stopped.
+        tauri::async_runtime::spawn(async move { account.revoke(&token).await });
     }
-    Ok(account.sign_out().await)
+    Ok(status)
 }
 
 #[tauri::command]
@@ -6006,8 +6112,12 @@ fn main() {
                 let data_dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
                 app.manage(Arc::new(gui_account::AccountState::new(
                     data_dir,
-                    configured_rendezvous_url(),
+                    gui_account::service_url_for_build(
+                        cfg!(debug_assertions),
+                        configured_rendezvous_url(),
+                    ),
                 )));
+                spawn_account_recheck(app.handle().clone());
             } else {
                 tracing::warn!("SWARM account sign-in is disabled (debug build, SWARM_ACCOUNT_GATE=off)");
             }

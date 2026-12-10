@@ -57,6 +57,7 @@ socket2 = "0.6"
 # the QUIC listener and LAN pairing, not just from the Tauri GUI's opt-in
 # MCP feature — see http_media.rs.
 axum = { version = "0.8" }
+http-body = "1"
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }

@@ -453,6 +453,7 @@ pub async fn serve(core: Arc<ServerCore>, port: u16, access_token: String) -> st
     let addr: SocketAddr = ([0, 0, 0, 0], port).into();
     let session_manager = Arc::new(LocalSessionManager::default());
     let config = StreamableHttpServerConfig::default().disable_allowed_hosts();
+    let gate_core = Arc::clone(&core);
     let service = StreamableHttpService::new(
         move || Ok(McpServer::new(Arc::clone(&core))),
         session_manager,
@@ -464,10 +465,23 @@ pub async fn serve(core: Arc<ServerCore>, port: u16, access_token: String) -> st
             .layer(middleware::from_fn_with_state(
                 Arc::<str>::from(access_token),
                 require_access_token,
-            ));
+            ))
+            .layer(middleware::from_fn_with_state(gate_core, require_serving));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(port, "MCP server listening");
     axum::serve(listener, router).await
+}
+
+/// Nothing is answered while the media server is stopped (signed out of SWARM).
+async fn require_serving(
+    State(core): State<Arc<ServerCore>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !core.is_serving() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(next.run(request).await)
 }
 
 async fn require_access_token(

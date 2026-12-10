@@ -11,6 +11,14 @@ closing the window hides it to the tray, while **Quit SWARM** ends the process.
 Background work therefore continues while hidden and must recover from a real
 quit, crash, upgrade, or reboot.
 
+The core can also be *stopped without quitting*: when the SWARM sign-in ends
+(sign-out, or a 401/403 on the 15-minute recheck) `gui.rs`'s
+`sync_core_with_account` calls `ServerCore::stop_serving` and pauses the
+subtitle and credits workers in memory; signing in again calls
+`resume_serving` and restores their saved settings. A new long-running worker
+must be paused and restored there too, and anything that talks to clients or
+the SWARM service must check `ServerCore::is_serving()`.
+
 ## Persist the work, not only its percentage
 
 Use `library.sqlite` through `swarm_media::store::Library`. Model a worker with

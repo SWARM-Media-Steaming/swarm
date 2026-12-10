@@ -5845,6 +5845,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "http-body",
  "keepawake",
  "keyring",
  "mdns-sd",

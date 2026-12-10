@@ -1247,6 +1247,27 @@ impl TranscodeManager {
         self.remove_session(session_id);
     }
 
+    /// Ends every session at once: running ffmpeg processes are killed, their
+    /// segment folders removed, and every bandwidth reservation freed. A
+    /// request already reading a session's file sees it as gone on its next
+    /// lookup. Used when the media server stops serving altogether (the
+    /// desktop app was signed out of its SWARM account). Returns how many
+    /// sessions were ended.
+    pub fn cancel_all_sessions(&self) -> usize {
+        let removed: Vec<Session> = {
+            let mut state = self.state.lock().unwrap();
+            state.owners.clear();
+            state.claimed.clear();
+            state.sessions.drain().map(|(_, session)| session).collect()
+        };
+        let count = removed.len();
+        for session in removed {
+            session.cancelled.store(true, Ordering::Relaxed);
+            Self::cleanup_removed_session(Some(session));
+        }
+        count
+    }
+
     // Bandwidth only — deliberately not gated on max_sessions here. This is
     // called once at the top of plan() before direct-vs-HLS is decided, and
     // max_sessions models concurrent *ffmpeg processes*, which a direct-play
@@ -2669,6 +2690,29 @@ mod tests {
     use super::*;
     use swarm_core::capability::CapabilityProfile;
     use swarm_core::peer::{AudioStreamInfo, MediaKind, VideoStreamInfo};
+
+    #[test]
+    fn cancel_all_sessions_ends_every_session_and_frees_its_bandwidth() {
+        let sessions = std::env::temp_dir().join(format!("swarm-cancel-all-test-{}", session_id()));
+        let manager = TranscodeManager::new(TranscodeConfig::disabled(sessions));
+        let first = manager
+            .reserve(SessionKind::Direct { entry_key: "a".into() }, 100, false, false, Some("tv-1"), true)
+            .unwrap();
+        let second = manager
+            .reserve(SessionKind::Direct { entry_key: "b".into() }, 200, false, false, Some("tv-2"), true)
+            .unwrap();
+        assert!(manager.open_direct(&first).is_some());
+        assert_eq!(manager.active_sessions(), 2);
+        assert_eq!(manager.reserved_bps(), 300);
+
+        assert_eq!(manager.cancel_all_sessions(), 2);
+
+        assert_eq!(manager.active_sessions(), 0);
+        assert_eq!(manager.reserved_bps(), 0);
+        assert!(manager.open_direct(&first).is_none());
+        assert!(manager.open_direct(&second).is_none());
+        assert_eq!(manager.cancel_all_sessions(), 0);
+    }
 
     #[test]
     fn software_update_waits_for_playback_and_closes_admission() {

@@ -48,6 +48,13 @@ impl StunClient {
         }
     }
 
+    /// The service address every request from this client goes to (without
+    /// a trailing slash). Lets a caller check which origin a credential
+    /// would be sent to before handing it over.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     /// Redeem a single-use join code, submitting device metadata and the
     /// device's certificate fingerprint (the TOFU trust anchor for every
     /// later peer connection).

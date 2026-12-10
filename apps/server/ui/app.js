@@ -53,9 +53,11 @@ const TOAST_ICONS = { success: "bi-check-circle-fill", warning: "bi-exclamation-
 
 function showToast(message, type = "success", opts = {}) {
   // The server refuses to run without a signed-in account; send the user back
-  // to the sign-in screen instead of showing the raw error code.
+  // to the sign-in screen instead of showing the raw error code. The backend
+  // already knows why (sign-out, or a rejected recheck), so this asks for its
+  // current status rather than contacting SWARM again on every failed call.
   if (String(message).includes("account_required") && typeof refreshAccountStatus === "function") {
-    void refreshAccountStatus(true);
+    void refreshAccountStatus(false);
     return;
   }
   const stack = document.getElementById("toastStack");
@@ -692,7 +694,7 @@ function renderAccountGate(status) {
     signed_out: ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."],
     waiting: ["Finish signing in", "We opened SWARM in your browser. Sign in there and approve this computer; this window continues on its own."],
     unreachable: ["Can't reach SWARM", "SWARM needs to confirm your sign-in each time it starts. Check your internet connection, then try again."],
-    disabled: ["Account disabled", "This SWARM account has been disabled. Contact your SWARM administrator, or sign in with another account."],
+    disabled: ["Account disabled", "This SWARM account has been disabled, so this media server is not serving media. Contact your SWARM administrator, or sign in with another account."],
   }[phase] || ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."];
   title.textContent = copy[0];
   // The backend's own message (e.g. why a sign-in failed) beats the generic copy.
@@ -780,12 +782,18 @@ document.getElementById("accountDashboardBtn").addEventListener("click", async (
     showToast(`Could not open your SWARM account: ${err}`, "error");
   }
 });
+// Signing out stops the media server at once, so ask first.
+const SIGN_OUT_CONFIRM =
+  "Sign out of SWARM? The media server stops right away: anything playing on your TVs stops, " +
+  "and nothing is served until you sign in again.";
+
 document.getElementById("accountSignOutBtn").addEventListener("click", async event => {
   const button = event.currentTarget;
+  if (!confirm(SIGN_OUT_CONFIRM)) return;
   button.disabled = true;
   try {
     const status = await invoke("account_sign_out");
-    showToast("Signed out. Sign in again to keep serving media after SWARM restarts.", "success");
+    showToast("Signed out. The media server has stopped; sign in again to start it.", "success");
     accountStatus = status;
     renderAccountFoot(status);
     renderAccountGate(status);

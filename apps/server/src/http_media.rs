@@ -321,6 +321,9 @@ struct AppState {
     http_ca_pem: Option<String>,
     /// Live SWARM-link status for `/health`.
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
+    /// `false` while the media server is stopped (signed out of SWARM); see
+    /// [`require_serving`].
+    serving: tokio::sync::watch::Receiver<bool>,
 }
 
 /// `.0` is the paired device's display name (dashboard/log label); `.1` is
@@ -345,6 +348,7 @@ pub async fn start(
     bind: SocketAddr,
     tls: Option<HttpMediaTlsConfig>,
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
+    serving: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<HttpMediaService> {
     let pairing = Arc::new(Mutex::new(PairingState::default()));
     let pair_limiter = Arc::new(AllocationLimiter::new(20, Duration::from_secs(3600)));
@@ -356,6 +360,7 @@ pub async fn start(
         pair_limiter,
         http_ca_pem,
         link_status,
+        serving,
     };
 
     let pairing_routes = Router::new()
@@ -425,7 +430,11 @@ pub async fn start(
     // route additionally logs the calling device's name via
     // `resolve_and_respond`'s own `tracing::info!`, since `AuthenticatedDevice`
     // isn't resolved yet at the point this layer runs.
-    let app = app.layer(TraceLayer::new_for_http()).with_state(state);
+    // Outermost after tracing: while the server is stopped nothing below runs.
+    let app = app
+        .layer(middleware::from_fn_with_state(state.clone(), require_serving))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
 
     let listener = TcpListener::bind(bind).await?;
     let local_addr = listener.local_addr()?;
@@ -493,6 +502,76 @@ async fn start_tls_listener(app: Router, config: HttpMediaTlsConfig) -> std::io:
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     let link = state.link_status.borrow().public();
     Json(serde_json::json!({ "ok": true, "swarm_link": link }))
+}
+
+/// Refuses every request with `503` while the media server is stopped (the
+/// desktop app was signed out of SWARM), and cuts off a response that is
+/// still streaming when it stops: the body ends with an error, so the
+/// connection is dropped instead of finishing a download or a segment.
+async fn require_serving(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !*state.serving.borrow() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let response = next.run(request).await;
+    let (parts, body) = response.into_parts();
+    Response::from_parts(parts, stop_with_server(body, state.serving.clone()))
+}
+
+fn stop_with_server(
+    body: axum::body::Body,
+    mut serving: tokio::sync::watch::Receiver<bool>,
+) -> axum::body::Body {
+    axum::body::Body::new(StopWithServer {
+        inner: body,
+        stopped: Box::pin(async move {
+            if serving.wait_for(|serving| !*serving).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }),
+        ended: false,
+    })
+}
+
+/// A response body that fails as soon as the media server stops serving.
+/// Keeps the inner body's size hint, so `Content-Length` is unchanged.
+struct StopWithServer {
+    inner: axum::body::Body,
+    stopped: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ended: bool,
+}
+
+impl http_body::Body for StopWithServer {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = &mut *self;
+        if this.ended {
+            return std::task::Poll::Ready(None);
+        }
+        if std::future::Future::poll(this.stopped.as_mut(), cx).is_ready() {
+            this.ended = true;
+            return std::task::Poll::Ready(Some(Err(axum::Error::new(std::io::Error::other(
+                "media server stopped",
+            )))));
+        }
+        http_body::Body::poll_frame(std::pin::Pin::new(&mut this.inner), cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.ended || http_body::Body::is_end_stream(&self.inner)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.inner)
+    }
 }
 
 async fn require_lan(
@@ -894,6 +973,34 @@ async fn resolve_and_respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_streaming_body_fails_as_soon_as_the_server_stops() {
+        use futures_util::StreamExt;
+        let (serving_tx, serving_rx) = tokio::sync::watch::channel(true);
+        let endless = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"chunk")), ()))
+        });
+        let body = stop_with_server(axum::body::Body::from_stream(endless), serving_rx);
+        let mut data = body.into_data_stream();
+        for _ in 0..3 {
+            assert!(data.next().await.expect("a chunk").is_ok());
+        }
+        serving_tx.send_replace(false);
+        let next = tokio::time::timeout(Duration::from_secs(5), data.next())
+            .await
+            .expect("the body must end promptly once the server stops");
+        assert!(matches!(next, Some(Err(_))), "the stream must fail, not finish cleanly");
+        assert!(data.next().await.is_none());
+    }
+
+    #[test]
+    fn the_stop_wrapper_keeps_the_body_length() {
+        let (_serving_tx, serving_rx) = tokio::sync::watch::channel(true);
+        let body = stop_with_server(axum::body::Body::from("hello"), serving_rx);
+        assert_eq!(http_body::Body::size_hint(&body).exact(), Some(5));
+    }
 
     fn ip() -> IpAddr {
         "192.168.1.20".parse().unwrap()

@@ -122,6 +122,7 @@ One file per category under `apps/server/src/gui_tests/`:
 | `tv_pairing.rs` | `approve_lan_pairing`'s real invalid/expired-code error path; `list_local_peers` on a fresh core. A real pairing handshake needs a real TV on the LAN — that's `swarm-tv-uat-suite`'s job, not this suite's. |
 | `notifications_and_errors.rs` | `list_client_errors`/`resolve_client_error`/`clear_client_errors`, seeded through `Library::record_client_error` — the same write path a real client's error report takes over the wire, just without needing a real TV to send one. |
 | `metadata_editing.rs` | `set_manual_metadata` overriding title/genres/overview/rating on a real scanned entry, and its real (surprising) no-op-not-error behavior on an unknown entry key — see below. |
+| `account_gate.rs` | Issue #593. Registers a real `AccountState` on top of the (still ungated) harness against a local fake `whoami`, then proves: sign-out closes an open QUIC connection, refuses new QUIC/HTTP requests and returns `account_required`; signing in again resumes the same core; a 401/403 recheck stops it with the right phase; a 5xx, timeout or refused connection keeps it serving with the token on disk. |
 | `mcp_tokens.rs` | `generate_mcp_access_token` (persistence, rotation to a fresh value each call) and `set_mcp_enabled`'s toggle persistence. |
 
 Not covered, deliberately: subtitle generation/transcription (needs a real

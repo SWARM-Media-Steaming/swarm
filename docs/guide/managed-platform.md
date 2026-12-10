@@ -25,6 +25,23 @@ account requirement is enabled, owners of newly created remote swarms register
 before approving remote pairings. Existing remote swarms keep their pairing
 workflow.
 
+## Signing in to the media server
+
+The media server needs a signed-in SWARM account to open and to keep running.
+Choose **Sign in with browser**, approve the computer on
+https://stun.swarm-media.tv, and the window continues on its own.
+
+- **Sign out** (bottom of the sidebar) stops the server at once: anything
+  playing on your TVs stops and nothing is served until you sign in again. The
+  app asks first. Signing back in starts the server without restarting the app.
+- While running, the server confirms the sign-in with SWARM every 15 minutes,
+  even when its window is hidden to the tray. If the computer was signed out
+  from the account page, or the account was disabled, the server stops and the
+  window shows why.
+- If SWARM cannot be reached, a running server keeps streaming and keeps its
+  sign-in. Only starting the app needs the service; it shows **Try again**
+  until the service answers.
+
 ## Privacy and retention
 
 SWARM uses email for sign-in, verification and recovery. The hosted service stores

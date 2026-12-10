@@ -3283,6 +3283,41 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_593_inflight_transcode/Cargo.toml",
+        "--test",
+        "issue_593_inflight_transcode",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-593-inflight-transcode-at-sign-out",
+      "name": "Adversarial: issue #593 signing out leaves no transcode running, including one started by a playback request in flight at sign-out",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo",
+          "ffmpeg"
+        ],
+        "files": [
+          "tests/adversarial/issue_593_inflight_transcode/Cargo.toml",
+          "tests/adversarial/issue_593_inflight_transcode/tests/issue_593_inflight_transcode.rs",
+          "apps/server/src/http_media.rs",
+          "apps/server/src/lib.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

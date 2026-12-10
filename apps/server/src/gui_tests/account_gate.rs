@@ -172,6 +172,9 @@ async fn connect_peer(core: &ServerCore) -> Result<quinn::Connection, String> {
 
 async fn assert_stopped(gated: &Gated) {
     assert!(!gated.core.is_serving(), "the core must stop serving");
+    let transcodes = gated.core.media_service().transcode_manager();
+    assert!(transcodes.is_stopped(), "no playback or transcode may start");
+    assert_eq!(transcodes.active_sessions(), 0);
     assert_eq!(health_status(gated.core.http_media_addr).await, Some(503), "HTTP media must refuse requests");
     let app = gated.app();
     let err = app.state::<AppState>().core(&app).await.err();
@@ -180,6 +183,10 @@ async fn assert_stopped(gated: &Gated) {
 
 async fn assert_running(gated: &Gated) {
     assert!(gated.core.is_serving(), "the core must keep serving");
+    assert!(
+        !gated.core.media_service().transcode_manager().is_stopped(),
+        "playback must be admitted"
+    );
     assert_eq!(health_status(gated.core.http_media_addr).await, Some(200));
     let app = gated.app();
     let core = app.state::<AppState>().core(&app).await.expect("commands keep working");

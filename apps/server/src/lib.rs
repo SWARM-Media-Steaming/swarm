@@ -2552,16 +2552,17 @@ impl ServerCore {
     /// Stops everything this server serves, without tearing the core down:
     /// open QUIC connections (LAN, remote and hole-punched) are closed and new
     /// ones refused, HTTP media requests in flight are cut off and new ones
-    /// answered `503`, every playback and transcode session ends, LAN
-    /// activation stops answering, the LAN advertisement is withdrawn, and the
-    /// SWARM link goes offline. The library, settings and saved link are kept
-    /// so [`Self::resume_serving`] can bring everything back without a
-    /// restart. Idempotent.
+    /// answered `503`, every playback and transcode session ends and none
+    /// can start (not even for a request that was already being handled when
+    /// this ran), LAN activation stops answering, the LAN advertisement is
+    /// withdrawn, and the SWARM link goes offline. The library, settings and
+    /// saved link are kept so [`Self::resume_serving`] can bring everything
+    /// back without a restart. Idempotent.
     pub fn stop_serving(&self) {
         if !self.serving.send_replace(false) {
             return;
         }
-        let sessions = self.service.transcode_manager().cancel_all_sessions();
+        let sessions = self.service.transcode_manager().stop();
         self.lan_service.suspend();
         self.retire_signaling();
         tracing::info!(sessions, "media server stopped serving");
@@ -2571,6 +2572,12 @@ impl ServerCore {
     /// advertisement is re-announced, and the SWARM link reconnects now
     /// rather than at the supervisor's next tick. Idempotent.
     pub fn resume_serving(&self) {
+        if self.is_serving() {
+            return;
+        }
+        // Admit playback before the listeners do, so the first request after
+        // sign-in is not refused.
+        self.service.transcode_manager().resume();
         if self.serving.send_replace(true) {
             return;
         }

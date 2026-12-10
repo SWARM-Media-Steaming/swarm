@@ -49,6 +49,8 @@ async fn spawn_stun_server_with_reflector() -> (String, SocketAddr) {
         managed_swarm_lease_secs: 2_592_000,
         managed_swarm_max_clients: 20,
         smtp: None,
+        admin_emails: Vec::new(),
+        secret_key: None,
     };
     let state = Arc::new(AppState {
         db,
@@ -63,7 +65,12 @@ async fn spawn_stun_server_with_reflector() -> (String, SocketAddr) {
             5,
             std::time::Duration::from_secs(3600),
         ),
+        desktop_auth_allocations: stun_server::security::AllocationLimiter::new(
+            30,
+            std::time::Duration::from_secs(3600),
+        ),
         mailer: Mailer::from_config(None),
+        http: reqwest::Client::new(),
     });
     let router = build_router(state, None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

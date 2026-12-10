@@ -223,7 +223,7 @@ pub async fn provision(
     let mut tx = state.db.begin().await?;
     let (user_id, status) = if is_new {
         let user_id = new_id();
-        sqlx::query("INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)")
+        sqlx::query("INSERT INTO users (id, email, password_hash, email_verified_at, created_at, is_managed, has_password) VALUES ($1, $2, $3, $4, $5, TRUE, FALSE)")
             .bind(&user_id)
             .bind(format!("managed+{}@internal.invalid", req.swarm_id))
             .bind(token_hash(&generate_token()))
@@ -578,5 +578,26 @@ pub async fn activation_status(
         device_id,
         swarm,
         expires_at: rfc3339(expires),
+    }))
+}
+
+#[utoipa::path(post, path = "/api/v1/managed-swarms/account", request_body = swarm_core::rest::ClaimManagedSwarmAccountRequest,
+    responses((status = 200, body = crate::routes::auth::StatusResponse)), security(("bearerAuth" = [])), tag = "managed swarms")]
+pub async fn claim_account(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(req): Json<swarm_core::rest::ClaimManagedSwarmAccountRequest>,
+) -> ApiResult<Json<crate::routes::auth::StatusResponse>> {
+    let (swarm_id, _) = owner_swarm(&state, &headers).await?;
+    let user = crate::routes::desktop::resolve_desktop_token(&state, &req.desktop_token).await?;
+    // The synthetic owner stays the technical owner so lease expiry keeps
+    // reclaiming storage; the account owner is who the swarm belongs to.
+    sqlx::query("UPDATE swarms SET account_user_id = $1 WHERE id = $2")
+        .bind(&user.user_id)
+        .bind(&swarm_id)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(crate::routes::auth::StatusResponse {
+        status: "ok".into(),
     }))
 }

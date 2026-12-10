@@ -5731,9 +5731,11 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "stun-server"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "argon2",
  "axum",
  "axum-extra",
+ "base64 0.22.1",
  "futures-util",
  "hex",
  "hmac",
@@ -5753,6 +5755,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "utoipa-swagger-ui",
 ]

@@ -1,0 +1,81 @@
+//! Account bookkeeping shared by password, provider, and desktop sign-in:
+//! login history, the bootstrap administrator list, and request metadata.
+
+use crate::config::Config;
+use crate::db::now;
+use axum::http::HeaderMap;
+use sqlx::PgPool;
+use std::net::SocketAddr;
+
+/// Sign-in history older than this is pruned as new events arrive.
+const LOGIN_EVENT_RETENTION_SECS: i64 = 180 * 24 * 3600;
+
+pub fn is_bootstrap_admin(config: &Config, email: &str) -> bool {
+    let email = email.trim().to_lowercase();
+    config.admin_emails.contains(&email)
+}
+
+/// Grant administrator rights to every verified account on the bootstrap
+/// list. Verification is required so nobody can claim admin by registering
+/// the address first. Runs at startup and whenever an email is verified.
+pub async fn sync_bootstrap_admins(db: &PgPool, config: &Config) -> sqlx::Result<()> {
+    if config.admin_emails.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE users SET is_admin = TRUE WHERE is_admin = FALSE AND email = ANY($1) \
+         AND email_verified_at IS NOT NULL AND is_managed = FALSE",
+    )
+    .bind(&config.admin_emails)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Client address and a bounded user-agent string for the login history.
+pub fn client_meta(headers: &HeaderMap, addr: &SocketAddr) -> (String, String) {
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(300)
+        .collect();
+    (addr.ip().to_string(), ua)
+}
+
+/// Record one sign-in attempt for a known account. Successful attempts also
+/// bump the account's login counter and last-login time.
+pub async fn record_login(
+    db: &PgPool,
+    user_id: &str,
+    method: &str,
+    success: bool,
+    ip: &str,
+    user_agent: &str,
+) -> sqlx::Result<()> {
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO login_events (user_id, at, method, success, ip, user_agent) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(user_id)
+    .bind(ts)
+    .bind(method)
+    .bind(success)
+    .bind(ip)
+    .bind(user_agent)
+    .execute(db)
+    .await?;
+    if success {
+        sqlx::query("UPDATE users SET last_login_at = $1, login_count = login_count + 1 WHERE id = $2")
+            .bind(ts)
+            .bind(user_id)
+            .execute(db)
+            .await?;
+    }
+    sqlx::query("DELETE FROM login_events WHERE at < $1")
+        .bind(ts - LOGIN_EVENT_RETENTION_SECS)
+        .execute(db)
+        .await?;
+    Ok(())
+}

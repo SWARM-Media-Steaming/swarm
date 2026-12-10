@@ -25,6 +25,28 @@ pub struct Config {
     pub managed_swarm_max_clients: i64,
     /// Email delivery is disabled when no SMTP transport is configured.
     pub smtp: Option<SmtpConfig>,
+    /// Accounts with these (lowercased) emails are always administrators,
+    /// once the email is verified. `SWARM_ADMIN_EMAILS` (comma separated)
+    /// replaces the default list.
+    pub admin_emails: Vec<String>,
+    /// 32-byte key that encrypts sign-in provider secrets at rest
+    /// (`SWARM_SECRET_KEY`, 64 hex chars). `None` disables saving provider
+    /// secrets; already-saved providers stay unusable until it is set.
+    pub secret_key: Option<[u8; 32]>,
+}
+
+pub const DEFAULT_ADMIN_EMAILS: &[&str] = &["mr_jerrodh@hotmail.com"];
+
+pub fn parse_admin_emails(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|email| email.trim().to_lowercase())
+        .filter(|email| !email.is_empty())
+        .collect()
+}
+
+pub fn parse_secret_key(raw: &str) -> Option<[u8; 32]> {
+    let bytes = hex::decode(raw.trim()).ok()?;
+    bytes.try_into().ok()
 }
 
 #[derive(Clone)]
@@ -60,6 +82,16 @@ impl Config {
             managed_swarm_lease_secs: 30 * 24 * 3600,
             managed_swarm_max_clients: 20,
             smtp: SmtpConfig::from_env(),
+            admin_emails: std::env::var("SWARM_ADMIN_EMAILS")
+                .map(|raw| parse_admin_emails(&raw))
+                .unwrap_or_else(|_| DEFAULT_ADMIN_EMAILS.iter().map(|e| e.to_string()).collect()),
+            secret_key: std::env::var("SWARM_SECRET_KEY").ok().and_then(|raw| {
+                let key = parse_secret_key(&raw);
+                if key.is_none() {
+                    tracing::error!("SWARM_SECRET_KEY must be 64 hex characters; provider secrets disabled");
+                }
+                key
+            }),
         }
     }
 

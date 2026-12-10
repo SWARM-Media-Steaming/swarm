@@ -14,6 +14,9 @@ pub struct AppState {
     pub blocker: BruteForceBlocker,
     pub activation_allocations: AllocationLimiter,
     pub managed_swarm_allocations: AllocationLimiter,
+    pub desktop_auth_allocations: AllocationLimiter,
+    /// Outbound HTTPS client for sign-in provider token and user-info calls.
+    pub http: reqwest::Client,
     pub mailer: Mailer,
 }
 

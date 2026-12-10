@@ -90,9 +90,13 @@ pub async fn connect_scratch_db(
     admin_url: &str,
     label: &str,
 ) -> sqlx::Result<(PgPool, ScratchDb)> {
+    // The clock alone is not unique enough: concurrent tests can start in
+    // the same microsecond on macOS, so a process-wide counter breaks ties.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let suffix = format!(
-        "{}_{}_{}",
+        "{}_{}_{}_{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -294,6 +298,9 @@ async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
     ))
     .execute(pool)
     .await?;
+    sqlx::raw_sql(include_str!("../migrations/0006_accounts.sql"))
+    .execute(pool)
+    .await?;
 
     // Smoke check: every table the application touches must exist, so a
     // half-applied schema fails fast instead of surfacing as odd runtime errors.
@@ -328,10 +335,17 @@ async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
         "daily_connection_reports",
         "daily_peak_connections",
         "daily_population",
+        "login_events",
+        "oauth_providers",
+        "oauth_identities",
+        "oauth_states",
+        "desktop_auth_flows",
+        "desktop_sessions",
+        "lan_clients",
     ] {
         if !tables.iter().any(|t| t == expected) {
             return Err(sqlx::Error::Protocol(
-                format!("database is missing expected table {expected}").into(),
+                format!("database is missing expected table {expected}"),
             ));
         }
     }

@@ -24,6 +24,28 @@
   </div>
 </section>
 
+<div id="accountGateView" class="d-none">
+  <div class="onboarding-shell">
+  <div class="panel centered-card account-gate">
+    <div class="onboarding-brand"><img src="badge.png" alt="" class="brand-mark"><span>SWARM SERVER</span></div>
+    <p class="eyebrow">SWARM ACCOUNT</p>
+    <h2 id="accountGateTitle">Sign in to SWARM</h2>
+    <p id="accountGateMessage" class="muted" role="status" aria-live="polite">Sign in with your SWARM account to start this media server.</p>
+    <div id="accountGateCode" class="account-code d-none">
+      <span class="muted">Confirm this code in your browser</span>
+      <strong id="accountGateCodeValue" class="mono"></strong>
+    </div>
+    <div class="onboarding-root-actions">
+      <button id="accountSignInBtn" class="primary-button"><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i>Sign in with browser</button>
+      <button id="accountReopenBtn" class="secondary-button d-none"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>Open the page again</button>
+      <button id="accountCancelBtn" class="secondary-button d-none"><i class="bi bi-x-lg" aria-hidden="true"></i>Cancel</button>
+      <button id="accountRetryBtn" class="secondary-button d-none"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Try again</button>
+    </div>
+    <p id="accountGateSignupHint" class="muted compact-help">No account yet? The sign-in page lets you create one for free.</p>
+  </div>
+  </div>
+</div>
+
 <div id="onboardFolderView" class="d-none">
   <div class="onboarding-shell">
   <div class="panel centered-card">
@@ -69,6 +91,13 @@
       <button id="tabBtn-about" class="nav-item" data-view-target="about" aria-label="About" title="About"><i class="bi bi-info-circle-fill nav-icon"></i><span>About</span></button>
     </nav>
     <div class="sidebar-foot">
+      <div id="accountFoot" class="account-foot d-none">
+        <span id="accountFootEmail" class="account-foot-email" title=""></span>
+        <div class="account-foot-actions">
+          <button id="accountDashboardBtn" class="text-button" title="Open your SWARM account in the browser"><i class="bi bi-person-circle" aria-hidden="true"></i><span>SWARM account</span></button>
+          <button id="accountSignOutBtn" class="text-button" title="Sign this computer out of SWARM"><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span>Sign out</span></button>
+        </div>
+      </div>
       <div class="machine-state"><span class="pulse-dot"></span><span>Serving from this computer</span></div>
       <button id="hideToTrayBtn" class="text-button" title="Hide this window; the media server will keep running"><i class="bi bi-dash-square"></i><span id="hideToTrayLabel">Hide to system tray</span></button>
       <div id="sidebarVersion" class="sidebar-version muted"></div>

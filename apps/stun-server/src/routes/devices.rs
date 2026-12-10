@@ -35,7 +35,51 @@ pub struct MyDevice {
     pub online: bool,
     pub last_seen_at: Option<String>,
     pub swarms: Vec<SwarmSummary>,
+    pub app_version: String,
+    /// TVs paired with this media server on its local network, as it last
+    /// reported them. Empty for clients.
+    pub lan_clients: Vec<LanClientView>,
 }
+
+#[derive(Serialize, ToSchema)]
+pub struct LanClientView {
+    pub name: String,
+    pub transport: String,
+    pub platform: String,
+    pub paired_at: String,
+    pub last_seen_at: Option<String>,
+    pub reported_at: String,
+}
+
+pub(crate) async fn lan_clients_for(
+    state: &SharedState,
+    server_device_id: &str,
+) -> ApiResult<Vec<LanClientView>> {
+    let rows: Vec<(String, String, String, i64, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT name, transport, platform, paired_at, last_seen_at, reported_at FROM lan_clients \
+         WHERE server_device_id = $1 ORDER BY COALESCE(last_seen_at, paired_at) DESC",
+    )
+    .bind(server_device_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, transport, platform, paired_at, last_seen_at, reported_at)| LanClientView {
+            name,
+            transport,
+            platform,
+            paired_at: rfc3339(paired_at),
+            last_seen_at: last_seen_at.map(rfc3339),
+            reported_at: rfc3339(reported_at),
+        })
+        .collect())
+}
+
+/// Devices the signed-in person can see and manage: their own, plus every
+/// member of a media-server swarm attached to their account.
+const VISIBLE_DEVICE_FILTER: &str = "d.revoked_at IS NULL AND (d.user_id = $1 OR d.id IN ( \
+     SELECT sd.device_id FROM swarm_devices sd JOIN swarms s ON s.id = sd.swarm_id \
+     WHERE s.account_user_id = $1))";
 
 #[derive(Serialize, ToSchema)]
 pub struct MyDevicesResponse {
@@ -302,15 +346,20 @@ pub async fn my_devices(
     jar: CookieJar,
 ) -> ApiResult<Json<MyDevicesResponse>> {
     let user = require_session(&state, &jar).await?;
-    let rows: Vec<(String, String, String, String, Option<i64>)> = sqlx::query_as(
-        "SELECT id, name, device_type, platform, last_seen_at FROM devices \
-         WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at",
-    )
+    let rows: Vec<(String, String, String, String, Option<i64>, String)> = sqlx::query_as(&format!(
+        "SELECT d.id, d.name, d.device_type, d.platform, d.last_seen_at, d.app_version FROM devices d \
+         WHERE {VISIBLE_DEVICE_FILTER} ORDER BY d.created_at"
+    ))
     .bind(&user.user_id)
     .fetch_all(&state.db)
     .await?;
     let mut devices = Vec::with_capacity(rows.len());
-    for (device_id, name, device_type, platform, last_seen_at) in rows {
+    for (device_id, name, device_type, platform, last_seen_at, app_version) in rows {
+        let lan_clients = if device_type == "client" {
+            Vec::new()
+        } else {
+            lan_clients_for(&state, &device_id).await?
+        };
         let swarms: Vec<(String, String)> = sqlx::query_as(
             "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id WHERE sd.device_id = $1",
         )
@@ -327,6 +376,8 @@ pub async fn my_devices(
                 .into_iter()
                 .map(|(id, name)| SwarmSummary { id, name })
                 .collect(),
+            app_version,
+            lan_clients,
             device_id,
         });
     }
@@ -343,10 +394,28 @@ pub async fn revoke(
 ) -> ApiResult<Json<super::auth::StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
-    let updated = sqlx::query("UPDATE devices SET revoked_at = $1 WHERE id = $2 AND user_id = $3")
+    let visible: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT d.id FROM devices d WHERE d.id = $2 AND {VISIBLE_DEVICE_FILTER}"
+    ))
+    .bind(&user.user_id)
+    .bind(&device_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if visible.is_none() {
+        return Err(AppError::not_found("no such device"));
+    }
+    revoke_device(&state, &device_id).await?;
+    Ok(Json(super::auth::StatusResponse {
+        status: "ok".into(),
+    }))
+}
+
+/// Revoke a device: its token stops working, it leaves every roster, and
+/// any live signaling session is told why. Shared with the admin page.
+pub(crate) async fn revoke_device(state: &SharedState, device_id: &str) -> ApiResult<()> {
+    let updated = sqlx::query("UPDATE devices SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL")
         .bind(now())
-        .bind(&device_id)
-        .bind(&user.user_id)
+        .bind(device_id)
         .execute(&state.db)
         .await?;
     if updated.rows_affected() == 0 {
@@ -354,19 +423,17 @@ pub async fn revoke(
     }
     // Drop it from rosters and kick any live signaling session.
     sqlx::query("DELETE FROM swarm_devices WHERE device_id = $1")
-        .bind(&device_id)
+        .bind(device_id)
         .execute(&state.db)
         .await?;
     state.hub.send_to(
-        &device_id,
+        device_id,
         swarm_core::signal::SignalMessage::Error {
             code: "revoked".into(),
             message: "device was revoked".into(),
         },
     );
-    Ok(Json(super::auth::StatusResponse {
-        status: "ok".into(),
-    }))
+    Ok(())
 }
 
 #[utoipa::path(patch, path = "/api/v1/devices/{device_id}/metadata", request_body = MetadataPatchRequest,
@@ -412,6 +479,61 @@ pub async fn patch_metadata(
             .await?;
         }
     }
+    Ok(Json(super::auth::StatusResponse {
+        status: "ok".into(),
+    }))
+}
+
+const MAX_LAN_CLIENTS: usize = 200;
+
+#[utoipa::path(put, path = "/api/v1/devices/{device_id}/lan-clients", request_body = swarm_core::rest::LanClientsReport,
+    responses((status = 200, body = super::auth::StatusResponse)), security(("bearerAuth" = [])), tag = "devices")]
+pub async fn report_lan_clients(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Json(req): Json<swarm_core::rest::LanClientsReport>,
+) -> ApiResult<Json<super::auth::StatusResponse>> {
+    let device = require_device(&state, &headers).await?;
+    if device.device_id != device_id {
+        return Err(AppError::forbidden("a server may only report its own clients"));
+    }
+    if req.clients.len() > MAX_LAN_CLIENTS {
+        return Err(AppError::bad_request("too_many_clients", "at most 200 LAN clients"));
+    }
+    for client in &req.clients {
+        let ok = |v: &str, max: usize| !v.trim().is_empty() && v.len() <= max;
+        if !ok(&client.client_key, 128)
+            || !ok(&client.name, 80)
+            || !ok(&client.transport, 16)
+            || !ok(&client.platform, 64)
+        {
+            return Err(AppError::bad_request("invalid_client", "LAN client fields are malformed"));
+        }
+    }
+    let ts = now();
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM lan_clients WHERE server_device_id = $1")
+        .bind(&device_id)
+        .execute(&mut *tx)
+        .await?;
+    for client in &req.clients {
+        sqlx::query(
+            "INSERT INTO lan_clients (server_device_id, client_key, name, transport, platform, paired_at, last_seen_at, reported_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+        )
+        .bind(&device_id)
+        .bind(client.client_key.trim())
+        .bind(client.name.trim())
+        .bind(client.transport.trim())
+        .bind(client.platform.trim())
+        .bind(client.paired_at)
+        .bind(client.last_seen_at)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(Json(super::auth::StatusResponse {
         status: "ok".into(),
     }))

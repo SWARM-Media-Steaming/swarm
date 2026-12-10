@@ -100,6 +100,8 @@ impl RunningService {
                     managed_swarm_lease_secs: 2_592_000,
                     managed_swarm_max_clients: 20,
                     smtp: None,
+                    admin_emails: Vec::new(),
+                    secret_key: None,
                 };
                 let state = Arc::new(AppState {
                     db,
@@ -114,7 +116,12 @@ impl RunningService {
                         5,
                         Duration::from_secs(3600),
                     ),
+                    desktop_auth_allocations: stun_server::security::AllocationLimiter::new(
+                        30,
+                        std::time::Duration::from_secs(3600),
+                    ),
                     mailer: Mailer::from_config(None),
+                    http: reqwest::Client::new(),
                 });
                 let router = build_router(state, None);
                 let listener = tokio::net::TcpListener::bind(addr).await.unwrap();

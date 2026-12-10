@@ -117,6 +117,8 @@ async fn import_rendezvous(pool: &PgPool, path: &str) -> sqlx::Result<()> {
             })
             .collect::<sqlx::Result<Vec<_>>>()?
             .join(", ");
+        // Name the columns so ones newer than the snapshot take their defaults.
+        let names = columns.join(", ");
         let additional_filter = if table == "device_metadata" {
             " AND key <> 'peer_addr'"
         } else {
@@ -128,7 +130,7 @@ async fn import_rendezvous(pool: &PgPool, path: &str) -> sqlx::Result<()> {
         let read_rowid =
             format!("SELECT rowid FROM {table} WHERE rowid > $1{additional_filter} ORDER BY rowid LIMIT 1 OFFSET $2");
         let write = format!(
-            "INSERT INTO {table} SELECT * FROM jsonb_populate_recordset(NULL::{table}, $1::jsonb)"
+            "INSERT INTO {table} ({names}) SELECT {names} FROM jsonb_populate_recordset(NULL::{table}, $1::jsonb)"
         );
         let mut last = i64::MIN;
         loop {

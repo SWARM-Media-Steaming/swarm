@@ -256,3 +256,105 @@ mod tests {
         );
     }
 }
+
+/// `POST /api/v1/desktop-auth/start` — the desktop media server begins a
+/// browser sign-in. `code_challenge` is base64url(SHA-256(verifier)) with
+/// no padding; only the app knows the verifier, so only it can redeem the
+/// approved flow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DesktopAuthStartRequest {
+    pub device_name: String,
+    pub machine_id: String,
+    pub platform: String,
+    pub app_version: String,
+    pub code_challenge: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DesktopAuthStartResponse {
+    pub flow_id: String,
+    /// Shown in the app and on the approval page so the person can confirm
+    /// they are approving this computer.
+    pub user_code: String,
+    /// Open this in the system browser.
+    pub verification_url: String,
+    pub expires_in_seconds: u64,
+    pub poll_interval_seconds: u64,
+}
+
+/// `POST /api/v1/desktop-auth/token`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DesktopAuthTokenRequest {
+    pub flow_id: String,
+    pub code_verifier: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopAuthStatus {
+    Pending,
+    Approved,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DesktopAuthTokenResponse {
+    pub status: DesktopAuthStatus,
+    /// Present only when approved: the desktop account token, returned once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<DesktopAccount>,
+}
+
+/// `GET /api/v1/desktop-auth/whoami` (Bearer desktop token).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DesktopAccount {
+    pub email: String,
+    pub is_admin: bool,
+}
+
+/// One TV or other client paired directly with a media server on the local
+/// network, as that server reports it. `client_key` is an opaque, stable
+/// identifier derived by the server (never a credential).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LanClientReport {
+    pub client_key: String,
+    pub name: String,
+    /// `quic` (SWARM TV app) or `http` (HTTP-only clients such as Roku).
+    pub transport: String,
+    pub platform: String,
+    /// Unix seconds.
+    pub paired_at: i64,
+    /// Unix seconds of the last request from this client, if any.
+    #[serde(default)]
+    pub last_seen_at: Option<i64>,
+}
+
+/// `PUT /api/v1/devices/{device_id}/lan-clients` — replaces the server's
+/// whole LAN client list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LanClientsReport {
+    pub clients: Vec<LanClientReport>,
+}
+
+/// `POST /api/v1/managed-swarms/account` (Bearer owner device token):
+/// attach the media server's managed swarm to the signed-in account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ClaimManagedSwarmAccountRequest {
+    pub desktop_token: String,
+}

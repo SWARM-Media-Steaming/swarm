@@ -215,6 +215,26 @@
         }
       }
     },
+    "/api/v1/auth/providers": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "providers",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvidersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/register": {
       "post": {
         "tags": [
@@ -271,6 +291,26 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/resend-verification": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "resend_verification",
         "responses": {
           "200": {
             "description": "",
@@ -365,6 +405,126 @@
         }
       }
     },
+    "/api/v1/desktop-auth/logout": {
+      "post": {
+        "tags": [
+          "desktop sign-in"
+        ],
+        "operationId": "logout",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/desktop-auth/start": {
+      "post": {
+        "tags": [
+          "desktop sign-in"
+        ],
+        "operationId": "start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopAuthStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopAuthStartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/desktop-auth/token": {
+      "post": {
+        "tags": [
+          "desktop sign-in"
+        ],
+        "operationId": "token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopAuthTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopAuthTokenResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/desktop-auth/whoami": {
+      "get": {
+        "tags": [
+          "desktop sign-in"
+        ],
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices/register": {
       "post": {
         "tags": [
@@ -425,6 +585,41 @@
         }
       }
     },
+    "/api/v1/devices/{device_id}/lan-clients": {
+      "put": {
+        "tags": [
+          "devices"
+        ],
+        "operationId": "report_lan_clients",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LanClientsReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices/{device_id}/metadata": {
       "patch": {
         "tags": [
@@ -436,6 +631,41 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MetadataPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/managed-swarms/account": {
+      "post": {
+        "tags": [
+          "managed swarms"
+        ],
+        "operationId": "claim_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimManagedSwarmAccountRequest"
               }
             }
           },
@@ -770,6 +1000,19 @@
           }
         }
       },
+      "ClaimManagedSwarmAccountRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/managed-swarms/account` (Bearer owner device token):\nattach the media server's managed swarm to the signed-in account.",
+        "required": [
+          "desktop_token"
+        ],
+        "properties": {
+          "desktop_token": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateActivationRequest": {
         "type": "object",
         "description": "A TV starts this flow and shows `code` to the user. The access token is a\npre-authorized random credential whose hash alone is stored by the\nservice; it is unusable until the media server approves the activation.",
@@ -839,6 +1082,137 @@
           }
         },
         "additionalProperties": false
+      },
+      "DesktopAccount": {
+        "type": "object",
+        "description": "`GET /api/v1/desktop-auth/whoami` (Bearer desktop token).",
+        "required": [
+          "email",
+          "is_admin"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DesktopAuthStartRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/desktop-auth/start` — the desktop media server begins a\nbrowser sign-in. `code_challenge` is base64url(SHA-256(verifier)) with\nno padding; only the app knows the verifier, so only it can redeem the\napproved flow.",
+        "required": [
+          "device_name",
+          "machine_id",
+          "platform",
+          "app_version",
+          "code_challenge"
+        ],
+        "properties": {
+          "app_version": {
+            "type": "string"
+          },
+          "code_challenge": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopAuthStartResponse": {
+        "type": "object",
+        "required": [
+          "flow_id",
+          "user_code",
+          "verification_url",
+          "expires_in_seconds",
+          "poll_interval_seconds"
+        ],
+        "properties": {
+          "expires_in_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "poll_interval_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "user_code": {
+            "type": "string",
+            "description": "Shown in the app and on the approval page so the person can confirm\nthey are approving this computer."
+          },
+          "verification_url": {
+            "type": "string",
+            "description": "Open this in the system browser."
+          }
+        }
+      },
+      "DesktopAuthStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "expired"
+        ]
+      },
+      "DesktopAuthTokenRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/desktop-auth/token`",
+        "required": [
+          "flow_id",
+          "code_verifier"
+        ],
+        "properties": {
+          "code_verifier": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopAuthTokenResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DesktopAccount"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DesktopAuthStatus"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only when approved: the desktop account token, returned once."
+          }
+        }
       },
       "DeviceRegistration": {
         "type": "object",
@@ -922,6 +1296,95 @@
         },
         "additionalProperties": false
       },
+      "LanClientReport": {
+        "type": "object",
+        "description": "One TV or other client paired directly with a media server on the local\nnetwork, as that server reports it. `client_key` is an opaque, stable\nidentifier derived by the server (never a credential).",
+        "required": [
+          "client_key",
+          "name",
+          "transport",
+          "platform",
+          "paired_at"
+        ],
+        "properties": {
+          "client_key": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last request from this client, if any."
+          },
+          "name": {
+            "type": "string"
+          },
+          "paired_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "platform": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string",
+            "description": "`quic` (SWARM TV app) or `http` (HTTP-only clients such as Roku)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LanClientView": {
+        "type": "object",
+        "required": [
+          "name",
+          "transport",
+          "platform",
+          "paired_at",
+          "reported_at"
+        ],
+        "properties": {
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "paired_at": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "reported_at": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        }
+      },
+      "LanClientsReport": {
+        "type": "object",
+        "description": "`PUT /api/v1/devices/{device_id}/lan-clients` — replaces the server's\nwhole LAN client list.",
+        "required": [
+          "clients"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LanClientReport"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -978,14 +1441,26 @@
           "device_type",
           "platform",
           "online",
-          "swarms"
+          "swarms",
+          "app_version",
+          "lan_clients"
         ],
         "properties": {
+          "app_version": {
+            "type": "string"
+          },
           "device_id": {
             "type": "string"
           },
           "device_type": {
             "$ref": "#/components/schemas/DeviceType"
+          },
+          "lan_clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LanClientView"
+            },
+            "description": "TVs paired with this media server on its local network, as it last\nreported them. Empty for clients."
           },
           "last_seen_at": {
             "type": [
@@ -1027,18 +1502,33 @@
       "PasswordChangeRequest": {
         "type": "object",
         "required": [
-          "current_password",
           "new_password"
         ],
         "properties": {
           "current_password": {
-            "type": "string"
+            "type": "string",
+            "description": "Ignored (may be empty) when the account has no password yet."
           },
           "new_password": {
             "type": "string"
           }
         },
         "additionalProperties": false
+      },
+      "ProvidersResponse": {
+        "type": "object",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Providers an administrator has enabled, in display order."
+          }
+        }
       },
       "ProvisionManagedSwarmRequest": {
         "type": "object",
@@ -1190,6 +1680,29 @@
               "boolean",
               "null"
             ]
+          },
+          "has_password": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "False for accounts created through a sign-in provider that never set\na password; the account page then offers \"Set a password\"."
+          },
+          "is_admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "linked_providers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Sign-in providers linked to this account (google, microsoft, github)."
           }
         }
       },
@@ -1271,15 +1784,24 @@
         "required": [
           "id",
           "name",
-          "device_count"
+          "device_count",
+          "managed",
+          "created_at"
         ],
         "properties": {
+          "created_at": {
+            "type": "string"
+          },
           "device_count": {
             "type": "integer",
             "format": "int64"
           },
           "id": {
             "type": "string"
+          },
+          "managed": {
+            "type": "boolean",
+            "description": "Created and run by a media server; membership is approved from that\nserver, so the web UI shows it read-only."
           },
           "name": {
             "type": "string"
@@ -1360,6 +1882,10 @@
     {
       "name": "activation",
       "description": "Short-lived TV activation approved by a media server"
+    },
+    {
+      "name": "desktop sign-in",
+      "description": "Browser sign-in for the desktop media server"
     }
   ]
 }

@@ -32,11 +32,18 @@ fn e2e_admin_url() -> String {
 async fn spawn_server_with_activation_ttl(
     activation_ttl_secs: i64,
 ) -> (String, stun_server::db::ScratchDb) {
+    let (base, scratch, _) = spawn_server_with_db(activation_ttl_secs).await;
+    (base, scratch)
+}
+
+async fn spawn_server_with_db(
+    activation_ttl_secs: i64,
+) -> (String, stun_server::db::ScratchDb, sqlx::PgPool) {
     let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "e2e")
         .await
         .unwrap();
-    let base = spawn_with_db(db, activation_ttl_secs).await;
-    (base, scratch)
+    let base = spawn_with_db(db.clone(), activation_ttl_secs).await;
+    (base, scratch, db)
 }
 
 enum DirectCleanup {
@@ -123,6 +130,8 @@ async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
         managed_swarm_lease_secs: 2_592_000,
         managed_swarm_max_clients: 20,
         smtp: None,
+        admin_emails: vec!["boss@example.com".into()],
+        secret_key: Some([9u8; 32]),
     };
     let state = Arc::new(AppState {
         db,
@@ -137,6 +146,11 @@ async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
             5,
             std::time::Duration::from_secs(3600),
         ),
+        desktop_auth_allocations: stun_server::security::AllocationLimiter::new(
+            30,
+            std::time::Duration::from_secs(3600),
+        ),
+        http: reqwest::Client::new(),
         mailer: Mailer::from_config(None),
     });
     let router = build_router(state, None);
@@ -1436,4 +1450,256 @@ async fn password_reset_is_single_use_and_revokes_existing_sessions() {
         StatusCode::OK
     );
     cleanup.cleanup().await;
+}
+
+/// Verify an account the way the emailed link does, without SMTP: plant a
+/// known verification token and redeem it through the API.
+async fn verify_email_via_api(base: &str, pool: &sqlx::PgPool, email: &str) {
+    let token = format!("{:064x}", 0xfeed_u64 + email.len() as u64);
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) \
+         SELECT $1, id, 'verify', 9999999999 FROM users WHERE email = $2",
+    )
+    .bind(stun_server::security::token_hash(&token))
+    .bind(email)
+    .execute(pool)
+    .await
+    .unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/v1/auth/verify"))
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
+async fn bootstrap_admin_needs_verification_and_admin_actions_are_guarded() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let boss = Browser::login_fresh_account(&base, "boss@example.com").await;
+    let session: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/auth/session")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(session["is_admin"], false, "unverified bootstrap email must not be admin");
+    let denied = boss.request(reqwest::Method::GET, "/api/v1/admin/users").send().await.unwrap();
+    assert_eq!(denied.status(), 403);
+
+    verify_email_via_api(&base, &pool, "boss@example.com").await;
+    let users: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/users")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let me = users["users"].as_array().unwrap().iter()
+        .find(|u| u["email"] == "boss@example.com").unwrap().clone();
+    assert_eq!(me["is_admin"], true);
+    assert_eq!(me["protected"], true);
+    assert_eq!(me["login_count"], 1);
+    assert!(me["last_login_at"].is_string());
+
+    let alice = Browser::login_fresh_account(&base, "alice@example.com").await;
+    let alice_denied = alice.request(reqwest::Method::GET, "/api/v1/admin/overview").send().await.unwrap();
+    assert_eq!(alice_denied.status(), 403);
+    let users: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/users")
+        .send().await.unwrap().json().await.unwrap();
+    let alice_id = users["users"].as_array().unwrap().iter()
+        .find(|u| u["email"] == "alice@example.com").unwrap()["id"].as_str().unwrap().to_string();
+    let boss_id = me["id"].as_str().unwrap().to_string();
+
+    // Self-protection and bootstrap protection.
+    let self_disable = boss
+        .request(reqwest::Method::POST, &format!("/api/v1/admin/users/{boss_id}/disabled"))
+        .json(&serde_json::json!({"disabled": true})).send().await.unwrap();
+    assert_eq!(self_disable.status(), 400);
+    boss.request(reqwest::Method::POST, &format!("/api/v1/admin/users/{alice_id}/admin"))
+        .json(&serde_json::json!({"admin": true})).send().await.unwrap().error_for_status().unwrap();
+    let demote_boss = alice
+        .request(reqwest::Method::POST, &format!("/api/v1/admin/users/{boss_id}/admin"))
+        .json(&serde_json::json!({"admin": false})).send().await.unwrap();
+    assert_eq!(demote_boss.status(), 400, "bootstrap admin cannot be demoted");
+    let overview = alice.request(reqwest::Method::GET, "/api/v1/admin/overview").send().await.unwrap();
+    assert_eq!(overview.status(), 200, "granted admin takes effect immediately");
+
+    // Disabling signs alice out and blocks password sign-in.
+    boss.request(reqwest::Method::POST, &format!("/api/v1/admin/users/{alice_id}/disabled"))
+        .json(&serde_json::json!({"disabled": true})).send().await.unwrap().error_for_status().unwrap();
+    let after: serde_json::Value = alice
+        .request(reqwest::Method::GET, "/api/v1/auth/session")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(after["authenticated"], false);
+    let login = reqwest::Client::new()
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&serde_json::json!({"email": "alice@example.com", "password": "correct horse battery"}))
+        .send().await.unwrap();
+    assert_eq!(login.status(), 403);
+    let logins: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/logins")
+        .send().await.unwrap().json().await.unwrap();
+    assert!(logins["logins"].as_array().unwrap().iter()
+        .any(|e| e["email"] == "alice@example.com" && e["success"] == false));
+
+    let deleted = boss
+        .request(reqwest::Method::DELETE, &format!("/api/v1/admin/users/{alice_id}"))
+        .send().await.unwrap();
+    assert_eq!(deleted.status(), 200);
+    let users: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/users")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(users["users"].as_array().unwrap().len(), 1);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn desktop_sign_in_claims_managed_swarm_and_reports_lan_clients() {
+    use base64::Engine;
+    use sha2::Digest;
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let http = reqwest::Client::new();
+    let boss = Browser::login_fresh_account(&base, "boss@example.com").await;
+    verify_email_via_api(&base, &pool, "boss@example.com").await;
+    let alice = Browser::login_fresh_account(&base, "alice@example.com").await;
+
+    // 1. The app starts a flow.
+    let verifier = "v".repeat(64);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let started: serde_json::Value = http
+        .post(format!("{base}/api/v1/desktop-auth/start"))
+        .json(&serde_json::json!({
+            "device_name": "Den PC", "machine_id": "den", "platform": "macos",
+            "app_version": "0.3.0", "code_challenge": challenge,
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let flow_id = started["flow_id"].as_str().unwrap().to_string();
+    assert!(started["verification_url"].as_str().unwrap().ends_with(&format!("#desktop={flow_id}")));
+    let poll = |verifier: String| {
+        let http = http.clone();
+        let base = base.clone();
+        let flow_id = flow_id.clone();
+        async move {
+            http.post(format!("{base}/api/v1/desktop-auth/token"))
+                .json(&serde_json::json!({"flow_id": flow_id, "code_verifier": verifier}))
+                .send().await.unwrap()
+        }
+    };
+    let pending: serde_json::Value = poll(verifier.clone()).await.json().await.unwrap();
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(poll("w".repeat(64)).await.status(), 403, "wrong verifier is refused");
+
+    // 2. The person approves in the browser after matching the code.
+    let preview: serde_json::Value = alice
+        .request(reqwest::Method::GET, &format!("/api/v1/desktop-auth/{flow_id}"))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(preview["user_code"], started["user_code"]);
+    alice.request(reqwest::Method::POST, &format!("/api/v1/desktop-auth/{flow_id}/approve"))
+        .send().await.unwrap().error_for_status().unwrap();
+
+    // 3. The app redeems it exactly once.
+    let approved: serde_json::Value = poll(verifier.clone()).await.json().await.unwrap();
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["account"]["email"], "alice@example.com");
+    let desktop_token = approved["token"].as_str().unwrap().to_string();
+    let again: serde_json::Value = poll(verifier.clone()).await.json().await.unwrap();
+    assert_eq!(again["status"], "expired");
+    let whoami = http.get(format!("{base}/api/v1/desktop-auth/whoami"))
+        .bearer_auth(&desktop_token).send().await.unwrap();
+    assert_eq!(whoami.status(), 200);
+
+    // The media server's own swarm becomes alice's.
+    let owner: ProvisionManagedSwarmResponse = http
+        .post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&serde_json::json!({
+            "swarm_id": "cc".repeat(32), "claim_token": "dd".repeat(32), "swarm_name": "Den SWARM",
+            "device": registration("Den PC", DeviceType::Server, "den", "33"),
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    http.post(format!("{base}/api/v1/managed-swarms/account"))
+        .bearer_auth(&owner.access_token)
+        .json(&serde_json::json!({"desktop_token": desktop_token}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let swarms: serde_json::Value = alice
+        .request(reqwest::Method::GET, "/api/v1/swarms")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(swarms["swarms"][0]["name"], "Den SWARM");
+    assert_eq!(swarms["swarms"][0]["managed"], true);
+
+    // LAN-paired TVs are reported and visible to the owner and admins.
+    http.put(format!("{base}/api/v1/devices/{}/lan-clients", owner.device_id))
+        .bearer_auth(&owner.access_token)
+        .json(&serde_json::json!({"clients": [{
+            "client_key": "k1", "name": "Living room TV", "transport": "quic",
+            "platform": "SWARM TV app", "paired_at": 1_700_000_000, "last_seen_at": 1_700_000_500,
+        }]}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let mine: serde_json::Value = alice
+        .request(reqwest::Method::GET, "/api/v1/me/devices")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(mine["devices"][0]["lan_clients"][0]["name"], "Living room TV");
+    let devices: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/devices")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let server = devices["devices"].as_array().unwrap().iter()
+        .find(|d| d["id"] == owner.device_id.as_str()).unwrap();
+    assert_eq!(server["owner_email"], "alice@example.com");
+    assert_eq!(server["managed"], true);
+    assert_eq!(server["lan_clients"].as_array().unwrap().len(), 1);
+    let admin_swarms: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/swarms")
+        .send().await.unwrap().json().await.unwrap();
+    let den = &admin_swarms["swarms"][0];
+    assert_eq!(den["owner_email"], "alice@example.com");
+    assert_eq!(den["server_name"], "Den PC");
+    let users: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/users")
+        .send().await.unwrap().json().await.unwrap();
+    assert!(users["users"].as_array().unwrap().iter().all(|u| !u["email"].as_str().unwrap().ends_with(".invalid")),
+        "synthetic media-server accounts are not listed as users");
+
+    // Disabling the account makes the next launch check fail.
+    let alice_id = users["users"].as_array().unwrap().iter()
+        .find(|u| u["email"] == "alice@example.com").unwrap()["id"].as_str().unwrap().to_string();
+    boss.request(reqwest::Method::POST, &format!("/api/v1/admin/users/{alice_id}/disabled"))
+        .json(&serde_json::json!({"disabled": true})).send().await.unwrap().error_for_status().unwrap();
+    let blocked = http.get(format!("{base}/api/v1/desktop-auth/whoami"))
+        .bearer_auth(&desktop_token).send().await.unwrap();
+    assert_eq!(blocked.status(), 403);
+    let body: serde_json::Value = blocked.json().await.unwrap();
+    assert_eq!(body["code"], "account_disabled");
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn sso_settings_store_secrets_encrypted_and_publish_enabled_providers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let boss = Browser::login_fresh_account(&base, "boss@example.com").await;
+    verify_email_via_api(&base, &pool, "boss@example.com").await;
+    let incomplete = boss
+        .request(reqwest::Method::PUT, "/api/v1/admin/sso/google")
+        .json(&serde_json::json!({"enabled": true, "client_id": "abc"}))
+        .send().await.unwrap();
+    assert_eq!(incomplete.status(), 400);
+    boss.request(reqwest::Method::PUT, "/api/v1/admin/sso/google")
+        .json(&serde_json::json!({"enabled": true, "client_id": "abc", "client_secret": "top-secret"}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let stored: String = sqlx::query_scalar("SELECT client_secret_enc FROM oauth_providers WHERE provider = 'google'")
+        .fetch_one(&pool).await.unwrap();
+    assert!(!stored.contains("top-secret"));
+    let public: serde_json::Value = reqwest::Client::new()
+        .get(format!("{base}/api/v1/auth/providers"))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(public["providers"], serde_json::json!(["google"]));
+    // Starting sign-in redirects to Google with PKCE and a state cookie.
+    let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let start = no_redirect.get(format!("{base}/api/v1/oauth/google/start")).send().await.unwrap();
+    assert_eq!(start.status(), 303);
+    let location = start.headers()["location"].to_str().unwrap();
+    assert!(location.starts_with("https://accounts.google.com/"));
+    assert!(location.contains("code_challenge_method=S256"));
+    assert!(start.headers().get_all("set-cookie").iter().any(|c| c.to_str().unwrap().starts_with("swarm_oauth=")));
+    // A callback without the matching browser cookie is rejected.
+    let forged = no_redirect
+        .get(format!("{base}/api/v1/oauth/google/callback?code=x&state=y"))
+        .send().await.unwrap();
+    assert!(forged.headers()["location"].to_str().unwrap().contains("oauth_error=state_mismatch"));
+    scratch.cleanup().await;
 }

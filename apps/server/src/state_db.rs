@@ -23,6 +23,9 @@ use std::path::Path;
 use std::str::FromStr;
 use swarm_core::rest::SwarmSummary;
 
+/// An HTTP media device row read for the LAN client report.
+type HttpDeviceRow = (String, String, i64, Option<i64>, Option<String>);
+
 const STUN_LINK_ROW_ID: i64 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,7 +127,77 @@ impl StateDb {
         )
         .execute(&pool)
         .await?;
+        // Additive columns for "last connected" and device kind, reported to
+        // the SWARM service's admin view (see `lan_client_report`).
+        for (table, column, decl) in [
+            ("local_peer", "last_seen_at", "INTEGER"),
+            ("http_media_device", "last_seen_at", "INTEGER"),
+            ("http_media_device", "platform", "TEXT"),
+        ] {
+            ensure_column(&pool, table, column, decl).await?;
+        }
         Ok(Self { pool })
+    }
+
+    /// Record that a QUIC-paired TV just connected.
+    pub async fn touch_local_peer(&self, fingerprint: &str) -> sqlx::Result<()> {
+        sqlx::query("UPDATE local_peer SET last_seen_at = ? WHERE fingerprint = ?")
+            .bind(now())
+            .bind(fingerprint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Record that an HTTP-paired device just made a request, and what it
+    /// said it was (derived from its User-Agent).
+    pub async fn touch_http_media_device(&self, token_hash: &str, platform: &str) -> sqlx::Result<()> {
+        sqlx::query("UPDATE http_media_device SET last_seen_at = ?, platform = ? WHERE token_hash = ?")
+            .bind(now())
+            .bind(platform)
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Every directly paired client, for the SWARM service's admin view.
+    /// Keys are a hash of the local identifier, never a credential.
+    pub async fn lan_client_report(&self) -> sqlx::Result<Vec<swarm_core::rest::LanClientReport>> {
+        use sha2::{Digest, Sha256};
+        let key = |prefix: &str, id: &str| hex::encode(&Sha256::digest(format!("{prefix}:{id}").as_bytes())[..16]);
+        let quic: Vec<(String, String, i64, Option<i64>)> =
+            sqlx::query_as("SELECT fingerprint, name, paired_at, last_seen_at FROM local_peer")
+                .fetch_all(&self.pool)
+                .await?;
+        let http: Vec<HttpDeviceRow> = sqlx::query_as(
+            "SELECT token_hash, name, paired_at, last_seen_at, platform FROM http_media_device",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out: Vec<swarm_core::rest::LanClientReport> = quic
+            .into_iter()
+            .map(|(fp, name, paired_at, last_seen_at)| swarm_core::rest::LanClientReport {
+                client_key: key("quic", &fp),
+                name,
+                transport: "quic".into(),
+                platform: "SWARM TV app".into(),
+                paired_at,
+                last_seen_at,
+            })
+            .collect();
+        out.extend(http.into_iter().map(|(hash, name, paired_at, last_seen_at, platform)| {
+            swarm_core::rest::LanClientReport {
+                client_key: key("http", &hash),
+                name,
+                transport: "http".into(),
+                platform: platform.filter(|p| !p.is_empty()).unwrap_or_else(|| "HTTP client".into()),
+                paired_at,
+                last_seen_at,
+            }
+        }));
+        out.sort_by(|a, b| a.client_key.cmp(&b.client_key));
+        Ok(out)
     }
 
     pub async fn load_stun_link(&self) -> sqlx::Result<Option<StunLinkRecord>> {
@@ -381,6 +454,22 @@ impl StateDb {
         .await?;
         Ok(())
     }
+}
+
+/// SQLite has no `ADD COLUMN IF NOT EXISTS`; check `pragma_table_info`.
+async fn ensure_column(pool: &SqlitePool, table: &str, column: &str, decl: &str) -> sqlx::Result<()> {
+    let exists: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?"
+    ))
+    .bind(column)
+    .fetch_one(pool)
+    .await?;
+    if exists == 0 {
+        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 fn now() -> i64 {

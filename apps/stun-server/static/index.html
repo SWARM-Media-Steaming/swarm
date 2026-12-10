@@ -1,138 +1,233 @@
 <!doctype html>
-<html lang="en" data-bs-theme="dark">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#080b14">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; img-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
-<title>SWARM account</title>
-<link rel="icon" type="image/png" href="badge.png">
-<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-<link href="/swarm.css" rel="stylesheet">
-</head>
-<body>
-<header class="shell topbar">
-  <a class="brand" href="/" aria-label="SWARM account home"><img src="badge.png" alt=""><span>SWARM</span></a>
-  <nav aria-label="Main navigation">
-    <a href="https://swarm-media.tv/">Home</a>
-    <a class="nav-download" href="https://swarm-media.tv/#downloads">Get SWARM</a>
-    <span id="navRight" class="nav-right d-none">
-      <a href="/api/docs" target="_blank" rel="noopener" aria-label="API docs"><i class="bi bi-braces"></i></a>
-      <span id="navEmail" class="text-muted small"></span>
-      <button id="logoutBtn" class="btn btn-sm btn-outline-light">Sign out</button>
-    </span>
-  </nav>
-</header>
-<main class="shell site-main">
-  <div id="alerts" aria-live="polite"></div>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#080b14" />
+    <meta name="description" content="Sign in to SWARM to manage your media servers, TVs, and swarms." />
+    <title>SWARM — Sign in</title>
+    <link rel="icon" type="image/png" href="/badge.png" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="shell topbar">
+      <a class="brand" href="https://swarm-media.tv/" aria-label="SWARM home"
+        ><img src="/badge.png" width="32" height="38" alt="" /> <span>SWARM</span></a
+      >
+      <nav aria-label="Main navigation" id="nav-signed-out">
+        <a href="https://swarm-media.tv/#how-it-works">How it works</a>
+        <a href="https://swarm-media.tv/#downloads" class="nav-cta">Get SWARM</a>
+      </nav>
+      <nav aria-label="Account navigation" id="nav-signed-in" hidden>
+        <a href="#/dashboard" data-nav="dashboard">Dashboard</a>
+        <a href="#/account" data-nav="account">Account</a>
+        <a href="#/admin" data-nav="admin" class="nav-admin" id="nav-admin" hidden>Admin</a>
+        <span class="user-chip"><span class="avatar" id="nav-avatar" aria-hidden="true"></span><span id="nav-email"></span></span>
+        <button type="button" class="button small ghost" id="logout">Sign out</button>
+      </nav>
+    </header>
 
-  <div id="enrollmentPanel" class="card mb-4 d-none">
-    <div class="card-body">
-      <h1 class="h4">Link your media server</h1>
-      <p id="enrollmentStatus" class="text-muted mb-2">Sign in or create an account to continue.</p>
-      <button type="button" id="confirmEnrollment" class="btn btn-swarm d-none">Link server to this account</button>
-    </div>
-  </div>
+    <main class="shell" id="main">
+      <div class="loading" id="view-loading">Loading…</div>
 
-  <!-- Auth view -->
-  <div id="authView" class="d-none auth-layout">
-    <div class="auth-copy">
-      <p class="eyebrow"><span class="tiny-hex" aria-hidden="true"></span> Your SWARM account</p>
-      <h1 class="page-title">Your library,<br><em>on every screen.</em></h1>
-      <p class="lede">Sign in to link your media server, pair your TVs, and manage the devices that can reach your library from anywhere.</p>
-      <div class="links">
-        <a class="text-link" href="https://swarm-media.tv/">About SWARM</a>
-        <a class="text-link" href="https://swarm-media.tv/#downloads">Download the media server</a>
-      </div>
-    </div>
-    <div class="card auth-card">
-      <div class="card-header">
-        <ul class="nav nav-tabs card-header-tabs" id="authTabs" role="tablist">
-          <li class="nav-item" role="presentation"><button type="button" class="nav-link active" role="tab" aria-selected="true" data-tab="login">Sign in</button></li>
-          <li class="nav-item" role="presentation"><button type="button" class="nav-link" role="tab" aria-selected="false" data-tab="register">Create account</button></li>
-        </ul>
-      </div>
-      <div class="card-body">
-        <form id="authForm">
-          <div class="mb-3">
-            <label class="form-label" for="authEmail">Email</label>
-            <input type="email" class="form-control" id="authEmail" required autocomplete="username">
+      <!-- Sign in / create account -->
+      <section id="view-auth" class="auth" hidden aria-labelledby="auth-title">
+        <div>
+          <p class="eyebrow"><span class="tiny-hex" aria-hidden="true"></span> YOUR SWARM ACCOUNT</p>
+          <h1 id="auth-title">Welcome back<br /><em>to the hive.</em></h1>
+          <p class="lede">Sign in to manage your media servers, approve new screens, and see every device in your swarm.</p>
+          <div class="auth-points">
+            <div><span class="tiny-hex" aria-hidden="true"></span> One account for the desktop app and every TV</div>
+            <div><span class="tiny-hex" aria-hidden="true"></span> Your library never leaves your computer</div>
+            <div><span class="tiny-hex" aria-hidden="true"></span> Sign out a lost device in one click</div>
           </div>
-          <div class="mb-3">
-            <label class="form-label" for="authPassword">Password</label>
-            <input type="password" class="form-control" id="authPassword" required minlength="10" autocomplete="current-password">
-            <div class="form-text" id="authHint"></div>
-          </div>
-          <button class="btn btn-swarm w-100" id="authSubmit">Sign in</button>
-        </form>
-        <div class="mt-3 text-center">
-          <a href="#" id="forgotLink" class="small text-link">Forgot password?</a>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Dashboard view -->
-  <div id="dashView" class="d-none dash-wrap">
-    <div class="card mb-4">
-      <div class="card-header">Registered media servers</div>
-      <div class="card-body" id="platformServers">Loading…</div>
-    </div>
-    <div class="card mb-4">
-      <div class="card-header d-flex justify-content-between align-items-center">
-        <span><i class="bi bi-diagram-3 me-2"></i>Your swarms</span>
-        <form id="createSwarmForm" class="d-flex gap-2">
-          <input class="form-control form-control-sm" id="newSwarmName" placeholder="New swarm name" maxlength="64" required>
-          <button class="btn btn-sm btn-swarm text-nowrap">Create</button>
-        </form>
-      </div>
-      <div class="card-body p-0"><div id="swarmList" class="p-3 text-muted">Loading…</div></div>
-    </div>
-    <div class="card mb-4">
-      <div class="card-header"><i class="bi bi-hdd-stack me-2"></i>Your devices</div>
-      <div class="card-body p-0"><div id="deviceList" class="p-3 text-muted">Loading…</div></div>
-    </div>
-    <div class="card mb-5">
-      <div class="card-header"><i class="bi bi-person-gear me-2"></i>Account</div>
-      <div class="card-body">
-        <form id="passwordForm" class="row g-2 align-items-end password-form">
-          <div class="col-sm-5">
-            <label class="form-label small">Current password</label>
-            <input type="password" class="form-control form-control-sm" id="curPassword" required autocomplete="current-password">
+        <div class="auth-card">
+          <div class="banner info" id="desktop-hint" hidden>Sign in to finish connecting the SWARM desktop app.</div>
+          <div class="banner info" id="enroll-hint" hidden>Sign in or create an account to link your media server.</div>
+          <div class="switch" role="group" aria-label="Sign in or create an account">
+            <button type="button" aria-pressed="true" data-auth-mode="login">Sign in</button>
+            <button type="button" aria-pressed="false" data-auth-mode="register">Create account</button>
           </div>
-          <div class="col-sm-5">
-            <label class="form-label small">New password</label>
-            <input type="password" class="form-control form-control-sm" id="newPassword" required minlength="10" autocomplete="new-password">
-          </div>
-          <div class="col-sm-2">
-            <button class="btn btn-sm btn-outline-light w-100">Change</button>
-          </div>
-        </form>
-        <button type="button" class="btn btn-sm btn-outline-light mt-3 d-none" id="resendVerification">Resend verification email</button>
-        <div class="form-check mt-3">
-          <input class="form-check-input" type="checkbox" id="analyticsPreference">
-          <label class="form-check-label" for="analyticsPreference">Share optional connection metrics</label>
+          <div class="sso" id="sso-buttons"></div>
+          <div class="divider" id="sso-divider" hidden>OR WITH EMAIL</div>
+          <form id="auth-form" novalidate>
+            <div class="field">
+              <label for="auth-email">Email</label>
+              <input type="email" id="auth-email" required autocomplete="username" />
+            </div>
+            <div class="field">
+              <label for="auth-password">Password</label>
+              <input type="password" id="auth-password" required minlength="10" autocomplete="current-password" />
+              <span class="subtle" id="auth-hint" hidden>At least 10 characters.</span>
+            </div>
+            <button class="button primary" style="width: 100%" id="auth-submit" type="submit">Sign in</button>
+          </form>
+          <p class="subtle" style="margin-top: 14px; text-align: center">
+            <button type="button" class="text-link" id="forgot">Forgot your password?</button>
+          </p>
         </div>
-        <p class="small text-muted">SWARM receives account details, remote pairing records, and the latest server heartbeat. Optional metrics include connection times, durations and transport. Detailed metrics are kept for up to 30 days and then rolled into daily totals with no server or device identifiers.</p>
-        <button type="button" class="btn btn-sm btn-outline-danger" id="deleteAccount">Delete account</button>
-      </div>
-    </div>
-  </div>
-</main>
+      </section>
 
-<dialog id="codeModal" class="card p-4 mx-auto" aria-labelledby="codeTitle">
-  <h2 class="h5" id="codeTitle">Join code for <span id="codeSwarmName"></span></h2>
-  <div class="code-display" id="codeValue"></div>
-  <p class="text-muted">Single use, expires <span id="codeExpiry"></span>.</p>
-  <form method="dialog"><button class="btn btn-outline-light">Close</button></form>
-</dialog>
-<footer class="shell footer">
-  <a class="brand" href="https://swarm-media.tv/" aria-label="SWARM home"><img src="badge.png" alt=""><span>SWARM</span></a>
-  <a href="https://chompbot.ai/">A ChompWorks Automation Product</a>
-  <a href="https://swarm-media.tv/">swarm-media.tv</a>
-</footer>
-<script src="/app.js"></script>
-</body>
+      <!-- Password reset from an emailed link -->
+      <section id="view-reset" hidden aria-labelledby="reset-title">
+        <div class="auth-card approve" style="justify-self: center">
+          <p class="eyebrow violet" style="justify-content: center">PASSWORD RESET</p>
+          <h2 id="reset-title">Choose a new password</h2>
+          <form id="reset-form" style="margin-top: 18px; text-align: left">
+            <div class="field">
+              <label for="reset-password">New password</label>
+              <input type="password" id="reset-password" required minlength="10" autocomplete="new-password" />
+              <span class="subtle">At least 10 characters. Every signed-in browser will be signed out.</span>
+            </div>
+            <button class="button primary" style="width: 100%" type="submit">Save password</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Approve a desktop media server sign-in -->
+      <section id="view-desktop" hidden aria-labelledby="desktop-title">
+        <div class="panel approve" id="desktop-body"></div>
+      </section>
+
+      <!-- Signed in: dashboard -->
+      <section id="view-dashboard" hidden aria-labelledby="dash-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="tiny-hex" aria-hidden="true"></span> YOUR SWARM</p>
+            <h2 id="dash-title">Everything in your hive.</h2>
+          </div>
+          <a class="button secondary small" href="https://swarm-media.tv/#downloads">Get the media server</a>
+        </div>
+        <div id="enroll-banner" class="banner info" hidden>
+          <span id="enroll-status"></span>
+          <div class="row-actions">
+            <button type="button" class="button small ghost" id="enroll-dismiss">Not now</button>
+            <button type="button" class="button small primary" id="enroll-confirm">Link server</button>
+          </div>
+        </div>
+        <div id="verify-banner" class="banner" hidden>
+          <span>Confirm your email address to secure your account.</span>
+          <button type="button" class="button small secondary" id="resend-verify">Resend email</button>
+        </div>
+        <div class="stats" id="dash-stats"></div>
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head">
+              <div><h3>Media servers &amp; devices</h3><p class="subtle">Computers running SWARM and the screens that watch them.</p></div>
+            </div>
+            <div id="dash-devices" class="list"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><h3>Swarms</h3><p class="subtle">Groups of devices that can reach each other anywhere.</p></div>
+            </div>
+            <form class="inline-form" id="create-swarm" style="margin-bottom: 12px">
+              <input type="text" id="new-swarm-name" placeholder="New swarm name" maxlength="64" required aria-label="New swarm name" />
+              <button class="button small primary" type="submit">Create</button>
+            </form>
+            <div id="dash-swarms" class="list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Signed in: account -->
+      <section id="view-account" hidden aria-labelledby="account-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="tiny-hex" aria-hidden="true"></span> ACCOUNT</p>
+            <h2 id="account-title">Your sign-in and security.</h2>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <div class="panel">
+              <div class="panel-head"><h3>Profile</h3></div>
+              <div class="kv" id="account-profile" style="margin-top: 0"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Computers signed in</h3><p class="subtle">SWARM media servers using this account. Signing one out stops it until you sign in again.</p></div></div>
+              <div id="account-desktops" class="list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Linked media servers</h3><p class="subtle">Servers registered to this account. Removing one keeps its existing TV pairings.</p></div></div>
+              <div id="platformServers" class="list"></div>
+            </div>
+          </div>
+          <div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Sign-in methods</h3><p class="subtle">Link a provider to sign in without a password.</p></div></div>
+              <div id="account-providers" class="list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3 id="password-title">Change password</h3></div>
+              <form id="password-form">
+                <div class="field" id="current-password-field">
+                  <label for="current-password">Current password</label>
+                  <input type="password" id="current-password" autocomplete="current-password" />
+                </div>
+                <div class="field">
+                  <label for="new-password">New password</label>
+                  <input type="password" id="new-password" required minlength="10" autocomplete="new-password" />
+                </div>
+                <button class="button primary small" type="submit">Save password</button>
+              </form>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Privacy &amp; data</h3><p class="subtle">SWARM receives account details, remote pairing records, and the latest server heartbeat. Optional metrics include connection times, durations, and transport. Detailed metrics are kept for up to 30 days, then rolled into daily totals with no server or device identifiers.</p></div></div>
+              <label style="display: block; margin-bottom: 14px"><input type="checkbox" id="analytics-preference" /> Share optional connection metrics</label>
+              <form id="delete-account-form">
+                <div class="field">
+                  <label for="delete-password">Password</label>
+                  <input type="password" id="delete-password" required autocomplete="current-password" />
+                  <span class="subtle" id="delete-hint">Enter your password to delete your account, its swarms, and its server registrations.</span>
+                </div>
+                <button class="button danger small" type="submit" id="delete-account">Delete account</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Signed in: admin -->
+      <section id="view-admin" hidden aria-labelledby="admin-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow violet"><span class="tiny-hex" aria-hidden="true"></span> ADMIN</p>
+            <h2 id="admin-title">Service overview.</h2>
+          </div>
+          <button type="button" class="button small ghost" id="admin-refresh">Refresh</button>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Admin sections" id="admin-tabs">
+          <button role="tab" data-admin-tab="overview" aria-selected="true">Overview</button>
+          <button role="tab" data-admin-tab="users" aria-selected="false">Users<span class="count" id="count-users"></span></button>
+          <button role="tab" data-admin-tab="devices" aria-selected="false">Devices<span class="count" id="count-devices"></span></button>
+          <button role="tab" data-admin-tab="swarms" aria-selected="false">Swarms<span class="count" id="count-swarms"></span></button>
+          <button role="tab" data-admin-tab="logins" aria-selected="false">Sign-ins</button>
+          <button role="tab" data-admin-tab="providers" aria-selected="false">Sign-in providers</button>
+        </div>
+        <div id="admin-body" role="tabpanel"></div>
+      </section>
+    </main>
+
+    <footer class="shell footer">
+      <a class="brand" href="https://swarm-media.tv/" aria-label="SWARM home"
+        ><img src="/badge.png" width="28" height="34" alt="" /> <span>SWARM</span></a
+      >
+      <a href="https://chompbot.ai/">A ChompWorks Automation Product</a>
+      <a href="https://github.com/SWARM-Media-Steaming/swarm">Source on GitHub</a>
+    </footer>
+
+    <div class="toast-stack" id="toasts" aria-live="polite"></div>
+    <dialog id="confirm-dialog">
+      <h3 id="confirm-title"></h3>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions">
+        <button type="button" class="button small ghost" value="cancel" id="confirm-cancel">Cancel</button>
+        <button type="button" class="button small danger" value="ok" id="confirm-ok">Confirm</button>
+      </div>
+    </dialog>
+    <div id="drawer-root"></div>
+  </body>
 </html>

@@ -192,6 +192,97 @@ impl StunClient {
         Ok(())
     }
 
+    /// Begin a browser sign-in for the desktop media server.
+    pub async fn desktop_auth_start(
+        &self,
+        request: &swarm_core::rest::DesktopAuthStartRequest,
+    ) -> Result<swarm_core::rest::DesktopAuthStartResponse, StunClientError> {
+        self.post_json("/api/v1/desktop-auth/start", request, None).await
+    }
+
+    /// Poll a browser sign-in; returns the account token once approved.
+    pub async fn desktop_auth_token(
+        &self,
+        flow_id: &str,
+        code_verifier: &str,
+    ) -> Result<swarm_core::rest::DesktopAuthTokenResponse, StunClientError> {
+        let request = swarm_core::rest::DesktopAuthTokenRequest {
+            flow_id: flow_id.to_string(),
+            code_verifier: code_verifier.to_string(),
+        };
+        self.post_json("/api/v1/desktop-auth/token", &request, None).await
+    }
+
+    /// Check a desktop account token (401 signed out, 403 disabled).
+    pub async fn desktop_whoami(
+        &self,
+        desktop_token: &str,
+    ) -> Result<swarm_core::rest::DesktopAccount, StunClientError> {
+        self.get_json("/api/v1/desktop-auth/whoami", Some(desktop_token)).await
+    }
+
+    pub async fn desktop_logout(&self, desktop_token: &str) -> Result<(), StunClientError> {
+        let _: serde_json::Value = self
+            .post_json("/api/v1/desktop-auth/logout", &serde_json::json!({}), Some(desktop_token))
+            .await?;
+        Ok(())
+    }
+
+    /// Replace this server's list of directly paired (LAN) clients.
+    pub async fn report_lan_clients(
+        &self,
+        access_token: &str,
+        device_id: &str,
+        clients: Vec<swarm_core::rest::LanClientReport>,
+    ) -> Result<(), StunClientError> {
+        let request = swarm_core::rest::LanClientsReport { clients };
+        let _: serde_json::Value = self
+            .send_json(
+                reqwest::Method::PUT,
+                &format!("/api/v1/devices/{device_id}/lan-clients"),
+                &request,
+                Some(access_token),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Attach the managed swarm this server owns to the signed-in account.
+    pub async fn claim_managed_swarm_account(
+        &self,
+        access_token: &str,
+        desktop_token: &str,
+    ) -> Result<(), StunClientError> {
+        let request = swarm_core::rest::ClaimManagedSwarmAccountRequest {
+            desktop_token: desktop_token.to_string(),
+        };
+        let _: serde_json::Value = self
+            .post_json("/api/v1/managed-swarms/account", &request, Some(access_token))
+            .await?;
+        Ok(())
+    }
+
+    async fn send_json<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Req,
+        bearer: Option<&str>,
+    ) -> Result<Resp, StunClientError> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base_url))
+            .json(body);
+        if let Some(token) = bearer {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| StunClientError::Network(e.to_string()))?;
+        Self::parse_response(response).await
+    }
+
     async fn post_json<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
         &self,
         path: &str,

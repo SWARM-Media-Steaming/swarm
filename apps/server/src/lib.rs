@@ -150,6 +150,9 @@ pub struct DeleteAssetReport {
 
 /// Longest a single attempt to open the signaling WebSocket may take.
 const SIGNALING_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Why no signaling session is opened while the server is stopped (signed
+/// out of SWARM; see [`ServerCore::stop_serving`]).
+const SERVER_STOPPED: &str = "the media server is stopped";
 
 /// How one pass of `connect_link` ended.
 enum LinkOutcome {
@@ -227,6 +230,10 @@ pub struct ServerCore {
     signaling_generation: AtomicU64,
     signaling_alive: AtomicBool,
     signaling_cancel: watch::Sender<u64>,
+    /// Held while a new signaling session goes live and while one is
+    /// retired, so a retirement (sign-out, a network change) can never land
+    /// between an attempt's last check and its session going live.
+    signaling_commit: std::sync::Mutex<()>,
     /// Why the last attempt to open a signaling session failed, for the
     /// status report.
     signaling_error: std::sync::Mutex<Option<String>>,
@@ -635,6 +642,7 @@ impl ServerCore {
             signaling_generation: AtomicU64::new(0),
             signaling_alive: AtomicBool::new(false),
             signaling_cancel: watch::channel(0).0,
+            signaling_commit: std::sync::Mutex::new(()),
             signaling_error: std::sync::Mutex::new(None),
             roster_loop_started: AtomicBool::new(false),
             link_op: Mutex::new(()),
@@ -1909,6 +1917,11 @@ impl ServerCore {
         // device would each receive (and fight over) punch offers.
         self.retire_signaling();
         let generation = self.signaling_generation.load(Ordering::SeqCst);
+        // A link attempt that was already under way when the server stopped
+        // (signed out of SWARM) must not bring this server online again.
+        if !self.is_serving() {
+            return Err(SERVER_STOPPED.to_string());
+        }
         let result = self
             .open_signaling(base_url, access_token, device_id, generation)
             .await;
@@ -1935,6 +1948,15 @@ impl ServerCore {
         else {
             return Err("could not resolve the reflector's address".to_string());
         };
+        // Go live under the commit lock: `retire_signaling` takes it too, so
+        // a stop or a newer session either happened before this check (and
+        // the new session is dropped here, closing it) or comes after the
+        // dispatch loop below is listening for it (and closes it there).
+        let _commit = self.signaling_commit.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.is_serving() {
+            // The server stopped while this session connected.
+            return Err(SERVER_STOPPED.to_string());
+        }
         if self.signaling_generation.load(Ordering::SeqCst) != generation {
             // A newer session was requested while this one connected.
             return Ok(());
@@ -1950,6 +1972,7 @@ impl ServerCore {
     /// machine's network address changes, because a socket opened on the old
     /// network can look healthy for minutes after it stopped working.
     fn retire_signaling(&self) {
+        let _commit = self.signaling_commit.lock().unwrap_or_else(|p| p.into_inner());
         let generation = self.signaling_generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.signaling_alive.store(false, Ordering::SeqCst);
         let _ = self.signaling_cancel.send(generation);
@@ -2264,6 +2287,12 @@ impl ServerCore {
     /// The service answered the REST calls; the link is only *up* if the
     /// signaling session (what marks this server online) is too.
     fn finish_link_attempt(&self, base_url: &str) -> LinkOutcome {
+        if !self.is_serving() {
+            // Stopped while this attempt was in flight: it opened nothing
+            // (see `open_signaling`), and it is no outage to report.
+            // `resume_serving` asks for a fresh attempt.
+            return LinkOutcome::Failed;
+        }
         if self.signaling_alive.load(Ordering::SeqCst) {
             self.note_link_connected(base_url);
             LinkOutcome::Linked

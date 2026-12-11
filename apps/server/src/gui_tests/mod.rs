@@ -40,3 +40,4 @@ mod software_update;
 mod backup_restore;
 mod account_gate;
 mod server_move;
+mod dashboard_settings;

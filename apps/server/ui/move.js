@@ -383,6 +383,7 @@ onMoveClick("moveUseOtherBtn", () => resolveMove(false));
 function renderMovedIn(standing) {
   const record = standing?.state === "clear" ? standing.moved_in : null;
   moveEl("movedInBox").classList.toggle("d-none", !record?.previous);
+  moveEl("moveUndoBtn").classList.toggle("d-none", !record?.previous);
   if (record) {
     moveEl("movedInText").textContent =
       `This computer took over from ${record.from} on ${moveDate(record.at_ms)}. Its previous setup was kept.`;

@@ -7,10 +7,57 @@ async function refreshMetrics() {
 
 async function refreshSettings() {
   await Promise.all([
-    refreshMediaRoots(), refreshTmdbKeyField(), refreshOpenSubtitlesKeyField(),
+    refreshMediaRoots(), refreshLibrarySettings(),
     refreshTranscriptionSetting(), refreshCreditsDetectionSetting(), refreshSoftwareUpdate(),
   ]);
 }
+
+// ---- Settings tab: section tabs (issue #598) ---------------------------------
+//
+// Settings is split into Library / Subtitles & credits / General / Backup
+// behind the #settingsSectionTabs pill row — the same shape as the AI tab's
+// #aiSectionTabs. Each tab's content is one `.settings-section` wrapper
+// carrying `data-settings-section="<name>"`; the wrapper (not the `.section`
+// blocks inside it) is what gets hidden, so blocks that hide themselves for
+// other reasons (`data-macos-only`, `#startAtLoginPanel`, `#retireBox`) keep
+// their own `.d-none` untouched.
+const SETTINGS_SECTIONS = ["library", "subtitles", "general", "backup"];
+let settingsActiveSection = "library";
+
+function showSettingsSection(name) {
+  if (!SETTINGS_SECTIONS.includes(name)) name = "library";
+  settingsActiveSection = name;
+  document.querySelectorAll("#settingsSectionTabs [data-settings-section-target]").forEach(btn => {
+    const active = btn.dataset.settingsSectionTarget === name;
+    btn.classList.toggle("tab-active", active);
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+  });
+  document.querySelectorAll("#tabPanel-settings [data-settings-section]").forEach(panel => {
+    panel.classList.toggle("d-none", panel.dataset.settingsSection !== name);
+  });
+}
+
+/** Open the Settings page on one of its tabs (used by links from elsewhere). */
+function openSettingsSection(name) {
+  showTab("settings");
+  showSettingsSection(name);
+}
+
+document.querySelectorAll("#settingsSectionTabs [data-settings-section-target]").forEach(btn => {
+  btn.addEventListener("click", () => showSettingsSection(btn.dataset.settingsSectionTarget));
+});
+// Arrow keys move between tabs, as in any tab list.
+document.getElementById("settingsSectionTabs").addEventListener("keydown", event => {
+  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+  const step = event.key === "ArrowRight" ? 1 : -1;
+  const index = SETTINGS_SECTIONS.indexOf(settingsActiveSection);
+  const next = SETTINGS_SECTIONS[(index + step + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length];
+  showSettingsSection(next);
+  document.querySelector(`#settingsSectionTabs [data-settings-section-target="${next}"]`)?.focus();
+  event.preventDefault();
+});
+showSettingsSection("library");
 
 let softwareUpdateNotice = null;
 let runningSoftwareVersion = "";
@@ -194,27 +241,82 @@ async function refreshTranscodingControls() {
   set("videoEncoderModeSelect", settings.video_encoder_mode || "auto");
   set("maxTranscodeHeightSelect", String(settings.max_transcode_height ?? 0));
   set("hlsSegmentSecondsSelect", String(settings.hls_segment_seconds ?? 4));
+  document.getElementById("uploadBudgetEnabledCheck").checked = settings.streaming_upload_budget_enabled;
 }
 
-async function refreshTmdbKeyField() {
+async function refreshLibrarySettings() {
   const settings = await invoke("get_settings");
-  document.getElementById("uploadBudgetEnabledCheck").checked = settings.streaming_upload_budget_enabled;
-  document.getElementById("artworkDiskCacheEnabledCheck").checked = settings.artwork_disk_cache_enabled;
   document.getElementById("autoLibraryWatchEnabledCheck").checked = settings.auto_library_watch_enabled;
   document.getElementById("comprehensiveCheck").checked = settings.comprehensive_check;
   document.getElementById("scanMusicTracksCheck").checked = settings.scan_music_tracks;
-  const status = document.getElementById("tmdbKeyStatus");
-  status.textContent = settings.has_tmdb_key ? "A key is saved. Scraping is enabled." : "No key saved yet — scraping is disabled until one is added.";
-  status.classList.toggle("error", !settings.has_tmdb_key);
+  renderApiKeyState("tmdb", settings.has_tmdb_key);
+  renderApiKeyState("openSubtitles", settings.has_opensubtitles_key);
 }
 
-async function refreshOpenSubtitlesKeyField() {
-  const settings = await invoke("get_settings");
-  const status = document.getElementById("openSubtitlesKeyStatus");
-  status.textContent = settings.has_opensubtitles_key
-    ? "An API key is saved. Subtitle download is available from each movie or episode's Manage panel."
-    : "No key saved — local Whisper generation still works, but subtitle download is disabled.";
-  status.classList.toggle("error", !settings.has_opensubtitles_key);
+// ---- Settings tab: saved API keys (issue #598) ------------------------------
+//
+// TMDb and OpenSubtitles keys behave the same way. With no key saved, the row
+// shows a text box and "Save key". Once one is saved, the box goes away and
+// the row just says "Connected" with "Remove key"; the key itself never comes
+// back from the backend (get_settings only reports has_*_key). Removing saves
+// an empty key, which the backend stores as "no key".
+const API_KEYS = {
+  tmdb: { command: "set_tmdb_api_key", name: "TMDb" },
+  openSubtitles: { command: "set_opensubtitles_api_key", name: "OpenSubtitles" },
+};
+
+function renderApiKeyState(id, saved) {
+  document.getElementById(`${id}KeyRow`).dataset.keyState = saved ? "saved" : "missing";
+  document.getElementById(`${id}KeyEntry`).classList.toggle("d-none", saved);
+  document.getElementById(`${id}KeySaved`).classList.toggle("d-none", !saved);
+}
+
+async function saveApiKey(id, button) {
+  const { command, name } = API_KEYS[id];
+  const input = document.getElementById(`${id}KeyInput`);
+  const key = input.value.trim();
+  if (!key) {
+    // An empty box is not a key — never send it, since saving "" removes one.
+    showToast(`Paste your ${name} key first.`, "warning");
+    input.focus();
+    return;
+  }
+  button.disabled = true;
+  try {
+    await invoke(command, { key });
+    input.value = "";
+    renderApiKeyState(id, true);
+    showToast(`${name} key saved.`, "success");
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function removeApiKey(id, button) {
+  const { command, name } = API_KEYS[id];
+  button.disabled = true;
+  try {
+    await invoke(command, { key: "" });
+    renderApiKeyState(id, false);
+    showToast(`${name} key removed.`, "success");
+    document.getElementById(`${id}KeyInput`).focus();
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+for (const id of Object.keys(API_KEYS)) {
+  const saveBtn = document.getElementById(`save${id[0].toUpperCase()}${id.slice(1)}KeyBtn`);
+  const removeBtn = document.getElementById(`remove${id[0].toUpperCase()}${id.slice(1)}KeyBtn`);
+  saveBtn.addEventListener("click", () => saveApiKey(id, saveBtn));
+  removeBtn.addEventListener("click", () => removeApiKey(id, removeBtn));
+  document.getElementById(`${id}KeyInput`).addEventListener("keydown", event => {
+    if (event.key === "Enter") saveApiKey(id, saveBtn);
+  });
 }
 
 async function refreshTranscriptionSetting() {
@@ -227,8 +329,8 @@ async function refreshTranscriptionSetting() {
     const status = await invoke("get_transcription_status");
     if (!settings.local_transcription_enabled) {
       statusEl.textContent = status.model_installed
-        ? "Paused. The installed model and completed work are preserved."
-        : "Off. The ~142 MB Whisper model will download automatically the first time this is enabled.";
+        ? "Paused. Work done so far is kept."
+        : "Off. Turning it on downloads a 142 MB file the first time.";
     } else {
       statusEl.textContent = status.message;
     }
@@ -340,21 +442,6 @@ document.getElementById("uploadBudgetEnabledCheck").addEventListener("change", a
   }
 });
 
-document.getElementById("artworkDiskCacheEnabledCheck").addEventListener("change", async (event) => {
-  const enabled = event.currentTarget.checked;
-  try {
-    await invoke("set_artwork_disk_cache_enabled", { enabled });
-    showToast(
-      enabled ? "Artwork disk cache enabled." : "Artwork disk cache disabled.",
-      "success",
-    );
-    await refreshArtworkCache();
-  } catch (err) {
-    event.currentTarget.checked = !enabled;
-    showToast(String(err), "error");
-  }
-});
-
 document.getElementById("autoLibraryWatchEnabledCheck").addEventListener("change", async (event) => {
   const enabled = event.currentTarget.checked;
   try {
@@ -426,30 +513,6 @@ document.getElementById("hlsSegmentSecondsSelect").addEventListener("change", as
     showToast(`HLS segments set to ${seconds} seconds. New streams use this length.`, "success");
   } catch (err) {
     select.value = previous;
-    showToast(String(err), "error");
-  }
-});
-
-document.getElementById("saveTmdbKeyBtn").addEventListener("click", async () => {
-  const input = document.getElementById("tmdbKeyInput");
-  try {
-    await invoke("set_tmdb_api_key", { key: input.value });
-    input.value = "";
-    await refreshTmdbKeyField();
-    showToast("TMDb key saved.", "success");
-  } catch (err) {
-    showToast(String(err), "error");
-  }
-});
-
-document.getElementById("saveOpenSubtitlesKeyBtn").addEventListener("click", async () => {
-  const input = document.getElementById("openSubtitlesKeyInput");
-  try {
-    await invoke("set_opensubtitles_api_key", { key: input.value });
-    input.value = "";
-    await refreshOpenSubtitlesKeyField();
-    showToast("OpenSubtitles key saved.", "success");
-  } catch (err) {
     showToast(String(err), "error");
   }
 });
@@ -869,7 +932,10 @@ transcodingCanvas.addEventListener("mouseleave", () => {
   if (transcodingChartState) drawTranscodingChart(transcodingChartState.samples, null);
 });
 
-// ---- Artwork cache: activity by client + disk usage -------------------
+// ---- Artwork cache: key numbers + compact chart (issue #598) ------------
+// The cache is always on now, so there is no on/off tile, client filter,
+// recent-activity list or folder path — just how much it holds and how much
+// it was used in the last hour.
 
 let artworkCacheSnapshot = null;
 let artworkCacheChartState = null;
@@ -878,11 +944,7 @@ async function refreshArtworkCache() {
   try {
     const snapshot = await invoke("get_artwork_cache_snapshot");
     artworkCacheSnapshot = snapshot;
-    document.getElementById("artworkDiskCacheEnabledCheck").checked = snapshot.enabled;
-    document.getElementById("artworkCachePath").textContent = snapshot.cache_dir || "Not available";
     renderArtworkCacheStatus(snapshot);
-    refreshArtworkCacheClients(snapshot.events);
-    renderArtworkCacheRecent(snapshot.events);
     drawArtworkCacheChart(snapshot, null);
   } catch (err) {
     // This is a live, best-effort panel; the next five-second poll retries.
@@ -901,37 +963,9 @@ function renderArtworkCacheStatus(snapshot) {
   const fills = snapshot.events.filter(event => event.kind === "cached").length;
   const hits = snapshot.events.filter(event => event.kind === "served_from_cache").length;
   document.getElementById("artworkCacheStatusGrid").innerHTML =
-    stat("Cache status", snapshot.enabled ? "On" : "Off", false, "artwork-cache") +
-    stat("Disk space used", formatDiskUsage(snapshot.disk_bytes), false, "artwork-cache") +
-    stat("Files on disk", snapshot.file_count, false, "artwork-cache") +
-    stat("Last 60 minutes", `${fills} cached · ${hits} hits`, false, "artwork-cache");
-}
-
-function refreshArtworkCacheClients(events) {
-  const select = document.getElementById("artworkCacheClientSelect");
-  const selected = select.value;
-  const clients = [...new Set(events.map(event => event.client))].sort((a, b) => a.localeCompare(b));
-  select.replaceChildren(new Option("All clients", ""), ...clients.map(client => new Option(client, client)));
-  select.value = clients.includes(selected) ? selected : "";
-}
-
-function filteredArtworkCacheEvents(events) {
-  const client = document.getElementById("artworkCacheClientSelect").value;
-  return client ? events.filter(event => event.client === client) : events;
-}
-
-function renderArtworkCacheRecent(events) {
-  const recent = filteredArtworkCacheEvents(events).slice(-5).reverse();
-  const container = document.getElementById("artworkCacheRecent");
-  if (!recent.length) {
-    container.textContent = "No recent cache activity for this client.";
-    return;
-  }
-  container.innerHTML = recent.map(event => {
-    const action = event.kind === "cached" ? "Cached from media root" : "Served from local cache";
-    const icon = event.kind === "cached" ? "bi-cloud-arrow-down" : "bi-lightning-charge-fill";
-    return `<span><i class="bi ${icon}"></i><strong>${esc(event.client)}</strong> ${action.toLowerCase()} <time>${esc(formatClock(event.timestamp_ms))}</time></span>`;
-  }).join("");
+    stat("Space used", formatDiskUsage(snapshot.disk_bytes), false, "artwork-cache") +
+    stat("Pictures saved", snapshot.file_count, false, "artwork-cache") +
+    stat("Last hour", `${fills} saved · ${hits} reused`, false, "artwork-cache");
 }
 
 function artworkCacheBuckets(events) {
@@ -952,7 +986,7 @@ function artworkCacheBuckets(events) {
 
 function drawArtworkCacheChart(snapshot, hoverIndex) {
   const canvas = document.getElementById("artworkCacheChart");
-  const events = filteredArtworkCacheEvents(snapshot.events);
+  const events = snapshot.events;
   document.getElementById("artworkCacheChartEmpty").classList.toggle("d-none", events.length > 0);
   const ctx = canvas.getContext("2d");
   if (!events.length) {
@@ -964,7 +998,7 @@ function drawArtworkCacheChart(snapshot, hoverIndex) {
   const buckets = artworkCacheBuckets(events);
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth || canvas.parentElement.clientWidth;
-  const height = canvas.clientHeight || 130;
+  const height = canvas.clientHeight || 80;
   canvas.width = width * dpr;
   canvas.height = height * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1034,7 +1068,7 @@ artworkCacheCanvas.addEventListener("mousemove", event => {
   const index = Math.round(ratio * (artworkCacheChartState.buckets.length - 1));
   const bucket = artworkCacheChartState.buckets[index];
   drawArtworkCacheChart(artworkCacheSnapshot, index);
-  artworkCacheTooltip.innerHTML = `<strong>${bucket.cached} cached · ${bucket.served_from_cache} hits</strong><span>${esc(formatClock(bucket.timestamp_ms))}</span>`;
+  artworkCacheTooltip.innerHTML = `<strong>${bucket.cached} saved · ${bucket.served_from_cache} reused</strong><span>${esc(formatClock(bucket.timestamp_ms))}</span>`;
   artworkCacheTooltip.style.left = `${artworkCacheChartState.padding.left + ratio * artworkCacheChartState.plotW}px`;
   artworkCacheTooltip.classList.remove("d-none");
 });
@@ -1042,12 +1076,6 @@ artworkCacheCanvas.addEventListener("mousemove", event => {
 artworkCacheCanvas.addEventListener("mouseleave", () => {
   artworkCacheTooltip.classList.add("d-none");
   if (artworkCacheSnapshot) drawArtworkCacheChart(artworkCacheSnapshot, null);
-});
-
-document.getElementById("artworkCacheClientSelect").addEventListener("change", () => {
-  if (!artworkCacheSnapshot) return;
-  renderArtworkCacheRecent(artworkCacheSnapshot.events);
-  drawArtworkCacheChart(artworkCacheSnapshot, null);
 });
 
 async function refreshMediaRoots() {
@@ -1356,7 +1384,7 @@ async function chooseImportArchive() {
 document.getElementById("importBackupBtn").addEventListener("click", chooseImportArchive);
 document.getElementById("onboardImportBtn").addEventListener("click", async () => {
   show("dashView");
-  showTab("settings");
+  openSettingsSection("backup");
   await chooseImportArchive();
 });
 

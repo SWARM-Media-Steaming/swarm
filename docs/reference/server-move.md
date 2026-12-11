@@ -1,6 +1,6 @@
 # Moving a media server to another computer
 
-**Settings → Backup & Restore** moves a server to another computer on the
+**Settings → Backup** moves a server to another computer on the
 same network without a backup file. The *source* runs the server now; the
 *destination* takes over as the same server. Media files are never copied.
 

@@ -55,7 +55,7 @@ function invokeStub(command, args) {
         desktop_platform: testPlatform,
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
-        artwork_disk_cache_enabled: true,
+        tour_seen: true,
         local_transcription_enabled: false,
         local_credits_detection_enabled: creditsEnabled,
         transcription_pause_while_streaming: true,
@@ -318,7 +318,7 @@ async function main() {
   if (document.getElementById("libraryMaintenanceModalBackdrop").classList.contains("d-none")) {
     failures.push("Expected the consolidated library action to ask how existing metadata should be handled.");
   }
-  if (!document.getElementById("libraryMaintenanceModalBody").textContent.includes("redownloads titles, artwork, and details")) {
+  if (!document.getElementById("libraryMaintenanceModalBody").textContent.includes("downloads everything again")) {
     failures.push("Expected the library update dialog to explain replacement concisely.");
   }
   invokeCalls.length = 0;
@@ -348,6 +348,7 @@ async function main() {
   }
   document.getElementById("tabBtn-settings").click();
   await new Promise((resolve) => setTimeout(resolve, 25));
+  document.querySelector('[data-settings-section-target="subtitles"]').click();
   const creditsCheck = document.getElementById("localCreditsDetectionEnabledCheck");
   const creditsStatus = document.getElementById("localCreditsDetectionSettingStatus");
   if (!creditsCheck.checked || creditsCheck.disabled || !creditsStatus.textContent.includes("waiting for episodes")) {
@@ -392,18 +393,24 @@ async function main() {
   if (!document.getElementById("artworkCacheStatusGrid").textContent.includes("1.5 KB")) {
     failures.push(`Expected the artwork cache panel to report live disk usage, got: ${document.getElementById("artworkCacheStatusGrid").textContent}.`);
   }
-  if (!document.getElementById("artworkCachePath").textContent.includes("/tmp/swarm-server/artwork-cache")) {
-    failures.push("Expected the interactive cache explanation to show the exact on-disk path.");
+  // Issue #598: the artwork cache is always on and kept compact -- key
+  // numbers and a chart, with no on/off toggle, client filter, recent list
+  // or "how it works" panel.
+  if (!document.getElementById("artworkCacheStatusGrid").textContent.includes("1 saved · 2 reused")) {
+    failures.push(`Expected the artwork cache to summarise the last hour, got: ${document.getElementById("artworkCacheStatusGrid").textContent}.`);
   }
-  const cacheClientSelect = document.getElementById("artworkCacheClientSelect");
-  if (![...cacheClientSelect.options].some((option) => option.value === "Living Room TV")) {
-    failures.push("Expected the artwork cache graph to expose paired clients as filters.");
+  for (const removed of ["artworkDiskCacheEnabledCheck", "artworkCacheClientSelect", "artworkCacheRecent", "artworkCachePath"]) {
+    if (document.getElementById(removed)) failures.push(`Expected #${removed} to be removed from the Artwork cache.`);
   }
-  cacheClientSelect.value = "Bedroom TV";
-  cacheClientSelect.dispatchEvent(new dom.window.Event("change"));
-  if (!document.getElementById("artworkCacheRecent").textContent.includes("Bedroom TV") ||
-      document.getElementById("artworkCacheRecent").textContent.includes("Living Room TV")) {
-    failures.push("Expected artwork cache activity to filter to the selected client.");
+  if (document.querySelector(".cache-explainer")) {
+    failures.push("Expected the \"How the artwork cache works\" panel to be removed.");
+  }
+  if (/How the artwork cache works/.test(fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8"))) {
+    failures.push("Expected the artwork cache popup to stop pointing at the removed panel.");
+  }
+  const metricsSections = [...document.querySelectorAll("#tabPanel-metrics .section h2")].map((h) => h.textContent.trim());
+  if (metricsSections[0] !== "Transcoding" || metricsSections[metricsSections.length - 1] !== "Artwork cache") {
+    failures.push(`Expected Transcoding first and Artwork cache last on Metrics, got: ${metricsSections.join(", ")}.`);
   }
   await dom.window.refreshTranscoding();
   const transcodingGrid = document.getElementById("transcodingStatusGrid").textContent;
@@ -420,11 +427,6 @@ async function main() {
     failures.push("Expected the transcoding empty-state to be hidden once samples exist.");
   }
 
-  const cacheExplainer = document.querySelector(".cache-explainer");
-  cacheExplainer.open = true;
-  if (!cacheExplainer.textContent.includes("refresh after 30 days")) {
-    failures.push("Expected the expandable cache explanation to describe refresh behavior.");
-  }
   if (!document.getElementById("mediaRootWarning").classList.contains("d-none")) {
     failures.push("Expected the media-root warning to stay hidden while every root is readable.");
   }
@@ -664,7 +666,9 @@ async function main() {
   if (invokeCalls.some(call => call.command === "delete_asset")) {
     failures.push("Expected opening the delete modal not to delete anything before confirmation.");
   }
-  if (!document.getElementById("deleteAssetModalBody").textContent.includes("artwork, subtitles, generated images")) {
+  const deleteItems = document.getElementById("deleteAssetModalItems").textContent;
+  if (!/artwork/.test(deleteItems) || !/subtitles/.test(deleteItems) || !/preview images/.test(deleteItems)
+      || !document.querySelector(".delete-asset-warning")?.textContent.includes("This cannot be undone.")) {
     failures.push("Expected the delete modal to explain which companion files will be removed.");
   }
   document.getElementById("deleteAssetModalConfirm").click();

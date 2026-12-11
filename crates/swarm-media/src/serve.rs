@@ -561,8 +561,8 @@ impl MediaService {
 
     /// Construct a service whose optional artwork cache lives on the media
     /// server's local disk. Caching remains off until
-    /// [`Self::set_artwork_disk_cache_enabled`] is called, matching the
-    /// persisted desktop preference's opt-in behavior.
+    /// [`Self::set_artwork_disk_cache_enabled`] is called; the desktop app
+    /// always turns it on at startup (issue #598).
     pub fn with_roots_and_artwork_cache(
         library: Arc<Library>,
         roots: SharedRootResolver,

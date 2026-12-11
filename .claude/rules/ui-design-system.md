@@ -57,8 +57,20 @@ Before writing new CSS, check whether one of these already expresses the
 shape needed, and extend/compose it instead of writing a parallel one-off
 class:
 
-- `.panel` / `.service-card` — the bordered, rounded, gradient-background
-  card used for every content block.
+- Flat, open pages (issue #598). Outside the Media page, content is not
+  boxed: each page is a `.flat-view` made of `.section` blocks separated by
+  spacing and one thin `--line-soft` divider, headed by an `h2` (or a
+  `.card-head` when it has actions). Settings and options are `.setting-row`
+  lines: `.setting-copy` (a `.setting-name` and a one-line `.setting-desc`)
+  on the left, `.setting-control` (a switch, select or button) on the
+  right. Don't wrap new content in a bordered card on these pages.
+- `.panel` / `.service-card` — the bordered, rounded card. Use it only where
+  a box carries meaning: the Media page's library, the onboarding and
+  sign-in screens, and items inside a list (a reorganize plan).
+- A page with several areas splits them with a `.pill-tabs` row (Settings:
+  Library / Subtitles & credits / General / Backup; AI tools), not a long
+  scroll of sections. Anything that links to one of them opens the right
+  tab (`openSettingsSection(name)`).
 - `.status-pill` (`stopped`/`running`/`paused`/`error`) and `.suite-state` /
   `.requirement-item` variants — the shared color-coded state vocabulary.
   New states should map onto this same stopped/running/paused/error/blocked
@@ -72,6 +84,12 @@ class:
   and the `.help-dot` + `#help-modal` pair are the established affordances
   for warnings, transient notices, live activity, and contextual help —
   reuse them instead of adding a new dialog or notice pattern.
+- Popup and help text is short, plain English with no jargon: say what the
+  thing does for the user, in a few sentences. Keep warnings that matter
+  ("This cannot be undone.").
+- The first-run tour (`tour.js`, `#tourBackdrop`) is the one guided
+  walkthrough. If a new top-level area matters to new users, add a step to
+  `TOUR_STEPS` rather than building a second onboarding overlay.
 
 ### Declarative state binding
 

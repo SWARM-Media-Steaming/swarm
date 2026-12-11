@@ -31,7 +31,7 @@ function invokeStub(command, args) {
         desktop_platform: "macos",
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
-        artwork_disk_cache_enabled: true,
+        tour_seen: true,
         local_transcription_enabled: false,
         transcription_pause_while_streaming: true,
         transcription_skip_if_subtitles_exist: false,

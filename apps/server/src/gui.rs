@@ -461,7 +461,9 @@ impl AppState {
                     core.set_account_token(account.credential().await);
                 }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
-                core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
+                // Issue #598: artwork is always cached (the old opt-out toggle
+                // is gone), including on installs that had turned it off.
+                core.set_artwork_disk_cache_enabled(true);
                 // Lets TV "Report a problem → Artwork" reports trigger a
                 // targeted provider re-scrape (see swarm_media::adhoc).
                 core.set_adhoc_scrape_config(settings.tmdb_api_key.clone().map(|tmdb_api_key| {
@@ -1460,7 +1462,6 @@ struct SettingsView {
     has_tmdb_key: bool,
     has_opensubtitles_key: bool,
     streaming_upload_budget_enabled: bool,
-    artwork_disk_cache_enabled: bool,
     local_transcription_enabled: bool,
     local_credits_detection_enabled: bool,
     transcription_pause_while_streaming: bool,
@@ -1477,6 +1478,7 @@ struct SettingsView {
     app_version: String,
     desktop_platform: &'static str,
     ai_providers: Vec<AiProviderView>,
+    tour_seen: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1525,7 +1527,6 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         has_tmdb_key: settings.tmdb_api_key.is_some(),
         has_opensubtitles_key: settings.opensubtitles_api_key.is_some(),
         streaming_upload_budget_enabled: settings.streaming_upload_budget_enabled,
-        artwork_disk_cache_enabled: settings.artwork_disk_cache_enabled,
         local_transcription_enabled: settings.local_transcription_enabled,
         local_credits_detection_enabled: settings.local_credits_detection_enabled,
         transcription_pause_while_streaming: settings.transcription_pause_while_streaming,
@@ -1542,7 +1543,23 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         app_version: app.package_info().version.to_string(),
         desktop_platform: std::env::consts::OS,
         ai_providers: ai_provider_views(&settings.ai_providers),
+        tour_seen: settings.tour_seen,
     })
+}
+
+/// Issue #598: records that the dashboard's first-run tour was shown
+/// (finished or skipped) so it never opens on its own again. Replaying it
+/// from the About tab does not need this.
+#[tauri::command]
+async fn mark_tour_seen<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
+    let mut settings = settings::load(&dir);
+    if settings.tour_seen {
+        return Ok(());
+    }
+    settings.tour_seen = true;
+    settings::save(&dir, &settings).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2756,23 +2773,6 @@ async fn set_streaming_upload_budget_enabled<R: tauri::Runtime>(
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
     if let Some(core) = state.core.get() {
         core.set_streaming_upload_budget_enabled(enabled);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn set_artwork_disk_cache_enabled<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    enabled: bool,
-) -> Result<(), String> {
-    let dir = app_data_dir(&app)?;
-    let _settings_write = settings::write_lock().await;
-    let mut settings = settings::load(&dir);
-    settings.artwork_disk_cache_enabled = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
-    if let Some(core) = state.core.get() {
-        core.set_artwork_disk_cache_enabled(enabled);
     }
     Ok(())
 }
@@ -6157,7 +6157,7 @@ fn main() {
             set_opensubtitles_api_key,
             download_subtitle,
             set_streaming_upload_budget_enabled,
-            set_artwork_disk_cache_enabled,
+            mark_tour_seen,
             set_auto_library_watch_enabled,
             set_comprehensive_check,
             set_scan_music_tracks,

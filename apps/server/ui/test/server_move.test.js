@@ -48,6 +48,7 @@ async function open(state) {
           media_roots: state.fresh ? [] : [{ label: "test", path: "/tmp/swarm-move-test" }],
           desktop_platform: state.platform || "macos",
           app_version: "1.2.3",
+          tour_seen: true,
         };
       case "move_status": return state.move;
       case "move_dismiss":

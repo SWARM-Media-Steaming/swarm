@@ -1,6 +1,6 @@
 ---
 name: media-server-dashboard-ui
-description: Use when building or changing anything in the Tauri media server's web dashboard (apps/server/ui — index.html, app.js, details.js, move.js, swarm.js, notifications.js, media.js, ai.js, style.css). Covers the no-framework vanilla-JS conventions, shared palette, tabs, script-load-order pitfalls, persistent progress panels, info popups, and toast/error behavior. For durable backend workers use media-server-background-work; for the Kotlin TV surface use tv-client-ui-conventions.
+description: Use when building or changing anything in the Tauri media server's web dashboard (apps/server/ui — index.html, app.js, details.js, move.js, swarm.js, notifications.js, media.js, ai.js, tour.js, style.css). Covers the no-framework vanilla-JS conventions, shared palette, tabs, script-load-order pitfalls, persistent progress panels, info popups, and toast/error behavior. For durable backend workers use media-server-background-work; for the Kotlin TV surface use tv-client-ui-conventions.
 ---
 
 # Media server dashboard UI conventions
@@ -48,9 +48,10 @@ onto the elements that string just created. Follow this same shape for
 new panels rather than introducing a different pattern (a template
 engine, a framework) for one feature.
 
-Seven script files load in a fixed order (`index.html`'s bottom):
+Eight script files load in a fixed order (`index.html`'s bottom):
 `app.js` → `details.js` → `move.js` → `swarm.js` → `notifications.js` →
-`media.js` → `ai.js`. `app.js` owns boot/tabs/toast/shared helpers.
+`media.js` → `ai.js` → `tour.js`. `tour.js` owns the first-run tour (see
+"First-run tour" below). `app.js` owns boot/tabs/toast/shared helpers.
 `move.js` owns `#moveView`, a full-screen view like the sign-in and
 first-run ones that covers the dashboard while a server moves between
 computers (one `moveScreen()` maps the backend's state to what is shown;
@@ -136,9 +137,17 @@ Kotlin side too rather than letting one app silently drift off-palette.
 
 ## Structural building blocks — reuse before inventing new ones
 
-- `.card` / `.card-head` (+ `.card-head-actions`) — the standard
-  bordered content block with a title-row-plus-actions header. Almost
-  every panel is one or more of these.
+- Flat pages (issue #598): every tab except Media is a `.flat-view` of
+  `.section` blocks — no border or background, just spacing and one thin
+  divider — headed by an `h2` or a `.card-head` (+ `.card-head-actions`)
+  title-row-plus-actions header. Settings are `.setting-row` lines:
+  `.setting-copy` (`.setting-name` + one-line `.setting-desc`) on the left,
+  `.setting-control` on the right; a boolean is a bare switch
+  (`<label class="checkbox-label setting-switch"><input type="checkbox"
+  aria-labelledby="<name id>"></label>`). Rows stack at 820px. The bordered
+  `.panel`/`.card` is kept only for the Media page's library and the
+  full-screen onboarding/sign-in/move cards — don't add a new boxed panel
+  to a flat page.
 - `.grid` + `stat(label, value, mono, infoId)` (`app.js` helper) — the
   auto-fitting label/value tile grid used for status summaries. Pass
   `infoId` to make a tile open the info modal (below) — omit it (as
@@ -183,8 +192,8 @@ Kotlin side too rather than letting one app silently drift off-palette.
 - Icons are Bootstrap Icons (`<i class="bi bi-icon-name">`), always
   paired with the button/label text, never icon-only for a primary
   action.
-- Tabs: `TABS` array in `app.js` (currently `media`, `details`, `swarm`,
-  `notifications`, `ai`, `about`, in on-screen left-to-right order —
+- Tabs: `TABS` array in `app.js` (currently `media`, `metrics`,
+  `settings`, `swarm`, `notifications`, `ai`, `about`, in on-screen left-to-right order —
   `media` is deliberately first and is also the tab `enterDashboard()`
   opens on at boot),
   `tabPanel-<name>` / `tabBtn-<name>` id convention, `showTab(name)`
@@ -198,7 +207,23 @@ Kotlin side too rather than letting one app silently drift off-palette.
   long vertical stack of panels. The AI tab is the reference (issue #494):
   `#aiSectionTabs` buttons carry `data-ai-section-target="<name>"`, panels
   carry `data-ai-section="<name>"`, and `showAiSection(name)` in `ai.js`
-  shows one at a time. A list that can grow with the library (scan-assist
+  shows one at a time. Settings does the same (issue #598) with
+  `#settingsSectionTabs`/`data-settings-section` and `showSettingsSection`
+  in `details.js`: Library (media folders, scanning, TMDb), Subtitles &
+  credits, General (start at login, updates, macOS permissions) and Backup
+  (move, back up, import, retire). Each tab's content sits in one
+  `.settings-section` wrapper and only the wrapper is toggled, so blocks
+  that hide themselves for other reasons (`data-macos-only`,
+  `#startAtLoginPanel`, `#retireBox`) keep their own `.d-none`. Anything
+  that sends the user into Settings calls `openSettingsSection(name)`
+  (the "View media roots" warning → `library`, the retirement notice and
+  onboarding's Import → `backup`) instead of a bare `showTab("settings")`.
+- Saved API keys (TMDb, OpenSubtitles) share one shape in `details.js`
+  (`API_KEYS`, `renderApiKeyState`): no key → a password box and "Save
+  key"; a key → "Connected" and "Remove key", never the key itself
+  (`get_settings` only returns `has_*_key`). An empty box is refused in the
+  UI before any `invoke`, because saving `""` is how "Remove key" clears it.
+  A new provider key reuses this, not a status line under a text box. A list that can grow with the library (scan-assist
   findings, reorganize items) is a fixed-height table with a sticky header
   that scrolls inside itself (`.scrape-assist-table-wrap`,
   `.reorg-items-table-wrap`), filtered by a pill-tab row and a search box,
@@ -272,7 +297,13 @@ technically originates.
 
 ## Adding a "row of things" list: give each row a real delineated card
 
-`.media-root-row` (Details tab, `details.js`'s `refreshMediaRoots`) is
+On the flat pages (issue #598) a row's delineation is a thin divider
+instead of a box: `.section .media-root-row` drops its border and
+background and draws one `--line-soft` line between entries. The rule
+below — every entry visibly separate, never bare adjacent `.row` divs —
+still holds.
+
+`.media-root-row` (Settings → Library, `details.js`'s `refreshMediaRoots`) is
 the reference shape for a *simpler* list than "Client errors" above —
 no per-row expand state, no meta-tag line, just "one thing plus a
 delete/remove action" — but still needs its own bordered/backgrounded
@@ -304,3 +335,28 @@ directly above the click handler in `swarm.js` for why local checks are
 tried before the network one specifically (latency and cost, not
 correctness — a network call working first would still behave
 correctly, just slower for the common local case).
+
+## First-run tour
+
+`tour.js` + `#tourBackdrop` (index.html) walk through the sidebar one step
+at a time (`TOUR_STEPS`: a centered welcome, then each tab). It opens on its
+own once per install: `enterDashboard()` calls `maybeStartFirstRunTour()`,
+which reads `get_settings().tour_seen` and calls `mark_tour_seen` as soon as
+the tour opens (so quitting mid-tour doesn't bring it back). `tour_seen` is
+missing from every settings.json written before the tour, so existing
+installs see it once after updating and new installs once after setup. The
+About page's "Take the tour" replays it without recording anything.
+Keyboard: Escape skips (captured before the info modal's own Escape),
+Left/Right step, Tab is trapped in the card; motion respects
+`prefers-reduced-motion`. jsdom tests must stub `tour_seen: true` in
+`get_settings` unless they are testing the tour, or the overlay opens over
+whatever they click. Regression test:
+`apps/server/ui/test/settings_tabs_and_tour.test.js`.
+
+## Copy: plain English
+
+Popup (`INFO_TOPICS`) and static modal text is short and jargon-free: say
+what something does for the user in a few sentences, with bullets only for
+a real list. Keep warnings that matter ("This cannot be undone."). The
+artwork cache is always on (issue #598): there is no toggle, client filter
+or folder path to describe.

@@ -3318,6 +3318,38 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_593_remote_link_at_sign_out/Cargo.toml",
+        "--test",
+        "issue_593_remote_link_at_sign_out",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-593-remote-link-at-sign-out",
+      "name": "Adversarial: issue #593 signing out takes the remote link down, including a link attempt in flight at sign-out",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_593_remote_link_at_sign_out/Cargo.toml",
+          "tests/adversarial/issue_593_remote_link_at_sign_out/tests/issue_593_remote_link_at_sign_out.rs",
+          "apps/server/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

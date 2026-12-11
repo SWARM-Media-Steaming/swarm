@@ -25,8 +25,8 @@ data class SavedConnection(
     val baseUrl: String,
     val deviceName: String,
     val deviceId: String,
+    /** One per media server that approved this TV. */
     val swarms: List<SwarmSummary>,
-    val activeSwarmId: String?,
 )
 
 class AndroidConnectionStore(context: Context) {
@@ -42,7 +42,6 @@ class AndroidConnectionStore(context: Context) {
             deviceName = connection.deviceName,
             deviceId = connection.deviceId,
             swarms = swarms.map { SwarmSummary(id = it.id, name = it.name) },
-            activeSwarmId = swarms.find { it.isActive }?.id,
         )
     }
 
@@ -52,16 +51,12 @@ class AndroidConnectionStore(context: Context) {
             connectionDao.upsert(
                 ServerConnectionEntity(baseUrl = baseUrl, deviceName = deviceName, deviceId = deviceId, updatedAt = System.currentTimeMillis()),
             )
-            swarmDao.replaceAll(listOf(swarm.toEntity(isActive = true)))
+            swarmDao.replaceAll(listOf(swarm).toEntities())
         }
 
-    /** Full authoritative swarm list from the STUN server after a join/leave round trip. */
-    suspend fun updateSwarms(swarms: List<SwarmSummary>, activeSwarmId: String?) = withContext(Dispatchers.IO) {
-        swarmDao.replaceAll(swarms.map { it.toEntity(isActive = it.id == activeSwarmId) })
-    }
-
-    suspend fun setActiveSwarm(swarmId: String?) = withContext(Dispatchers.IO) {
-        swarmDao.setActive(swarmId)
+    /** Replaces the saved list after a server was added or removed. */
+    suspend fun updateSwarms(swarms: List<SwarmSummary>) = withContext(Dispatchers.IO) {
+        swarmDao.replaceAll(swarms.toEntities())
     }
 
     /** Config-page edit: where this device connects next. Takes effect on the next connection attempt — doesn't touch anything already in flight. */
@@ -86,6 +81,9 @@ class AndroidConnectionStore(context: Context) {
         connectionDao.clear()
     }
 
-    private fun SwarmSummary.toEntity(isActive: Boolean) =
-        SwarmEntity(id = id, connectionId = SINGLETON_ROW_ID, name = name, isActive = isActive)
+    /** Every swarm is in use at once. `is_active` is only still written so
+     * that going back to an earlier app version finds one selected. */
+    private fun List<SwarmSummary>.toEntities() = mapIndexed { index, swarm ->
+        SwarmEntity(id = swarm.id, connectionId = SINGLETON_ROW_ID, name = swarm.name, isActive = index == 0)
+    }
 }

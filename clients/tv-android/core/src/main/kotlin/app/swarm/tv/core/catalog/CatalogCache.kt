@@ -13,4 +13,7 @@ import app.swarm.tv.core.peer.CatalogManifest
 interface CatalogCache {
     suspend fun load(serverId: String): CatalogManifest?
     suspend fun store(serverId: String, manifest: CatalogManifest)
+
+    /** Drops what is stored for a server this device no longer uses. */
+    suspend fun remove(serverId: String) = Unit
 }

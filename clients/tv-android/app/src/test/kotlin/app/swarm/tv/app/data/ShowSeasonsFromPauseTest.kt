@@ -5,7 +5,6 @@ import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.peer.CatalogEntry
 import app.swarm.tv.core.peer.MediaKind
 import app.swarm.tv.core.peer.PlaybackMode
-import app.swarm.tv.core.rest.SwarmSummary
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
@@ -44,7 +43,6 @@ class ShowSeasonsFromPauseTest {
     private val other = episode("heat-s1e1", "Heat", 1, 1)
     private val film = movie("ronin")
     private val catalog = UiState.Catalog(
-        swarm = SwarmSummary(id = "swarm", name = "Home"),
         devices = emptyList(),
         entries = listOf(s1e1, s2e3, s2e4, other, film),
         loading = false,

@@ -69,7 +69,7 @@ fun ActivationCodeScreen(
         Spacer(Modifier.height(18.dp))
         Text("Approve this TV", color = SwarmText, fontSize = 26.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(10.dp))
-        Text("Enter this temporary code on the media server's Swarm page", color = SwarmMuted, fontSize = 15.sp)
+        Text("Enter this temporary code under My Devices in the media server app", color = SwarmMuted, fontSize = 15.sp)
         Spacer(Modifier.height(26.dp))
         Text(
             code.chunked(4).joinToString("  "),

@@ -55,11 +55,13 @@ object UatTestTags {
     const val DASHBOARD_BROWSE_BUTTON = "uat_dashboard_browse_button"
     const val DASHBOARD_SETTINGS_BUTTON = "uat_dashboard_settings_button"
 
-    // SwarmDashboardScreen: LAN server action modal.
+    // SwarmDashboardScreen: actions for one of My Servers.
     const val LAN_SERVER_MODAL = "uat_lan_server_modal"
     const val LAN_SERVER_CONNECT_BUTTON = "uat_lan_server_connect_button"
     const val LAN_SERVER_DISCONNECT_BUTTON = "uat_lan_server_disconnect_button"
     const val LAN_SERVER_FORGET_BUTTON = "uat_lan_server_forget_button"
+    const val MY_SERVER_PREFIX = "uat_my_server_" // + certificate fingerprint
+    const val REMOVE_SERVER_CONFIRM_BUTTON = "uat_remove_server_confirm_button"
 
     // Manual IP entry fallback (no mDNS needed; launched from SwarmDashboardScreen).
     const val MANUAL_ENTRY_BUTTON = "uat_manual_entry_button"

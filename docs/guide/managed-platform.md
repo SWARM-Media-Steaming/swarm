@@ -49,9 +49,9 @@ account. The new one takes over with the library, history, settings, artwork and
 paired TVs. Media files stay where they are.
 
 1. On the new computer, choose **Receive from another server**, during setup or
-   under **Settings → Backup & Restore**. It shows a code.
-2. On the old computer, under **Settings → Backup & Restore → Move to another
-   machine**, pick the new computer and type the code. Type its address if it is
+   under **Settings → Backup**. It shows a code.
+2. On the old computer, under **Settings → Backup → Send to another
+   computer**, pick the new computer and type the code. Type its address if it is
    not listed. TVs keep playing while SWARM copies.
 3. On the new computer, connect your network shares (SWARM never copies their
    passwords) and check the folder for each. Then choose **Switch to this

@@ -1082,10 +1082,10 @@ pub struct Settings {
     /// below for the brand-new-install default, which deliberately differs.
     #[serde(default = "default_streaming_upload_budget_enabled")]
     pub streaming_upload_budget_enabled: bool,
-    /// Copy requested artwork into app data before serving it, avoiding
-    /// repeated reads from slower network shares. Off unless opted in.
-    #[serde(default)]
-    pub artwork_disk_cache_enabled: bool,
+    // Issue #598: the artwork disk cache is always on, so the old
+    // `artwork_disk_cache_enabled` preference is gone. A settings.json that
+    // still carries it (including `false`) loads fine; serde ignores the
+    // unknown field and the next save drops it.
     /// Generate English subtitles locally with Whisper. The model and queue
     /// live in app data; disabling pauses work without discarding progress.
     #[serde(default)]
@@ -1157,6 +1157,12 @@ pub struct Settings {
     /// extending that function, not this field's shape.
     #[serde(default = "default_ai_providers")]
     pub ai_providers: Vec<AiProviderSetting>,
+    /// Issue #598: whether the dashboard's first-run tour has been shown
+    /// (finished or skipped). Missing on every settings.json written before
+    /// the tour existed, so existing installs see it once after updating,
+    /// and new installs see it once after setup.
+    #[serde(default)]
+    pub tour_seen: bool,
 }
 
 fn default_local_credits_detection_enabled() -> bool {
@@ -1212,7 +1218,6 @@ impl Default for Settings {
             tmdb_api_key: None,
             opensubtitles_api_key: None,
             streaming_upload_budget_enabled: false,
-            artwork_disk_cache_enabled: false,
             local_transcription_enabled: false,
             local_credits_detection_enabled: default_local_credits_detection_enabled(),
             transcription_pause_while_streaming: true,
@@ -1233,6 +1238,7 @@ impl Default for Settings {
             hls_segment_seconds: default_hls_segment_seconds(),
             auto_update: default_auto_update(),
             ai_providers: default_ai_providers(),
+            tour_seen: false,
         }
     }
 }
@@ -1316,7 +1322,7 @@ mod tests {
         .unwrap();
         let loaded = load(&dir);
         assert!(loaded.streaming_upload_budget_enabled);
-        assert!(!loaded.artwork_disk_cache_enabled);
+        assert!(!loaded.tour_seen, "an install from before the tour sees it once");
         assert!(!loaded.local_transcription_enabled);
         assert!(loaded.local_credits_detection_enabled);
         assert!(loaded.transcription_pause_while_streaming);
@@ -1379,18 +1385,33 @@ mod tests {
     }
 
     #[test]
-    fn artwork_disk_cache_preference_round_trips() {
-        let dir = std::env::temp_dir().join(format!(
-            "swarm-artwork-cache-settings-test-{}",
-            rand::random::<u64>()
-        ));
-        let mut settings = Settings::default();
-        settings.artwork_disk_cache_enabled = true;
+    fn retired_artwork_cache_preference_still_loads() {
+        // Issue #598: an install that turned the artwork cache off keeps
+        // loading its settings (the field is ignored and dropped on save).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            settings_path(dir.path()),
+            r#"{"media_roots":[{"label":"local","path":"/media"}],"tmdb_api_key":"k","artwork_disk_cache_enabled":false}"#,
+        )
+        .unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.media_roots.len(), 1);
+        assert_eq!(loaded.tmdb_api_key.as_deref(), Some("k"));
+        save(dir.path(), &loaded).unwrap();
+        let saved = std::fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(!saved.contains("artwork_disk_cache_enabled"));
+    }
 
-        save(&dir, &settings).unwrap();
-
-        assert!(load(&dir).artwork_disk_cache_enabled);
-        std::fs::remove_dir_all(dir).unwrap();
+    #[test]
+    fn tour_seen_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!load(dir.path()).tour_seen, "a new install has not seen the tour");
+        let settings = Settings {
+            tour_seen: true,
+            ..Settings::default()
+        };
+        save(dir.path(), &settings).unwrap();
+        assert!(load(dir.path()).tour_seen);
     }
 
     #[test]

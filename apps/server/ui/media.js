@@ -170,7 +170,7 @@ function openDeleteAssetModal(entryKey) {
   const kind = entry.kind === "episode" ? "episode" : entry.kind === "track" ? "track" : "movie";
   document.getElementById("deleteAssetModalTitle").textContent = `Delete “${displayEntryTitle(entry)}”?`;
   document.getElementById("deleteAssetModalBody").textContent =
-    `The ${kind} file and its metadata, artwork, subtitles, generated images, and other server-managed data will be permanently deleted.`;
+    `This deletes the ${kind} file from your disk, along with everything SWARM saved for it.`;
   document.getElementById("deleteAssetModalPath").textContent = entry.relative_path;
 
   // Spell out exactly what goes — a generic list right away, then refine the
@@ -179,10 +179,10 @@ function openDeleteAssetModal(entryKey) {
   const line = (icon, text) => `<li><i class="bi ${icon}"></i>${esc(text)}</li>`;
   items.innerHTML =
     line("bi-file-earmark-play", `The ${kind} file on disk`) +
-    line("bi-card-text", "All scraped and manually edited metadata") +
-    line("bi-image", "Poster, backdrop, and other artwork stored for this asset") +
-    line("bi-badge-cc", "Downloaded and Whisper-generated subtitles") +
-    line("bi-crop", "Generated thumbnails and other server-managed files");
+    line("bi-card-text", "Its details, including any you edited") +
+    line("bi-image", "Its posters and artwork") +
+    line("bi-badge-cc", "Its subtitles") +
+    line("bi-crop", "Its preview images");
   invoke("get_asset_detail", { entryKey })
     .then(detail => {
       if (pendingDeleteEntryKey !== entryKey || !detail) return;
@@ -191,14 +191,14 @@ function openDeleteAssetModal(entryKey) {
       const subs = (detail.delete_subtitle_count || 0);
       items.innerHTML =
         line("bi-file-earmark-play", `The ${kind} file on disk`) +
-        line("bi-card-text", "All scraped and manually edited metadata") +
+        line("bi-card-text", "Its details, including any you edited") +
         line("bi-image", artworkCount
-          ? `${artworkCount} artwork file${artworkCount === 1 ? "" : "s"} used only by this asset${shared ? ` (${shared} shared file${shared === 1 ? "" : "s"} kept)` : ""}`
-          : "No artwork files are stored only for this asset") +
+          ? `${artworkCount} artwork file${artworkCount === 1 ? "" : "s"}${shared ? ` (${shared} shared with other titles ${shared === 1 ? "is" : "are"} kept)` : ""}`
+          : "No artwork of its own") +
         line("bi-badge-cc", subs
-          ? `${subs} subtitle track${subs === 1 ? "" : "s"}`
-          : "No stored subtitle tracks") +
-        line("bi-crop", "Generated thumbnails and other server-managed files");
+          ? `${subs} subtitle${subs === 1 ? "" : "s"}`
+          : "No saved subtitles") +
+        line("bi-crop", "Its preview images");
     })
     .catch(() => {});
 

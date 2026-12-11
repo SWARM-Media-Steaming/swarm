@@ -40,7 +40,7 @@ use swarm_media::scrape::{
     run_bulk_scrape, scrape_one_album, scrape_one_track, scrape_one_video, BulkScrapeReport,
     ScrapeConfig, ScrapeOneError, ScrapeProgressEvent, TmdbOverride,
 };
-use swarm_media::serve::{accept_loop, serve_connection, MediaService};
+use swarm_media::serve::{serve_connection, MediaService, QuicObservation};
 use swarm_media::store::Library;
 use swarm_media::transcode::TranscodeConfig;
 use swarm_p2p::identity::DeviceIdentity;
@@ -150,6 +150,9 @@ pub struct DeleteAssetReport {
 
 /// Longest a single attempt to open the signaling WebSocket may take.
 const SIGNALING_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Why no signaling session is opened while the server is stopped (signed
+/// out of SWARM; see [`ServerCore::stop_serving`]).
+const SERVER_STOPPED: &str = "the media server is stopped";
 
 /// How one pass of `connect_link` ended.
 enum LinkOutcome {
@@ -204,9 +207,10 @@ pub struct ServerCore {
     static_fingerprints: Vec<String>,
     token_store_mode: TokenStoreMode,
     stun: Mutex<Option<StunContext>>,
-    /// Desktop account token from the app's SWARM sign-in, if signed in.
-    /// Used to attach this server's managed swarm to that account.
-    account_token: std::sync::Mutex<Option<String>>,
+    /// Desktop account token from the app's SWARM sign-in, if signed in,
+    /// with the service that issued it. Used to attach this server's managed
+    /// swarm to that account, and only ever sent back to that same origin.
+    account_token: std::sync::Mutex<Option<AccountToken>>,
     /// The account token whose claim already succeeded (or was refused for
     /// good), so the claim runs once per sign-in.
     account_claimed: std::sync::Mutex<Option<String>>,
@@ -226,6 +230,10 @@ pub struct ServerCore {
     signaling_generation: AtomicU64,
     signaling_alive: AtomicBool,
     signaling_cancel: watch::Sender<u64>,
+    /// Held while a new signaling session goes live and while one is
+    /// retired, so a retirement (sign-out, a network change) can never land
+    /// between an attempt's last check and its session going live.
+    signaling_commit: std::sync::Mutex<()>,
     /// Why the last attempt to open a signaling session failed, for the
     /// status report.
     signaling_error: std::sync::Mutex<Option<String>>,
@@ -262,6 +270,100 @@ pub struct ServerCore {
     scan_progress: tokio::sync::watch::Sender<Option<ScanProgressEvent>>,
     comprehensive_check: AtomicBool,
     scan_music_tracks: AtomicBool,
+    /// `true` while this server serves anything at all. The desktop app turns
+    /// it off when its SWARM sign-in ends (see [`Self::stop_serving`]); every
+    /// listener (QUIC, HTTP media, LAN activation), the remote link and the
+    /// platform heartbeat watch it.
+    serving: watch::Sender<bool>,
+}
+
+/// The desktop app's SWARM account sign-in, as handed to the core.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountToken {
+    pub token: String,
+    /// The service that issued `token`. The token is never sent anywhere else.
+    pub service_url: String,
+}
+
+impl std::fmt::Debug for AccountToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountToken")
+            .field("token", &"<redacted>")
+            .field("service_url", &self.service_url)
+            .finish()
+    }
+}
+
+/// Whether two service addresses share an origin (scheme, host and port).
+/// Anything that does not parse as a URL never matches.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a.trim()), reqwest::Url::parse(b.trim())) {
+        (Ok(a), Ok(b)) => {
+            let (a, b) = (a.origin(), b.origin());
+            a.is_tuple() && a == b
+        }
+        _ => false,
+    }
+}
+
+/// Resolves once `serving` turns off. Never resolves if the core that owns
+/// the sender is gone (nothing can stop serving any more).
+async fn stopped_serving(serving: &mut watch::Receiver<bool>) {
+    if serving.wait_for(|serving| !*serving).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// [`swarm_media::serve::accept_loop`] with the serving switch: while the
+/// server is stopped a new connection is refused, and a connection already
+/// open is closed the moment it stops.
+async fn gated_accept_loop(
+    endpoint: quinn::Endpoint,
+    service: Arc<MediaService>,
+    serving: watch::Receiver<bool>,
+) {
+    while let Some(incoming) = endpoint.accept().await {
+        if !*serving.borrow() {
+            incoming.refuse();
+            continue;
+        }
+        let service = Arc::clone(&service);
+        let serving = serving.clone();
+        tokio::spawn(async move {
+            let connection = match incoming.await {
+                Ok(connection) => connection,
+                Err(err) => {
+                    tracing::debug!(error = %err, "connection handshake failed");
+                    service.record_quic_activity(QuicObservation::HandshakeFailed);
+                    return;
+                }
+            };
+            serve_until_stopped(connection, service, serving).await;
+        });
+    }
+}
+
+/// Serves one QUIC connection until the peer closes it or the server stops
+/// serving, whichever comes first. Closing the connection ends every stream
+/// on it, so playback over it stops at once.
+async fn serve_until_stopped(
+    connection: quinn::Connection,
+    service: Arc<MediaService>,
+    mut serving: watch::Receiver<bool>,
+) {
+    if !*serving.borrow_and_update() {
+        connection.close(quinn::VarInt::from_u32(0), b"server stopped");
+        return;
+    }
+    let serve = serve_connection(connection.clone(), service);
+    tokio::pin!(serve);
+    tokio::select! {
+        _ = &mut serve => return,
+        _ = stopped_serving(&mut serving) => {}
+    }
+    connection.close(quinn::VarInt::from_u32(0), b"server stopped");
+    // Let the per-connection bookkeeping finish now that accept_bi fails.
+    serve.await;
 }
 
 struct ScanActivityGuard {
@@ -399,6 +501,7 @@ impl ServerCore {
                 .cloned()
                 .chain(local_fingerprints),
         );
+        let (serving, serving_rx) = watch::channel(true);
         let endpoint = swarm_p2p::endpoint::listen(config.bind, &identity, allowed.clone())?;
         let listen_addr = endpoint.local_addr()?;
         let lan_service = lan::LanService::start(
@@ -418,6 +521,7 @@ impl ServerCore {
             http_ca
                 .as_ref()
                 .and_then(|_| config.http_media_tls_bind.map(|addr| addr.port())),
+            serving_rx.clone(),
         )
         .await?;
 
@@ -442,7 +546,7 @@ impl ServerCore {
                 .into_iter()
                 .map(|peer| (peer.fingerprint, peer.name)),
         );
-        tokio::spawn(accept_loop(endpoint, Arc::clone(&service)));
+        tokio::spawn(gated_accept_loop(endpoint, Arc::clone(&service), serving_rx.clone()));
         tokio::spawn(bandwidth::run_periodic_probe(
             Arc::clone(&state_db),
             Arc::clone(service.transcode_manager()),
@@ -475,6 +579,7 @@ impl ServerCore {
             config.http_media_bind,
             http_media_tls,
             link_status_rx,
+            serving_rx,
         )
         .await?;
         // Startup always schedules an initial scan below. Start in the active
@@ -537,6 +642,7 @@ impl ServerCore {
             signaling_generation: AtomicU64::new(0),
             signaling_alive: AtomicBool::new(false),
             signaling_cancel: watch::channel(0).0,
+            signaling_commit: std::sync::Mutex::new(()),
             signaling_error: std::sync::Mutex::new(None),
             roster_loop_started: AtomicBool::new(false),
             link_op: Mutex::new(()),
@@ -549,6 +655,7 @@ impl ServerCore {
             scan_progress: tokio::sync::watch::Sender::new(None),
             comprehensive_check: AtomicBool::new(config.scan_options.comprehensive_check),
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
+            serving,
         });
         {
             // Remember when each app-paired TV last connected (throttled to
@@ -1810,6 +1917,11 @@ impl ServerCore {
         // device would each receive (and fight over) punch offers.
         self.retire_signaling();
         let generation = self.signaling_generation.load(Ordering::SeqCst);
+        // A link attempt that was already under way when the server stopped
+        // (signed out of SWARM) must not bring this server online again.
+        if !self.is_serving() {
+            return Err(SERVER_STOPPED.to_string());
+        }
         let result = self
             .open_signaling(base_url, access_token, device_id, generation)
             .await;
@@ -1836,6 +1948,15 @@ impl ServerCore {
         else {
             return Err("could not resolve the reflector's address".to_string());
         };
+        // Go live under the commit lock: `retire_signaling` takes it too, so
+        // a stop or a newer session either happened before this check (and
+        // the new session is dropped here, closing it) or comes after the
+        // dispatch loop below is listening for it (and closes it there).
+        let _commit = self.signaling_commit.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.is_serving() {
+            // The server stopped while this session connected.
+            return Err(SERVER_STOPPED.to_string());
+        }
         if self.signaling_generation.load(Ordering::SeqCst) != generation {
             // A newer session was requested while this one connected.
             return Ok(());
@@ -1851,6 +1972,7 @@ impl ServerCore {
     /// machine's network address changes, because a socket opened on the old
     /// network can look healthy for minutes after it stopped working.
     fn retire_signaling(&self) {
+        let _commit = self.signaling_commit.lock().unwrap_or_else(|p| p.into_inner());
         let generation = self.signaling_generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.signaling_alive.store(false, Ordering::SeqCst);
         let _ = self.signaling_cancel.send(generation);
@@ -1930,10 +2052,14 @@ impl ServerCore {
                 {
                     Ok(connection) => {
                         tracing::info!(peer = %from, "hole-punched connection established");
-                        tokio::spawn(serve_connection(connection, Arc::clone(&self.service)));
+                        tokio::spawn(serve_until_stopped(
+                            connection,
+                            Arc::clone(&self.service),
+                            self.serving.subscribe(),
+                        ));
                     }
                     Err(err) => {
-                        self.service.record_quic_activity(swarm_media::serve::QuicObservation::PunchFailed);
+                        self.service.record_quic_activity(QuicObservation::PunchFailed);
                         tracing::debug!(peer = %from, %err, "hole-punch negotiation failed")
                     }
                 }
@@ -1951,6 +2077,10 @@ impl ServerCore {
             interval.tick().await; // fires immediately; start()/register already did one sync
             loop {
                 interval.tick().await;
+                // A stopped server keeps nothing in sync with the service.
+                if !self.is_serving() {
+                    continue;
+                }
                 if let Err(err) = self.sync_roster().await {
                     tracing::debug!(%err, "swarm roster sync failed; will retry next tick");
                 }
@@ -2157,6 +2287,12 @@ impl ServerCore {
     /// The service answered the REST calls; the link is only *up* if the
     /// signaling session (what marks this server online) is too.
     fn finish_link_attempt(&self, base_url: &str) -> LinkOutcome {
+        if !self.is_serving() {
+            // Stopped while this attempt was in flight: it opened nothing
+            // (see `open_signaling`), and it is no outage to report.
+            // `resume_serving` asks for a fresh attempt.
+            return LinkOutcome::Failed;
+        }
         if self.signaling_alive.load(Ordering::SeqCst) {
             self.note_link_connected(base_url);
             LinkOutcome::Linked
@@ -2245,6 +2381,12 @@ impl ServerCore {
         last_announce: &mut Option<tokio::time::Instant>,
     ) -> std::time::Duration {
         let policy = self.link_policy;
+
+        // A stopped server is invisible: no LAN announcements, no link.
+        // `resume_serving` wakes this loop again.
+        if !self.is_serving() {
+            return policy.health_interval;
+        }
 
         if self.retry_now.swap(false, Ordering::SeqCst) {
             *last_attempt = None;
@@ -2427,8 +2569,50 @@ impl ServerCore {
     }
 
     /// Set (or clear) the desktop account token from the app's sign-in.
-    pub fn set_account_token(&self, token: Option<String>) {
+    pub fn set_account_token(&self, token: Option<AccountToken>) {
         *self.account_token.lock().unwrap() = token;
+    }
+
+    /// Whether this server is serving media at all — see [`Self::stop_serving`].
+    pub fn is_serving(&self) -> bool {
+        *self.serving.borrow()
+    }
+
+    /// Stops everything this server serves, without tearing the core down:
+    /// open QUIC connections (LAN, remote and hole-punched) are closed and new
+    /// ones refused, HTTP media requests in flight are cut off and new ones
+    /// answered `503`, every playback and transcode session ends and none
+    /// can start (not even for a request that was already being handled when
+    /// this ran), LAN activation stops answering, the LAN advertisement is
+    /// withdrawn, and the SWARM link goes offline. The library, settings and
+    /// saved link are kept so [`Self::resume_serving`] can bring everything
+    /// back without a restart. Idempotent.
+    pub fn stop_serving(&self) {
+        if !self.serving.send_replace(false) {
+            return;
+        }
+        let sessions = self.service.transcode_manager().stop();
+        self.lan_service.suspend();
+        self.retire_signaling();
+        tracing::info!(sessions, "media server stopped serving");
+    }
+
+    /// Undoes [`Self::stop_serving`]: listeners accept again, the LAN
+    /// advertisement is re-announced, and the SWARM link reconnects now
+    /// rather than at the supervisor's next tick. Idempotent.
+    pub fn resume_serving(&self) {
+        if self.is_serving() {
+            return;
+        }
+        // Admit playback before the listeners do, so the first request after
+        // sign-in is not refused.
+        self.service.transcode_manager().resume();
+        if self.serving.send_replace(true) {
+            return;
+        }
+        self.lan_service.resume();
+        self.retry_swarm_link_now();
+        tracing::info!("media server serving again");
     }
 
     /// Best-effort: tell the SWARM service which TVs are paired directly
@@ -2464,10 +2648,17 @@ impl ServerCore {
     /// Best-effort, once per sign-in: attach this server's managed swarm to
     /// the account the app is signed in with.
     async fn claim_account(&self, ctx: &StunContext) {
-        let Some(token) = self.account_token.lock().unwrap().clone() else {
+        let Some(account) = self.account_token.lock().unwrap().clone() else {
             return;
         };
+        let token = account.token;
         if self.account_claimed.lock().unwrap().as_deref() == Some(token.as_str()) {
+            return;
+        }
+        // The rendezvous address can come from the environment or a saved
+        // link; the account token must only ever go back to its issuer.
+        if !same_origin(ctx.client.base_url(), &account.service_url) {
+            tracing::debug!("SWARM link is on a different service than the account; not attaching");
             return;
         }
         match ctx
@@ -2703,6 +2894,27 @@ mod media_tool_tests {
 #[cfg(test)]
 mod reorganization_scan_options_tests {
     use super::*;
+
+    #[test]
+    fn the_account_token_only_goes_back_to_its_issuing_origin() {
+        assert!(same_origin("https://stun.swarm-media.tv", "https://stun.swarm-media.tv/"));
+        assert!(same_origin("https://stun.swarm-media.tv:443/api", "https://STUN.swarm-media.tv"));
+        assert!(!same_origin("https://stun.swarm-media.tv", "http://stun.swarm-media.tv"));
+        assert!(!same_origin("https://stun.swarm-media.tv", "https://stun.swarm-media.tv:8443"));
+        assert!(!same_origin("https://stun.swarm-media.tv", "https://stun.swarm-media.tv.evil.example"));
+        assert!(!same_origin("https://stun.swarm-media.tv", "http://192.168.0.5:8080"));
+        assert!(!same_origin("not a url", "not a url"));
+        assert!(!same_origin("file:///tmp/a", "file:///tmp/a"));
+    }
+
+    #[test]
+    fn the_account_token_is_redacted_from_debug_output() {
+        let token = AccountToken {
+            token: "secret-desktop-token".into(),
+            service_url: "https://stun.swarm-media.tv".into(),
+        };
+        assert!(!format!("{token:?}").contains("secret-desktop-token"));
+    }
 
     #[test]
     fn reorganization_scan_includes_music_without_changing_other_options() {

@@ -159,6 +159,8 @@ pub enum TranscodeError {
     Capacity,
     #[error("server is installing a software update")]
     Updating,
+    #[error("the media server is stopped")]
+    Stopped,
     #[error("not enough upload bandwidth is available for the lowest rendition")]
     Bandwidth,
     #[error("the client does not advertise HLS support")]
@@ -506,6 +508,9 @@ struct State {
     sessions: HashMap<String, Session>,
     playback_transfers: usize,
     installing_update: bool,
+    /// The media server is stopped (see [`TranscodeManager::stop`]): no
+    /// session or file transfer may start until [`TranscodeManager::resume`].
+    stopped: bool,
     /// Stable peer fingerprint that reserved each session. Kept outside
     /// `Session` so low-level/unit callers that do not have authenticated
     /// transport context retain the existing behavior.
@@ -797,7 +802,7 @@ impl TranscodeManager {
 
     pub(crate) fn begin_playback_transfer(self: &Arc<Self>) -> Option<PlaybackTransfer> {
         let mut state = self.state.lock().unwrap();
-        if state.installing_update {
+        if state.installing_update || state.stopped {
             return None;
         }
         state.playback_transfers += 1;
@@ -874,6 +879,10 @@ impl TranscodeManager {
         is_lan: bool,
         owner: Option<&str>,
     ) -> Result<PlaybackPlan, TranscodeError> {
+        // Early out only; `reserve` and `start_hls` re-check under the lock.
+        if self.is_stopped() {
+            return Err(TranscodeError::Stopped);
+        }
         self.expire_idle();
         // A hover preview is an enhancement, not a prerequisite for actual
         // playback. Withdraw it before admission/direct-play planning so it
@@ -1247,6 +1256,57 @@ impl TranscodeManager {
         self.remove_session(session_id);
     }
 
+    /// Ends every session at once: running ffmpeg processes are killed, their
+    /// segment folders removed, and every bandwidth reservation freed. A
+    /// request already reading a session's file sees it as gone on its next
+    /// lookup. Used when the media server stops serving altogether (the
+    /// desktop app was signed out of its SWARM account). Returns how many
+    /// sessions were ended.
+    pub fn cancel_all_sessions(&self) -> usize {
+        self.end_all_sessions(false)
+    }
+
+    /// Stops the transcoder: ends every session like
+    /// [`Self::cancel_all_sessions`] and, under the same lock, refuses every
+    /// new session and file transfer until [`Self::resume`]. A playback
+    /// request that was already being planned when this ran cannot start a
+    /// transcode afterwards: its session is either ended here or refused with
+    /// [`TranscodeError::Stopped`] (an ffmpeg it had already launched is
+    /// killed when it tries to install it). Used when the media server stops
+    /// serving (the desktop app was signed out of its SWARM account). Returns
+    /// how many sessions were ended.
+    pub fn stop(&self) -> usize {
+        self.end_all_sessions(true)
+    }
+
+    /// Admits sessions and file transfers again after [`Self::stop`].
+    pub fn resume(&self) {
+        self.state.lock().unwrap().stopped = false;
+    }
+
+    /// Whether [`Self::stop`] is in effect.
+    pub fn is_stopped(&self) -> bool {
+        self.state.lock().unwrap().stopped
+    }
+
+    fn end_all_sessions(&self, stop: bool) -> usize {
+        let removed: Vec<Session> = {
+            let mut state = self.state.lock().unwrap();
+            if stop {
+                state.stopped = true;
+            }
+            state.owners.clear();
+            state.claimed.clear();
+            state.sessions.drain().map(|(_, session)| session).collect()
+        };
+        let count = removed.len();
+        for session in removed {
+            session.cancelled.store(true, Ordering::Relaxed);
+            Self::cleanup_removed_session(Some(session));
+        }
+        count
+    }
+
     // Bandwidth only — deliberately not gated on max_sessions here. This is
     // called once at the top of plan() before direct-vs-HLS is decided, and
     // max_sessions models concurrent *ffmpeg processes*, which a direct-play
@@ -1282,6 +1342,9 @@ impl TranscodeManager {
         };
         let entry_key = entry_key.clone();
         let mut state = self.state.lock().unwrap();
+        if state.stopped {
+            return Err(TranscodeError::Stopped);
+        }
         if state.installing_update {
             return Err(TranscodeError::Updating);
         }
@@ -1507,6 +1570,10 @@ impl TranscodeManager {
 
         {
             let mut state = self.state.lock().unwrap();
+            if state.stopped {
+                let _ = std::fs::remove_dir_all(&directory);
+                return Err(TranscodeError::Stopped);
+            }
             if state.installing_update {
                 let _ = std::fs::remove_dir_all(&directory);
                 return Err(TranscodeError::Updating);
@@ -2669,6 +2736,70 @@ mod tests {
     use super::*;
     use swarm_core::capability::CapabilityProfile;
     use swarm_core::peer::{AudioStreamInfo, MediaKind, VideoStreamInfo};
+
+    #[test]
+    fn cancel_all_sessions_ends_every_session_and_frees_its_bandwidth() {
+        let sessions = std::env::temp_dir().join(format!("swarm-cancel-all-test-{}", session_id()));
+        let manager = TranscodeManager::new(TranscodeConfig::disabled(sessions));
+        let first = manager
+            .reserve(SessionKind::Direct { entry_key: "a".into() }, 100, false, false, Some("tv-1"), true)
+            .unwrap();
+        let second = manager
+            .reserve(SessionKind::Direct { entry_key: "b".into() }, 200, false, false, Some("tv-2"), true)
+            .unwrap();
+        assert!(manager.open_direct(&first).is_some());
+        assert_eq!(manager.active_sessions(), 2);
+        assert_eq!(manager.reserved_bps(), 300);
+
+        assert_eq!(manager.cancel_all_sessions(), 2);
+
+        assert_eq!(manager.active_sessions(), 0);
+        assert_eq!(manager.reserved_bps(), 0);
+        assert!(manager.open_direct(&first).is_none());
+        assert!(manager.open_direct(&second).is_none());
+        assert_eq!(manager.cancel_all_sessions(), 0);
+        // Ending the sessions alone does not stop the transcoder.
+        assert!(!manager.is_stopped());
+        assert!(manager
+            .reserve(SessionKind::Direct { entry_key: "c".into() }, 100, false, false, None, false)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_transcoder_admits_nothing_until_it_resumes() {
+        let sessions = std::env::temp_dir().join(format!("swarm-stop-test-{}", session_id()));
+        let manager = TranscodeManager::new(TranscodeConfig::disabled(sessions));
+        let reserve_direct = || {
+            manager.reserve(SessionKind::Direct { entry_key: "movie".into() }, 100, false, true, None, false)
+        };
+        let playing = reserve_direct().unwrap();
+
+        assert_eq!(manager.stop(), 1);
+
+        assert!(manager.is_stopped());
+        assert_eq!(manager.active_sessions(), 0);
+        assert!(manager.open_direct(&playing).is_none());
+        assert!(matches!(reserve_direct(), Err(TranscodeError::Stopped)));
+        assert!(manager.begin_playback_transfer().is_none());
+        // A playback request planned after the stop is refused up front.
+        let preferences = PlaybackPreferences {
+            capabilities: swarm_core::capability::CapabilityProfile::fire_tv_baseline(),
+            start_position_secs: 0,
+            prefer_direct: true,
+            preview: false,
+        };
+        let planned = manager
+            .plan(&entry(), Path::new("/nonexistent/movie.mkv"), &preferences, true, Some("tv-1"))
+            .await;
+        assert!(matches!(planned, Err(TranscodeError::Stopped)), "{planned:?}");
+        assert_eq!(manager.stop(), 0, "stopping again is harmless");
+
+        manager.resume();
+
+        assert!(!manager.is_stopped());
+        assert!(manager.begin_playback_transfer().is_some());
+        assert!(reserve_direct().is_ok());
+    }
 
     #[test]
     fn software_update_waits_for_playback_and_closes_admission() {

@@ -260,6 +260,9 @@ pub struct LanService {
     /// Behind a lock because the record's address must be replaced when the
     /// machine changes networks — see [`LanService::refresh_advertisement`].
     advertisement: std::sync::Mutex<Option<Advertisement>>,
+    /// Set while the media server is stopped: the advertisement is withdrawn
+    /// and must not be re-announced until [`LanService::resume`].
+    suspended: std::sync::atomic::AtomicBool,
 }
 
 impl LanService {
@@ -270,6 +273,7 @@ impl LanService {
         state_db: Arc<StateDb>,
         http_media_port: u16,
         http_media_tls_port: Option<u16>,
+        serving: tokio::sync::watch::Receiver<bool>,
     ) -> std::io::Result<Self> {
         // TCP and QUIC/UDP can share the same numeric port. Keeping activation
         // on the peer port avoids an unpredictable firewall exception.
@@ -302,6 +306,11 @@ impl LanService {
                         return;
                     }
                 };
+                // A stopped server (signed out of SWARM) pairs nothing.
+                if !*serving.borrow() {
+                    drop(socket);
+                    continue;
+                }
                 let state = Arc::clone(&listener_pairing);
                 let request_allowed = listener_allowed.clone();
                 let request_identity = listener_identity.clone();
@@ -353,7 +362,29 @@ impl LanService {
             state_db,
             allowed,
             advertisement: std::sync::Mutex::new(advertisement),
+            suspended: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Withdraws the LAN advertisement while the media server is stopped, so
+    /// TVs stop discovering it. The daemon and record are kept for
+    /// [`LanService::resume`].
+    pub fn suspend(&self) {
+        self.suspended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let guard = self.advertisement.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(advertisement) = guard.as_ref() {
+            if let Err(err) = advertisement.daemon.unregister(&advertisement.fullname) {
+                tracing::warn!(%err, "could not withdraw mDNS advertisement");
+            }
+        }
+    }
+
+    /// Announces this server on the LAN again after [`LanService::suspend`].
+    pub fn resume(&self) {
+        self.suspended
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.reannounce();
     }
 
     /// Re-announces this server on the machine's *current* LAN address.
@@ -379,6 +410,9 @@ impl LanService {
     /// probe for a name conflict again). Returns the advertised address, or
     /// `None` when nothing is advertised.
     pub fn reannounce(&self) -> Option<IpAddr> {
+        if self.suspended.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let guard = self.advertisement.lock().unwrap_or_else(|p| p.into_inner());
         let advertisement = guard.as_ref()?;
         let address = swarm_p2p::local_addr::detect_local_ipv4();

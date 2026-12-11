@@ -259,3 +259,11 @@ Still true: no TLS (plain HTTP only, matching `mcp.rs`'s own precedent),
 and no graceful shutdown for the listener (matches every other listener
 in this app — QUIC's `accept_loop`, `lan.rs`'s TCP accept loop, `mcp.rs`
 — none of which have one either).
+
+Instead the listener stays bound and obeys `ServerCore`'s serving switch
+(issue #593): while the desktop app is signed out of its SWARM account,
+`require_serving` (the outermost layer) answers every request `503`, and
+a response already streaming fails mid-body (`stop_with_server`, which
+keeps the body's size hint so `Content-Length` is unchanged). Any new
+route is covered automatically; never add a listener or route outside
+that layer.

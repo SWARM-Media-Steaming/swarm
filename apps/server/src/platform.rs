@@ -181,6 +181,13 @@ impl Platform {
             let mut retry_at = Instant::now();
             loop {
                 let Some(core) = weak.upgrade() else { return };
+                // A stopped server (signed out of SWARM) reports nothing.
+                if !core.is_serving() {
+                    core.platform.analytics.store(false, Ordering::Relaxed);
+                    drop(core);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
                 let platform = &core.platform;
                 if last_heartbeat.is_none_or(|last: Instant| last.elapsed() >= HEARTBEAT_INTERVAL) {
                     last_heartbeat = Some(Instant::now());

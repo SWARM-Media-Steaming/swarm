@@ -23,7 +23,11 @@ the `run_now.sh` terminal stops both processes and frees their TCP/UDP ports.
 ./scripts/run_now.sh
 ```
 
-The script passes `SWARM_RENDEZVOUS_URL` to the GUI. The media server creates
+The script passes `SWARM_RENDEZVOUS_URL` to the GUI. In a debug build the
+SWARM account sign-in uses it too; a release build always signs in at
+`https://stun.swarm-media.tv` and ignores the override. A debug build can skip
+sign-in entirely with `SWARM_ACCOUNT_GATE=off`. Signing out (or the account
+being disabled) stops the server at once; sign in again to resume it. The media server creates
 and owns its managed swarm automatically. `.run/` stores local rendezvous
 SQLite state only; GUI settings, identity, library data, and media roots live
 in the platform app-data directory and intentionally survive script restarts.

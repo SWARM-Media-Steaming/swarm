@@ -42,6 +42,27 @@ https://stun.swarm-media.tv, and the window continues on its own.
   sign-in. Only starting the app needs the service; it shows **Try again**
   until the service answers.
 
+## Moving the server to another computer
+
+Both computers must be on the same home network and signed in to the same SWARM
+account. The new one takes over with the library, history, settings, artwork and
+paired TVs. Media files stay where they are.
+
+1. On the new computer, choose **Receive from another server**, during setup or
+   under **Settings → Backup & Restore**. It shows a code.
+2. On the old computer, under **Settings → Backup & Restore → Move to another
+   machine**, pick the new computer and type the code. Type its address if it is
+   not listed. TVs keep playing while SWARM copies.
+3. On the new computer, connect your network shares (SWARM never copies their
+   passwords) and check the folder for each. Then choose **Switch to this
+   computer**.
+
+The old computer keeps its data with its server off, so you can go back to it:
+quit SWARM on the new computer, then choose **Start this server again** on the
+old one. If the connection is lost during the switch, both servers stay off
+until you choose which computer to use. Two computers never run the same server;
+one that finds the other running it stays off and says so.
+
 ## Privacy and retention
 
 SWARM uses email for sign-in, verification and recovery. The hosted service stores

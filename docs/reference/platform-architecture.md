@@ -53,6 +53,12 @@ Existing `/api/v1` contracts remain available. Account deletion uses
 can be resent through `POST /api/v1/auth/resend-verification`. Both routes
 require a session and CSRF header.
 
+`POST /api/v1/desktop-auth/move-proof` takes a desktop sign-in (bearer), the id
+of a connection between two computers and the caller's side of it. It answers
+whether both sides signed in to the same account: `waiting`, `matched` or
+`mismatched`. Only a hash of the id is stored, for ten minutes. See
+[moving a server](server-move.md).
+
 ## Security boundaries
 
 | Threat | Mitigation |
@@ -64,6 +70,7 @@ require a session and CSRF header.
 | SQL injection, cross-site scripting and CSRF | Parameter binding, escaped or DOM-text output, CSP, same-site cookies, explicit request headers and API cache controls. |
 | Spoofed metrics and resource exhaustion | Server authentication, strict typed payloads, timestamp limits, idempotency, server quotas, and bounded queues and pools. A compromised server can spoof its own event reports. |
 | Forged desktop sign-in | Release builds verify the desktop sign-in only against `https://stun.swarm-media.tv`; `SWARM_RENDEZVOUS_URL` overrides it in debug builds only. The account token is only sent to the origin that issued it. The sign-in is rechecked every 15 minutes; a 401 or 403 stops the server, an outage does not. |
+| Server takeover by another computer | Moving a server needs a short-lived code checked with SPAKE2 and, confirmed by the service for each computer separately, the same account on both. The service never relays the move, and neither computer sees the other's sign-in. |
 | Logging leaks | Suppress DB and SMTP payloads. Keep known route hints in memory and disable hosted access logs that include request data. |
 
 ## Rollout and remaining validation

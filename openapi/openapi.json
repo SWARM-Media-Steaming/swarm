@@ -430,6 +430,52 @@
         ]
       }
     },
+    "/api/v1/desktop-auth/move-proof": {
+      "post": {
+        "tags": [
+          "desktop sign-in"
+        ],
+        "summary": "Moving a media server: both computers call this with their own sign-in and\nthe id of the encrypted session between them, and the service says whether\nthe two sign-ins belong to one account. Neither computer sees the other's\ntoken or account. The caller only ever learns about a session whose id it\nalready knows, and that id is derived from the session's secret.",
+        "operationId": "move_proof",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveProofResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/desktop-auth/start": {
       "post": {
         "tags": [
@@ -1432,6 +1478,50 @@
           }
         },
         "additionalProperties": false
+      },
+      "MoveProofRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/desktop-auth/move-proof` (Bearer desktop token): asks\nwhether the computer on the other end of an encrypted session is signed in\nto the same account. `session` is 64 hexadecimal characters both computers\nderive from that session; it is not a credential.",
+        "required": [
+          "session",
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/MoveRole"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MoveProofResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/MoveProofStatus"
+          }
+        }
+      },
+      "MoveProofStatus": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "matched",
+          "mismatched"
+        ]
+      },
+      "MoveRole": {
+        "type": "string",
+        "description": "Which side of a move between two media servers a computer is on.",
+        "enum": [
+          "source",
+          "destination"
+        ]
       },
       "MyDevice": {
         "type": "object",

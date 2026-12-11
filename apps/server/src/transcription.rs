@@ -125,6 +125,10 @@ impl TranscriptionManager {
         self.notify.notify_waiters();
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
     pub fn set_pause_while_streaming(&self, enabled: bool) {
         self.pause_while_streaming.store(enabled, Ordering::Release);
         self.notify.notify_waiters();

@@ -322,6 +322,44 @@ pub struct DesktopAccount {
     pub is_admin: bool,
 }
 
+/// Which side of a move between two media servers a computer is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MoveRole {
+    Source,
+    Destination,
+}
+
+/// `POST /api/v1/desktop-auth/move-proof` (Bearer desktop token): asks
+/// whether the computer on the other end of an encrypted session is signed in
+/// to the same account. `session` is 64 hexadecimal characters both computers
+/// derive from that session; it is not a credential.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MoveProofRequest {
+    pub session: String,
+    pub role: MoveRole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MoveProofStatus {
+    /// The other computer has not asked yet.
+    Waiting,
+    /// Both computers are signed in to the same account.
+    Matched,
+    Mismatched,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct MoveProofResponse {
+    pub status: MoveProofStatus,
+}
+
 /// One TV or other client paired directly with a media server on the local
 /// network, as that server reports it. `client_key` is an opaque, stable
 /// identifier derived by the server (never a credential).

@@ -79,6 +79,14 @@ tar = { workspace = true }
 argon2 = { workspace = true }
 aes-gcm = { workspace = true }
 rpassword = "7"
+# Moving a server to another machine (src/server_move): SPAKE2 turns the short
+# code into a strong shared key, and Noise (NNpsk0) encrypts the connection
+# with it. Both are established designs used by other products; see
+# docs/reference/server-move.md before changing either.
+spake2 = "0.4"
+snow = { version = "0.9", features = ["ring-accelerated"] }
+# Free-space check before a move. ~1.0 because 1.1 pulls a second windows-sys.
+fs4 = { version = "~1.0", default-features = false, features = ["sync"] }
 dirs = "6"
 axum-server = { version = "0.8.0", default-features = false, features = ["tls-rustls-no-provider"] }
 

@@ -1,6 +1,6 @@
 ---
 name: media-server-dashboard-ui
-description: Use when building or changing anything in the Tauri media server's web dashboard (apps/server/ui — index.html, app.js, details.js, swarm.js, notifications.js, media.js, ai.js, style.css). Covers the no-framework vanilla-JS conventions, shared palette, tabs, script-load-order pitfalls, persistent progress panels, info popups, and toast/error behavior. For durable backend workers use media-server-background-work; for the Kotlin TV surface use tv-client-ui-conventions.
+description: Use when building or changing anything in the Tauri media server's web dashboard (apps/server/ui — index.html, app.js, details.js, move.js, swarm.js, notifications.js, media.js, ai.js, style.css). Covers the no-framework vanilla-JS conventions, shared palette, tabs, script-load-order pitfalls, persistent progress panels, info popups, and toast/error behavior. For durable backend workers use media-server-background-work; for the Kotlin TV surface use tv-client-ui-conventions.
 ---
 
 # Media server dashboard UI conventions
@@ -48,12 +48,17 @@ onto the elements that string just created. Follow this same shape for
 new panels rather than introducing a different pattern (a template
 engine, a framework) for one feature.
 
-Six script files load in a fixed order (`index.html`'s bottom):
-`app.js` → `details.js` → `swarm.js` → `notifications.js` → `media.js`
-→ `ai.js`. `app.js` owns boot/tabs/toast/shared helpers; the other five
-each own one tab's content and are expected to define whatever function
-`app.js`'s `showTab()` dispatches to for that tab (`refreshDetails`,
-`refreshSwarm`, `refreshNotifications`, `refreshMedia`, `refreshAi`).
+Seven script files load in a fixed order (`index.html`'s bottom):
+`app.js` → `details.js` → `move.js` → `swarm.js` → `notifications.js` →
+`media.js` → `ai.js`. `app.js` owns boot/tabs/toast/shared helpers.
+`move.js` owns `#moveView`, a full-screen view like the sign-in and
+first-run ones that covers the dashboard while a server moves between
+computers (one `moveScreen()` maps the backend's state to what is shown;
+`boot()` asks it first through `showMoveAtBoot()`, and so does `showToast`
+when a command fails with `server_moved`). The other five each own one
+tab's content and are expected to define whatever function `app.js`'s
+`showTab()` dispatches to for that tab (`refreshDetails`, `refreshSwarm`,
+`refreshNotifications`, `refreshMedia`, `refreshAi`).
 The `about` tab is the one exception — see "Tabs" below.
 
 **Real bug, found live, twice**: calling any of those tab-refresh

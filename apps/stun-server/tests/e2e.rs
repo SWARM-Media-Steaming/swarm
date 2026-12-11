@@ -1549,6 +1549,95 @@ async fn bootstrap_admin_needs_verification_and_admin_actions_are_guarded() {
     scratch.cleanup().await;
 }
 
+/// Sign a computer in as `account` and return its desktop token.
+async fn desktop_token_for(base: &str, account: &Browser, machine: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let http = reqwest::Client::new();
+    let verifier = machine.repeat(64);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let started: serde_json::Value = http
+        .post(format!("{base}/api/v1/desktop-auth/start"))
+        .json(&serde_json::json!({
+            "device_name": machine, "machine_id": machine, "platform": "macos",
+            "app_version": "0.3.0", "code_challenge": challenge,
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let flow_id = started["flow_id"].as_str().unwrap();
+    account
+        .request(reqwest::Method::POST, &format!("/api/v1/desktop-auth/{flow_id}/approve"))
+        .send().await.unwrap().error_for_status().unwrap();
+    let approved: serde_json::Value = http
+        .post(format!("{base}/api/v1/desktop-auth/token"))
+        .json(&serde_json::json!({"flow_id": flow_id, "code_verifier": verifier}))
+        .send().await.unwrap().json().await.unwrap();
+    approved["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn moving_a_server_is_matched_only_for_one_account() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let http = reqwest::Client::new();
+    let alice = Browser::login_fresh_account(&base, "alice@example.com").await;
+    let mallory = Browser::login_fresh_account(&base, "mallory@example.com").await;
+    let old = desktop_token_for(&base, &alice, "a").await;
+    let new = desktop_token_for(&base, &alice, "b").await;
+    let stranger = desktop_token_for(&base, &mallory, "c").await;
+    let prove = |token: &str, session: &str, role: &str| {
+        http.post(format!("{base}/api/v1/desktop-auth/move-proof"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"session": session, "role": role}))
+            .send()
+    };
+    let status = |response: reqwest::Response| async move {
+        let body: serde_json::Value = response.error_for_status().unwrap().json().await.unwrap();
+        body["status"].as_str().unwrap().to_string()
+    };
+
+    // Same account: the first computer waits, then both are told it matches.
+    let session = "ab".repeat(32);
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&new, &session, "destination").await.unwrap()).await, "matched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "matched");
+
+    // Another account cannot take over a claimed side, whatever it says.
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "mismatched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "matched");
+
+    // Different accounts on the two ends: both computers are refused.
+    let session = "cd".repeat(32);
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "mismatched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "mismatched");
+
+    // Claiming both sides proves nothing about a computer that never asked.
+    let session = "ef".repeat(32);
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&stranger, &session, "source").await.unwrap()).await, "matched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "mismatched");
+
+    // Signed out, malformed, or someone's invented role.
+    assert_eq!(prove("not-a-token", &session, "source").await.unwrap().status(), 401);
+    assert_eq!(prove(&old, "short", "source").await.unwrap().status(), 400);
+    assert_eq!(prove(&old, &session, "observer").await.unwrap().status(), 422);
+
+    // Nothing readable is stored, and one account cannot fill the table.
+    let stored: Vec<String> = sqlx::query_scalar("SELECT session_hash FROM server_move_proofs")
+        .fetch_all(&pool).await.unwrap();
+    assert!(!stored.is_empty() && !stored.contains(&session));
+    let mut refused = false;
+    for n in 0..40 {
+        let response = prove(&new, &format!("{n:064x}"), "source").await.unwrap();
+        refused |= response.status() == 429;
+    }
+    assert!(refused, "an account's open checks are limited");
+    // Expired rows free the limit again.
+    sqlx::query("UPDATE server_move_proofs SET expires_at = 0").execute(&pool).await.unwrap();
+    assert_eq!(status(prove(&new, &"12".repeat(32), "source").await.unwrap()).await, "waiting");
+    scratch.cleanup().await;
+}
+
 #[tokio::test]
 async fn desktop_sign_in_claims_managed_swarm_and_reports_lan_clients() {
     use base64::Engine;

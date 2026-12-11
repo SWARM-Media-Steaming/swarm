@@ -60,6 +60,11 @@ function showToast(message, type = "success", opts = {}) {
     void refreshAccountStatus(false);
     return;
   }
+  // Likewise when the server must stay off because another computer has it.
+  if (String(message).includes("server_moved") && typeof showMoveAtBoot === "function") {
+    void showMoveAtBoot();
+    return;
+  }
   const stack = document.getElementById("toastStack");
   if (!stack) return; // toast fired before the DOM's ready (shouldn't happen) — never throw over a notification
   const duration = opts.duration ?? (type === "error" ? 7000 : 4500);
@@ -322,7 +327,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function show(id) {
-  for (const el of document.querySelectorAll("#accountGateView, #onboardFolderView, #dashView")) {
+  for (const el of document.querySelectorAll("#accountGateView, #onboardFolderView, #moveView, #dashView")) {
     el.classList.toggle("d-none", el.id !== id);
   }
   // The CSS boot guard prevents the wrong persisted view flashing before
@@ -850,6 +855,8 @@ async function boot() {
     const [message, complete] = settings.import_notice;
     showToast(message, complete ? "success" : "error", { duration: 12000 });
   }
+  // A server that moved away, or a move in progress, comes before the dashboard.
+  if (await showMoveAtBoot()) return;
   if (settings.retirement_notice) {
     show("dashView");
     showTab("settings");

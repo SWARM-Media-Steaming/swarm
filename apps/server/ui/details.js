@@ -1329,7 +1329,7 @@ document.getElementById("createBackupBtn").addEventListener("click", async (even
 
 document.getElementById("retireServerBtn").addEventListener("click", async (event) => {
   const button = event.currentTarget;
-  if (!confirm("Retire this server now? Playback will stop, this machine will disconnect from the swarm, and the server will stay off until you import a backup.")) return;
+  if (!confirm("Retire this server now? Playback will stop, this machine will disconnect from SWARM, and the server will stay off until you import a backup.")) return;
   button.disabled = true;
   try {
     await invoke("backup_retire");

@@ -1,4 +1,4 @@
-/** The TV client's SWARM home screen and its LAN-first server controls. */
+/** The TV client's SWARM home screen: My Servers, and the controls to add or remove one. */
 package app.swarm.tv.app.ui.screens
 
 import android.app.Activity
@@ -44,9 +44,10 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
-import app.swarm.tv.app.data.CONNECTION_SETUP_SWARM_ID
 import app.swarm.tv.app.data.LanPairingActivation
 import app.swarm.tv.app.data.LanServer
+import app.swarm.tv.app.data.isMediaServer
+import app.swarm.tv.app.data.normalizeFingerprint
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.components.TvOutlinedTextField
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
@@ -59,24 +60,22 @@ import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmSurface
 import app.swarm.tv.app.ui.theme.SwarmSurfaceMuted
 import app.swarm.tv.app.ui.theme.SwarmText
-import app.swarm.tv.core.rest.DeviceType
 import app.swarm.tv.core.rest.SwarmDevice
-import app.swarm.tv.core.rest.SwarmSummary
 
 @Composable
 fun SwarmDashboardScreen(
-    swarm: SwarmSummary,
+    connectionSetup: Boolean,
     devices: List<SwarmDevice>,
     lanServers: List<LanServer>,
     pairedLanServers: List<LanServer>,
     pairedLanFingerprints: Set<String>,
     disconnectedServerFingerprints: Set<String>,
+    unreachableServerFingerprints: Set<String>,
     lanPairingBusy: Boolean,
     lanPairingActivation: LanPairingActivation?,
     lanError: String?,
     manualLanServer: LanServer?,
     deviceName: String,
-    joiningServer: Boolean,
     joinServerError: String?,
     serviceUnreachable: Boolean = false,
     onBrowseCatalog: () -> Unit,
@@ -87,48 +86,37 @@ fun SwarmDashboardScreen(
     onCancelLanPairing: () -> Unit,
     onFetchManualServer: (String) -> Unit,
     onClearManualServer: () -> Unit,
-    onDisconnectServer: (SwarmDevice) -> Unit,
-    onReconnectServer: (SwarmDevice) -> Unit,
-    onDisconnectLanServer: (LanServer) -> Unit,
-    onReconnectLanServer: (LanServer) -> Unit,
-    onForgetLanServer: (LanServer) -> Unit,
+    onDisconnectServer: (fingerprint: String) -> Unit,
+    onReconnectServer: (fingerprint: String) -> Unit,
+    onRemoveServer: (fingerprint: String) -> Unit,
     onBackToBrowse: () -> Unit,
 ) {
-    fun normalized(value: String) = value.trim().lowercase()
-
     val initialActionFocusRequester = remember { FocusRequester() }
     val firstServerFocusRequester = remember { FocusRequester() }
     var showExitConfirm by remember { mutableStateOf(false) }
-    var selectedSwarmServer by remember { mutableStateOf<SwarmDevice?>(null) }
+    /** A server that still has to approve this TV. */
     var selectedLanServer by remember { mutableStateOf<LanServer?>(null) }
-    var selectedKnownLanServer by remember { mutableStateOf<LanServer?>(null) }
+    var selectedServerFingerprint by remember { mutableStateOf<String?>(null) }
+    var removingServer by remember { mutableStateOf<MyServerRow?>(null) }
     var showAddServer by remember { mutableStateOf(false) }
     var showManualEntry by remember { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
-    val modalOpen = showExitConfirm || selectedSwarmServer != null || selectedLanServer != null ||
-        selectedKnownLanServer != null || showAddServer || showManualEntry
-    val isConnectionSetup = swarm.id == CONNECTION_SETUP_SWARM_ID
-
-    val serversInSwarm = if (swarm.id == "lan") emptyList() else visibleSwarmServers(devices)
-    val lanFingerprints = lanServers.mapTo(mutableSetOf()) { normalized(it.certFingerprint) }
-    val swarmFingerprints = serversInSwarm.mapTo(mutableSetOf()) { normalized(it.certFingerprint) }
-    val paired = pairedLanFingerprints.mapTo(mutableSetOf(), ::normalized)
-    val disconnected = disconnectedServerFingerprints.mapTo(mutableSetOf(), ::normalized)
-    val lanServerRows = knownLanServerRows(lanServers, pairedLanServers)
+    val myServers = myServerRows(
+        devices,
+        lanServers,
+        pairedLanServers,
+        disconnectedServerFingerprints,
+        unreachableServerFingerprints,
+    )
+    val nearbyServers = nearbyServers(lanServers, myServers)
+    val selectedServer = myServers.firstOrNull { it.fingerprint == selectedServerFingerprint }
+    val modalOpen = showExitConfirm || selectedServer != null || removingServer != null ||
+        selectedLanServer != null || showAddServer || showManualEntry
     val hasConnectedServer = devices.any {
-        (it.deviceType == DeviceType.SERVER || it.deviceType == DeviceType.BOTH) &&
-            it.online &&
-            normalized(it.certFingerprint) !in disconnected
+        it.isMediaServer() && it.online && normalizeFingerprint(it.certFingerprint) !in disconnectedServerFingerprints
     }
-    val connectedFingerprints = devices
-        .filter {
-            (it.deviceType == DeviceType.SERVER || it.deviceType == DeviceType.BOTH) &&
-                it.online &&
-                normalized(it.certFingerprint) !in disconnected
-        }
-        .mapTo(mutableSetOf()) { normalized(it.certFingerprint) }
-    val browse = browseAction(hasConnectedServer, lanServerRows, paired, disconnected)
-    val hasServerRows = serversInSwarm.isNotEmpty() || lanServerRows.isNotEmpty()
+    val browse = browseAction(hasConnectedServer, myServers)
+    val hasServerRows = myServers.isNotEmpty() || nearbyServers.isNotEmpty()
     val downToFirstServer = if (hasServerRows) {
         Modifier.focusProperties { down = firstServerFocusRequester }
     } else {
@@ -140,9 +128,12 @@ fun SwarmDashboardScreen(
     }
     LaunchedEffect(pairedLanFingerprints, selectedLanServer?.certFingerprint) {
         val selected = selectedLanServer ?: return@LaunchedEffect
-        if (normalized(selected.certFingerprint) in paired) {
+        if (normalizeFingerprint(selected.certFingerprint) in pairedLanFingerprints) {
             selectedLanServer = null
         }
+    }
+    LaunchedEffect(selectedServer == null) {
+        if (selectedServer == null) selectedServerFingerprint = null
     }
     // A manually entered server drops straight into the normal pairing
     // overlay: selecting it and starting pairing, same as tapping a
@@ -154,12 +145,6 @@ fun SwarmDashboardScreen(
             onClearManualServer()
             onStartLanPairing(it, deviceName)
         }
-    }
-    LaunchedEffect(lanServerRows, pairedLanFingerprints, selectedKnownLanServer?.certFingerprint) {
-        val selected = selectedKnownLanServer ?: return@LaunchedEffect
-        val fp = normalized(selected.certFingerprint)
-        val stillKnown = fp in paired || lanServerRows.any { normalized(it.server.certFingerprint) == fp }
-        if (!stillKnown) selectedKnownLanServer = null
     }
     BackHandler(enabled = !modalOpen) {
         if (hasConnectedServer) onBackToBrowse() else showExitConfirm = true
@@ -179,7 +164,11 @@ fun SwarmDashboardScreen(
             ) {
                 Column {
                     Text("SWARM", color = SwarmAccent, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                    Text(swarm.name, color = SwarmText, fontSize = 16.sp)
+                    Text(
+                        if (connectionSetup) "Connect a media server" else "My Servers",
+                        color = SwarmText,
+                        fontSize = 16.sp,
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Sits next to "Browse library" on the main SWARM page for
@@ -192,7 +181,7 @@ fun SwarmDashboardScreen(
                         },
                         modifier = downToFirstServer
                             .then(
-                                if (isConnectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
+                                if (connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
                             )
                             .testTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON),
                         colors = swarmActionButtonColors(),
@@ -209,7 +198,7 @@ fun SwarmDashboardScreen(
                         },
                         enabled = browse != BrowseAction.Unavailable,
                         modifier = downToFirstServer.then(
-                            if (!isConnectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
+                            if (!connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
                         ).testTag(UatTestTags.DASHBOARD_BROWSE_BUTTON),
                         colors = swarmActionButtonColors(),
                     ) { Text("Browse library") }
@@ -222,7 +211,7 @@ fun SwarmDashboardScreen(
             }
             Spacer(Modifier.height(24.dp))
 
-            if (isConnectionSetup) {
+            if (connectionSetup) {
                 Text(
                     "Connect through SWARM for access away from home, or select a media server found on this network.",
                     color = SwarmMuted,
@@ -239,34 +228,35 @@ fun SwarmDashboardScreen(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!isConnectionSetup) {
+                if (!connectionSetup || myServers.isNotEmpty()) {
                     item {
-                        Text("Servers in this swarm (${serversInSwarm.size})", color = SwarmMuted, fontSize = 14.sp)
+                        Text("My Servers (${myServers.size})", color = SwarmMuted, fontSize = 14.sp)
                     }
-                    if (serversInSwarm.isEmpty()) {
+                    myServersMessage(myServers.isNotEmpty(), serviceUnreachable)?.let { message ->
                         item {
                             Text(
-                                swarmServersEmptyMessage(devices, serviceUnreachable),
+                                message,
                                 color = if (serviceUnreachable) SwarmError else SwarmMuted,
                                 fontSize = 14.sp,
                             )
                         }
-                    } else {
-                        itemsIndexed(serversInSwarm, key = { _, server -> "swarm-${server.deviceId}" }) { index, server ->
-                            val fingerprint = normalized(server.certFingerprint)
-                            ServerRow(
-                                modifier = if (index == 0) Modifier.focusRequester(firstServerFocusRequester) else Modifier,
-                                device = server,
-                                onLan = fingerprint in lanFingerprints,
-                                disconnected = fingerprint in disconnected,
-                                onClick = { selectedSwarmServer = server },
-                            )
-                        }
+                    }
+                    itemsIndexed(myServers, key = { _, server -> "server-${server.fingerprint}" }) { index, server ->
+                        ServerRow(
+                            modifier = Modifier
+                                .then(if (index == 0) Modifier.focusRequester(firstServerFocusRequester) else Modifier)
+                                .testTag(UatTestTags.MY_SERVER_PREFIX + server.fingerprint),
+                            name = server.name,
+                            subtitle = serverSubtitle(server),
+                            onLan = server.onLan,
+                            status = server.status,
+                            onClick = { selectedServerFingerprint = server.fingerprint },
+                        )
                     }
                     item { Spacer(Modifier.height(14.dp)) }
                 }
                 item {
-                    Text("Servers on LAN (${lanServerRows.size})", color = SwarmMuted, fontSize = 14.sp)
+                    Text("Found on this network (${nearbyServers.size})", color = SwarmMuted, fontSize = 14.sp)
                 }
                 if (lanError != null && selectedLanServer == null) {
                     item { Text(lanError, color = SwarmError, fontSize = 12.sp) }
@@ -284,41 +274,32 @@ fun SwarmDashboardScreen(
                         colors = swarmActionButtonColors(),
                     ) { Text("Enter IP address") }
                 }
-                if (lanServerRows.isEmpty()) {
+                if (nearbyServers.isEmpty()) {
                     item {
                         Text(
-                            "No media servers found on this network.",
+                            if (myServers.any { it.onLan }) {
+                                "No other media servers found on this network."
+                            } else {
+                                "No media servers found on this network."
+                            },
                             color = SwarmMuted,
                             fontSize = 14.sp,
                         )
                     }
                 } else {
-                    itemsIndexed(lanServerRows, key = { _, row -> "lan-${row.server.certFingerprint}" }) { index, row ->
-                        val server = row.server
-                        val fingerprint = normalized(server.certFingerprint)
-                        val inSwarm = fingerprint in swarmFingerprints
-                        val isPaired = fingerprint in paired
-                        val isDisconnected = fingerprint in disconnected
-                        LanServerRow(
-                            modifier = if (serversInSwarm.isEmpty() && index == 0) {
+                    itemsIndexed(nearbyServers, key = { _, server -> "nearby-${server.certFingerprint}" }) { index, server ->
+                        ServerRow(
+                            modifier = if (myServers.isEmpty() && index == 0) {
                                 Modifier.focusRequester(firstServerFocusRequester)
                             } else {
                                 Modifier
                             },
-                            server = server,
-                            inSwarm = inSwarm,
-                            paired = isPaired,
-                            disconnected = isDisconnected,
-                            status = lanServerStatus(
-                                found = row.online,
-                                inSession = fingerprint in connectedFingerprints,
-                                disconnected = isDisconnected,
-                            ),
-                            busy = lanPairingBusy,
+                            name = server.name,
+                            subtitle = "Select to show an approval code on this TV",
+                            onLan = true,
+                            status = null,
                             onClick = {
-                                if (inSwarm || isPaired) {
-                                    selectedKnownLanServer = server
-                                } else {
+                                if (!lanPairingBusy) {
                                     selectedLanServer = server
                                     onStartLanPairing(server, deviceName)
                                 }
@@ -329,24 +310,11 @@ fun SwarmDashboardScreen(
             }
         }
 
-        selectedSwarmServer?.let { server ->
-            val isDisconnected = normalized(server.certFingerprint) in disconnected
-            ServerConnectionOverlay(
-                server = server,
-                disconnected = isDisconnected,
-                onConfirm = {
-                    if (isDisconnected) onReconnectServer(server) else onDisconnectServer(server)
-                    selectedSwarmServer = null
-                },
-                onDismiss = { selectedSwarmServer = null },
-            )
-        }
-
         selectedLanServer?.let { server ->
             LanPairingOverlay(
                 server = server,
                 activation = lanPairingActivation?.takeIf {
-                    normalized(it.serverFingerprint) == normalized(server.certFingerprint)
+                    normalizeFingerprint(it.serverFingerprint) == normalizeFingerprint(server.certFingerprint)
                 },
                 busy = lanPairingBusy,
                 error = lanError,
@@ -358,42 +326,43 @@ fun SwarmDashboardScreen(
             )
         }
 
-        selectedKnownLanServer?.let { server ->
-            val isDisconnected = normalized(server.certFingerprint) in disconnected
-            val isPaired = normalized(server.certFingerprint) in paired
-            val selectedFingerprint = normalized(server.certFingerprint)
-            LanServerActionOverlay(
+        selectedServer?.let { server ->
+            ServerActionOverlay(
                 server = server,
-                disconnected = isDisconnected,
-                paired = isPaired,
-                subtitle = lanServerSubtitle(
-                    status = lanServerStatus(
-                        found = lanServerRows.any { normalized(it.server.certFingerprint) == selectedFingerprint && it.online },
-                        inSession = selectedFingerprint in connectedFingerprints,
-                        disconnected = isDisconnected,
-                    ),
-                    inSwarm = selectedFingerprint in swarmFingerprints,
-                    paired = isPaired,
-                ),
+                busy = lanPairingBusy,
                 onConnect = {
-                    if (isDisconnected) onReconnectLanServer(server) else onConnectLan(server, deviceName)
-                    selectedKnownLanServer = null
+                    server.lan?.let { onConnectLan(it, deviceName) }
+                    selectedServerFingerprint = null
+                },
+                onReconnect = {
+                    onReconnectServer(server.fingerprint)
+                    selectedServerFingerprint = null
                 },
                 onDisconnect = {
-                    onDisconnectLanServer(server)
-                    selectedKnownLanServer = null
+                    onDisconnectServer(server.fingerprint)
+                    selectedServerFingerprint = null
                 },
-                onForget = {
-                    onForgetLanServer(server)
-                    selectedKnownLanServer = null
+                onRemove = {
+                    removingServer = server
+                    selectedServerFingerprint = null
                 },
-                onDismiss = { selectedKnownLanServer = null },
+                onDismiss = { selectedServerFingerprint = null },
+            )
+        }
+
+        removingServer?.let { server ->
+            RemoveServerOverlay(
+                name = server.name,
+                onRemove = {
+                    onRemoveServer(server.fingerprint)
+                    removingServer = null
+                },
+                onDismiss = { removingServer = null },
             )
         }
 
         if (showAddServer) {
             AddServerOverlay(
-                busy = joiningServer,
                 onAdd = {
                     showAddServer = false
                     onAddServer()
@@ -424,9 +393,10 @@ fun SwarmDashboardScreen(
 
 @Composable
 private fun ServerRow(
-    device: SwarmDevice,
+    name: String,
+    subtitle: String,
     onLan: Boolean,
-    disconnected: Boolean,
+    status: ServerStatus?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -449,64 +419,15 @@ private fun ServerRow(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text(device.name, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text(device.metadata["hostname"] ?: device.deviceId, color = SwarmMuted, fontSize = 12.sp)
+                Text(name, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = SwarmMuted, fontSize = 12.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onLan) Badge("LAN", SwarmAccent)
-                Badge(
-                    text = connectionStatusLabel(device.online, disconnected),
-                    color = if (disconnected || !device.online) SwarmMuted else SwarmGreen,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LanServerRow(
-    modifier: Modifier = Modifier,
-    server: LanServer,
-    inSwarm: Boolean,
-    paired: Boolean,
-    disconnected: Boolean,
-    status: LanServerStatus,
-    busy: Boolean,
-    onClick: () -> Unit,
-) {
-    val cardShape = RoundedCornerShape(10.dp)
-    Card(
-        onClick = { if (!busy) onClick() },
-        modifier = modifier.fillMaxWidth(),
-        shape = CardDefaults.shape(cardShape, cardShape, cardShape),
-        colors = CardDefaults.colors(containerColor = SwarmSurface, focusedContainerColor = SwarmSurfaceMuted),
-        scale = CardDefaults.scale(scale = 1f, focusedScale = 1.02f, pressedScale = 1.01f),
-        border = CardDefaults.border(
-            border = Border(BorderStroke(1.dp, SwarmBorder), shape = cardShape),
-            focusedBorder = Border(BorderStroke(3.dp, SwarmAccent), shape = cardShape),
-            pressedBorder = Border(BorderStroke(3.dp, SwarmAccentHot), shape = cardShape),
-        ),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text(server.name, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    lanServerSubtitle(status, inSwarm, paired),
-                    color = SwarmMuted,
-                    fontSize = 12.sp,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Badge("LAN", SwarmAccent)
-                if (inSwarm) Badge("in SWARM", SwarmGreen) else if (paired) Badge("paired", SwarmGreen)
-                if (inSwarm || paired || disconnected) {
+                status?.let {
                     Badge(
-                        text = lanServerStatusLabel(status),
-                        color = if (status == LanServerStatus.CONNECTED) SwarmGreen else SwarmMuted,
+                        text = it.label,
+                        color = if (it == ServerStatus.CONNECTED) SwarmGreen else SwarmMuted,
                     )
                 }
             }
@@ -514,93 +435,86 @@ private fun LanServerRow(
     }
 }
 
-internal data class LanServerRowState(val server: LanServer, val online: Boolean)
+/** Where one of My Servers stands. "Found on the network" and "connected"
+ * used to share one word, so a server this TV could see but had no session
+ * with was labelled connected right next to a greyed-out Browse button. */
+internal enum class ServerStatus(val label: String) {
+    CONNECTED("connected"),
+    AVAILABLE("available"),
 
-/** The rendezvous roster retains historical device registrations. Offline
- * servers are not usable connection targets, so keep them out of the TV's
- * server picker; a current mDNS route promotes a reachable roster entry to
- * online before the dashboard is rendered. */
-internal fun visibleSwarmServers(devices: List<SwarmDevice>): List<SwarmDevice> =
-    devices.filter {
-        it.online && (it.deviceType == DeviceType.SERVER || it.deviceType == DeviceType.BOTH)
-    }
-
-/** What the "Servers in this swarm" section says when it has no online
- * server to list. Each cause needs its own words: the SWARM service being
- * down, a known server being disconnected from it, and a swarm nobody has
- * joined are three different problems with three different fixes, and one
- * "nobody has joined" line for all of them sent people looking in the wrong
- * place. */
-internal fun swarmServersEmptyMessage(devices: List<SwarmDevice>, serviceUnreachable: Boolean): String {
-    if (serviceUnreachable) {
-        return "Can't reach the SWARM service right now. Servers found on this network are listed below."
-    }
-    val offline = devices
-        .filter { (it.deviceType == DeviceType.SERVER || it.deviceType == DeviceType.BOTH) && !it.online }
-        .map { it.name }
-        .distinct()
-    return when (offline.size) {
-        0 -> "No media servers have joined this swarm yet."
-        1 -> "${offline.single()} is offline. It isn't connected to SWARM right now."
-        else -> "${offline.joinToString()} are offline. They aren't connected to SWARM right now."
-    }
+    /** Said to be running, but this TV's last attempt to reach it failed. */
+    UNREACHABLE("unreachable"),
+    OFFLINE("offline"),
+    DISCONNECTED("disconnected"),
 }
 
-/** Keeps paired servers visible after their mDNS advertisement disappears,
- * while preferring the current address and ports for servers still online. */
-internal fun knownLanServerRows(
+/** One entry in My Servers: a server that approved this TV, whether or not it
+ * can be reached right now. */
+internal data class MyServerRow(
+    val fingerprint: String,
+    val name: String,
+    val status: ServerStatus,
+    /** Where to connect to it on this network: its current address, or the last known one. */
+    val lan: LanServer?,
+    /** It is on this network right now. */
+    val onLan: Boolean,
+)
+
+/** Every server this TV uses, once each, however it was approved. */
+internal fun myServerRows(
+    devices: List<SwarmDevice>,
     discovered: List<LanServer>,
     paired: List<LanServer>,
-): List<LanServerRowState> {
-    val seen = mutableSetOf<String>()
-    return buildList {
-        discovered.forEach { server ->
-            if (seen.add(server.certFingerprint.trim().lowercase())) {
-                add(LanServerRowState(server, online = true))
-            }
-        }
-        paired.forEach { server ->
-            if (seen.add(server.certFingerprint.trim().lowercase())) {
-                add(LanServerRowState(server, online = false))
-            }
-        }
+    disconnected: Set<String>,
+    unreachable: Set<String>,
+): List<MyServerRow> {
+    val servers = devices.filter { it.isMediaServer() }.associateBy { normalizeFingerprint(it.certFingerprint) }
+    val found = discovered.associateBy { normalizeFingerprint(it.certFingerprint) }
+    val saved = paired.associateBy { normalizeFingerprint(it.certFingerprint) }
+    return (servers.keys + saved.keys).map { fingerprint ->
+        val device = servers[fingerprint]
+        val lan = found[fingerprint] ?: saved[fingerprint]
+        MyServerRow(
+            fingerprint = fingerprint,
+            name = device?.name ?: lan?.name.orEmpty(),
+            status = when {
+                fingerprint in disconnected -> ServerStatus.DISCONNECTED
+                device?.online == true ->
+                    if (fingerprint in unreachable) ServerStatus.UNREACHABLE else ServerStatus.CONNECTED
+                fingerprint in found -> ServerStatus.AVAILABLE
+                else -> ServerStatus.OFFLINE
+            },
+            lan = lan,
+            onLan = fingerprint in found,
+        )
     }
 }
 
-internal fun connectionStatusLabel(online: Boolean, disconnected: Boolean): String = when {
-    disconnected -> "disconnected"
-    online -> "connected"
-    else -> "offline"
+/** Servers on this network that haven't approved this TV. */
+internal fun nearbyServers(discovered: List<LanServer>, mine: List<MyServerRow>): List<LanServer> {
+    val known = mine.mapTo(mutableSetOf()) { it.fingerprint }
+    return discovered
+        .distinctBy { normalizeFingerprint(it.certFingerprint) }
+        .filterNot { normalizeFingerprint(it.certFingerprint) in known }
 }
 
-/** Where a server on the LAN list stands. "Found on the network" and
- * "connected" used to share one word, so a server this TV could see but had no
- * session with was labelled connected right next to a greyed-out Browse
- * button. */
-internal enum class LanServerStatus { CONNECTED, AVAILABLE, OFFLINE, DISCONNECTED }
-
-internal fun lanServerStatus(found: Boolean, inSession: Boolean, disconnected: Boolean): LanServerStatus = when {
-    disconnected -> LanServerStatus.DISCONNECTED
-    inSession -> LanServerStatus.CONNECTED
-    found -> LanServerStatus.AVAILABLE
-    else -> LanServerStatus.OFFLINE
+/** The line under the My Servers heading, if it needs one. The SWARM service
+ * being down and having no server yet are different problems with different
+ * fixes, so they get their own words. */
+internal fun myServersMessage(hasServers: Boolean, serviceUnreachable: Boolean): String? = when {
+    serviceUnreachable && hasServers ->
+        "Can't reach the SWARM service right now, so servers on other networks may be missing or offline."
+    serviceUnreachable -> "Can't reach the SWARM service right now. Servers found on this network are listed below."
+    hasServers -> null
+    else -> "No servers yet. Select Add Server to connect one."
 }
 
-internal fun lanServerStatusLabel(status: LanServerStatus): String = when (status) {
-    LanServerStatus.CONNECTED -> "connected"
-    LanServerStatus.AVAILABLE -> "available"
-    LanServerStatus.OFFLINE -> "offline"
-    LanServerStatus.DISCONNECTED -> "disconnected"
-}
-
-internal fun lanServerSubtitle(status: LanServerStatus, inSwarm: Boolean, paired: Boolean): String = when {
-    status == LanServerStatus.DISCONNECTED -> "Disconnected from this TV"
-    status == LanServerStatus.CONNECTED ->
-        if (inSwarm) "Connected directly on your network" else "Connected on your network"
-    inSwarm || paired ->
-        if (status == LanServerStatus.AVAILABLE) "Found on your network. Select to connect."
-        else "Not found on your network right now"
-    else -> "Select to show an approval code on this TV"
+internal fun serverSubtitle(server: MyServerRow): String = when (server.status) {
+    ServerStatus.CONNECTED -> if (server.onLan) "Connected on your network" else "Connected"
+    ServerStatus.AVAILABLE -> "Found on your network. Select to connect."
+    ServerStatus.UNREACHABLE -> "This TV can't reach it right now"
+    ServerStatus.OFFLINE -> "Offline right now"
+    ServerStatus.DISCONNECTED -> "Disconnected from this TV"
 }
 
 /** What "Browse library" does. */
@@ -616,23 +530,14 @@ internal sealed interface BrowseAction {
  * server the TV could plainly see left it greyed out with nothing to press
  * except a row's Connect button. A found, paired, not-disconnected server is
  * enough to make it work. */
-internal fun browseAction(
-    hasConnectedServer: Boolean,
-    rows: List<LanServerRowState>,
-    pairedFingerprints: Set<String>,
-    disconnectedFingerprints: Set<String>,
-): BrowseAction {
+internal fun browseAction(hasConnectedServer: Boolean, servers: List<MyServerRow>): BrowseAction {
     if (hasConnectedServer) return BrowseAction.OpenCatalog
-    fun key(server: LanServer) = server.certFingerprint.trim().lowercase()
-    val candidate = rows.firstOrNull {
-        it.online && key(it.server) in pairedFingerprints && key(it.server) !in disconnectedFingerprints
-    }
-    return candidate?.let { BrowseAction.ConnectFirst(it.server) } ?: BrowseAction.Unavailable
+    val candidate = servers.firstOrNull { it.status == ServerStatus.AVAILABLE }?.lan
+    return candidate?.let { BrowseAction.ConnectFirst(it) } ?: BrowseAction.Unavailable
 }
 
 @Composable
 private fun AddServerOverlay(
-    busy: Boolean,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -643,17 +548,16 @@ private fun AddServerOverlay(
     ModalSurface {
         Text("Add Server", color = SwarmText, fontSize = 20.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(6.dp))
-        Text("This TV will show a temporary code. Enter it in the media server app to approve the connection.", color = SwarmMuted, fontSize = 13.sp)
+        Text("This TV will show a temporary code. Enter it under My Devices in the media server app to approve this TV. Servers you already use stay connected.", color = SwarmMuted, fontSize = 13.sp)
         Spacer(Modifier.height(14.dp))
         Button(
             onClick = onAdd,
-            enabled = !busy,
             modifier = Modifier
                 .focusRequester(actionFocusRequester)
                 .testTag(UatTestTags.ADD_SERVER_START_BUTTON),
             colors = swarmActionButtonColors(),
         ) {
-            Text(if (busy) "Requesting…" else "Show activation code", fontWeight = FontWeight.Bold)
+            Text("Show activation code", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -716,60 +620,20 @@ private fun Badge(text: String, color: Color) {
 }
 
 @Composable
-private fun ServerConnectionOverlay(
-    server: SwarmDevice,
-    disconnected: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    BackHandler(onBack = onDismiss)
-    val actionFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { actionFocusRequester.requestFocus() }
-
-    ModalSurface {
-        Text(
-            if (disconnected) "Reconnect server?" else "Remove from swarm?",
-            color = SwarmText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Black,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(server.name, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (disconnected) {
-                "This TV will include this server in browsing and playback again."
-            } else {
-                "This disconnects the server from this TV only. Other devices in the swarm are not affected."
-            },
-            color = SwarmMuted,
-            fontSize = 13.sp,
-        )
-        Spacer(Modifier.height(20.dp))
-        Button(
-            onClick = onConfirm,
-            modifier = Modifier.focusRequester(actionFocusRequester),
-            colors = swarmActionButtonColors(),
-        ) {
-            Text(if (disconnected) "Connect" else "Disconnect", fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun LanServerActionOverlay(
-    server: LanServer,
-    disconnected: Boolean,
-    paired: Boolean,
-    subtitle: String,
+private fun ServerActionOverlay(
+    server: MyServerRow,
+    busy: Boolean,
     onConnect: () -> Unit,
+    onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onForget: () -> Unit,
+    onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
     val actionFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { actionFocusRequester.requestFocus() }
+    val disconnected = server.status == ServerStatus.DISCONNECTED
+    val canConnect = disconnected || (server.status != ServerStatus.CONNECTED && server.lan != null)
 
     ModalSurface {
         Column(
@@ -778,36 +642,79 @@ private fun LanServerActionOverlay(
         ) {
             Text(server.name, color = SwarmText, fontSize = 20.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(6.dp))
-            Text(server.host, color = SwarmMuted, fontSize = 13.sp)
-            Spacer(Modifier.height(6.dp))
-            Text(subtitle, color = SwarmMuted, fontSize = 13.sp)
+            Text(serverSubtitle(server), color = SwarmMuted, fontSize = 13.sp)
             Spacer(Modifier.height(20.dp))
-            Button(
-                onClick = onConnect,
-                modifier = Modifier
-                    .focusRequester(actionFocusRequester)
-                    .testTag(UatTestTags.LAN_SERVER_CONNECT_BUTTON),
-                colors = swarmActionButtonColors(),
-            ) {
-                Text(if (disconnected) "Reconnect" else "Connect", fontWeight = FontWeight.Bold)
+            if (canConnect) {
+                Button(
+                    onClick = {
+                        if (disconnected) onReconnect() else if (!busy) onConnect()
+                    },
+                    modifier = Modifier
+                        .focusRequester(actionFocusRequester)
+                        .testTag(UatTestTags.LAN_SERVER_CONNECT_BUTTON),
+                    colors = swarmActionButtonColors(),
+                ) {
+                    Text(if (disconnected) "Reconnect" else "Connect", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(10.dp))
             }
             if (!disconnected) {
-                Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onDisconnect,
-                    modifier = Modifier.testTag(UatTestTags.LAN_SERVER_DISCONNECT_BUTTON),
+                    modifier = Modifier
+                        .then(if (canConnect) Modifier else Modifier.focusRequester(actionFocusRequester))
+                        .testTag(UatTestTags.LAN_SERVER_DISCONNECT_BUTTON),
                     colors = swarmActionButtonColors(),
                 ) {
                     Text("Disconnect", fontWeight = FontWeight.Bold)
                 }
+                Spacer(Modifier.height(10.dp))
             }
-            Spacer(Modifier.height(10.dp))
             Button(
-                onClick = onForget,
+                onClick = onRemove,
                 modifier = Modifier.testTag(UatTestTags.LAN_SERVER_FORGET_BUTTON),
                 colors = swarmActionButtonColors(),
             ) {
-                Text("Forget this server", color = SwarmError, fontWeight = FontWeight.Bold)
+                Text("Remove this server", color = SwarmError, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoveServerOverlay(
+    name: String,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    val cancelFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { cancelFocusRequester.requestFocus() }
+
+    ModalSurface {
+        Text("Remove $name?", color = SwarmText, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "This TV will stop showing its library, and it will have to approve this TV again before you can use it. " +
+                "Your other servers are not affected.",
+            color = SwarmMuted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(cancelFocusRequester),
+                colors = swarmActionButtonColors(),
+            ) {
+                Text("Cancel")
+            }
+            Button(
+                onClick = onRemove,
+                modifier = Modifier.testTag(UatTestTags.REMOVE_SERVER_CONFIRM_BUTTON),
+                colors = swarmActionButtonColors(),
+            ) {
+                Text("Remove", color = SwarmError, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -832,7 +739,7 @@ private fun LanPairingOverlay(
         if (activation == null && busy) {
             Text("Requesting a secure activation code…", color = SwarmMuted, fontSize = 13.sp)
         } else if (activation != null) {
-            Text("Enter this code on the media server's SWARM page", color = SwarmMuted, fontSize = 13.sp)
+            Text("Enter this code under My Devices in the media server app", color = SwarmMuted, fontSize = 13.sp)
             Spacer(Modifier.height(18.dp))
             Text(
                 activation.code.chunked(4).joinToString("  "),

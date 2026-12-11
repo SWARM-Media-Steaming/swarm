@@ -40,7 +40,7 @@ interface SwarmDao {
     @Query("DELETE FROM swarm WHERE id = :swarmId")
     suspend fun delete(swarmId: String)
 
-    /** Replaces the whole joined-swarms set for the one saved connection — used after a join/leave/switch round trip to the STUN server, whose response is always the full authoritative list. */
+    /** Replaces the whole joined-swarms set for the one saved connection — used after a server is added or removed. */
     @Transaction
     suspend fun replaceAll(swarms: List<SwarmEntity>) {
         clearAll()
@@ -49,21 +49,6 @@ interface SwarmDao {
 
     @Query("DELETE FROM swarm WHERE connection_id = $SINGLETON_ROW_ID")
     suspend fun clearAll()
-
-    /**
-     * Marks exactly [swarmId] active and every other row inactive in one
-     * statement — see [SwarmEntity]'s doc comment for why this must never
-     * be split into a separate clear + set. Passing null clears every row
-     * (the "left every swarm" state) — written as an explicit `CASE`, not
-     * a bare `id = :swarmId` comparison: SQL's three-valued logic makes
-     * `id = NULL` evaluate to `NULL`, not `false`, which would try to
-     * write `NULL` into this `NOT NULL` column and fail the whole update.
-     */
-    @Query(
-        "UPDATE swarm SET is_active = CASE WHEN :swarmId IS NOT NULL AND id = :swarmId THEN 1 ELSE 0 END " +
-            "WHERE connection_id = $SINGLETON_ROW_ID",
-    )
-    suspend fun setActive(swarmId: String?)
 }
 
 @Dao

@@ -198,6 +198,7 @@ private data class QuickAccessItem(
 internal fun CatalogScreen(
     entries: List<MergedEntry>,
     loading: Boolean,
+    /** Servers to say are missing from the library right now. */
     unreachable: List<SwarmDevice>,
     playbackError: String?,
     artworkUrl: (MergedEntry) -> String?,
@@ -457,6 +458,7 @@ internal fun CatalogScreen(
                 onOpenSwarm = onOpenSwarm,
                 onOpenBuzz = onOpenBuzz,
                 playbackError = playbackError,
+                unreachableServers = unreachable.map { it.name },
                 focusRequester = topBarFocusRequester,
                 onFocusChanged = { topBarHasFocus = it },
                 onNavigateDown = enterContentFromTopBar.takeIf { !loading && entries.isNotEmpty() },
@@ -1113,6 +1115,7 @@ private fun CatalogTopBar(
     onOpenSwarm: () -> Unit,
     onOpenBuzz: () -> Unit,
     playbackError: String?,
+    unreachableServers: List<String>,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
     onNavigateDown: (() -> Unit)?,
@@ -1198,9 +1201,16 @@ private fun CatalogTopBar(
             Spacer(Modifier.height(10.dp))
             Text(playbackError, color = SwarmAccent, fontSize = 12.sp)
         }
+        unreachableServersMessage(unreachableServers)?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = SwarmMuted, fontSize = 12.sp)
+        }
         Spacer(Modifier.height(16.dp))
     }
 }
+
+internal fun unreachableServersMessage(names: List<String>): String? =
+    names.takeIf { it.isNotEmpty() }?.let { "Can't reach ${it.distinct().joinToString(" or ")} right now." }
 
 private val TOP_NAV_SHAPE = RoundedCornerShape(4.dp)
 

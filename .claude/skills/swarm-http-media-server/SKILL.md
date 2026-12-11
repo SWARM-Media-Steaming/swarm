@@ -211,8 +211,9 @@ supervisor.
    handlers), `approve` is owner-only (called only from a trusted Tauri
    command in `gui.rs`, never from a route handler).
 4. Add a `ServerCore` delegate method if the dashboard needs to reach it
-   (see `approve_http_media_pairing`/`http_media_devices`/
-   `revoke_http_media_device` for the pattern), then a matching Tauri
+   (see `approve_http_media_pairing` for the pattern; listing and removing
+   devices goes through `my_devices.rs`, which covers every way a device can
+   be approved), then a matching Tauri
    command in `gui.rs` and dashboard UI in `swarm.js`/`index.html` — see
    `media-server-dashboard-ui`'s "One code box, several pairing paths
    tried in sequence" section for how approval UX composes across

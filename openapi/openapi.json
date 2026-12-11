@@ -944,7 +944,7 @@
         "tags": [
           "swarms"
         ],
-        "summary": "A device leaves one swarm it belongs to, without touching its other\nmemberships or its access token — symmetric with `devices::join_swarm`.\nSelf-only (mirrors `devices::patch_metadata`'s own-resource check): a\ndevice cannot be kicked from a swarm by another device, only by the\nswarm's owner deleting the whole swarm (`delete`, above).",
+        "summary": "Take one device off one swarm, without touching its other memberships or\nits access token. Three callers may do it: the device itself, the media\nserver that owns the swarm (removing a TV it approved), and the signed-in\nowner of the swarm in the browser. One client can never remove another.\nThe removed device is not told over signaling: an error frame there would\nalso abort connections it is opening to other people's servers.",
         "operationId": "leave",
         "responses": {
           "200": {

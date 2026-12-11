@@ -289,6 +289,7 @@ class MainActivity : ComponentActivity() {
                     val pairedLanFingerprints by viewModel.pairedLanFingerprints.collectAsState()
                     val pairedLanServers by viewModel.pairedLanServers.collectAsState()
                     val disconnectedServerFingerprints by viewModel.disconnectedServerFingerprints.collectAsState()
+                    val unreachableServerFingerprints by viewModel.unreachableServerFingerprints.collectAsState()
                     val testingMode by viewModel.testingMode.collectAsState()
                     val isLikedCallback: (MergedEntry) -> Boolean = remember(likedFingerprints) {
                         { entry -> entry.entry.fingerprint in likedFingerprints }
@@ -303,6 +304,7 @@ class MainActivity : ComponentActivity() {
                         pairedLanFingerprints = pairedLanFingerprints,
                         pairedLanServers = pairedLanServers,
                         disconnectedServerFingerprints = disconnectedServerFingerprints,
+                        unreachableServerFingerprints = unreachableServerFingerprints,
                         testingMode = testingMode,
                         testingModeAvailable = BuildConfig.TESTING_HOOKS,
                         onConnectLan = viewModel::connectLanServer,
@@ -311,11 +313,9 @@ class MainActivity : ComponentActivity() {
                         manualLanServer = manualLanServer,
                         onFetchManualServer = viewModel::fetchManualLanServer,
                         onClearManualServer = viewModel::clearManualLanServer,
-                        onDisconnectServer = viewModel::disconnectSwarmServer,
-                        onReconnectServer = viewModel::reconnectSwarmServer,
-                        onDisconnectLanServer = viewModel::disconnectLanServer,
-                        onReconnectLanServer = viewModel::reconnectLanServer,
-                        onForgetLanServer = viewModel::forgetLanServer,
+                        onDisconnectServer = viewModel::disconnectServer,
+                        onReconnectServer = viewModel::reconnectServer,
+                        onRemoveServer = viewModel::removeServer,
                         onEnableTestingMode = viewModel::enableTestingMode,
                         onDisableTestingMode = viewModel::disableTestingMode,
                         isLiked = isLikedCallback,
@@ -467,6 +467,7 @@ private fun SwarmApp(
     pairedLanFingerprints: Set<String>,
     pairedLanServers: List<LanServer>,
     disconnectedServerFingerprints: Set<String>,
+    unreachableServerFingerprints: Set<String>,
     testingMode: TestingModeStatus?,
     testingModeAvailable: Boolean,
     onConnectLan: (server: LanServer, deviceName: String) -> Unit,
@@ -474,11 +475,9 @@ private fun SwarmApp(
     onCancelLanPairing: () -> Unit,
     onFetchManualServer: (String) -> Unit,
     onClearManualServer: () -> Unit,
-    onDisconnectServer: (SwarmDevice) -> Unit,
-    onReconnectServer: (SwarmDevice) -> Unit,
-    onDisconnectLanServer: (LanServer) -> Unit,
-    onReconnectLanServer: (LanServer) -> Unit,
-    onForgetLanServer: (LanServer) -> Unit,
+    onDisconnectServer: (fingerprint: String) -> Unit,
+    onReconnectServer: (fingerprint: String) -> Unit,
+    onRemoveServer: (fingerprint: String) -> Unit,
     onEnableTestingMode: () -> Unit,
     onDisableTestingMode: () -> Unit,
     isLiked: (MergedEntry) -> Boolean,
@@ -917,12 +916,13 @@ private fun SwarmApp(
                 )
             is UiState.Dashboard ->
                 SwarmDashboardScreen(
-                    swarm = state.swarm,
+                    connectionSetup = state.connectionSetup,
                     devices = state.devices,
                     lanServers = lanServers,
                     pairedLanServers = pairedLanServers,
                     pairedLanFingerprints = pairedLanFingerprints,
                     disconnectedServerFingerprints = disconnectedServerFingerprints,
+                    unreachableServerFingerprints = unreachableServerFingerprints,
                     lanPairingBusy = lanPairingBusy,
                     lanPairingActivation = lanPairingActivation,
                     lanError = lanError,
@@ -930,7 +930,6 @@ private fun SwarmApp(
                     deviceName = defaultDeviceName,
                     onFetchManualServer = onFetchManualServer,
                     onClearManualServer = onClearManualServer,
-                    joiningServer = state.joiningServer,
                     joinServerError = state.joinServerError,
                     serviceUnreachable = state.serviceUnreachable,
                     onBrowseCatalog = onBrowseCatalog,
@@ -941,9 +940,7 @@ private fun SwarmApp(
                     onCancelLanPairing = onCancelLanPairing,
                     onDisconnectServer = onDisconnectServer,
                     onReconnectServer = onReconnectServer,
-                    onDisconnectLanServer = onDisconnectLanServer,
-                    onReconnectLanServer = onReconnectLanServer,
-                    onForgetLanServer = onForgetLanServer,
+                    onRemoveServer = onRemoveServer,
                     onBackToBrowse = onBrowseCatalog,
                 )
             is UiState.Settings ->
@@ -972,7 +969,8 @@ private fun SwarmApp(
                 CatalogScreen(
                     entries = state.entries,
                     loading = state.loading,
-                    unreachable = state.unreachable,
+                    // With one server, an unreachable one is already obvious.
+                    unreachable = state.unreachable.takeIf { state.devices.size > 1 }.orEmpty(),
                     playbackError = state.playbackError,
                     artworkUrl = artworkUrl,
                     artistPhotoUrl = artistPhotoThumbnailUrl,

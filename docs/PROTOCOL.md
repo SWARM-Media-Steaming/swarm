@@ -8,11 +8,19 @@ Three planes. The STUN server coordinates; media never touches it.
 | Signaling/presence | WSS :443 `/api/v1/ws` | devices ↔ STUN | `swarm-core::signal` |
 | Media | QUIC over hole-punched UDP | device ↔ device | `swarm-core::peer` |
 
+## Servers, devices and swarms
+
+Media servers are independent. One server can serve many devices, one device can use many servers, and servers never connect to or trust one another.
+
+A *swarm* is one server's list of approved devices. The server creates it, and each device the server approves is added to it; approval on one server says nothing about any other. A device that uses several servers is therefore in several swarms at once, and presents their libraries as one. Users never see or choose between swarms: a TV shows **My Servers**, and the desktop app shows **My Devices**. "SWARM" refers to the network as a whole.
+
+Either side can end it. `DELETE /api/v1/swarms/{id}/devices/{device_id}` is open to the device itself, to the swarm's media server, and to the signed-in owner of the swarm. It affects that server only. Whatever else happens to a server (its lease expiring, its account being removed, a device signing out of one account), a device keeps its access to every other server that approved it.
+
 ## Identity & trust
 
 - **User session** — cookie session against the STUN web UI/API (Argon2id, opaque DB-backed, sliding expiry).
 - **Device access_token** — opaque 256-bit bearer issued when an 8-digit, single-use, ~15-minute, swarm-scoped join code is redeemed at `POST /api/v1/devices/register`. Stored hashed server-side (revocation = delete row); stored encrypted on-device (OS keychain / Android Keystore).
-- **Device certificate** — self-signed, generated on first run, key never leaves the device. Its SHA-256 fingerprint is submitted at registration (the TOFU moment) and re-confirmed inside `signal` offers/answers. Peer authorization = *shares ≥1 swarm AND presented cert's fingerprint matches the pinned roster entry*, enforced at QUIC accept. No CA, no hostname verification.
+- **Device certificate** — self-signed, generated on first run, key never leaves the device. Its SHA-256 fingerprint is submitted at registration (the TOFU moment) and re-confirmed inside `signal` offers/answers. Peer authorization = *shares ≥1 swarm AND presented cert's fingerprint matches the pinned roster entry*, enforced at QUIC accept. A media server authorizes only client devices this way, never another server it shares a swarm with, and closes a device's connections once it is no longer approved. No CA, no hostname verification.
 
 ### STUN-free LAN discovery and pairing
 
@@ -105,13 +113,15 @@ correct, low-latency playback.
 
 ## Catalog identity
 
-- `entry_key = sha256(lowercase(relative_path with / separators))[:24]` — per-server key.
-- `fingerprint` = `sample-fp-v1` (MD5 over size:u64-LE + whole file if ≤192 KiB, else head/middle/tail 64 KiB windows) — cross-server identity. Clients merge manifests on fingerprint; multiple servers holding the same fingerprint become alternate sources for one entry.
+- `entry_key = sha256(lowercase(relative_path with / separators))[:24]` — per-server key. The same file usually has a different key on each server, and two different files can share one, so a key is only ever sent to the server it came from.
+- `fingerprint` = `sample-fp-v1` (MD5 over size:u64-LE + whole file if ≤192 KiB, else head/middle/tail 64 KiB windows) — cross-server identity. Clients merge manifests on fingerprint; multiple servers holding the same fingerprint become alternate sources for one entry. Servers load independently: one that is slow or unreachable never holds back the rest, and is shown as unreachable.
 
 ## Source selection (client, at play time)
 
 Best-first with fall-through on network error, abort on definitive (HTTP-style) error:
 online (hard gate) → direct-play-compatible → LAN-tier route → last-successful-route recency → measured signaling RTT → minus transcode saturation. Mid-stream failure re-resolves to the next source at the current position.
+
+That is the target. Fire TV today tries the reachable servers first (starting with the one whose details are shown) and moves to the next when one can't start playback; it doesn't yet rank by route or switch servers mid-stream.
 
 ## Versioning
 

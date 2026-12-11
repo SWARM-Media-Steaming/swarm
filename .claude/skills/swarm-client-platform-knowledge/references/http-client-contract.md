@@ -20,9 +20,9 @@ prefix on Fire TV, or `https://{server}:8547` / relay host on Roku.
 | POST | `/api/v1/devices/register` | none | First-time device registration with a join code → `access_token` |
 | POST | `/api/v1/activations` | optional bearer | Start an activation (device shows a code, owner approves) |
 | GET | `/api/v1/activations/{id}` | bearer = poll token | Poll activation status: `pending` / `approved` / `expired` |
-| POST | `/api/v1/swarms/join` | bearer = access token | Join an additional swarm by 8-char code |
-| GET | `/api/v1/swarms/{id}/devices` | bearer | Roster: every device in the swarm, with `metadata` |
-| DELETE | `/api/v1/swarms/{id}/devices/{deviceId}` | bearer | Leave a swarm |
+| POST | `/api/v1/swarms/join` | bearer = access token | Legacy: join by 8-char code. Clients add a server through an activation instead |
+| GET | `/api/v1/swarms/{id}/devices` | bearer | One server's approved devices, with `metadata`. A client reads this for each server that approved it; `403` means that server removed it |
+| DELETE | `/api/v1/swarms/{id}/devices/{deviceId}` | bearer | Remove a device from one server: the device itself, or the swarm's media server |
 | PATCH | `/api/v1/devices/{id}/metadata` | bearer | Publish routing metadata (`peer_addr`, `relay_addr`, …) |
 
 `SwarmDevice.metadata` is a free-form string map — this is how a server publishes its

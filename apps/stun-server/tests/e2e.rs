@@ -1792,3 +1792,418 @@ async fn sso_settings_store_secrets_encrypted_and_publish_enabled_providers() {
     assert!(forged.headers()["location"].to_str().unwrap().contains("oauth_error=state_mismatch"));
     scratch.cleanup().await;
 }
+
+// ---- One TV, several independent media servers ----
+
+/// A signed-in account written straight to the database. Sign-up and login are
+/// rate limited per address, and every test in this file shares one address.
+async fn seeded_account(base: &str, pool: &sqlx::PgPool, email: &str, admin: bool) -> Browser {
+    use stun_server::security::{hash_password, new_id, token_hash};
+    let (user_id, session) = (new_id(), new_id());
+    let ts = stun_server::db::now();
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, email_verified_at, created_at, is_admin) \
+         VALUES ($1, $2, $3, $4, $4, $5)",
+    )
+    .bind(&user_id)
+    .bind(email)
+    .bind(hash_password("correct horse battery").unwrap())
+    .bind(ts)
+    .bind(admin)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) \
+         VALUES ($1, $2, $3, $3, $4)",
+    )
+    .bind(token_hash(&session))
+    .bind(&user_id)
+    .bind(ts)
+    .bind(ts + 3600)
+    .execute(pool)
+    .await
+    .unwrap();
+    Browser {
+        client: reqwest::Client::new(),
+        base: base.to_string(),
+        session,
+        csrf: new_id(),
+    }
+}
+
+async fn provision_server(base: &str, byte: &str, name: &str) -> ProvisionManagedSwarmResponse {
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&serde_json::json!({
+            "swarm_id": byte.repeat(32),
+            "claim_token": byte.repeat(32),
+            "swarm_name": name,
+            "device": registration(name, DeviceType::Server, name, byte),
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Request activation as `device` (with its token when it already has one)
+/// and approve it from `server`. Returns the TV's device id and token.
+async fn approve_tv(
+    base: &str,
+    server: &ProvisionManagedSwarmResponse,
+    device: DeviceRegistration,
+    token: Option<&str>,
+) -> (String, String) {
+    let http = reqwest::Client::new();
+    let mut request = http
+        .post(format!("{base}/api/v1/activations"))
+        .json(&serde_json::json!({ "device": device }));
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let activation: CreateActivationResponse = request
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let approved: ActivationStatusResponse = http
+        .post(format!(
+            "{base}/api/v1/activations/{}/approve",
+            activation.activation_id
+        ))
+        .bearer_auth(&server.access_token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = token.map_or(activation.access_token, str::to_string);
+    (approved.device_id.unwrap(), token)
+}
+
+async fn roster_status(base: &str, swarm_id: &str, token: &str) -> u16 {
+    reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{swarm_id}/devices"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+async fn remove_from_swarm(base: &str, swarm_id: &str, device_id: &str, token: &str) -> u16 {
+    reqwest::Client::new()
+        .delete(format!("{base}/api/v1/swarms/{swarm_id}/devices/{device_id}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+async fn claim_for_account(
+    base: &str,
+    server: &ProvisionManagedSwarmResponse,
+    account: &Browser,
+    verifier: &str,
+) {
+    let desktop_token = desktop_token_for(base, account, verifier).await;
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/managed-swarms/account"))
+        .bearer_auth(&server.access_token)
+        .json(&serde_json::json!({ "desktop_token": desktop_token }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+fn family_tv() -> DeviceRegistration {
+    registration("Family Room TV", DeviceType::Client, "tv-1", "22")
+}
+
+#[tokio::test]
+async fn approval_by_one_server_gives_no_access_to_another() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (_, token) = approve_tv(&base, &a, family_tv(), None).await;
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 200);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 403);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_expired_server_does_not_take_its_tvs_away_from_other_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    // A approves first, so the TV's record starts out under A's owner.
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    let (same, _) = approve_tv(&base, &b, family_tv(), Some(&token)).await;
+    assert_eq!(tv, same);
+    let (only_a, only_a_token) = approve_tv(
+        &base,
+        &a,
+        registration("Den TV", DeviceType::Client, "tv-2", "23"),
+        None,
+    )
+    .await;
+
+    sqlx::query("UPDATE managed_swarm_owners SET lease_expires_at = 1 WHERE swarm_id = $1")
+        .bind(&a.swarm.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The next new server's registration runs the cleanup. Twice, because
+    // the second pass must not reclaim the TV's own new owner record.
+    provision_server(&base, "c1", "Server C").await;
+    provision_server(&base, "d1", "Server D").await;
+
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM swarms WHERE id = $1")
+        .bind(&a.swarm.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the expired server was reclaimed");
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    let _ws = ws_connect(&base, &tv, &token).await;
+    // Leases still bound storage: a TV nobody else approved goes with A.
+    assert_eq!(roster_status(&base, &a.swarm.id, &only_a_token).await, 401);
+    let gone: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE id = $1")
+        .bind(&only_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(gone, 0);
+    // The surviving TV can still add another server without re-pairing.
+    let c = provision_server(&base, "c1", "Server C").await;
+    let (again, _) = approve_tv(&base, &c, family_tv(), Some(&token)).await;
+    assert_eq!(again, tv);
+
+    // Once nobody lists it and it has gone quiet, its record is reclaimed.
+    assert_eq!(remove_from_swarm(&base, &b.swarm.id, &tv, &b.access_token).await, 200);
+    assert_eq!(remove_from_swarm(&base, &c.swarm.id, &tv, &c.access_token).await, 200);
+    sqlx::query("UPDATE devices SET last_seen_at = 1 WHERE id = $1")
+        .bind(&tv)
+        .execute(&pool)
+        .await
+        .unwrap();
+    provision_server(&base, "e1", "Server E").await;
+    let synthetic: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email LIKE 'managed-device+%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(synthetic, 0);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_server_removes_a_tv_from_itself_alone() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    // Neither server has any say over the other's devices.
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &tv, &b.access_token).await, 403);
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &a.device_id, &token).await, 403);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 200);
+
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &tv, &a.access_token).await, 200);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+
+    // A can approve it again later; it is still the same device.
+    let (again, _) = approve_tv(&base, &a, family_tv(), Some(&token)).await;
+    assert_eq!(again, tv);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_signed_in_owner_can_remove_a_tv_from_one_server() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let owner = seeded_account(&base, &pool, "owner-a@example.com", false).await;
+    let stranger = seeded_account(&base, &pool, "stranger@example.com", false).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    claim_for_account(&base, &a, &owner, "a").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    let path = format!("/api/v1/swarms/{}/devices/{tv}", a.swarm.id);
+    let denied = stranger.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(denied.status(), 404);
+    let no_csrf = owner
+        .client
+        .delete(format!("{base}{path}"))
+        .header("cookie", format!("swarm_session={}", owner.session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), 403);
+    let own_server = owner
+        .request(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/swarms/{}/devices/{}", a.swarm.id, a.device_id),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(own_server.status(), 400);
+
+    let removed = owner.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(removed.status(), 200);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_account_signing_a_tv_out_only_affects_its_own_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let boss = seeded_account(&base, &pool, "boss@example.com", true).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let bob = seeded_account(&base, &pool, "bob@example.com", false).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    claim_for_account(&base, &a, &alice, "a").await;
+    claim_for_account(&base, &b, &bob, "b").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    let path = format!("/api/v1/devices/{tv}");
+    alice
+        .request(reqwest::Method::DELETE, &path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    // It is gone from Alice's list, so it is no longer hers to touch.
+    let again = alice.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(again.status(), 404);
+
+    // An administrator still removes a device everywhere.
+    approve_tv(&base, &a, family_tv(), Some(&token)).await;
+    boss.request(reqwest::Method::DELETE, &format!("/api/v1/admin/devices/{tv}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 401);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 401);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_leaves_its_tvs_on_other_peoples_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    // Alice's TV came in through a swarm she made on the website.
+    let swarm: serde_json::Value = alice
+        .request(reqwest::Method::POST, "/api/v1/swarms")
+        .json(&serde_json::json!({"name": "Alice"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let code: serde_json::Value = alice
+        .request(
+            reqwest::Method::POST,
+            &format!("/api/v1/swarms/{}/codes", swarm["id"].as_str().unwrap()),
+        )
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let registered: RegisterDeviceResponse = reqwest::Client::new()
+        .post(format!("{base}/api/v1/devices/register"))
+        .json(&RegisterDeviceRequest {
+            code: code["code"].as_str().unwrap().into(),
+            device: family_tv(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let b = provision_server(&base, "b1", "Server B").await;
+    let token = registered.access_token;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    alice
+        .request(reqwest::Method::DELETE, "/api/v1/auth/account")
+        .json(&serde_json::json!({"password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_server_cannot_replace_the_identity_another_server_approved() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    // Someone A trusts claims the same machine id with a different certificate.
+    let (other, other_token) = approve_tv(
+        &base,
+        &a,
+        registration("Family Room TV", DeviceType::Client, "tv-1", "99"),
+        None,
+    )
+    .await;
+    assert_ne!(other, tv);
+    assert_eq!(roster_status(&base, &a.swarm.id, &other_token).await, 200);
+    assert_eq!(roster_status(&base, &b.swarm.id, &other_token).await, 403);
+    let roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", b.swarm.id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = roster.devices.iter().find(|d| d.device_id == tv).unwrap();
+    assert_eq!(listed.cert_fingerprint, "22".repeat(32));
+    scratch.cleanup().await;
+}

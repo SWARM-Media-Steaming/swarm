@@ -54,7 +54,7 @@
     <p class="eyebrow">YOUR PRIVATE MEDIA CLOUD</p>
     <h2>Welcome to SWARM</h2>
     <p class="tagline centered">Stream Whatever, Anywhere — Remote Media</p>
-    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to devices in your swarm.</p>
+    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to your TVs.</p>
     <p class="muted compact-help" data-macos-only>macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; App permissions.</p>
     <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then choose the mounted folder here.</p>
     <label for="onboardRootAssetType">Asset type</label>
@@ -143,7 +143,7 @@
       <button id="tabBtn-media" class="nav-item tab-active" data-view-target="media" aria-label="Media" title="Media"><i class="bi bi-collection-play nav-icon"></i><span>Media</span></button>
       <button id="tabBtn-metrics" class="nav-item" data-view-target="metrics" aria-label="Metrics" title="Metrics"><i class="bi bi-speedometer2 nav-icon"></i><span>Metrics</span></button>
       <button id="tabBtn-settings" class="nav-item" data-view-target="settings" aria-label="Settings" title="Settings"><i class="bi bi-gear-fill nav-icon"></i><span>Settings</span></button>
-      <button id="tabBtn-swarm" class="nav-item" data-view-target="swarm" aria-label="Swarm" title="Swarm"><i class="bi bi-diagram-3 nav-icon"></i><span>Swarm</span><span id="swarmLinkBadge" class="badge-count d-none" title="Remote access is offline">!</span></button>
+      <button id="tabBtn-swarm" class="nav-item" data-view-target="swarm" aria-label="My Devices" title="My Devices"><i class="bi bi-diagram-3 nav-icon"></i><span>My Devices</span><span id="swarmLinkBadge" class="badge-count d-none" title="Remote access is offline">!</span></button>
       <button id="tabBtn-notifications" class="nav-item" data-view-target="notifications" aria-label="Notifications" title="Notifications"><i class="bi bi-bell-fill nav-icon"></i><span>Notifications</span><span id="notificationBadge" class="badge-count d-none">0</span></button>
       <button id="tabBtn-ai" class="nav-item" data-view-target="ai" aria-label="AI tools" title="AI tools"><i class="bi bi-stars nav-icon"></i><span>AI tools</span></button>
       <button id="tabBtn-about" class="nav-item" data-view-target="about" aria-label="About" title="About"><i class="bi bi-info-circle-fill nav-icon"></i><span>About</span></button>
@@ -425,7 +425,7 @@
             <button id="createBackupBtn" class="secondary-button"><i class="bi bi-download"></i>Create backup…</button>
           </div>
           <div id="retireBox" class="d-none">
-            <p class="muted compact-help">Retire the old server before starting the replacement. Retirement stops playback, clears this machine’s swarm credentials and keeps the server off until you import a backup.</p>
+            <p class="muted compact-help">Retire the old server before starting the replacement. Retirement stops playback, clears this machine’s SWARM credentials and keeps the server off until you import a backup.</p>
             <div class="row">
               <button id="retireServerBtn" class="secondary-button danger-button"><i class="bi bi-power"></i>Retire this server…</button>
             </div>
@@ -478,18 +478,13 @@
     </div>
     <div class="panel">
       <div class="card-head">
-        <h2 class="info-trigger" data-info="lan-network" tabindex="0" role="button">Local network <i class="bi bi-info-circle info-affordance"></i></h2>
+        <h2 class="info-trigger" data-info="my-devices" tabindex="0" role="button">My Devices <i class="bi bi-info-circle info-affordance"></i></h2>
+        <button id="refreshMyDevicesBtn" class="secondary-button compact"><i class="bi bi-arrow-repeat"></i>Refresh</button>
       </div>
-      <div id="localPeersList" class="panel-list">Loading…</div>
-    </div>
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="http-media-device" tabindex="0" role="button">Plain-HTTP devices <i class="bi bi-info-circle info-affordance"></i></h2>
-      </div>
-      <div id="httpMediaDevicesList" class="panel-list">Loading…</div>
+      <div id="myDevicesList" class="panel-list" aria-live="polite">Loading…</div>
     </div>
     <div class="panel swarm-remote-card">
-      <h2 class="info-trigger" data-info="swarm-concept" tabindex="0" role="button">Swarm <i class="bi bi-info-circle info-affordance"></i></h2>
+      <h2 class="info-trigger" data-info="remote-access" tabindex="0" role="button">Remote access <i class="bi bi-info-circle info-affordance"></i></h2>
       <div id="swarmLinkStatus" class="d-none" role="status" aria-live="polite"></div>
       <div id="swarmContent">Loading…</div>
     </div>

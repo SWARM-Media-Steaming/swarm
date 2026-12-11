@@ -36,19 +36,22 @@ in the platform app-data directory and intentionally survive script restarts.
 
 Managed activation is the normal remote-network flow:
 
-1. On the TV choose **Add Server**, then **Show Code**.
-2. Open the media server's **Swarm** tab.
+1. On the TV choose **Add Server**, then **Show activation code**.
+2. Open the media server's **My Devices** tab.
 3. Enter the TV's short-lived activation code and approve it.
-4. The client stores the connection and opens the SWARM page.
+4. The client stores the connection and opens the library.
+
+Each server approves the TV separately. To use two, repeat this with the
+second; both appear under **My Servers** and their libraries are shown as one.
 
 The SWARM service transports activation and rendezvous, but users should not
 need to know the implementation term STUN. The legacy account/swarm/join-code
 web UI remains a compatibility fallback, not the first-run path.
 
-For a same-LAN connection, the TV lists **Servers on LAN** automatically. Click
+For a same-LAN connection, the TV lists servers under **Found on this network** automatically. Click
 the server, ask it to show an activation code, and enter that eight-digit code
-in the media-server Swarm page. LAN transport takes precedence when the same
-server is also available through its swarm and does not require the internet
+in the media-server My Devices page. LAN transport takes precedence when the same
+server is also available through SWARM and does not require the internet
 rendezvous service after trust is established.
 
 Debug and optimized `uat` APKs expose a **Testing** tab in TV Settings. Its explicit toggle enables

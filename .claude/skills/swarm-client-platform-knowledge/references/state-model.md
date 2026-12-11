@@ -43,6 +43,17 @@ Global overlays render as siblings on top of whatever the current state is, not 
 own state variant: a toast/notification host, a minimized-player mini-bar, an exit-confirm
 modal, a testing-mode banner (debug builds).
 
+## Servers are independent
+
+A client uses any number of media servers, each of which approved it separately, and shows
+them as one library under **My Servers**. Nothing done to one (adding, removing,
+disconnecting, or it going offline) may affect another, and there is no "current" server or
+swarm to switch. Match servers by certificate fingerprint: the same one can be known through
+SWARM and on the LAN, or be named by several device lists.
+
+Anything asked of a server must use that server's own copy of an entry. On Fire TV that is
+`MergedEntry.copyOn(serverId)`; `MergedEntry.entry` is for display.
+
 ## Identity rules — get these wrong and cross-server merge breaks
 
 - **Content fingerprint** (not entry key) is the primary identity for watch state, likes,

@@ -9,6 +9,7 @@ mod bandwidth;
 mod http_media;
 pub mod lan;
 pub mod link;
+mod my_devices;
 mod platform;
 pub mod punch_connect;
 pub mod reorganize;
@@ -51,12 +52,14 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio::sync::Mutex;
 
 use crate::link::{is_transient_address, AddressWatch, LinkPolicy, SwarmLinkState, SwarmLinkStatus};
+use crate::my_devices::ApprovalWatch;
 use crate::punch_connect::{respond_to_punch_offer, ReceivedOffer};
 use crate::transcode_activity::{TranscodeActivityMeter, TranscodeActivitySample};
 use crate::credits_detect::{CreditsDetectionManager, CreditsDetectionStatus};
 use crate::transcription::{TranscriptionManager, TranscriptionStatus};
 
-pub use state_db::{HttpMediaDeviceRecord, LocalPeerRecord, ManagedSwarmIdentity, StunLinkRecord};
+pub use my_devices::{Approval, MyDevice, MyDevices};
+pub use state_db::{LocalPeerRecord, ManagedSwarmIdentity, StunLinkRecord};
 
 /// How often a linked server re-fetches its swarms' rosters. Not push-based
 /// yet (that lands with WSS presence in Phase 4) — polling is the Phase 2/3
@@ -276,6 +279,9 @@ pub struct ServerCore {
     /// listener (QUIC, HTTP media, LAN activation), the remote link and the
     /// platform heartbeat watch it.
     serving: watch::Sender<bool>,
+    /// Bumped whenever a device may have lost its approval, so connections
+    /// it already holds are re-checked (see [`my_devices::ApprovalWatch`]).
+    approvals_changed: watch::Sender<u64>,
     /// Set while this server is being handed to (or replaced by) another
     /// computer's: nothing may start serving until it is released. Holds
     /// whether the server should serve once it is.
@@ -326,6 +332,7 @@ async fn gated_accept_loop(
     endpoint: quinn::Endpoint,
     service: Arc<MediaService>,
     serving: watch::Receiver<bool>,
+    approvals: ApprovalWatch,
 ) {
     while let Some(incoming) = endpoint.accept().await {
         if !*serving.borrow() {
@@ -334,6 +341,7 @@ async fn gated_accept_loop(
         }
         let service = Arc::clone(&service);
         let serving = serving.clone();
+        let approvals = approvals.clone();
         tokio::spawn(async move {
             let connection = match incoming.await {
                 Ok(connection) => connection,
@@ -343,18 +351,19 @@ async fn gated_accept_loop(
                     return;
                 }
             };
-            serve_until_stopped(connection, service, serving).await;
+            serve_until_stopped(connection, service, serving, approvals).await;
         });
     }
 }
 
-/// Serves one QUIC connection until the peer closes it or the server stops
-/// serving, whichever comes first. Closing the connection ends every stream
+/// Serves one QUIC connection until the peer closes it, the server stops
+/// serving or the peer's approval is withdrawn, whichever comes first. Closing the connection ends every stream
 /// on it, so playback over it stops at once.
 async fn serve_until_stopped(
     connection: quinn::Connection,
     service: Arc<MediaService>,
     mut serving: watch::Receiver<bool>,
+    approvals: ApprovalWatch,
 ) {
     if !*serving.borrow_and_update() {
         connection.close(quinn::VarInt::from_u32(0), b"server stopped");
@@ -362,11 +371,12 @@ async fn serve_until_stopped(
     }
     let serve = serve_connection(connection.clone(), service);
     tokio::pin!(serve);
-    tokio::select! {
+    let reason: &[u8] = tokio::select! {
         _ = &mut serve => return,
-        _ = stopped_serving(&mut serving) => {}
-    }
-    connection.close(quinn::VarInt::from_u32(0), b"server stopped");
+        _ = stopped_serving(&mut serving) => b"server stopped",
+        _ = approvals.withdrawn(&connection) => b"device removed",
+    };
+    connection.close(quinn::VarInt::from_u32(0), reason);
     // Let the per-connection bookkeeping finish now that accept_bi fails.
     serve.await;
 }
@@ -507,6 +517,7 @@ impl ServerCore {
                 .chain(local_fingerprints),
         );
         let (serving, serving_rx) = watch::channel(true);
+        let (approvals_changed, approvals_rx) = watch::channel(0);
         let endpoint = swarm_p2p::endpoint::listen(config.bind, &identity, allowed.clone())?;
         let listen_addr = endpoint.local_addr()?;
         let lan_service = lan::LanService::start(
@@ -554,7 +565,12 @@ impl ServerCore {
                 .into_iter()
                 .map(|peer| (peer.fingerprint, peer.name)),
         );
-        tokio::spawn(gated_accept_loop(endpoint, Arc::clone(&service), serving_rx.clone()));
+        tokio::spawn(gated_accept_loop(
+            endpoint,
+            Arc::clone(&service),
+            serving_rx.clone(),
+            ApprovalWatch::new(allowed.clone(), approvals_rx),
+        ));
         tokio::spawn(bandwidth::run_periodic_probe(
             Arc::clone(&state_db),
             Arc::clone(service.transcode_manager()),
@@ -664,6 +680,7 @@ impl ServerCore {
             comprehensive_check: AtomicBool::new(config.scan_options.comprehensive_check),
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
             serving,
+            approvals_changed,
             serving_hold: std::sync::Mutex::new(None),
         });
         {
@@ -1689,50 +1706,6 @@ impl ServerCore {
         Ok(response.swarm)
     }
 
-    /// Add an already-linked device to another swarm with a fresh code.
-    pub async fn join_additional_swarm(&self, code: &str) -> Result<SwarmSummary, ServerError> {
-        // See `register_with_stun` for why link mutations take this lock.
-        let _op = self.link_op.lock().await;
-        let swarm = {
-            let mut guard = self.stun.lock().await;
-            let ctx = guard.as_mut().ok_or(ServerError::Stun(
-                swarm_stun_client::StunClientError::Network(
-                    "not linked to a SWARM server yet".into(),
-                ),
-            ))?;
-            let swarm = ctx.client.join_swarm(&ctx.access_token, code).await?;
-            ctx.link.swarms.push(swarm.clone());
-            self.state_db.save_stun_link(&ctx.link).await?;
-            swarm
-        };
-        self.sync_roster().await?;
-        Ok(swarm)
-    }
-
-    /// Leave one swarm this server belongs to, keeping the STUN link (and
-    /// its other swarm memberships) intact — symmetric with
-    /// `join_additional_swarm`. Shrinks `allowed` via the roster resync
-    /// that follows.
-    pub async fn leave_swarm(&self, swarm_id: &str) -> Result<(), ServerError> {
-        // See `register_with_stun` for why link mutations take this lock.
-        let _op = self.link_op.lock().await;
-        {
-            let mut guard = self.stun.lock().await;
-            let ctx = guard.as_mut().ok_or(ServerError::Stun(
-                swarm_stun_client::StunClientError::Network(
-                    "not linked to a SWARM server yet".into(),
-                ),
-            ))?;
-            ctx.client
-                .leave_swarm(&ctx.access_token, swarm_id, &ctx.link.device_id)
-                .await?;
-            ctx.link.swarms.retain(|s| s.id != swarm_id);
-            self.state_db.save_stun_link(&ctx.link).await?;
-        }
-        self.sync_roster().await?;
-        Ok(())
-    }
-
     /// The currently-linked STUN server and swarms, if any.
     pub async fn stun_link(&self) -> Option<StunLinkRecord> {
         self.stun.lock().await.as_ref().map(|ctx| ctx.link.clone())
@@ -1806,12 +1779,6 @@ impl ServerCore {
         Ok(self.state_db.local_peers().await?)
     }
 
-    pub async fn revoke_local_peer(&self, fingerprint: &str) -> Result<(), ServerError> {
-        self.state_db.remove_local_peer(fingerprint).await?;
-        self.sync_roster().await?;
-        Ok(())
-    }
-
     /// The same `MediaService`/`TranscodeManager` instance the QUIC accept
     /// loop drives — used by `http_media.rs` so an HTTP-served session
     /// shares one accounting system with QUIC-served ones, not a duplicate.
@@ -1828,15 +1795,6 @@ impl ServerCore {
         code: &str,
     ) -> Result<(String, String), &'static str> {
         self.http_media.approve(code).await
-    }
-
-    pub async fn http_media_devices(&self) -> Result<Vec<HttpMediaDeviceRecord>, ServerError> {
-        Ok(self.state_db.http_media_devices().await?)
-    }
-
-    pub async fn revoke_http_media_device(&self, token_hash: &str) -> Result<(), ServerError> {
-        self.state_db.remove_http_media_device(token_hash).await?;
-        Ok(())
     }
 
     /// Brings the saved manual link (join-code registration) back up.
@@ -2065,6 +2023,10 @@ impl ServerCore {
                             connection,
                             Arc::clone(&self.service),
                             self.serving.subscribe(),
+                            ApprovalWatch::new(
+                                self.allowed.clone(),
+                                self.approvals_changed.subscribe(),
+                            ),
                         ));
                     }
                     Err(err) => {
@@ -2492,10 +2454,12 @@ impl ServerCore {
         token_cleanup.and(claim_cleanup)
     }
 
-    /// Fetch every joined swarm's roster and rebuild `allowed` as
-    /// `static_fingerprints ∪ swarm_members` (excluding this device). On any
-    /// fetch error the previous `allowed` set is left untouched — a
-    /// transient STUN outage must never silently strand connected peers.
+    /// Rebuild `allowed` from everyone this server approved: the configured
+    /// and locally paired certificates, plus the clients on its swarm roster.
+    /// Other media servers on that roster are never let in: servers do not
+    /// use or trust each other. On any fetch error the previous roster is left
+    /// untouched — a transient STUN outage must never silently strand
+    /// connected peers.
     async fn sync_roster(&self) -> Result<usize, ServerError> {
         let guard = self.stun.lock().await;
         let mut fingerprints: HashSet<String> = self.static_fingerprints.iter().cloned().collect();
@@ -2505,11 +2469,13 @@ impl ServerCore {
             .map(|peer| (peer.fingerprint.clone(), peer.name.clone()))
             .collect();
         fingerprints.extend(local_peers.into_iter().map(|peer| peer.fingerprint));
+        // Before any network call, so local approvals never wait on the
+        // SWARM service and a pairing made meanwhile is not undone.
+        self.allowed.replace(fingerprints);
         let Some(ctx) = guard.as_ref() else {
-            let count = fingerprints.len();
-            self.allowed.replace(fingerprints);
             self.service.replace_client_names(client_names);
-            return Ok(count);
+            self.note_approvals_changed();
+            return Ok(self.allowed.len());
         };
 
         // Best-effort: keep the connectable address peers see on the STUN
@@ -2542,14 +2508,14 @@ impl ServerCore {
             match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await {
                 Ok(roster) => {
                     for device in roster.devices {
-                        if device.cert_fingerprint != self.identity.fingerprint {
-                            if device.device_type == DeviceType::Client {
-                                dependents
-                                    .insert(device.cert_fingerprint.clone(), device.name.clone());
-                            }
-                            client_names.insert(device.cert_fingerprint.clone(), device.name);
-                            remote.insert(device.cert_fingerprint);
+                        if device.device_type == DeviceType::Server
+                            || device.cert_fingerprint == self.identity.fingerprint
+                        {
+                            continue;
                         }
+                        dependents.insert(device.cert_fingerprint.clone(), device.name.clone());
+                        client_names.insert(device.cert_fingerprint.clone(), device.name);
+                        remote.insert(device.cert_fingerprint);
                     }
                 }
                 Err(err) if err.is_unauthorized() => {
@@ -2568,9 +2534,9 @@ impl ServerCore {
         // Only reached when every roster was fetched, so a transient failure
         // never wipes what is known.
         self.record_swarm_dependents(dependents).await;
-        self.allowed.replace(fingerprints);
         let deadline = std::time::Instant::now() + REMOTE_ROSTER_TTL;
         self.allowed.replace_remote(remote.into_iter().map(|fingerprint| (fingerprint, deadline)));
+        self.note_approvals_changed();
         let count = self.allowed.len();
         self.service.replace_client_names(client_names);
         tracing::debug!(count, "allowed-peer set synced from swarm roster(s)");

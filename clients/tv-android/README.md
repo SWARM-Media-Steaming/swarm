@@ -66,9 +66,9 @@ for running the automated suites against the optimized APK.
   `android.software.leanback` required, no Google-Play-Services dependency.
   Screens: connection landing page (automatically discovered LAN servers,
   first-time 8-digit LAN pairing, plus short-lived SWARM activation) and a
-  swarm dashboard (server roster with online/offline status,
-  resync button). A saved STUN session takes startup priority; otherwise the
-  most recently connected LAN server is restored directly to the dashboard,
+  dashboard with My Servers (every server, whether or not it is reachable,
+  each added and removed on its own). A saved SWARM session takes startup
+  priority; otherwise the servers paired on the LAN are restored,
   and onboarding appears only when neither exists. `AndroidTokenStore` wraps
   `androidx.security.crypto.EncryptedSharedPreferences` (Keystore-backed
   AES256-GCM) for the access token; `AndroidDeviceIdentity` generates a real

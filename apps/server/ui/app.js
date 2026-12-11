@@ -135,11 +135,6 @@ const INFO_TOPICS = {
     icon: "bi-images", title: "Artwork cache",
     body: "For media on a slower network share, SWARM can copy artwork to this server the first time a client requests it. Later requests use the local copy. The graph distinguishes new cache fills from cache hits and can be filtered to one client. Cached files refresh after 30 days and are immediately superseded when scraping or a manual artwork change creates a new version. Expand “How the artwork cache works” to see its exact folder on this server.",
   },
-  "device-fingerprint": {
-    icon: "bi-fingerprint", title: "Device fingerprint",
-    body: "A unique hash of a device's security certificate, used so two devices can verify they're really talking to each other and not an impostor.",
-    link: "https://en.wikipedia.org/wiki/Public_key_fingerprint", linkLabel: "Learn about certificate fingerprints",
-  },
   "media-roots": {
     icon: "bi-folder2-open", title: "Media roots",
     body:
@@ -198,11 +193,11 @@ const INFO_TOPICS = {
   },
   "about-invite-only": {
     icon: "bi-key-fill", title: "Invite only",
-    body: "New devices join with a short one-time code you generate yourself — there's no public sign-up, and you decide exactly who's allowed in.",
+    body: "A new TV shows a short one-time code, and it gets in only when you approve that code here. There's no public sign-up, and you decide exactly who's allowed in.",
   },
   "about-merged-library": {
     icon: "bi-diagram-3-fill", title: "One library, everywhere",
-    body: "Run more than one SWARM server? Every device in your swarm sees one combined library — the same file on two servers is merged automatically instead of showing up twice.",
+    body: "Run more than one SWARM server? A TV approved by each of them shows one combined library — the same file on two servers is merged automatically instead of showing up twice. The servers stay independent: each one approves its own TVs.",
   },
   "about-direct": {
     icon: "bi-wifi", title: "Direct device-to-device",
@@ -226,7 +221,7 @@ const INFO_TOPICS = {
       "Available functions:\n" +
       "• search_library — find entries by title, kind, genre, rating, or liked status\n" +
       "• get_entry_details — full synopsis, cast, rating, and genres for one entry\n" +
-      "• list_swarm_devices — which devices in your swarm are online\n" +
+      "• list_swarm_devices — which of your devices are online\n" +
       "• list_client_errors — recent playback/report issues, for triage",
     links: [
       { href: "https://modelcontextprotocol.io", label: "Read the MCP spec" },
@@ -246,18 +241,13 @@ const INFO_TOPICS = {
     icon: "bi-shield-check", title: "Approve a TV",
     body: "Enter the short-lived code shown on the device here. This one box works no matter how it found this server — locally, over plain HTTP, or through the SWARM service.",
   },
-  "lan-network": {
-    icon: "bi-broadcast-pin", title: "Local network",
-    body: "TVs on the same Wi-Fi or wired network discover this server automatically without a SWARM service. Approve one above, then trusted TVs reconnect directly afterward.",
-    link: "https://en.wikipedia.org/wiki/Multicast_DNS", linkLabel: "Learn about mDNS",
+  "my-devices": {
+    icon: "bi-tv-fill", title: "My Devices",
+    body: "Every TV and player approved for this server. One that works anywhere was approved through SWARM; the rest work on your home network. Removing a device cuts it off from this server right away and leaves any other servers it uses alone.",
   },
-  "http-media-device": {
-    icon: "bi-wifi", title: "Plain-HTTP devices",
-    body: "Some devices can't use SWARM's peer protocol and pair over plain HTTP instead. Approve one above using the same code box; it gets its own access token here, separate from the local network list.",
-  },
-  "swarm-concept": {
-    icon: "bi-diagram-3-fill", title: "Swarm",
-    body: "A swarm is a private group of your own devices — servers and clients — that can find and stream from each other away from home. This server automatically creates and manages its own swarm; approve a TV above to add it.",
+  "remote-access": {
+    icon: "bi-globe2", title: "Remote access",
+    body: "SWARM lets the TVs you approved find this server when they are away from home. Video still travels straight from this server to the TV. TVs on your home network work without it.",
   },
 };
 
@@ -347,7 +337,7 @@ const pageTitles = {
   media: "Media library",
   metrics: "Performance and delivery",
   settings: "Settings",
-  swarm: "Your swarm",
+  swarm: "My Devices",
   notifications: "Notifications",
   ai: "AI tools",
   about: "About SWARM",

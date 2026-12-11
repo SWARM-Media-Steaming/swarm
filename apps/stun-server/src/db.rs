@@ -384,7 +384,7 @@ pub fn rfc3339(secs: i64) -> String {
 }
 
 #[cfg(test)]
-fn test_database_url() -> String {
+pub(crate) fn test_database_url() -> String {
     std::env::var("SWARM_TEST_DATABASE_URL").unwrap_or_else(|_| {
         "postgres://postgres:postgres@localhost:5432/postgres".into()
     })

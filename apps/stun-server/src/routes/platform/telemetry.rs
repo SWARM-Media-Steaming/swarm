@@ -357,11 +357,10 @@ mod tests {
 
     #[tokio::test]
     async fn retention_rolls_up_old_events_once_and_keeps_recent_events() {
-        let path = std::env::temp_dir().join(format!(
-            "swarm-retention-{}.sqlite",
-            crate::security::new_id()
-        ));
-        let pool = crate::db::connect(path.to_str().unwrap()).await.unwrap();
+        let (pool, scratch) =
+            crate::db::connect_scratch_db(&crate::db::test_database_url(), "retention")
+                .await
+                .unwrap();
         let ts = 100 * DAY;
         sqlx::raw_sql(
             "INSERT INTO users (id, email, password_hash, created_at)
@@ -420,6 +419,6 @@ mod tests {
             .unwrap();
         assert_eq!(remaining, 0);
         pool.close().await;
-        std::fs::remove_file(path).unwrap();
+        scratch.cleanup().await;
     }
 }

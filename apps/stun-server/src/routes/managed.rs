@@ -7,7 +7,10 @@
 use crate::authn::require_device;
 use crate::db::{now, rfc3339};
 use crate::error::{ApiResult, AppError};
-use crate::routes::devices::{add_membership, replace_metadata, validate_registration};
+use crate::routes::devices::{
+    add_membership, detach_foreign_approvals, rehome_shared_devices, replace_metadata,
+    validate_registration,
+};
 use crate::routes::swarms::device_type_str;
 use crate::security::{generate_join_code, generate_token, new_id, token_hash, AllocationLimiter};
 use crate::state::SharedState;
@@ -84,6 +87,40 @@ async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(Str
     .fetch_optional(&state.db)
     .await?;
     row.ok_or_else(|| AppError::forbidden("this device does not own an active managed swarm"))
+}
+
+/// Reclaim the complete synthetic owner graph for expired managed swarms.
+/// Deleting the user cascades its swarm, devices, metadata, memberships and
+/// owner row, so leases actually bound storage. TVs that other servers also
+/// approved keep their record, whichever server approved them first.
+async fn reclaim_expired_swarms(state: &SharedState) -> ApiResult<()> {
+    let ts = now();
+    let mut tx = state.db.begin().await?;
+    let expired: Vec<String> = sqlx::query_scalar(
+        "SELECT s.owner_user_id FROM swarms s \
+         JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1 \
+         AND NOT EXISTS (SELECT 1 FROM media_servers p WHERE p.swarm_id = s.id)",
+    )
+    .bind(ts)
+    .fetch_all(&mut *tx)
+    .await?;
+    rehome_shared_devices(&mut tx, &expired, None).await?;
+    sqlx::query("DELETE FROM users WHERE id = ANY($1) AND is_managed")
+        .bind(&expired)
+        .execute(&mut *tx)
+        .await?;
+    // A TV given its own record is reclaimed once no server lists it and it
+    // has been silent for as long as a server's lease.
+    sqlx::query(
+        "DELETE FROM users u WHERE u.is_managed AND u.email LIKE 'managed-device+%@internal.invalid' \
+         AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id AND (COALESCE(d.last_seen_at, d.created_at) >= $1 \
+             OR EXISTS (SELECT 1 FROM swarm_devices sd WHERE sd.device_id = d.id)))",
+    )
+    .bind(ts - state.config.managed_swarm_lease_secs)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn upsert_device(
@@ -175,17 +212,7 @@ pub async fn provision(
     .await?;
     let is_new = existing.is_none();
     if is_new {
-        // Reclaim the complete synthetic owner graph for expired managed
-        // swarms. Deleting the user cascades its swarm, devices, metadata,
-        // memberships and owner row, so leases actually bound storage.
-        sqlx::query(
-            "DELETE FROM users WHERE id IN (SELECT s.owner_user_id FROM swarms s \
-             JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1
-             AND NOT EXISTS (SELECT 1 FROM media_servers p WHERE p.swarm_id = s.id))",
-        )
-        .bind(now())
-        .execute(&state.db)
-        .await?;
+        reclaim_expired_swarms(&state).await?;
         let managed_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_swarm_owners")
             .fetch_one(&state.db)
             .await?;
@@ -500,6 +527,7 @@ pub async fn approve_activation(
             app_version,
             metadata,
         };
+        detach_foreign_approvals(&mut tx, &user_id, &registration.machine_id).await?;
         upsert_device(&mut tx, &user_id, &registration, &access_hash).await?
     };
     add_membership(&mut tx, &swarm_id, &device_id).await?;

@@ -586,6 +586,9 @@ pub async fn delete_account(
     .bind(&user.user_id)
     .execute(&mut *tx)
     .await?;
+    // A TV that someone else's media server also approved stays approved there.
+    super::devices::rehome_shared_devices(&mut tx, std::slice::from_ref(&user.user_id), None)
+        .await?;
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(&user.user_id)
         .execute(&mut *tx)

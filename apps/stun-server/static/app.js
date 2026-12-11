@@ -472,7 +472,7 @@ document.addEventListener("click", async (event) => {
   if (!target) return;
   try {
     if (target.dataset.revoke) {
-      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "It loses access right away and must be set up again to reconnect.", "Sign out device")) return;
+      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "It loses access to your media servers right away and must be set up again to reconnect. Media servers that belong to other people are not affected.", "Sign out device")) return;
       await api(`/api/v1/devices/${encodeURIComponent(target.dataset.revoke)}`, { method: "DELETE" });
       toast(`${target.dataset.name} was signed out.`, "success");
       await renderDashboard();
@@ -855,7 +855,7 @@ async function handleAdminAction(el) {
       return;
     }
     if (el.dataset.deviceRevoke) {
-      if (!await confirmAction(`Revoke ${el.dataset.name}?`, "Its access stops immediately and it leaves every swarm.", "Revoke device")) return;
+      if (!await confirmAction(`Revoke ${el.dataset.name}?`, "Its access to every media server stops immediately.", "Revoke device")) return;
       await api(`/api/v1/admin/devices/${encodeURIComponent(el.dataset.deviceRevoke)}`, { method: "DELETE" });
       toast(`${el.dataset.name} was revoked.`, "success");
     } else {

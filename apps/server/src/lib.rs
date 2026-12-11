@@ -2405,8 +2405,23 @@ impl ServerCore {
     }
 
     /// Set (or clear) the desktop account token from the app's sign-in.
-    pub fn set_account_token(&self, token: Option<String>) {
+    ///
+    /// The link is usually already up by now (`start` connects before the
+    /// app can hand over a token), so its roster sync found nothing to claim
+    /// with. Claim right away instead of leaving the account's dashboard
+    /// empty until the next periodic sync.
+    pub fn set_account_token(self: &Arc<Self>, token: Option<String>) {
+        let signed_in = token.is_some();
         *self.account_token.lock().unwrap() = token;
+        if signed_in {
+            let core = Arc::clone(self);
+            tokio::spawn(async move {
+                let guard = core.stun.lock().await;
+                if let Some(ctx) = guard.as_ref() {
+                    core.claim_account(ctx).await;
+                }
+            });
+        }
     }
 
     /// Best-effort: tell the SWARM service which TVs are paired directly
@@ -2459,7 +2474,8 @@ impl ServerCore {
             }
             // Not a managed-swarm owner, or the token was rejected: retrying
             // every cycle would not change the answer.
-            Err(swarm_stun_client::StunClientError::Api { status, .. }) if (400..500).contains(&status) => {
+            Err(err @ swarm_stun_client::StunClientError::Api { status, .. }) if (400..500).contains(&status) => {
+                tracing::warn!(%err, "the SWARM service refused to attach this server's swarm to the signed-in account");
                 *self.account_claimed.lock().unwrap() = Some(token);
             }
             Err(err) => tracing::debug!(%err, "could not attach swarm to account this cycle"),

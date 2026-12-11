@@ -18,7 +18,8 @@ permissions:
 jobs:
   # ---------------------------------------------------------------- tests ----
   test-rust:
-    runs-on: macos-14
+    # macOS 14 runners were retired; use the same image the releases build on.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,7 +30,16 @@ jobs:
         continue-on-error: true
       - run: cargo clippy --workspace --all-targets
         continue-on-error: true
-      - run: cargo test --workspace --locked
+      # macOS runners have no service containers, so run Postgres directly.
+      - name: Start Postgres for the rendezvous tests
+        run: |
+          brew install postgresql@16
+          bin="$(brew --prefix postgresql@16)/bin"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U postgres --auth=trust
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
+      - run: cargo test --workspace --locked --no-fail-fast
+        env:
+          SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       - name: Release script tests
         run: node --test scripts/ci/compute-release-version.test.mjs scripts/ci/stamp-media-server-version.test.mjs
 

@@ -373,7 +373,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List every device in this server's swarm(s) and whether it's currently online."
+        description = "List this server and every device approved to use it, and whether each is currently online."
     )]
     async fn list_swarm_devices(&self) -> Result<Json<Vec<SwarmDeviceInfo>>, String> {
         let Some(link) = self.core.stun_link().await else {
@@ -432,7 +432,7 @@ impl ServerHandler for McpServer {
         info.instructions = Some(
             "Query this SWARM media server: search the library (search_library), \
              inspect one entry in full (get_entry_details), browse actual filenames \
-             and folder structure (browse_media_files), check which swarm \
+             and folder structure (browse_media_files), check which approved \
              devices are online (list_swarm_devices), and review recent \
              client-reported errors (list_client_errors). All tools are read-only."
                 .into(),
@@ -453,6 +453,7 @@ pub async fn serve(core: Arc<ServerCore>, port: u16, access_token: String) -> st
     let addr: SocketAddr = ([0, 0, 0, 0], port).into();
     let session_manager = Arc::new(LocalSessionManager::default());
     let config = StreamableHttpServerConfig::default().disable_allowed_hosts();
+    let gate_core = Arc::clone(&core);
     let service = StreamableHttpService::new(
         move || Ok(McpServer::new(Arc::clone(&core))),
         session_manager,
@@ -464,10 +465,23 @@ pub async fn serve(core: Arc<ServerCore>, port: u16, access_token: String) -> st
             .layer(middleware::from_fn_with_state(
                 Arc::<str>::from(access_token),
                 require_access_token,
-            ));
+            ))
+            .layer(middleware::from_fn_with_state(gate_core, require_serving));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(port, "MCP server listening");
     axum::serve(listener, router).await
+}
+
+/// Nothing is answered while the media server is stopped (signed out of SWARM).
+async fn require_serving(
+    State(core): State<Arc<ServerCore>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !core.is_serving() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(next.run(request).await)
 }
 
 async fn require_access_token(

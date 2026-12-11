@@ -75,9 +75,12 @@ one-to-many side, FK'd to `server_connection.id` with `ON DELETE
 CASCADE` — forgetting the saved connection correctly forgets every
 swarm row with it in one statement, no separate cleanup query needed.
 
-**Enforcing "at most one of these" (e.g. `swarm.is_active`)**: do it in
-a DAO query that sweeps every row in one statement
-(`SwarmDao.setActive`), not a DB constraint. SQLite's partial unique
+`swarm` has one row per media server that approved this TV, and all of
+them are in use at once. `swarm.is_active` dates from when the TV showed
+one at a time; nothing reads it now (#597).
+
+**Enforcing "at most one of these"**: do it in
+a DAO query that sweeps every row in one statement, not a DB constraint. SQLite's partial unique
 indexes (`CREATE UNIQUE INDEX ... WHERE is_active = 1`) aren't
 expressible through Room's `@Index` annotation, and hand-writing one
 outside Room's own schema tracking desyncs its migration-checksum

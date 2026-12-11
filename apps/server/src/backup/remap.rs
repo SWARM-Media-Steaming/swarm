@@ -67,11 +67,24 @@ fn moved_path(value: &str, roots: &[(String, &str, bool)]) -> Option<String> {
         {
             continue;
         }
-        let target = Path::new(new).join(tail.trim_start_matches('/'));
-        let target = target.to_string_lossy().into_owned();
+        let target = joined(new, tail.trim_start_matches('/'), std::path::MAIN_SEPARATOR);
         return (target != value).then_some(target);
     }
     None
+}
+
+/// `tail` (always `/`-separated here) under `root`, written the way this
+/// machine's scan writes it, so a rescan recognizes the stored path.
+fn joined(root: &str, tail: &str, separator: char) -> String {
+    if tail.is_empty() {
+        return root.to_owned();
+    }
+    let root = root.trim_end_matches(if separator == '\\' { &['/', '\\'][..] } else { &['/'] });
+    let mut path = format!("{root}/{tail}");
+    if separator == '\\' {
+        path = path.replace('/', "\\");
+    }
+    path
 }
 
 async fn collect_changes(
@@ -239,4 +252,19 @@ pub(super) async fn database_paths(
     tx.commit().await?;
     db.close().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::joined;
+
+    #[test]
+    fn moved_paths_use_the_new_machines_separators() {
+        assert_eq!(joined("Z:\\", "Movies/a b.mkv", '\\'), "Z:\\Movies\\a b.mkv");
+        assert_eq!(joined("Z:/media/", "a/b.srt", '\\'), "Z:\\media\\a\\b.srt");
+        assert_eq!(joined("\\\\nas\\media", "a.mkv", '\\'), "\\\\nas\\media\\a.mkv");
+        assert_eq!(joined("/Volumes/media", "a/b.mkv", '/'), "/Volumes/media/a/b.mkv");
+        assert_eq!(joined("/", "a.mkv", '/'), "/a.mkv");
+        assert_eq!(joined("/mnt/x", "", '/'), "/mnt/x");
+    }
 }

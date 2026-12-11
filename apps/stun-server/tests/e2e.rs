@@ -39,10 +39,86 @@ async fn spawn_server_with_activation_ttl(
 async fn spawn_server_with_db(
     activation_ttl_secs: i64,
 ) -> (String, stun_server::db::ScratchDb, sqlx::PgPool) {
-    let admin_url = e2e_admin_url();
-    let (db, scratch) = stun_server::db::connect_scratch_db(&admin_url, "e2e")
+    let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "e2e")
         .await
         .unwrap();
+    let base = spawn_with_db(db.clone(), activation_ttl_secs).await;
+    (base, scratch, db)
+}
+
+enum DirectCleanup {
+    Scratch(stun_server::db::ScratchDb),
+    Schema { url: String, name: String },
+}
+
+impl DirectCleanup {
+    async fn cleanup(self) {
+        match self {
+            Self::Scratch(scratch) => scratch.cleanup().await,
+            Self::Schema { url, name } => {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&url)
+                    .await
+                    .unwrap();
+                sqlx::query(&format!("DROP SCHEMA IF EXISTS {name} CASCADE"))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                pool.close().await;
+            }
+        }
+    }
+}
+
+/// Database the account tests can query directly. `SWARM_TEST_POSTGRES_URL`
+/// exercises the versioned migrations in an isolated schema. Otherwise each
+/// test gets a scratch database with the startup schema.
+async fn open_direct_db() -> (sqlx::PgPool, DirectCleanup) {
+    let Ok(url) = std::env::var("SWARM_TEST_POSTGRES_URL") else {
+        let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "platform")
+            .await
+            .unwrap();
+        return (db, DirectCleanup::Scratch(scratch));
+    };
+    let schema = format!("test_{}", stun_server::security::new_id());
+    let root = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&root)
+        .await
+        .unwrap();
+    let mut conn = root.acquire().await.unwrap();
+    let search_path = format!("SET search_path TO {schema}");
+    sqlx::query(&search_path).execute(&mut *conn).await.unwrap();
+    sqlx::migrate!().run(&mut *conn).await.unwrap();
+    drop(conn);
+    root.close().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |conn, _| {
+            let search_path = search_path.clone();
+            Box::pin(async move {
+                sqlx::query(&search_path).execute(&mut *conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    (
+        pool,
+        DirectCleanup::Schema {
+            url,
+            name: schema,
+        },
+    )
+}
+
+async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
     let config = Config {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
@@ -57,7 +133,6 @@ async fn spawn_server_with_db(
         admin_emails: vec!["boss@example.com".into()],
         secret_key: Some([9u8; 32]),
     };
-    let pool = db.clone();
     let state = Arc::new(AppState {
         db,
         hub: Hub::new(),
@@ -89,7 +164,7 @@ async fn spawn_server_with_db(
         .await
         .unwrap();
     });
-    (format!("http://{addr}"), scratch, pool)
+    format!("http://{addr}")
 }
 
 #[tokio::test]
@@ -999,6 +1074,384 @@ async fn managed_swarm_tv_activation_is_owner_approved_and_certificate_bound() {
     scratch.cleanup().await;
 }
 
+#[tokio::test]
+async fn verified_owner_enrollment_rotation_and_private_metrics() {
+    use reqwest::{Method, StatusCode};
+    use serde_json::{json, Value};
+    use stun_server::security::{generate_token, token_hash};
+    let (db, cleanup) = open_direct_db().await;
+    let base = spawn_with_db(db.clone(), 600).await;
+    let owner = Browser::login_fresh_account(&base, "owner@example.test").await;
+    let stranger = Browser::login_fresh_account(&base, "other@example.test").await;
+    let http = reqwest::Client::new();
+    let post = |route| http.post(format!("{base}/api/platform/v1/{route}"));
+    let swarm_id = generate_token();
+    let claim = generate_token();
+    let credential = generate_token();
+    let next = generate_token();
+    let mut desktop = registration("Home", DeviceType::Server, "test-server", "ab");
+    desktop
+        .metadata
+        .insert("peer_addr".into(), "192.168.1.2:8544".into());
+    http.post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&json!({
+            "swarm_id": swarm_id, "claim_token": claim, "swarm_name": "Home",
+            "device": desktop,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let saved_addresses: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM device_metadata WHERE key = 'peer_addr'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(saved_addresses, 0);
+    let enrollment = |token: &str| {
+        post("enrollments").json(&json!({
+            "swarm_id": swarm_id, "claim_token": claim, "credential_hash": token_hash(token),
+        }))
+    };
+    let link: Value = enrollment(&credential)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let claim_route = "/api/platform/v1/enrollments/claim";
+    assert_eq!(
+        owner
+            .request(Method::POST, claim_route)
+            .json(&link)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Inject the hash of a known fixture token, as if a test mail delivery
+    // had captured the verification link. No test logs or real SMTP needed.
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at)
+                 SELECT $1, id, 'verify', $2 FROM users WHERE email = $3",
+    )
+    .bind(token_hash("test-verification"))
+    .bind(stun_server::db::now() + 90)
+    .bind("owner@example.test")
+    .execute(&db)
+    .await
+    .unwrap();
+    http.post(format!("{base}/api/v1/auth/verify"))
+        .json(&json!({"token": "test-verification"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let server: Value = owner
+        .request(Method::POST, claim_route)
+        .json(&link)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let server_path = format!(
+        "/api/platform/v1/servers/{}",
+        server["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        owner
+            .request(Method::POST, claim_route)
+            .json(&link)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        stranger
+            .request(Method::PUT, &server_path)
+            .json(&json!({"name": "Stolen"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        stranger
+            .request(Method::DELETE, &server_path)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let heartbeat = |token: &str| {
+        post("heartbeat")
+            .bearer_auth(token)
+            .json(&json!({"app_version":"1.2.3"}))
+    };
+    let beat: Value = heartbeat(&credential)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(beat["analytics"], false);
+    assert_eq!(beat["connection_reports"], true);
+    heartbeat(&credential)
+        .header("x-swarm-quic-connections", 2)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let current_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT active_quic FROM server_connection_counts WHERE server_id = $1",
+        )
+        .bind(server["id"].as_str().unwrap())
+        .fetch_optional(&db)
+    };
+    assert_eq!(current_count().await.unwrap(), None);
+    let event = json!({"events": [{
+        "id": stun_server::security::new_id(), "ended_at": stun_server::db::now(), "duration_seconds": 60, "transport": "quic"
+    }]});
+    let telemetry = |batch: &Value| post("telemetry").bearer_auth(&credential).json(batch);
+    assert_eq!(
+        telemetry(&event).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let preferences = "/api/platform/v1/preferences";
+    owner
+        .request(Method::PUT, preferences)
+        .json(&json!({"analytics": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for count in [2, 0] {
+        heartbeat(&credential)
+            .header("x-swarm-quic-connections", count)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(current_count().await.unwrap(), Some(count));
+    }
+    let peak: i64 = sqlx::query_scalar("SELECT MAX(peak) FROM daily_peak_connections")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(peak, 2);
+    let day = stun_server::db::now() / 86400 * 86400;
+    let report = json!({"events": [], "reports": [{
+        "id": stun_server::security::new_id(), "day": day, "direct": 2, "relayed": 1,
+        "handshake_failures": 1, "punch_failures": 2, "stream_errors": 3, "bytes": 8192
+    }]});
+    for _ in 0..2 {
+        telemetry(&report)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let reports: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT direct, relayed, handshake_failures, punch_failures, stream_errors, bytes FROM connection_reports"
+    ).fetch_all(&db).await.unwrap();
+    assert_eq!(reports, [(2, 1, 1, 2, 3, 8192)]);
+    let mut invalid = report.clone();
+    invalid["reports"][0]["message"] = json!("private diagnostic");
+    assert_eq!(
+        telemetry(&invalid).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut private = event.clone();
+    private["events"][0]["title"] = json!("Private fixture");
+    assert_eq!(
+        telemetry(&private).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for _ in 0..2 {
+        telemetry(&event)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let stats = format!("{server_path}/statistics");
+    let result: Value = owner
+        .request(Method::GET, &stats)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"connections": 1, "duration_seconds": 60}));
+    assert_eq!(
+        stranger
+            .request(Method::GET, &stats)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    owner
+        .request(Method::PUT, preferences)
+        .json(&json!({"analytics": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(current_count().await.unwrap(), None);
+    let reports: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connection_reports")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(reports, 0);
+    let result: Value = owner
+        .request(Method::GET, &stats)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"connections": 0, "duration_seconds": 0}));
+
+    let rotation: Value = enrollment(&next)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rotated: Value = owner
+        .request(Method::POST, claim_route)
+        .json(&rotation)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(server["id"], rotated["id"]);
+    assert_eq!(
+        heartbeat(&credential).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    heartbeat(&next)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    owner
+        .request(Method::DELETE, "/api/v1/auth/account")
+        .json(&json!({"password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        heartbeat(&next).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn password_reset_is_single_use_and_revokes_existing_sessions() {
+    use reqwest::{Method, StatusCode};
+    use serde_json::json;
+    let (db, cleanup) = open_direct_db().await;
+    let base = spawn_with_db(db.clone(), 600).await;
+    let browser = Browser::login_fresh_account(&base, "recovery@example.test").await;
+    let http = reqwest::Client::new();
+
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at)
+                 SELECT $1, id, 'reset', $2 FROM users WHERE email = $3",
+    )
+    .bind(stun_server::security::token_hash("test-reset"))
+    .bind(stun_server::db::now() + 90)
+    .bind("recovery@example.test")
+    .execute(&db)
+    .await
+    .unwrap();
+    let reset = || {
+        http.post(format!("{base}/api/v1/auth/reset"))
+            .json(&json!({"token": "test-reset", "new_password":"recovered strong password"}))
+    };
+    assert_eq!(reset().send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        reset().send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let session: serde_json::Value = browser
+        .request(Method::GET, "/api/v1/auth/session")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["authenticated"], false);
+    let login = |password| {
+        http.post(format!("{base}/api/v1/auth/login"))
+            .json(&json!({"email": "recovery@example.test", "password": password}))
+    };
+    assert_eq!(
+        login("correct horse battery")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login("recovered strong password")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    cleanup.cleanup().await;
+}
+
 /// Verify an account the way the emailed link does, without SMTP: plant a
 /// known verification token and redeem it through the API.
 async fn verify_email_via_api(base: &str, pool: &sqlx::PgPool, email: &str) {
@@ -1093,6 +1546,95 @@ async fn bootstrap_admin_needs_verification_and_admin_actions_are_guarded() {
         .request(reqwest::Method::GET, "/api/v1/admin/users")
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(users["users"].as_array().unwrap().len(), 1);
+    scratch.cleanup().await;
+}
+
+/// Sign a computer in as `account` and return its desktop token.
+async fn desktop_token_for(base: &str, account: &Browser, machine: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let http = reqwest::Client::new();
+    let verifier = machine.repeat(64);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let started: serde_json::Value = http
+        .post(format!("{base}/api/v1/desktop-auth/start"))
+        .json(&serde_json::json!({
+            "device_name": machine, "machine_id": machine, "platform": "macos",
+            "app_version": "0.3.0", "code_challenge": challenge,
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let flow_id = started["flow_id"].as_str().unwrap();
+    account
+        .request(reqwest::Method::POST, &format!("/api/v1/desktop-auth/{flow_id}/approve"))
+        .send().await.unwrap().error_for_status().unwrap();
+    let approved: serde_json::Value = http
+        .post(format!("{base}/api/v1/desktop-auth/token"))
+        .json(&serde_json::json!({"flow_id": flow_id, "code_verifier": verifier}))
+        .send().await.unwrap().json().await.unwrap();
+    approved["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn moving_a_server_is_matched_only_for_one_account() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let http = reqwest::Client::new();
+    let alice = Browser::login_fresh_account(&base, "alice@example.com").await;
+    let mallory = Browser::login_fresh_account(&base, "mallory@example.com").await;
+    let old = desktop_token_for(&base, &alice, "a").await;
+    let new = desktop_token_for(&base, &alice, "b").await;
+    let stranger = desktop_token_for(&base, &mallory, "c").await;
+    let prove = |token: &str, session: &str, role: &str| {
+        http.post(format!("{base}/api/v1/desktop-auth/move-proof"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"session": session, "role": role}))
+            .send()
+    };
+    let status = |response: reqwest::Response| async move {
+        let body: serde_json::Value = response.error_for_status().unwrap().json().await.unwrap();
+        body["status"].as_str().unwrap().to_string()
+    };
+
+    // Same account: the first computer waits, then both are told it matches.
+    let session = "ab".repeat(32);
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&new, &session, "destination").await.unwrap()).await, "matched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "matched");
+
+    // Another account cannot take over a claimed side, whatever it says.
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "mismatched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "matched");
+
+    // Different accounts on the two ends: both computers are refused.
+    let session = "cd".repeat(32);
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "mismatched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "mismatched");
+
+    // Claiming both sides proves nothing about a computer that never asked.
+    let session = "ef".repeat(32);
+    assert_eq!(status(prove(&stranger, &session, "destination").await.unwrap()).await, "waiting");
+    assert_eq!(status(prove(&stranger, &session, "source").await.unwrap()).await, "matched");
+    assert_eq!(status(prove(&old, &session, "source").await.unwrap()).await, "mismatched");
+
+    // Signed out, malformed, or someone's invented role.
+    assert_eq!(prove("not-a-token", &session, "source").await.unwrap().status(), 401);
+    assert_eq!(prove(&old, "short", "source").await.unwrap().status(), 400);
+    assert_eq!(prove(&old, &session, "observer").await.unwrap().status(), 422);
+
+    // Nothing readable is stored, and one account cannot fill the table.
+    let stored: Vec<String> = sqlx::query_scalar("SELECT session_hash FROM server_move_proofs")
+        .fetch_all(&pool).await.unwrap();
+    assert!(!stored.is_empty() && !stored.contains(&session));
+    let mut refused = false;
+    for n in 0..40 {
+        let response = prove(&new, &format!("{n:064x}"), "source").await.unwrap();
+        refused |= response.status() == 429;
+    }
+    assert!(refused, "an account's open checks are limited");
+    // Expired rows free the limit again.
+    sqlx::query("UPDATE server_move_proofs SET expires_at = 0").execute(&pool).await.unwrap();
+    assert_eq!(status(prove(&new, &"12".repeat(32), "source").await.unwrap()).await, "waiting");
     scratch.cleanup().await;
 }
 
@@ -1248,5 +1790,420 @@ async fn sso_settings_store_secrets_encrypted_and_publish_enabled_providers() {
         .get(format!("{base}/api/v1/oauth/google/callback?code=x&state=y"))
         .send().await.unwrap();
     assert!(forged.headers()["location"].to_str().unwrap().contains("oauth_error=state_mismatch"));
+    scratch.cleanup().await;
+}
+
+// ---- One TV, several independent media servers ----
+
+/// A signed-in account written straight to the database. Sign-up and login are
+/// rate limited per address, and every test in this file shares one address.
+async fn seeded_account(base: &str, pool: &sqlx::PgPool, email: &str, admin: bool) -> Browser {
+    use stun_server::security::{hash_password, new_id, token_hash};
+    let (user_id, session) = (new_id(), new_id());
+    let ts = stun_server::db::now();
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, email_verified_at, created_at, is_admin) \
+         VALUES ($1, $2, $3, $4, $4, $5)",
+    )
+    .bind(&user_id)
+    .bind(email)
+    .bind(hash_password("correct horse battery").unwrap())
+    .bind(ts)
+    .bind(admin)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) \
+         VALUES ($1, $2, $3, $3, $4)",
+    )
+    .bind(token_hash(&session))
+    .bind(&user_id)
+    .bind(ts)
+    .bind(ts + 3600)
+    .execute(pool)
+    .await
+    .unwrap();
+    Browser {
+        client: reqwest::Client::new(),
+        base: base.to_string(),
+        session,
+        csrf: new_id(),
+    }
+}
+
+async fn provision_server(base: &str, byte: &str, name: &str) -> ProvisionManagedSwarmResponse {
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&serde_json::json!({
+            "swarm_id": byte.repeat(32),
+            "claim_token": byte.repeat(32),
+            "swarm_name": name,
+            "device": registration(name, DeviceType::Server, name, byte),
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Request activation as `device` (with its token when it already has one)
+/// and approve it from `server`. Returns the TV's device id and token.
+async fn approve_tv(
+    base: &str,
+    server: &ProvisionManagedSwarmResponse,
+    device: DeviceRegistration,
+    token: Option<&str>,
+) -> (String, String) {
+    let http = reqwest::Client::new();
+    let mut request = http
+        .post(format!("{base}/api/v1/activations"))
+        .json(&serde_json::json!({ "device": device }));
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let activation: CreateActivationResponse = request
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let approved: ActivationStatusResponse = http
+        .post(format!(
+            "{base}/api/v1/activations/{}/approve",
+            activation.activation_id
+        ))
+        .bearer_auth(&server.access_token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = token.map_or(activation.access_token, str::to_string);
+    (approved.device_id.unwrap(), token)
+}
+
+async fn roster_status(base: &str, swarm_id: &str, token: &str) -> u16 {
+    reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{swarm_id}/devices"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+async fn remove_from_swarm(base: &str, swarm_id: &str, device_id: &str, token: &str) -> u16 {
+    reqwest::Client::new()
+        .delete(format!("{base}/api/v1/swarms/{swarm_id}/devices/{device_id}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+async fn claim_for_account(
+    base: &str,
+    server: &ProvisionManagedSwarmResponse,
+    account: &Browser,
+    verifier: &str,
+) {
+    let desktop_token = desktop_token_for(base, account, verifier).await;
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/managed-swarms/account"))
+        .bearer_auth(&server.access_token)
+        .json(&serde_json::json!({ "desktop_token": desktop_token }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+fn family_tv() -> DeviceRegistration {
+    registration("Family Room TV", DeviceType::Client, "tv-1", "22")
+}
+
+#[tokio::test]
+async fn approval_by_one_server_gives_no_access_to_another() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (_, token) = approve_tv(&base, &a, family_tv(), None).await;
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 200);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 403);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_expired_server_does_not_take_its_tvs_away_from_other_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    // A approves first, so the TV's record starts out under A's owner.
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    let (same, _) = approve_tv(&base, &b, family_tv(), Some(&token)).await;
+    assert_eq!(tv, same);
+    let (only_a, only_a_token) = approve_tv(
+        &base,
+        &a,
+        registration("Den TV", DeviceType::Client, "tv-2", "23"),
+        None,
+    )
+    .await;
+
+    sqlx::query("UPDATE managed_swarm_owners SET lease_expires_at = 1 WHERE swarm_id = $1")
+        .bind(&a.swarm.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The next new server's registration runs the cleanup. Twice, because
+    // the second pass must not reclaim the TV's own new owner record.
+    provision_server(&base, "c1", "Server C").await;
+    provision_server(&base, "d1", "Server D").await;
+
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM swarms WHERE id = $1")
+        .bind(&a.swarm.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the expired server was reclaimed");
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    let _ws = ws_connect(&base, &tv, &token).await;
+    // Leases still bound storage: a TV nobody else approved goes with A.
+    assert_eq!(roster_status(&base, &a.swarm.id, &only_a_token).await, 401);
+    let gone: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE id = $1")
+        .bind(&only_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(gone, 0);
+    // The surviving TV can still add another server without re-pairing.
+    let c = provision_server(&base, "c1", "Server C").await;
+    let (again, _) = approve_tv(&base, &c, family_tv(), Some(&token)).await;
+    assert_eq!(again, tv);
+
+    // Once nobody lists it and it has gone quiet, its record is reclaimed.
+    assert_eq!(remove_from_swarm(&base, &b.swarm.id, &tv, &b.access_token).await, 200);
+    assert_eq!(remove_from_swarm(&base, &c.swarm.id, &tv, &c.access_token).await, 200);
+    sqlx::query("UPDATE devices SET last_seen_at = 1 WHERE id = $1")
+        .bind(&tv)
+        .execute(&pool)
+        .await
+        .unwrap();
+    provision_server(&base, "e1", "Server E").await;
+    let synthetic: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email LIKE 'managed-device+%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(synthetic, 0);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_server_removes_a_tv_from_itself_alone() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    // Neither server has any say over the other's devices.
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &tv, &b.access_token).await, 403);
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &a.device_id, &token).await, 403);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 200);
+
+    assert_eq!(remove_from_swarm(&base, &a.swarm.id, &tv, &a.access_token).await, 200);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+
+    // A can approve it again later; it is still the same device.
+    let (again, _) = approve_tv(&base, &a, family_tv(), Some(&token)).await;
+    assert_eq!(again, tv);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_signed_in_owner_can_remove_a_tv_from_one_server() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let owner = seeded_account(&base, &pool, "owner-a@example.com", false).await;
+    let stranger = seeded_account(&base, &pool, "stranger@example.com", false).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    claim_for_account(&base, &a, &owner, "a").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    let path = format!("/api/v1/swarms/{}/devices/{tv}", a.swarm.id);
+    let denied = stranger.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(denied.status(), 404);
+    let no_csrf = owner
+        .client
+        .delete(format!("{base}{path}"))
+        .header("cookie", format!("swarm_session={}", owner.session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), 403);
+    let own_server = owner
+        .request(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/swarms/{}/devices/{}", a.swarm.id, a.device_id),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(own_server.status(), 400);
+
+    let removed = owner.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(removed.status(), 200);
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_account_signing_a_tv_out_only_affects_its_own_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let boss = seeded_account(&base, &pool, "boss@example.com", true).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let bob = seeded_account(&base, &pool, "bob@example.com", false).await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    claim_for_account(&base, &a, &alice, "a").await;
+    claim_for_account(&base, &b, &bob, "b").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    let path = format!("/api/v1/devices/{tv}");
+    alice
+        .request(reqwest::Method::DELETE, &path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 403);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    // It is gone from Alice's list, so it is no longer hers to touch.
+    let again = alice.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+    assert_eq!(again.status(), 404);
+
+    // An administrator still removes a device everywhere.
+    approve_tv(&base, &a, family_tv(), Some(&token)).await;
+    boss.request(reqwest::Method::DELETE, &format!("/api/v1/admin/devices/{tv}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &a.swarm.id, &token).await, 401);
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 401);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_leaves_its_tvs_on_other_peoples_servers() {
+    let (base, scratch, pool) = spawn_server_with_db(600).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    // Alice's TV came in through a swarm she made on the website.
+    let swarm: serde_json::Value = alice
+        .request(reqwest::Method::POST, "/api/v1/swarms")
+        .json(&serde_json::json!({"name": "Alice"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let code: serde_json::Value = alice
+        .request(
+            reqwest::Method::POST,
+            &format!("/api/v1/swarms/{}/codes", swarm["id"].as_str().unwrap()),
+        )
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let registered: RegisterDeviceResponse = reqwest::Client::new()
+        .post(format!("{base}/api/v1/devices/register"))
+        .json(&RegisterDeviceRequest {
+            code: code["code"].as_str().unwrap().into(),
+            device: family_tv(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let b = provision_server(&base, "b1", "Server B").await;
+    let token = registered.access_token;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    alice
+        .request(reqwest::Method::DELETE, "/api/v1/auth/account")
+        .json(&serde_json::json!({"password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(roster_status(&base, &b.swarm.id, &token).await, 200);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_server_cannot_replace_the_identity_another_server_approved() {
+    let (base, scratch) = spawn_server().await;
+    let a = provision_server(&base, "a1", "Server A").await;
+    let b = provision_server(&base, "b1", "Server B").await;
+    let (tv, token) = approve_tv(&base, &a, family_tv(), None).await;
+    approve_tv(&base, &b, family_tv(), Some(&token)).await;
+
+    // Someone A trusts claims the same machine id with a different certificate.
+    let (other, other_token) = approve_tv(
+        &base,
+        &a,
+        registration("Family Room TV", DeviceType::Client, "tv-1", "99"),
+        None,
+    )
+    .await;
+    assert_ne!(other, tv);
+    assert_eq!(roster_status(&base, &a.swarm.id, &other_token).await, 200);
+    assert_eq!(roster_status(&base, &b.swarm.id, &other_token).await, 403);
+    let roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", b.swarm.id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = roster.devices.iter().find(|d| d.device_id == tv).unwrap();
+    assert_eq!(listed.cert_fingerprint, "22".repeat(32));
     scratch.cleanup().await;
 }

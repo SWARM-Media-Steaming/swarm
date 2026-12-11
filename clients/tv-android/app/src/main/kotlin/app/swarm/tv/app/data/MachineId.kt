@@ -1,17 +1,16 @@
-/**
- * Stable per-install device identity submitted at registration. Uses
- * `Settings.Secure.ANDROID_ID`, which is unique per app-signing-key +
- * user + device and stable across reinstalls of the *same* signed app
- * (resets on factory reset) — a reasonable Android-native equivalent of
- * the Rust side's persisted-random-id approach in
- * `swarm-stun-client::machine_id`, without needing any extra storage.
- */
 package app.swarm.tv.app.data
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.provider.Settings
+import java.util.UUID
 
-@SuppressLint("HardwareIds")
-fun androidMachineId(context: Context): String =
-    Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown-device"
+/**
+ * Pseudonymous installation identifier. Existing paired sessions keep their
+ * saved credentials and are still authenticated by the original certificate.
+ */
+@Synchronized
+fun androidMachineId(context: Context): String {
+    val state = context.getSharedPreferences("swarm_installation", Context.MODE_PRIVATE)
+    val existing = state.getString("id", null)
+    if (existing != null) return existing
+    return UUID.randomUUID().toString().also { id -> check(state.edit().putString("id", id).commit()) }
+}

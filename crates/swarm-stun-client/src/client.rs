@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 use swarm_core::rest::{
     ActivationPreview, ActivationStatusResponse, ApiError, CreateActivationRequest,
-    CreateActivationResponse, DeviceRegistration, JoinSwarmRequest, LookupActivationRequest,
+    CreateActivationResponse, DeviceRegistration, LookupActivationRequest,
     MetadataPatchRequest, ProvisionManagedSwarmRequest, ProvisionManagedSwarmResponse,
-    RegisterDeviceRequest, RegisterDeviceResponse, SwarmDevicesResponse, SwarmSummary,
+    RegisterDeviceRequest, RegisterDeviceResponse, SwarmDevicesResponse,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +46,13 @@ impl StunClient {
             http: reqwest::Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
         }
+    }
+
+    /// The service address every request from this client goes to (without
+    /// a trailing slash). Lets a caller check which origin a credential
+    /// would be sent to before handing it over.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     /// Redeem a single-use join code, submitting device metadata and the
@@ -125,19 +132,6 @@ impl StunClient {
         .await
     }
 
-    /// Add an already-registered device to another swarm with a fresh code.
-    pub async fn join_swarm(
-        &self,
-        access_token: &str,
-        code: &str,
-    ) -> Result<SwarmSummary, StunClientError> {
-        let request = JoinSwarmRequest {
-            code: code.to_string(),
-        };
-        self.post_json("/api/v1/swarms/join", &request, Some(access_token))
-            .await
-    }
-
     /// The swarm's device roster — fingerprints, online status, metadata —
     /// the source of truth for `swarm-p2p`'s `AllowedPeers` set.
     pub async fn swarm_devices(
@@ -152,9 +146,10 @@ impl StunClient {
         .await
     }
 
-    /// Leave one swarm this device belongs to, without touching its other
-    /// memberships or its access token — the client-side half of the
-    /// STUN server's `swarms::leave`.
+    /// Take one device off one swarm, without touching its other memberships
+    /// or its access token — the client-side half of the STUN server's
+    /// `swarms::leave`. A device may remove itself; the media server that owns
+    /// the swarm may remove any device it approved.
     pub async fn leave_swarm(
         &self,
         access_token: &str,
@@ -226,6 +221,24 @@ impl StunClient {
             .post_json("/api/v1/desktop-auth/logout", &serde_json::json!({}), Some(desktop_token))
             .await?;
         Ok(())
+    }
+
+    /// Ask whether the computer on the other end of `session` is signed in
+    /// to the same account (moving a server to another computer).
+    pub async fn desktop_move_proof(
+        &self,
+        desktop_token: &str,
+        session: &str,
+        role: swarm_core::rest::MoveRole,
+    ) -> Result<swarm_core::rest::MoveProofStatus, StunClientError> {
+        let request = swarm_core::rest::MoveProofRequest {
+            session: session.to_string(),
+            role,
+        };
+        let response: swarm_core::rest::MoveProofResponse = self
+            .post_json("/api/v1/desktop-auth/move-proof", &request, Some(desktop_token))
+            .await?;
+        Ok(response.status)
     }
 
     /// Replace this server's list of directly paired (LAN) clients.

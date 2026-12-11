@@ -135,6 +135,90 @@ class CatalogMergerTest {
     }
 
     @Test
+    fun `each server's own key is kept for a file both hold`() {
+        val onA = entry("movies-a", "fp-heat", "Heat.mkv")
+        val onB = entry("films-b", "fp-heat", "Heat.mkv", scrapedTitle = "Heat")
+        val merged = CatalogMerger.merge(
+            mapOf(
+                "server-a" to CatalogManifest("a", listOf(onA)),
+                "server-b" to CatalogManifest("b", listOf(onB)),
+            ),
+        ).single()
+
+        assertEquals("films-b", merged.entry.entryKey)
+        assertEquals("server-b", merged.primarySource)
+        assertEquals("movies-a", merged.copyOn("server-a").entryKey)
+        assertEquals("films-b", merged.copyOn("server-b").entryKey)
+    }
+
+    @Test
+    fun `different files that share a key on two servers stay separate items`() {
+        // A key is a hash of the file's path, and two libraries are often
+        // laid out alike, so this is ordinary rather than a hash collision.
+        val onA = entry("same-key", "fp-a", "Heat (A's copy)")
+        val onB = entry("same-key", "fp-b", "Heat (B's copy)")
+        val merged = CatalogMerger.merge(
+            mapOf(
+                "server-a" to CatalogManifest("a", listOf(onA)),
+                "server-b" to CatalogManifest("b", listOf(onB)),
+            ),
+        )
+
+        assertEquals(2, merged.map { it.entry.entryKey }.toSet().size)
+        assertEquals(
+            setOf("server-a" to "same-key", "server-b" to "same-key"),
+            merged.map { it.primarySource to it.copyOn(it.primarySource).entryKey }.toSet(),
+        )
+    }
+
+    @Test
+    fun `an extra follows its own movie when two servers share keys`() {
+        fun library(suffix: String) = CatalogManifest(
+            suffix,
+            listOf(
+                entry("movie", "fp-movie-$suffix", "Movie $suffix"),
+                entry("extra", "fp-extra-$suffix", "Extra $suffix").copy(parentEntryKey = "movie", extraTitle = "Extra"),
+            ),
+        )
+        val merged = CatalogMerger.merge(mapOf("server-a" to library("a"), "server-b" to library("b")))
+
+        for (suffix in listOf("a", "b")) {
+            val movie = merged.single { it.fingerprint == "fp-movie-$suffix" }
+            val extra = merged.single { it.fingerprint == "fp-extra-$suffix" }
+            assertEquals(movie.entry.entryKey, extra.entry.parentEntryKey)
+            assertEquals("extra", extra.copyOn(extra.primarySource).entryKey)
+        }
+    }
+
+    @Test
+    fun `one server holding a file twice is one source`() {
+        val merged = CatalogMerger.merge(
+            mapOf(
+                "server-a" to CatalogManifest(
+                    "a",
+                    listOf(entry("k1", "fp", "Heat"), entry("k2", "fp", "Heat", scrapedTitle = "Heat")),
+                ),
+            ),
+        ).single()
+
+        assertEquals(listOf("server-a"), merged.sources)
+        assertEquals("k2", merged.copyOn("server-a").entryKey)
+    }
+
+    @Test
+    fun `playback prefers a reachable server, then the one whose copy is shown`() {
+        val merged = MergedEntry(
+            fingerprint = "fp",
+            sources = listOf("a", "b", "c"),
+            entry = entry("k", "fp", "Heat"),
+            primarySource = "b",
+        )
+        assertEquals(listOf("b", "a", "c"), merged.sourcesByPreference { true })
+        assertEquals(listOf("a", "c", "b"), merged.sourcesByPreference { it != "b" })
+        assertEquals(listOf("b", "a", "c"), merged.sourcesByPreference { false })
+    }
+
+    @Test
     fun `empty manifests produce an empty merge`() {
         assertTrue(CatalogMerger.merge(emptyMap()).isEmpty())
     }

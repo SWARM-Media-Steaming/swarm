@@ -17,7 +17,8 @@ use crate::roots::{RootResolver, SharedRootResolver};
 use crate::scrape::ScrapeConfig;
 use crate::store::{ArtworkKind, ArtworkRefreshEnqueue, Library};
 use crate::transcode::{
-    hls_content_type, SessionRateLimiter, TranscodeConfig, TranscodeError, TranscodeManager,
+    hls_content_type, PlaybackTransfer, SessionRateLimiter, TranscodeConfig, TranscodeError,
+    TranscodeManager,
 };
 use bytes::Bytes;
 use flate2::write::GzEncoder;
@@ -39,7 +40,19 @@ use swarm_core::peer::{
 use swarm_p2p::endpoint::{read_request, write_response_header, P2pError};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[derive(Debug, Clone, Copy)]
+pub enum QuicObservation {
+    Closed { duration: Duration, bytes: u64 },
+    HandshakeFailed,
+    PunchFailed,
+    StreamError,
+}
+
+type ConnectionObserver = dyn Fn(QuicObservation) + Send + Sync;
+
 pub struct MediaService {
+    connection_observer: std::sync::OnceLock<Arc<ConnectionObserver>>,
+    active_quic_connections: AtomicU64,
     library: Arc<Library>,
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
@@ -339,8 +352,8 @@ pub enum Body {
 pub struct Resolved {
     pub header: PeerResponseHeader,
     pub body: Body,
-    /// Playback session held in-use until `handle_stream` finishes writing.
-    session_id: Option<String>,
+    /// Playback admission stays claimed until the body finishes or is dropped.
+    playback: Option<SessionGuard>,
 }
 
 /// Tuning is deliberately much smaller than `scan::TRANSIENT_STAT_RETRIES`/
@@ -436,7 +449,7 @@ fn status(status: u16) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(Vec::new()),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -451,7 +464,7 @@ fn json_response(status: u16, value: &impl serde::Serialize) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(bytes),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -469,7 +482,7 @@ fn gzip_json_response(status: u16, value: &impl serde::Serialize) -> Resolved {
             etag: None,
         },
         body: Body::Bytes(bytes),
-        session_id: None,
+        playback: None,
     }
 }
 
@@ -548,8 +561,8 @@ impl MediaService {
 
     /// Construct a service whose optional artwork cache lives on the media
     /// server's local disk. Caching remains off until
-    /// [`Self::set_artwork_disk_cache_enabled`] is called, matching the
-    /// persisted desktop preference's opt-in behavior.
+    /// [`Self::set_artwork_disk_cache_enabled`] is called; the desktop app
+    /// always turns it on at startup (issue #598).
     pub fn with_roots_and_artwork_cache(
         library: Arc<Library>,
         roots: SharedRootResolver,
@@ -582,6 +595,8 @@ impl MediaService {
             adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
+            connection_observer: std::sync::OnceLock::new(),
+            active_quic_connections: AtomicU64::new(0),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -1299,7 +1314,11 @@ impl MediaService {
         let Some(entry) = self.get_entry_for_playback(entry_key).await else {
             return status(404);
         };
-        self.media_entry(entry, request, None, self.rate_limiters(is_lan, None))
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
+        let playback = SessionGuard::new(&self.transcodes, None, transfer);
+        self.media_entry(entry, request, playback, self.rate_limiters(is_lan, None))
             .await
     }
 
@@ -1307,7 +1326,7 @@ impl MediaService {
         &self,
         entry: crate::store::EntryRecord,
         request: &PeerRequest,
-        session_id: Option<String>,
+        playback: SessionGuard,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
     ) -> Resolved {
         let Some((path, metadata)) =
@@ -1332,7 +1351,7 @@ impl MediaService {
                     len,
                     rate_limiters,
                 },
-                session_id,
+                playback: Some(playback),
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1350,15 +1369,10 @@ impl MediaService {
                         len,
                         rate_limiters,
                     },
-                    session_id,
+                    playback: Some(playback),
                 }
             }
-            ResolvedRange::Unsatisfiable => {
-                if let Some(session_id) = session_id {
-                    self.transcodes.finish_use(&session_id);
-                }
-                status(416)
-            }
+            ResolvedRange::Unsatisfiable => status(416),
         }
     }
 
@@ -1490,7 +1504,7 @@ impl MediaService {
                     etag: None,
                 },
                 body: Body::Bytes(bytes),
-                session_id: None,
+                playback: None,
             },
             None => status(404),
         }
@@ -1503,17 +1517,20 @@ impl MediaService {
         if tail != "media" {
             return status(404);
         }
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
         let Some((entry_key, rate_limiter)) = self.transcodes.open_direct(session_id) else {
             return status(404);
         };
+        let playback = SessionGuard::new(&self.transcodes, Some(session_id.to_string()), transfer);
         let Ok(Some(entry)) = self.library.get(&entry_key).await else {
-            self.transcodes.finish_use(session_id);
             return status(404);
         };
         self.media_entry(
             entry,
             request,
-            Some(session_id.to_string()),
+            playback,
             self.rate_limiters(is_lan, Some(rate_limiter)),
         )
         .await
@@ -1523,11 +1540,14 @@ impl MediaService {
         let Some((session_id, relative_path)) = rest.split_once('/') else {
             return status(404);
         };
+        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+            return status(503);
+        };
         let Some(file) = self.transcodes.open_hls(session_id, relative_path) else {
             return status(404);
         };
+        let playback = SessionGuard::new(&self.transcodes, Some(file.session_id), transfer);
         let Ok(metadata) = std::fs::metadata(&file.path) else {
-            self.transcodes.finish_use(session_id);
             return status(404);
         };
         let total = metadata.len();
@@ -1547,7 +1567,7 @@ impl MediaService {
                     len,
                     rate_limiters: self.rate_limiters(is_lan, Some(file.rate_limiter)),
                 },
-                session_id: Some(file.session_id),
+                playback: Some(playback),
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1565,13 +1585,10 @@ impl MediaService {
                         len,
                         rate_limiters: self.rate_limiters(is_lan, Some(file.rate_limiter)),
                     },
-                    session_id: Some(file.session_id),
+                    playback: Some(playback),
                 }
             }
-            ResolvedRange::Unsatisfiable => {
-                self.transcodes.finish_use(session_id);
-                status(416)
-            }
+            ResolvedRange::Unsatisfiable => status(416),
         }
     }
 
@@ -1632,7 +1649,7 @@ impl MediaService {
                     etag: Some(etag),
                 },
                 body: Body::Bytes(Vec::new()),
-                session_id: None,
+                playback: None,
             };
         }
         // Artwork paths are catalog values too. On SMB mounts a later
@@ -1687,7 +1704,7 @@ impl MediaService {
                     len,
                     rate_limiters: Vec::new(),
                 },
-                session_id: None,
+                playback: None,
             },
             ResolvedRange::Partial(content_range) => {
                 let len = content_range.end - content_range.start + 1;
@@ -1707,7 +1724,7 @@ impl MediaService {
                         len,
                         rate_limiters: Vec::new(),
                     },
-                    session_id: None,
+                    playback: None,
                 }
             }
             ResolvedRange::Unsatisfiable => status(416),
@@ -1985,14 +2002,28 @@ fn image_content_type(relative_path: &str) -> &'static str {
 /// genuinely crashed claim (abandoned mid-body, `/stop` never arrives) apart
 /// from the ordinary gap between two range requests of one continuous,
 /// still-being-watched playback (each one runs to a clean end). Kept
-/// private: [`Resolved::session_id`] is private for the same reason —
+/// private: [`Resolved::playback`] is private for the same reason —
 /// nothing outside [`stream_body`] should be able to forget to release it.
 struct SessionGuard {
     manager: Arc<TranscodeManager>,
     session_id: Option<String>,
+    _transfer: PlaybackTransfer,
 }
 
 impl SessionGuard {
+    fn new(
+        manager: &Arc<TranscodeManager>,
+        session_id: Option<String>,
+        transfer: PlaybackTransfer,
+    ) -> Self {
+        Self {
+            manager: Arc::clone(manager),
+            session_id,
+            _transfer: transfer,
+        }
+    }
+
+
     /// Called only when this request's own declared body has been read to
     /// its natural end — never on early abandonment or error.
     fn release_clean(mut self) {
@@ -2013,7 +2044,7 @@ impl Drop for SessionGuard {
 enum BodyState {
     Bytes {
         bytes: Bytes,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     FilePending {
         path: PathBuf,
@@ -2021,18 +2052,18 @@ enum BodyState {
         remaining: u64,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
         bandwidth: Arc<BandwidthMeter>,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     FileOpen {
         file: tokio::fs::File,
         remaining: u64,
         rate_limiters: Vec<Arc<SessionRateLimiter>>,
         bandwidth: Arc<BandwidthMeter>,
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
     Finished {
         #[allow(dead_code)]
-        guard: SessionGuard,
+        guard: Option<SessionGuard>,
     },
 }
 
@@ -2074,7 +2105,7 @@ async fn read_next(
     remaining: u64,
     rate_limiters: Vec<Arc<SessionRateLimiter>>,
     bandwidth: Arc<BandwidthMeter>,
-    guard: SessionGuard,
+    guard: Option<SessionGuard>,
 ) -> Option<(std::io::Result<Bytes>, BodyState)> {
     match read_file_chunk(&mut file, remaining, &rate_limiters, &bandwidth).await {
         Ok(Some(bytes)) => {
@@ -2097,7 +2128,9 @@ async fn read_next(
         // request's own declared byte range all the way to its natural end,
         // so it reports a clean release rather than an abandonment.
         Ok(None) => {
-            guard.release_clean();
+            if let Some(guard) = guard {
+                guard.release_clean();
+            }
             None
         }
         Err(err) => Some((Err(err), BodyState::Finished { guard })),
@@ -2145,10 +2178,7 @@ pub fn stream_body(
     resolved: Resolved,
     service: &Arc<MediaService>,
 ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
-    let guard = SessionGuard {
-        manager: Arc::clone(service.transcode_manager()),
-        session_id: resolved.session_id,
-    };
+    let guard = resolved.playback;
     let initial = match resolved.body {
         Body::Bytes(bytes) => BodyState::Bytes {
             bytes: Bytes::from(bytes),
@@ -2261,6 +2291,38 @@ impl Drop for PlaybackReservationGuard {
     }
 }
 
+impl MediaService {
+    pub fn observe_quic_connections(&self, observer: Arc<dyn Fn(Duration) + Send + Sync>) {
+        self.observe_quic_activity(Arc::new(move |event| {
+            if let QuicObservation::Closed { duration, .. } = event {
+                observer(duration);
+            }
+        }));
+    }
+
+    pub fn observe_quic_activity(&self, observer: Arc<ConnectionObserver>) {
+        let _ = self.connection_observer.set(observer);
+    }
+
+    pub fn record_quic_activity(&self, event: QuicObservation) {
+        if let Some(observer) = self.connection_observer.get() {
+            observer(event);
+        }
+    }
+
+    pub fn active_quic_connections(&self) -> u64 {
+        self.active_quic_connections.load(Ordering::Relaxed)
+    }
+}
+
+struct ActiveQuicConnection<'a>(&'a AtomicU64);
+
+impl Drop for ActiveQuicConnection<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Serve every request stream an already-established connection sends,
 /// spawning a task per stream, until the peer closes it. Split out from
 /// [`accept_loop`] so a connection that arrived some other way — a punched
@@ -2269,6 +2331,11 @@ impl Drop for PlaybackReservationGuard {
 pub type PeerSeenHook = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
+    service
+        .active_quic_connections
+        .fetch_add(1, Ordering::Relaxed);
+    let _active = ActiveQuicConnection(&service.active_quic_connections);
+    let started = std::time::Instant::now();
     let remote = connection.remote_address();
     let is_lan = is_lan_ip(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
@@ -2280,7 +2347,7 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
         .and_then(|fingerprint| service.client_name(fingerprint))
         .unwrap_or_else(|| remote.ip().to_string());
     let playback_owner = fingerprint.unwrap_or_else(|| remote.to_string());
-    tracing::info!(%remote, is_lan, "peer connected");
+    tracing::debug!(is_lan, "peer connected");
     // Loop ends when accept_bi errors, i.e. the connection closed.
     while let Ok((send, recv)) = connection.accept_bi().await {
         let service = Arc::clone(&service);
@@ -2291,9 +2358,15 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
                 handle_stream(&service, send, recv, is_lan, &client, &playback_owner).await
             {
                 tracing::debug!(error = %err, "stream failed");
+                service.record_quic_activity(QuicObservation::StreamError);
             }
         });
     }
+    let stats = connection.stats();
+    service.record_quic_activity(QuicObservation::Closed {
+        duration: started.elapsed(),
+        bytes: stats.udp_tx.bytes.saturating_add(stats.udp_rx.bytes),
+    });
 }
 
 /// Shared LAN/private-address check — used to decide whether the shared
@@ -2325,6 +2398,7 @@ pub async fn accept_loop(endpoint: quinn::Endpoint, service: Arc<MediaService>) 
                 Ok(connection) => connection,
                 Err(err) => {
                     tracing::debug!(error = %err, "connection handshake failed");
+                    service.record_quic_activity(QuicObservation::HandshakeFailed);
                     return;
                 }
             };

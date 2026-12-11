@@ -15,6 +15,7 @@ use crate::state::SharedState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::response::IntoResponse;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use swarm_core::signal::{SignalMessage, StreamingStatus};
 use swarm_core::PROTOCOL_VERSION;
@@ -38,22 +39,24 @@ async fn send(socket: &mut WebSocket, message: &SignalMessage) -> bool {
 /// Online swarm-mates of `device_id`, each with the swarm ids they share.
 async fn swarm_mates(state: &SharedState, device_id: &str) -> Vec<(String, Vec<String>)> {
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT sd2.device_id, STRING_AGG(sd1.swarm_id, ',') FROM swarm_devices sd1 \
+        "SELECT sd2.device_id, sd1.swarm_id FROM swarm_devices sd1 \
          JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id AND sd2.device_id != sd1.device_id \
-         WHERE sd1.device_id = $1 GROUP BY sd2.device_id",
+         WHERE sd1.device_id = $1 ORDER BY sd2.device_id, sd1.swarm_id",
     )
     .bind(device_id)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
-    rows.into_iter()
-        .map(|(mate, swarms)| (mate, swarms.split(',').map(str::to_string).collect()))
-        .collect()
+    let mut mates = BTreeMap::<String, Vec<String>>::new();
+    for (mate, swarm) in rows {
+        mates.entry(mate).or_default().push(swarm);
+    }
+    mates.into_iter().collect()
 }
 
 async fn shares_swarm(state: &SharedState, a: &str, b: &str) -> bool {
     let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT 1::BIGINT FROM swarm_devices sd1 JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id \
+        "SELECT CAST(1 AS BIGINT) FROM swarm_devices sd1 JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id \
          WHERE sd1.device_id = $1 AND sd2.device_id = $2 LIMIT 1",
     )
     .bind(a)
@@ -168,7 +171,7 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
         .bind(&device_id)
         .execute(&state.db)
         .await;
-    tracing::info!(device_id, %addr, "signaling session open");
+    tracing::debug!("signaling session open");
     broadcast_presence(&state, &device_id, device_type, true, None).await;
 
     // --- Main loop: fan hub messages out, route socket messages in. ---
@@ -240,6 +243,6 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
         .bind(&device_id)
         .execute(&state.db)
         .await;
-    tracing::info!(device_id, "signaling session closed");
+    tracing::debug!("signaling session closed");
     broadcast_presence(&state, &device_id, device_type, false, None).await;
 }

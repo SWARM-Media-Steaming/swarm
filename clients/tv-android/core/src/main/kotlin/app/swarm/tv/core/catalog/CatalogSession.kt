@@ -1,5 +1,5 @@
 /**
- * Turns a swarm roster into a browsable merged catalog. For each server
+ * Turns the list of servers this device uses into one browsable library. For each server
  * device (`deviceType != CLIENT`), connects over QUIC — [connectToServer]
  * (direct, via the server's self-reported `peer_addr`) first, falling back
  * to [initiatePunchConnection] when [punchFallback] is configured and the
@@ -7,11 +7,12 @@
  * `docs/PROTOCOL.md`'s source-selection section describes — registers the
  * live connection with [proxy] (so a later player can stream from it via
  * [PeerLoopbackProxy.urlFor]), fetches its `/catalog/manifest`, and merges
- * every server's manifest with [CatalogMerger]. A server that isn't
+ * every server's manifest with [CatalogMerger]. Servers are loaded side by
+ * side and know nothing of each other. A server that isn't
  * reachable by either path is reported in [Result.unreachable] rather than
  * failing the whole refresh: matches the fail-open-to-stale posture
  * `ServerCore` (Rust) already uses for its own roster sync, since one bad
- * peer should never block browsing the rest of the swarm.
+ * server should never hold up the others.
  */
 package app.swarm.tv.core.catalog
 
@@ -49,6 +50,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -221,6 +224,9 @@ class CatalogSession internal constructor(
     /** Decoded once per process; persistent storage supplies the cold-start copy. */
     private val manifests = ConcurrentHashMap<String, CatalogManifest>()
     private val routeMemory = RouteMemory()
+    /** A punch attempt reads the shared signaling session's inbound messages,
+     * so servers being loaded at the same time must take turns. */
+    private val punchLock = Mutex()
     /** Which devices already have a [ReconnectingConnection] registered with [proxy] — see [connectionFor]'s doc comment on why that registration must happen at most once per device, never repeated on a reconnect. */
     private val proxyRegisteredDevices = ConcurrentHashMap.newKeySet<String>()
 
@@ -287,13 +293,20 @@ class CatalogSession internal constructor(
         routeMemory.record(deviceId, ConnectionRoute.DIRECT)
     }
 
-    /** Close this TV's connection to one server without changing any other device's swarm membership. */
+    /** Close this TV's connection to one server. Every other server is unaffected. */
     fun disconnect(deviceId: String) {
         connections.remove(deviceId)?.let(::closeConnection)
         disconnectedDevices.remove(deviceId)
         connectionLocks.remove(deviceId)
         routeMemory.forget(deviceId)
         if (proxyRegisteredDevices.remove(deviceId)) proxy.unregister(deviceId)
+    }
+
+    /** [disconnect]s from a server this TV no longer uses and drops its library. */
+    suspend fun forget(deviceId: String) {
+        disconnect(deviceId)
+        manifests.remove(deviceId)
+        runCatching { catalogCache?.remove(deviceId) }.onFailure { it.printStackTrace() }
     }
 
     /**
@@ -570,57 +583,108 @@ class CatalogSession internal constructor(
         null
     }
 
-    suspend fun refresh(devices: List<SwarmDevice>, clientCertificate: X509Certificate, clientKey: PrivateKey): Result {
+    /** How loading one server went: [manifest] is null when it couldn't be
+     * loaded, in which case [cached] may still hold an older copy. */
+    private class ServerLoad(
+        val device: SwarmDevice,
+        val manifest: CatalogManifest?,
+        val cached: CatalogManifest?,
+        val failure: Throwable?,
+    )
+
+    /**
+     * Loads every server in [devices] at the same time, so a slow or absent
+     * one can't hold up the others. [onProgress] receives the library so far
+     * (using the stored copy of any server still loading) each time a server
+     * finishes while others haven't. A server
+     * that takes longer than [serverTimeoutMs] counts as unreachable.
+     */
+    suspend fun refresh(
+        devices: List<SwarmDevice>,
+        clientCertificate: X509Certificate,
+        clientKey: PrivateKey,
+        serverTimeoutMs: Long? = null,
+        onProgress: (suspend (Result) -> Unit)? = null,
+    ): Result = coroutineScope {
+        val servers = devices.filter { it.deviceType != DeviceType.CLIENT }
+        val loads = arrayOfNulls<ServerLoad>(servers.size)
+        val finished = Mutex()
+        servers.mapIndexed { index, device ->
+            launch(Dispatchers.IO) {
+                val load = if (serverTimeoutMs == null) {
+                    loadServer(device, clientCertificate, clientKey)
+                } else {
+                    withTimeoutOrNull(serverTimeoutMs) { loadServer(device, clientCertificate, clientKey) }
+                        ?: ServerLoad(device, null, cachedManifest(device.deviceId), IOException("The server took too long to answer."))
+                }
+                finished.withLock {
+                    loads[index] = load
+                    val pending = servers.filterIndexed { other, _ -> loads[other] == null }
+                    if (pending.isNotEmpty() && load.manifest != null && onProgress != null) {
+                        // What is already stored for the rest stays in view.
+                        val stored = pending.map { ServerLoad(it, cachedManifest(it.deviceId), null, null) }
+                            .filter { it.manifest != null }
+                        onProgress(resultOf(loads.filterNotNull() + stored))
+                    }
+                }
+            }
+        }.joinAll()
+        resultOf(loads.filterNotNull())
+    }
+
+    private fun resultOf(loads: List<ServerLoad>): Result {
         val manifestsByServer = mutableMapOf<String, CatalogManifest>()
         val unreachable = mutableListOf<SwarmDevice>()
         val failures = mutableListOf<CatalogFailure>()
-
-        for (device in devices.filter { it.deviceType != DeviceType.CLIENT }) {
-            val cached = cachedManifest(device.deviceId)
-            var manifest: CatalogManifest? = null
-            var failure: Throwable? = null
-            // Retry both halves of catalog connection setup. Previously a
-            // request failure retried after evicting its connection, while
-            // an initial handshake failure did not. A TV whose first QUIC
-            // handshake landed during the LAN-pairing handoff therefore
-            // showed an error until the user selected the server again.
-            //
-            // Two back-to-back attempts (confirmed live, #47) still weren't
-            // enough on a real device: a server that has *just* approved a
-            // LAN pairing can flake on this TV's next couple of connection
-            // attempts (route/ARP still settling for a peer this device has
-            // never dialed before) faster than it recovers, so two attempts
-            // fired with no gap between them can both land in that window.
-            // A third attempt with a short backoff gives that a beat to
-            // clear without materially slowing down the common case where
-            // the very first attempt already succeeds.
-            var attemptsRemaining = 3
-            while (manifest == null && attemptsRemaining > 0) {
-                attemptsRemaining -= 1
-                if (attemptsRemaining < 2) delay(500)
-                val connection = connectionFor(device, clientCertificate, clientKey)
-                if (connection != null) {
-                    val fetch = fetchCurrentManifest(device.deviceId, connection, cached)
-                    manifest = fetch.getOrNull()
-                    failure = fetch.exceptionOrNull() ?: failure
-                }
+        for (load in loads) {
+            if (load.manifest != null) {
+                manifestsByServer[load.device.deviceId] = load.manifest
+                continue
             }
-            if (manifest == null) {
-                unreachable += device
-                val detail = failure?.let { "${it.javaClass.simpleName}: ${it.message ?: "no detail"}" }
-                    ?: "Could not establish a catalog connection."
-                failures += CatalogFailure(device, detail)
-                // A temporary network failure must not erase a library that
-                // this TV has already browsed successfully. Keep the server
-                // visibly marked unreachable while its stale catalog remains
-                // usable for browsing; playback will reconnect independently.
-                if (cached != null) manifestsByServer[device.deviceId] = cached
-            } else {
-                manifestsByServer[device.deviceId] = manifest
+            unreachable += load.device
+            val detail = load.failure?.let { "${it.javaClass.simpleName}: ${it.message ?: "no detail"}" }
+                ?: "Could not establish a catalog connection."
+            failures += CatalogFailure(load.device, detail)
+            // A temporary network failure must not erase a library that
+            // this TV has already browsed successfully. Keep the server
+            // visibly marked unreachable while its stale catalog remains
+            // usable for browsing; playback will reconnect independently.
+            if (load.cached != null) manifestsByServer[load.device.deviceId] = load.cached
+        }
+        return Result(CatalogMerger.merge(manifestsByServer), unreachable, failures)
+    }
+
+    private suspend fun loadServer(device: SwarmDevice, clientCertificate: X509Certificate, clientKey: PrivateKey): ServerLoad {
+        val cached = cachedManifest(device.deviceId)
+        var manifest: CatalogManifest? = null
+        var failure: Throwable? = null
+        // Retry both halves of catalog connection setup. Previously a
+        // request failure retried after evicting its connection, while
+        // an initial handshake failure did not. A TV whose first QUIC
+        // handshake landed during the LAN-pairing handoff therefore
+        // showed an error until the user selected the server again.
+        //
+        // Two back-to-back attempts (confirmed live, #47) still weren't
+        // enough on a real device: a server that has *just* approved a
+        // LAN pairing can flake on this TV's next couple of connection
+        // attempts (route/ARP still settling for a peer this device has
+        // never dialed before) faster than it recovers, so two attempts
+        // fired with no gap between them can both land in that window.
+        // A third attempt with a short backoff gives that a beat to
+        // clear without materially slowing down the common case where
+        // the very first attempt already succeeds.
+        var attemptsRemaining = 3
+        while (manifest == null && attemptsRemaining > 0) {
+            attemptsRemaining -= 1
+            if (attemptsRemaining < 2) delay(500)
+            val connection = connectionFor(device, clientCertificate, clientKey)
+            if (connection != null) {
+                val fetch = fetchCurrentManifest(device.deviceId, connection, cached)
+                manifest = fetch.getOrNull()
+                failure = fetch.exceptionOrNull() ?: failure
             }
         }
-
-        return Result(CatalogMerger.merge(manifestsByServer), unreachable, failures)
+        return ServerLoad(device, manifest, cached, failure)
     }
 
     /**
@@ -757,19 +821,24 @@ class CatalogSession internal constructor(
             runCatching { directConnector(device, clientCertificate, clientKey) }
                 .onFailure { it.printStackTrace() }
                 .getOrNull()
-        suspend fun tryPunch(): PeerConnection? = punchFallback?.let { fallback ->
-            runCatching {
-                initiatePunchConnection(
-                    signaling = fallback.signaling,
-                    signalRx = fallback.signalRx,
-                    reflectorAddr = fallback.reflectorAddr,
-                    peerDeviceId = device.deviceId,
-                    ownFingerprint = fallback.ownFingerprint,
-                    clientCertificate = clientCertificate,
-                    clientKey = clientKey,
-                    expectedFingerprint = device.certFingerprint,
-                )
-            }.getOrNull()
+        suspend fun tryPunch(): PeerConnection? = punchLock.withLock {
+            punchFallback?.let { fallback ->
+                // Whatever an earlier attempt left behind (an error frame about
+                // another server, say) must not decide this one.
+                while (fallback.signalRx.tryReceive().isSuccess) Unit
+                runCatching {
+                    initiatePunchConnection(
+                        signaling = fallback.signaling,
+                        signalRx = fallback.signalRx,
+                        reflectorAddr = fallback.reflectorAddr,
+                        peerDeviceId = device.deviceId,
+                        ownFingerprint = fallback.ownFingerprint,
+                        clientCertificate = clientCertificate,
+                        clientKey = clientKey,
+                        expectedFingerprint = device.certFingerprint,
+                    )
+                }.getOrNull()
+            }
         }
 
         // Route memory only ever changes which method is tried *first* —
@@ -943,13 +1012,21 @@ class CatalogSession internal constructor(
         block: () -> T,
     ): kotlin.Result<T> = coroutineScope {
         val fetch = async(Dispatchers.IO) { runCatching { block() } }
-        val outcome = withTimeoutOrNull(timeoutMs) { fetch.await() }
-            ?: kotlin.Result.failure(IOException(stallMessage))
-        if (outcome.isFailure) {
-            fetch.cancel()
-            evictConnection(serverId, connection)
+        try {
+            val outcome = withTimeoutOrNull(timeoutMs) { fetch.await() }
+                ?: kotlin.Result.failure(IOException(stallMessage))
+            if (outcome.isFailure) {
+                fetch.cancel()
+                evictConnection(serverId, connection)
+            }
+            outcome
+        } finally {
+            // The caller can give up first; closing is what frees the read.
+            if (!fetch.isCompleted) {
+                fetch.cancel()
+                evictConnection(serverId, connection)
+            }
         }
-        outcome
     }
 
     /** A catalog manifest plus whether this refresh actually re-downloaded

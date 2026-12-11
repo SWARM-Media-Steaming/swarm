@@ -173,7 +173,7 @@ pub(crate) async fn add_membership(
     device_id: &str,
 ) -> ApiResult<()> {
     sqlx::query(
-        "INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        "INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, $3) ON CONFLICT (swarm_id, device_id) DO NOTHING",
     )
     .bind(swarm_id)
     .bind(device_id)
@@ -193,6 +193,9 @@ pub(crate) async fn replace_metadata(
         .execute(&mut *connection)
         .await?;
     for (key, value) in metadata {
+        if key == "peer_addr" {
+            continue;
+        }
         sqlx::query("INSERT INTO device_metadata (device_id, key, value) VALUES ($1, $2, $3)")
             .bind(device_id)
             .bind(key)
@@ -237,6 +240,8 @@ pub async fn register(
             "join code is invalid, expired, or already used",
         ));
     };
+
+    detach_foreign_approvals(&mut tx, &user_id, &req.device.machine_id).await?;
 
     let access_token = generate_token();
     let ts = now();
@@ -296,8 +301,12 @@ pub async fn register(
     add_membership(&mut tx, &swarm.id, &device_id).await?;
     replace_metadata(&mut tx, &device_id, &req.device.metadata).await?;
     tx.commit().await?;
+    state.hub.set_peer_addr(
+        &device_id,
+        req.device.metadata.get("peer_addr").map(String::as_str),
+    );
     state.blocker.record_success(addr.ip());
-    tracing::info!(device_id, swarm = %swarm.name, "device registered");
+    tracing::debug!("device registered");
     Ok((
         axum::http::StatusCode::CREATED,
         Json(RegisterDeviceResponse {
@@ -397,10 +406,126 @@ pub async fn revoke(
     if visible.is_none() {
         return Err(AppError::not_found("no such device"));
     }
-    revoke_device(&state, &device_id).await?;
+    sign_out_of_account(&state, &user.user_id, &device_id).await?;
     Ok(Json(super::auth::StatusResponse {
         status: "ok".into(),
     }))
+}
+
+/// Remove a device from everything that belongs to this account. Another
+/// person's media server may have approved the same TV, and that approval is
+/// theirs to withdraw, so the device is only revoked outright when nobody else
+/// still lists it (or when it is this account's own media server).
+async fn sign_out_of_account(
+    state: &SharedState,
+    user_id: &str,
+    device_id: &str,
+) -> ApiResult<()> {
+    let kept_elsewhere: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM swarm_devices sd JOIN swarms s ON s.id = sd.swarm_id \
+             WHERE sd.device_id = $1 AND s.owner_user_id <> $2 AND s.account_user_id IS DISTINCT FROM $2) \
+         AND NOT EXISTS (SELECT 1 FROM managed_swarm_owners m JOIN swarms s ON s.id = m.swarm_id \
+             WHERE m.owner_device_id = $1 AND (s.owner_user_id = $2 OR s.account_user_id = $2))",
+    )
+    .bind(device_id)
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !kept_elsewhere {
+        return revoke_device(state, device_id).await;
+    }
+    let mut tx = state.db.begin().await?;
+    rehome_shared_devices(&mut tx, &[user_id.to_string()], Some(device_id)).await?;
+    sqlx::query(
+        "DELETE FROM swarm_devices WHERE device_id = $1 AND swarm_id IN \
+         (SELECT id FROM swarms WHERE owner_user_id = $2 OR account_user_id = $2)",
+    )
+    .bind(device_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Give a TV that several media servers approved a device record of its own.
+///
+/// A device row starts out under the owner of whichever server approved it
+/// first, and is deleted along with that owner. Before anything happens to
+/// those owners, a client that other owners' servers also approved moves to a
+/// synthetic owner of its own (the per-device address never collides with
+/// `UNIQUE(user_id, machine_id)`). Its id, token and memberships do not change.
+/// Returns the ids of the devices that moved.
+pub(crate) async fn rehome_shared_devices(
+    connection: &mut PgConnection,
+    owner_user_ids: &[String],
+    only_device: Option<&str>,
+) -> ApiResult<Vec<String>> {
+    let device_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT d.id FROM devices d WHERE d.user_id = ANY($1) AND ($2::TEXT IS NULL OR d.id = $2) \
+           AND d.device_type <> 'server' AND d.revoked_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM managed_swarm_owners m WHERE m.owner_device_id = d.id) \
+           AND EXISTS (SELECT 1 FROM swarm_devices sd JOIN swarms s ON s.id = sd.swarm_id \
+                       WHERE sd.device_id = d.id AND NOT (s.owner_user_id = ANY($1))) \
+         FOR UPDATE OF d",
+    )
+    .bind(owner_user_ids)
+    .bind(only_device)
+    .fetch_all(&mut *connection)
+    .await?;
+    for device_id in &device_ids {
+        let user_id = new_id();
+        let ts = now();
+        sqlx::query(
+            "INSERT INTO users (id, email, password_hash, email_verified_at, created_at, is_managed, has_password) \
+             VALUES ($1, $2, $3, $4, $4, TRUE, FALSE)",
+        )
+        .bind(&user_id)
+        .bind(format!("managed-device+{device_id}@internal.invalid"))
+        .bind(token_hash(&generate_token()))
+        .bind(ts)
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query("UPDATE devices SET user_id = $1 WHERE id = $2")
+            .bind(&user_id)
+            .bind(device_id)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(device_ids)
+}
+
+/// Before an owner's server (re-)registers a client from scratch, detach any
+/// existing record for that machine that other owners' servers also approved.
+/// Re-registering replaces the record's certificate and token, and a server
+/// must not be able to do that to an approval it did not give.
+pub(crate) async fn detach_foreign_approvals(
+    connection: &mut PgConnection,
+    owner_user_id: &str,
+    machine_id: &str,
+) -> ApiResult<()> {
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM devices WHERE user_id = $1 AND machine_id = $2")
+            .bind(owner_user_id)
+            .bind(machine_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    let Some(device_id) = existing else {
+        return Ok(());
+    };
+    let moved =
+        rehome_shared_devices(connection, &[owner_user_id.to_string()], Some(&device_id)).await?;
+    for device_id in moved {
+        sqlx::query(
+            "DELETE FROM swarm_devices WHERE device_id = $1 AND swarm_id IN \
+             (SELECT id FROM swarms WHERE owner_user_id = $2)",
+        )
+        .bind(&device_id)
+        .bind(owner_user_id)
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Revoke a device: its token stops working, it leaves every roster, and
@@ -449,6 +574,10 @@ pub async fn patch_metadata(
                 "invalid_metadata",
                 "metadata keys 1-64 chars, values <= 1024 chars",
             ));
+        }
+        if key == "peer_addr" {
+            state.hub.set_peer_addr(&device_id, Some(value));
+            continue;
         }
         if value.is_empty() {
             sqlx::query("DELETE FROM device_metadata WHERE device_id = $1 AND key = $2")

@@ -1,11 +1,12 @@
-//! Proves the STUN roster → `AllowedPeers` wiring end to end: two real
-//! `ServerCore`s register against a real (in-process) STUN server with join
-//! codes, each syncs the other into its allowed-peer set, an actual QUIC
+//! Proves the STUN roster → `AllowedPeers` wiring end to end: a real
+//! `ServerCore` and a TV register against a real (in-process) STUN server,
+//! the server syncs the TV into its allowed-peer set, an actual QUIC
 //! connection succeeds once (and only once) that sync has happened, and
-//! revoking a device on the STUN server locks it back out after a resync.
+//! revoking the TV on the STUN server locks it back out after a resync.
 //!
-//! This is the "servers only stream to clients in the same swarm" and
-//! "multiple servers registered per client" requirement made concrete.
+//! It also pins down what a SWARM is: media servers that share TVs and
+//! nothing else. Each approves and removes its own, and no server lets
+//! another one in.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,8 +20,8 @@ use swarm_core::peer::PeerRequest;
 use swarm_core::rest::{ActivationStatus, DeviceRegistration, DeviceType};
 use swarm_media::roots::MediaRoot;
 use swarm_p2p::endpoint::{connect, send_request};
-use swarm_p2p::identity::DeviceIdentity;
-use swarm_server::{ServerConfig, ServerCore, TokenStoreMode};
+use swarm_p2p::identity::{ensure_identity, DeviceIdentity};
+use swarm_server::{Approval, ServerConfig, ServerCore, TokenStoreMode};
 use swarm_stun_client::StunClient;
 
 // These are full-process integration tests: every case starts mDNS, QUIC,
@@ -40,7 +41,10 @@ async fn spawn_stun_server() -> String {
     let config = StunConfig {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
-        reflector_ports: vec![],
+        // Never contacted, but a server advertising none leaves the signaling
+        // link down, so the supervisor re-provisions mid-test and rotates the
+        // access token under an in-flight request.
+        reflector_ports: vec![9],
         public_url: "http://test.invalid".into(),
         session_ttl_secs: 3600,
         join_code_ttl_secs: 900,
@@ -192,6 +196,10 @@ impl Browser {
 }
 
 async fn spawn_media_server(tag: &str) -> Arc<ServerCore> {
+    start_media_server(tag, None).await
+}
+
+async fn start_media_server(tag: &str, managed_rendezvous_url: Option<String>) -> Arc<ServerCore> {
     let base = std::env::temp_dir().join(format!("swarm-roster-sync-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let media_root = base.join("media");
@@ -211,10 +219,91 @@ async fn spawn_media_server(tag: &str) -> Arc<ServerCore> {
         // Real OS keyring behavior isn't something to assert on in an
         // automated test — see swarm_stun_client::TokenStore::file_only.
         token_store_mode: TokenStoreMode::FileOnly,
-        managed_rendezvous_url: None,
+        managed_rendezvous_url,
     };
-    let core = ServerCore::start(config).await.unwrap();
-    core
+    ServerCore::start(config).await.unwrap()
+}
+
+/// A TV: its own certificate and, once something approved it, its one
+/// SWARM access token.
+struct Tv {
+    identity: DeviceIdentity,
+    name: String,
+    token: Option<String>,
+    device_id: Option<String>,
+}
+
+impl Tv {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("swarm-roster-tv-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self {
+            identity: ensure_identity(&dir).unwrap(),
+            name: tag.to_string(),
+            token: None,
+            device_id: None,
+        }
+    }
+
+    fn registration(&self) -> DeviceRegistration {
+        DeviceRegistration {
+            name: self.name.clone(),
+            device_type: DeviceType::Client,
+            machine_id: format!("machine-{}", self.name),
+            cert_fingerprint: self.identity.fingerprint.clone(),
+            platform: "android-tv".into(),
+            app_version: "test".into(),
+            metadata: Default::default(),
+        }
+    }
+
+    async fn join_with_code(&mut self, stun_base: &str, code: &str) {
+        let joined = StunClient::new(stun_base.to_string())
+            .register_device(code, self.registration())
+            .await
+            .unwrap();
+        self.token = Some(joined.access_token);
+        self.device_id = Some(joined.device_id);
+    }
+
+    /// The on-screen code flow, approved from `server`.
+    async fn get_approved_by(&mut self, stun_base: &str, server: &ServerCore) {
+        let activation = StunClient::new(stun_base.to_string())
+            .create_activation(self.registration(), self.token.as_deref())
+            .await
+            .unwrap();
+        let approved = server
+            .approve_activation(&activation.activation_id)
+            .await
+            .unwrap();
+        assert_eq!(approved.status, ActivationStatus::Approved);
+        self.token.get_or_insert(activation.access_token);
+        self.device_id = approved.device_id;
+    }
+
+    async fn can_use(&self, server: &ServerCore) -> bool {
+        can_use_connection(
+            server.listen_addr,
+            &self.identity,
+            &server.identity.fingerprint,
+        )
+        .await
+    }
+}
+
+async fn fetch_thumbprint(connection: &quinn::Connection) -> bool {
+    let request = PeerRequest {
+        path: "/catalog/thumbprint".into(),
+        range: None,
+        if_none_match: None,
+        playback: None,
+        error_report: None,
+        like: None,
+    };
+    match send_request(connection, &request).await {
+        Ok((header, _)) => header.status == 200,
+        Err(_) => false,
+    }
 }
 
 /// TLS 1.3 client-cert rejection doesn't always surface as a `connect()`
@@ -228,20 +317,8 @@ async fn can_use_connection(
     dialer: &DeviceIdentity,
     target_fingerprint: &str,
 ) -> bool {
-    let connection = match connect(addr, dialer, target_fingerprint).await {
-        Ok(connection) => connection,
-        Err(_) => return false,
-    };
-    let request = PeerRequest {
-        path: "/catalog/thumbprint".into(),
-        range: None,
-        if_none_match: None,
-        playback: None,
-        error_report: None,
-        like: None,
-    };
-    match send_request(&connection, &request).await {
-        Ok((header, _)) => header.status == 200,
+    match connect(addr, dialer, target_fingerprint).await {
+        Ok(connection) => fetch_thumbprint(&connection).await,
         Err(_) => false,
     }
 }
@@ -253,88 +330,47 @@ async fn roster_sync_grants_and_revokes_quic_access() {
     let browser = Browser::login_fresh_account(&stun_base, "roster-sync@example.com").await;
     let swarm_id = browser.create_swarm("Home").await;
 
-    let server_one = spawn_media_server("one").await;
-    let server_two = spawn_media_server("two").await;
+    let server = spawn_media_server("one").await;
+    let mut tv = Tv::new("grant-tv");
 
-    // server_one joins alone: nobody else in the swarm yet.
-    let code_one = browser.create_code(&swarm_id).await;
-    server_one
-        .register_with_stun(&stun_base, &code_one, "Server One")
+    // The server joins alone: nobody else in the swarm yet.
+    let code = browser.create_code(&swarm_id).await;
+    server
+        .register_with_stun(&stun_base, &code, "Server One")
         .await
         .unwrap();
-    assert!(server_one.allowed.is_empty());
+    assert!(server.allowed.is_empty());
 
-    // Before server_two ever registers, its identity is a stranger to
-    // server_one — it must not be able to use a connection to it.
+    // Before the TV ever registers, its identity is a stranger to the server.
     assert!(
-        !can_use_connection(
-            server_one.listen_addr,
-            &server_two.identity,
-            &server_one.identity.fingerprint
-        )
-        .await,
+        !tv.can_use(&server).await,
         "an unregistered identity must not be able to connect"
     );
 
-    // server_two joins the same swarm. Its own registration sync already
-    // sees server_one (which was already a member when it joined).
-    let code_two = browser.create_code(&swarm_id).await;
-    server_two
-        .register_with_stun(&stun_base, &code_two, "Server Two")
-        .await
-        .unwrap();
-    assert!(server_two
-        .allowed
-        .contains(&server_one.identity.fingerprint));
-
-    // server_one hasn't resynced yet — still doesn't know about server_two,
-    // and it still can't use a connection using server_two's real identity.
-    assert!(!server_one
-        .allowed
-        .contains(&server_two.identity.fingerprint));
+    // The TV joins. The server hasn't resynced yet, so it still doesn't know.
+    tv.join_with_code(&stun_base, &browser.create_code(&swarm_id).await)
+        .await;
+    assert!(!server.allowed.contains(&tv.identity.fingerprint));
     assert!(
-        !can_use_connection(
-            server_one.listen_addr,
-            &server_two.identity,
-            &server_one.identity.fingerprint
-        )
-        .await,
+        !tv.can_use(&server).await,
         "roster hasn't synced yet; must still be refused"
     );
 
     // Resync (the GUI "Resync" button / periodic tick) picks up the new member.
-    let count = server_one.resync().await.unwrap();
+    let count = server.resync().await.unwrap();
     assert_eq!(count, 1);
-    assert!(server_one
-        .allowed
-        .contains(&server_two.identity.fingerprint));
-
-    // Now the same identity can actually use a connection.
     assert!(
-        can_use_connection(
-            server_one.listen_addr,
-            &server_two.identity,
-            &server_one.identity.fingerprint
-        )
-        .await,
-        "server_two must now be able to connect to server_one"
+        tv.can_use(&server).await,
+        "the TV must now be able to connect"
     );
 
-    // Revoke server_two on the STUN server; after a resync, server_one must
-    // lock it back out — revocation actually propagates, not just adds.
-    let device_id = server_two.stun_link().await.unwrap().device_id;
-    browser.revoke_device(&device_id).await;
-    server_one.resync().await.unwrap();
-    assert!(!server_one
-        .allowed
-        .contains(&server_two.identity.fingerprint));
+    // Revoke the TV on the STUN server; after a resync the server must lock
+    // it back out — revocation actually propagates, not just adds.
+    browser.revoke_device(tv.device_id.as_ref().unwrap()).await;
+    server.resync().await.unwrap();
+    assert!(!server.allowed.contains(&tv.identity.fingerprint));
     assert!(
-        !can_use_connection(
-            server_one.listen_addr,
-            &server_two.identity,
-            &server_one.identity.fingerprint
-        )
-        .await,
+        !tv.can_use(&server).await,
         "a revoked device must be refused after resync"
     );
 }
@@ -346,7 +382,7 @@ async fn restart_restores_the_stun_link_and_allowed_peers() {
     let browser = Browser::login_fresh_account(&stun_base, "restart@example.com").await;
     let swarm_id = browser.create_swarm("Home").await;
 
-    let peer = spawn_media_server("restart-peer").await;
+    let mut tv = Tv::new("restart-tv");
 
     let base =
         std::env::temp_dir().join(format!("swarm-roster-sync-restart-{}", std::process::id()));
@@ -377,21 +413,19 @@ async fn restart_restores_the_stun_link_and_allowed_peers() {
     let fingerprint_before_restart = first_run.identity.fingerprint.clone();
     drop(first_run); // simulate process exit; nothing further touches this handle
 
-    // A fresh peer joins the same swarm while our device is "offline".
-    let peer_code = browser.create_code(&swarm_id).await;
-    peer.register_with_stun(&stun_base, &peer_code, "Peer")
-        .await
-        .unwrap();
+    // A TV joins the same swarm while our device is "offline".
+    tv.join_with_code(&stun_base, &browser.create_code(&swarm_id).await)
+        .await;
 
     // "Restart": start a new ServerCore over the same data_dir. It must
     // restore the identity (same fingerprint), the STUN link, and — after
-    // its restore-time sync — the peer that joined while it was down.
+    // its restore-time sync — the TV that joined while it was down.
     let second_run = ServerCore::start(config).await.unwrap();
     assert_eq!(second_run.identity.fingerprint, fingerprint_before_restart);
     assert!(second_run.stun_link().await.is_some());
     // restore_stun_link's initial sync races the test; resync deterministically.
     second_run.resync().await.unwrap();
-    assert!(second_run.allowed.contains(&peer.identity.fingerprint));
+    assert!(second_run.allowed.contains(&tv.identity.fingerprint));
 }
 
 /// Regression for a real desktop upgrade: an installation already linked
@@ -516,57 +550,100 @@ async fn managed_swarm_adopts_a_new_endpoint_after_owner_claim_validation() {
     assert_eq!(migrated_link.swarms, original.swarms);
 }
 
-/// A server that belongs to two swarms leaves one and keeps the other:
-/// `allowed` shrinks to drop only the peer reachable solely through the
-/// left swarm, and the persisted link's `swarms` list shrinks to match.
+/// Media servers never use or trust each other, even when both were added to
+/// the same swarm.
 #[tokio::test]
-async fn leave_swarm_shrinks_allowed_peers_and_link() {
+async fn servers_in_the_same_swarm_refuse_each_other() {
     let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
     let stun_base = spawn_stun_server().await;
-    let browser = Browser::login_fresh_account(&stun_base, "leave-swarm@example.com").await;
-    let home_id = browser.create_swarm("Home").await;
-    let cabin_id = browser.create_swarm("Cabin").await;
+    let browser = Browser::login_fresh_account(&stun_base, "two-servers@example.com").await;
+    let swarm_id = browser.create_swarm("Home").await;
 
-    let server = spawn_media_server("leaver").await;
-    let peer_home = spawn_media_server("home-peer").await;
-    let peer_cabin = spawn_media_server("cabin-peer").await;
+    let one = spawn_media_server("same-swarm-one").await;
+    let two = spawn_media_server("same-swarm-two").await;
+    for (server, name) in [(&one, "One"), (&two, "Two")] {
+        let code = browser.create_code(&swarm_id).await;
+        server
+            .register_with_stun(&stun_base, &code, name)
+            .await
+            .unwrap();
+    }
+    let mut tv = Tv::new("same-swarm-tv");
+    tv.join_with_code(&stun_base, &browser.create_code(&swarm_id).await)
+        .await;
 
-    let code_home = browser.create_code(&home_id).await;
-    server
-        .register_with_stun(&stun_base, &code_home, "Leaver")
+    for (server, other) in [(&one, &two), (&two, &one)] {
+        assert_eq!(server.resync().await.unwrap(), 1, "only the TV is allowed");
+        assert!(!server.allowed.contains(&other.identity.fingerprint));
+        assert!(
+            !can_use_connection(
+                server.listen_addr,
+                &other.identity,
+                &server.identity.fingerprint
+            )
+            .await,
+            "a media server must refuse another media server"
+        );
+        assert!(tv.can_use(server).await);
+        let listed = server.my_devices().await.unwrap().devices;
+        assert_eq!(
+            listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            [tv.identity.fingerprint.as_str()],
+            "My Devices lists TVs, never servers"
+        );
+    }
+}
+
+/// One TV, two servers that each approved it. Either can drop it without the
+/// other noticing, and dropping it ends what it has open right away.
+#[tokio::test]
+async fn removing_a_tv_stops_it_on_that_server_alone() {
+    let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
+    let stun_base = spawn_stun_server().await;
+    let a = start_media_server("remove-a", Some(stun_base.clone())).await;
+    let b = start_media_server("remove-b", Some(stun_base.clone())).await;
+    let mut tv = Tv::new("remove-tv");
+
+    // Approval by A says nothing about B.
+    tv.get_approved_by(&stun_base, &a).await;
+    b.resync().await.unwrap();
+    assert!(tv.can_use(&a).await);
+    assert!(!tv.can_use(&b).await);
+    assert!(b.my_devices().await.unwrap().devices.is_empty());
+
+    tv.get_approved_by(&stun_base, &b).await;
+    let to_a = connect(a.listen_addr, &tv.identity, &a.identity.fingerprint)
         .await
         .unwrap();
-    let code_cabin = browser.create_code(&cabin_id).await;
-    server.join_additional_swarm(&code_cabin).await.unwrap();
-
-    let peer_home_code = browser.create_code(&home_id).await;
-    peer_home
-        .register_with_stun(&stun_base, &peer_home_code, "Home Peer")
+    let to_b = connect(b.listen_addr, &tv.identity, &b.identity.fingerprint)
         .await
         .unwrap();
-    let peer_cabin_code = browser.create_code(&cabin_id).await;
-    peer_cabin
-        .register_with_stun(&stun_base, &peer_cabin_code, "Cabin Peer")
+    assert!(fetch_thumbprint(&to_a).await);
+    assert!(fetch_thumbprint(&to_b).await);
+
+    let listed = a.my_devices().await.unwrap();
+    assert!(listed.service_reachable);
+    assert_eq!(listed.devices.len(), 1);
+    assert_eq!(listed.devices[0].name, "remove-tv");
+    assert_eq!(listed.devices[0].approvals, [Approval::Swarm]);
+
+    a.remove_my_device(&listed.devices[0].id).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), to_a.closed())
         .await
-        .unwrap();
+        .expect("the removed TV's open connection must be closed");
+    assert!(a.my_devices().await.unwrap().devices.is_empty());
+    assert!(!tv.can_use(&a).await);
+    // It stays out after the next sync, and B never noticed.
+    a.resync().await.unwrap();
+    assert!(!tv.can_use(&a).await);
+    b.resync().await.unwrap();
+    assert!(fetch_thumbprint(&to_b).await, "B's open connection lives on");
+    assert!(tv.can_use(&b).await);
+    assert_eq!(b.my_devices().await.unwrap().devices.len(), 1);
 
-    server.resync().await.unwrap();
-    assert!(server.allowed.contains(&peer_home.identity.fingerprint));
-    assert!(server.allowed.contains(&peer_cabin.identity.fingerprint));
-    assert_eq!(server.stun_link().await.unwrap().swarms.len(), 2);
-
-    server.leave_swarm(&cabin_id).await.unwrap();
-    assert!(
-        server.allowed.contains(&peer_home.identity.fingerprint),
-        "Home membership must be untouched"
-    );
-    assert!(
-        !server.allowed.contains(&peer_cabin.identity.fingerprint),
-        "Cabin peer must drop out of allowed"
-    );
-    let link = server.stun_link().await.unwrap();
-    assert_eq!(link.swarms.len(), 1);
-    assert_eq!(link.swarms[0].id, home_id);
+    // A can approve it again.
+    tv.get_approved_by(&stun_base, &a).await;
+    assert!(tv.can_use(&a).await);
 }
 
 /// A server self-reports where it can be dialed (`peer_addr` metadata) —

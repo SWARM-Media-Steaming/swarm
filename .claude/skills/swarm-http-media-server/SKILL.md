@@ -39,6 +39,10 @@ compensated for, not ignored:
   ceiling, fine when its protocol wasn't browser-reachable, not fine now
   that this one is.
 
+Every HTTP pairing request gets a new activation and poll token, even when
+the name and source address match a pending request. A shared address and
+device name cannot identify the requester.
+
 Everything else (`/play`, `/stream/.../media`, `/media/{key}`,
 `/hls/...`) requires `Authorization: Bearer <token>`, checked via
 `require_bearer` against a per-device hash lookup in `state_db`'s
@@ -207,8 +211,9 @@ supervisor.
    handlers), `approve` is owner-only (called only from a trusted Tauri
    command in `gui.rs`, never from a route handler).
 4. Add a `ServerCore` delegate method if the dashboard needs to reach it
-   (see `approve_http_media_pairing`/`http_media_devices`/
-   `revoke_http_media_device` for the pattern), then a matching Tauri
+   (see `approve_http_media_pairing` for the pattern; listing and removing
+   devices goes through `my_devices.rs`, which covers every way a device can
+   be approved), then a matching Tauri
    command in `gui.rs` and dashboard UI in `swarm.js`/`index.html` — see
    `media-server-dashboard-ui`'s "One code box, several pairing paths
    tried in sequence" section for how approval UX composes across
@@ -255,3 +260,11 @@ Still true: no TLS (plain HTTP only, matching `mcp.rs`'s own precedent),
 and no graceful shutdown for the listener (matches every other listener
 in this app — QUIC's `accept_loop`, `lan.rs`'s TCP accept loop, `mcp.rs`
 — none of which have one either).
+
+Instead the listener stays bound and obeys `ServerCore`'s serving switch
+(issue #593): while the desktop app is signed out of its SWARM account,
+`require_serving` (the outermost layer) answers every request `503`, and
+a response already streaming fails mid-body (`stop_with_server`, which
+keeps the body's size hint so `Content-Length` is unchanged). Any new
+route is covered automatically; never add a listener or route outside
+that layer.

@@ -24,10 +24,13 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 axum-extra = { version = "0.10", features = ["cookie", "typed-header"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 utoipa-swagger-ui = { version = "9", features = ["axum"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "migrate", "macros"] }
 argon2 = "0.5"
 rand = "0.8"
+hmac = "0.12"
+subtle = "2"
 lettre = { workspace = true }
+time = { workspace = true }
 reqwest = { workspace = true }
 aes-gcm = "0.10"
 base64 = "0.22"

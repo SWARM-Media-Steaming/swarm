@@ -53,9 +53,16 @@ const TOAST_ICONS = { success: "bi-check-circle-fill", warning: "bi-exclamation-
 
 function showToast(message, type = "success", opts = {}) {
   // The server refuses to run without a signed-in account; send the user back
-  // to the sign-in screen instead of showing the raw error code.
+  // to the sign-in screen instead of showing the raw error code. The backend
+  // already knows why (sign-out, or a rejected recheck), so this asks for its
+  // current status rather than contacting SWARM again on every failed call.
   if (String(message).includes("account_required") && typeof refreshAccountStatus === "function") {
-    void refreshAccountStatus(true);
+    void refreshAccountStatus(false);
+    return;
+  }
+  // Likewise when the server must stay off because another computer has it.
+  if (String(message).includes("server_moved") && typeof showMoveAtBoot === "function") {
+    void showMoveAtBoot();
     return;
   }
   const stack = document.getElementById("toastStack");
@@ -102,155 +109,156 @@ function stat(label, value, mono, infoId) {
 const INFO_TOPICS = {
   entries: {
     icon: "bi-collection-play", title: "Entries",
-    body: "Every movie, episode, and track SWARM has found and catalogued across your media roots.",
+    body: "Every movie, episode and song SWARM has found in your media folders.",
   },
   "library-size": {
     icon: "bi-hdd-fill", title: "Library size",
-    body: "The combined size on disk of every file in your library, across every media root.",
+    body: "How much disk space all of your media files take up together.",
   },
   "upload-budget": {
     icon: "bi-speedometer2", title: "Streaming upload budget",
-    body: "The share of your internet upload speed reserved for streaming. SWARM measures it automatically using a longer upload sample. Disable the limit if you want remote streams to use the full connection; local-network streams are never limited.",
+    body: "How much of your internet upload speed SWARM uses for TVs away from home. SWARM measures it for you. Turn the limit off to let those streams use your full connection. Streams at home are never limited.",
   },
   "active-sessions": {
-    icon: "bi-play-circle-fill", title: "Active playback sessions",
-    body: "How many clients are streaming from this server right now.",
+    icon: "bi-play-circle-fill", title: "Playing now",
+    body: "How many TVs and players are streaming from this server right now.",
   },
   "streaming-bandwidth": {
     icon: "bi-graph-up", title: "Streaming bandwidth",
-    body: "Total data actually being sent to every connected client combined, sampled every 5 seconds. The graph keeps the last 60 minutes of history so you can see how usage changes as more clients join.",
+    body: "How much data this server is sending to all of your TVs together. The chart shows the last hour.",
   },
   transcoding: {
     icon: "bi-cpu", title: "Transcoding",
-    body: "When a client can't play a file directly, the server runs ffmpeg to convert it on the fly (resizing video, re-encoding audio, and burning in the right subtitle track). That work is CPU-heavy. This graph splits the last 60 minutes of CPU use into ffmpeg transcodes and the rest of the server process — which also covers local Whisper subtitle generation — so you can see how streaming and subtitle work translate into load on this machine. The tiles show how many transcodes and direct-play streams are active right now and whether subtitle generation is running. The controls below only take effect when a transcode is actually needed: 'Video encoder' picks between the hardware encoder (fast, near-free CPU on Apple Silicon) and the portable software one — leave it on Auto unless you're working around a driver issue; 'Max transcode resolution' caps output height to save CPU even when a client asks for more; 'HLS segment length' trades startup and rebuffer-recovery speed against a little overhead, and applies to new streams only.",
+    body:
+      "When a TV can't play a file as it is, SWARM converts it while you watch. This is called transcoding, and it uses a lot of processor power.\n\n" +
+      "The chart shows the last hour: time spent converting video, and everything else the server does, including making subtitles.\n\n" +
+      "The settings below only matter when a video has to be converted. If you're not sure, leave them as they are.",
   },
   "artwork-cache": {
     icon: "bi-images", title: "Artwork cache",
-    body: "For media on a slower network share, SWARM can copy artwork to this server the first time a client requests it. Later requests use the local copy. The graph distinguishes new cache fills from cache hits and can be filtered to one client. Cached files refresh after 30 days and are immediately superseded when scraping or a manual artwork change creates a new version. Expand “How the artwork cache works” to see its exact folder on this server.",
-  },
-  "device-fingerprint": {
-    icon: "bi-fingerprint", title: "Device fingerprint",
-    body: "A unique hash of a device's security certificate, used so two devices can verify they're really talking to each other and not an impostor.",
-    link: "https://en.wikipedia.org/wiki/Public_key_fingerprint", linkLabel: "Learn about certificate fingerprints",
+    body: "SWARM saves a copy of each poster and picture on this computer the first time a TV asks for it. After that, TVs get the saved copy, which is faster, especially for media on a network drive. Saved copies refresh every 30 days, or straight away when artwork changes.",
   },
   "media-roots": {
-    icon: "bi-folder2-open", title: "Media roots",
+    icon: "bi-folder2-open", title: "Media folders",
     body:
-      "The folders SWARM scans — add a local folder or an SMB share from a NAS, and pick an asset type (Movies, TV shows, Music, or Photos & videos) so SWARM knows what to expect there. You can run more than one root, but two roots can't point at the same or an overlapping location.\n\n" +
-      "Organise each root the way Plex, Jellyfin, and Kodi do:\n" +
-      "• Movies — \"Movie Name (Year)/Movie Name (Year).mkv\", with Featurettes/Trailers/Deleted Scenes folders beside it for extras.\n" +
-      "• TV — \"Show Name (Year)/Season 01/Show Name - S01E02.mkv\"; \"S01E02-E03\" multi-episode files and a Specials season are recognised.\n" +
-      "• Music — \"Artist/Album/01 Track Title.flac\"; CD1/CD2 disc folders are absorbed automatically.\n" +
-      "• Subtitles — a .srt or .vtt next to the video (or in a Subs/ folder), named after it, e.g. \"Movie Name (Year).en.srt\".\n\n" +
-      "Older installations may show a Legacy mixed root; new roots always require one specific asset type. The About tab repeats this under \"How to organise your media folders\".",
+      "The folders SWARM looks in for your media. Add a folder on this computer or a shared folder on a NAS, and say what's in it. Two folders can't overlap.\n\n" +
+      "Arrange each folder like this:\n" +
+      "• Movies: \"Movie Name (Year)/Movie Name (Year).mkv\"\n" +
+      "• TV: \"Show Name (Year)/Season 01/Show Name - S01E02.mkv\"\n" +
+      "• Music: \"Artist/Album/01 Song Title.flac\"\n" +
+      "• Subtitles: next to the video, with the same name, such as \"Movie Name (Year).en.srt\"\n\n" +
+      "This is the same layout Plex, Jellyfin and Kodi use. The About page has more detail.",
   },
   "tmdb-scraping": {
-    icon: "bi-cloud-download", title: "TMDb scraping",
-    body: "TMDb supplies posters, artwork, cast lists, and summaries for movies and TV. Create a free Developer API key at TMDb under Settings → API, then paste the v3 API key or v4 read token here. Music artwork and LRCLIB lyrics are fetched automatically during metadata scraping and do not require an API key.",
+    icon: "bi-film", title: "TMDb",
+    body: "TMDb is a free movie and TV database. With a TMDb key, SWARM adds posters, summaries and cast to your movies and shows. To get a key, make a free TMDb account and open Settings → API on their site. Music details don't need a key.",
     link: "https://www.themoviedb.org/", linkLabel: "Visit TMDb",
   },
   "app-permissions": {
-    icon: "bi-shield-lock", title: "App permissions",
-    body: "SWARM needs two kinds of one-time macOS access: folder access, to read the media folders you add as library locations (including network shares and removable drives), and local network access, so Fire TV and Android TV apps can find and pair with this server. Both are normally requested once during first-run setup. macOS remembers your answer for good, so SWARM never has to ask again — unless you revoke it yourself. Use the buttons here to jump straight to the right System Settings pane, whether you're granting access for the first time or fixing a \"Don't Allow\" answered by mistake.",
+    icon: "bi-shield-lock", title: "macOS permissions",
+    body: "SWARM needs two permissions from macOS: one to read your media folders, and one so TVs on your home network can find this server. macOS asks once, usually during setup, and remembers your answer. If you clicked \"Don't Allow\" by mistake, use these buttons to fix it in macOS Settings.",
   },
   "local-credits": {
-    icon: "bi-skip-end-fill", title: "End credits detection",
-    body: "SWARM looks at the last 10 minutes of each episode on this computer to find credits markers for Up next when TheIntroDB has none. Detection is on by default and pauses during streaming or library scans. Turn it off in Settings to pause it anytime. Saved progress and markers are kept, and detection resumes when you turn it back on. You can see progress on the Media tab.",
+    icon: "bi-skip-end-fill", title: "End credits",
+    body: "SWARM finds where the end credits start in each episode, so your TV can offer the next episode on time. It runs on this computer and pauses while you stream or scan. Turn it off any time; what it has found is kept. You can follow its progress on the Media page.",
   },
   "local-subtitles": {
-    icon: "bi-badge-cc-fill", title: "Local subtitle generation",
-    body: "SWARM can generate English subtitles locally with Whisper. The first run downloads and verifies a compact model of about 142 MB. Processing can take roughly as long as the video—or considerably longer on older CPUs—and uses sustained CPU. SWARM always pauses this work during library scans, and by default also pauses while anyone is streaming. Work is saved in ten-minute sections and resumes after disabling, closing, or restarting the app. Each generated subtitle is saved next to its source file, named after it with a \"-whisper-english-subtitles.vtt\" suffix, so it travels with the media. Use a movie or episode's Manage panel to generate a subtitle for just that one item, or turn on bulk generation here for the whole library — optionally skipping anything that already has a subtitle.",
-    link: "https://github.com/ggerganov/whisper.cpp", linkLabel: "Learn about Whisper.cpp",
+    icon: "bi-badge-cc-fill", title: "Whisper subtitles",
+    body:
+      "Whisper makes English subtitles on this computer by listening to each video. Nothing is sent online.\n\n" +
+      "The first time, SWARM downloads a 142 MB file. Each video can take as long as the video itself, or longer on older computers, and keeps the processor busy. Work pauses during scans, and while you stream unless you change that. It picks up where it left off.\n\n" +
+      "Subtitles are saved next to each video. To make subtitles for one video only, use its Manage panel.",
+    link: "https://github.com/ggerganov/whisper.cpp", linkLabel: "Learn about Whisper",
   },
   "software-update": {
-    icon: "bi-arrow-repeat", title: "Software update",
-    body: "New versions of SWARM Server publish automatically after each change passes tests — a stable build from the main line, or a beta from active development. \"Notify me\" surfaces a message here when one is available and you choose when to install. \"Automatically\" waits until nothing is actively streaming or transcoding, then downloads and swaps it in place — a live stream is never interrupted, and the new version runs the next time the server restarts. \"Check now\" works in either mode and lists the three most recent stable and three most recent beta releases so you can pick a specific one; picking anything older than what's currently installed is disabled here — downgrading isn't supported yet. Builds are signed with a self-signed certificate (not an Apple Developer ID); an in-place update keeps the macOS file-access grants you already gave, but a fresh install from a .dmg still needs one right-click → Open.",
-    link: "", linkLabel: "",
+    icon: "bi-arrow-repeat", title: "Software updates",
+    body:
+      "SWARM checks for new versions when it starts and every six hours, and never updates while something is playing.\n\n" +
+      "\"Ask me first\" shows an Upgrade button at the top of the app. \"Automatically\" installs the update by itself. On Windows, it's applied the next time you quit SWARM from the system tray.\n\n" +
+      "\"Check now\" lists recent versions if you want to pick one yourself.",
   },
   "opensubtitles-downloads": {
     icon: "bi-cloud-arrow-down", title: "Subtitle downloads",
-    body: "Use an OpenSubtitles.com API key to search for an existing subtitle for one movie or episode. SWARM downloads it only when you request it, converts it to a TV-compatible format, stores it on this server, and offers it alongside locally generated subtitles during playback. OpenSubtitles applies its own account and daily download limits.",
-    link: "https://www.opensubtitles.com/consumers", linkLabel: "Get an OpenSubtitles API key",
+    body: "With an OpenSubtitles key, you can download subtitles for any movie or episode from its Manage panel. SWARM only downloads when you ask. OpenSubtitles limits how many you can download each day.",
+    link: "https://www.opensubtitles.com/consumers", linkLabel: "Get an OpenSubtitles key",
   },
   "about-server": {
     icon: "bi-hdd-network-fill", title: "Your server",
-    body: "Runs on your own computer, scans your media, and streams files directly to your devices — there's no cloud in between.",
+    body: "Runs on your own computer, finds your media, and streams it straight to your devices. There's no cloud in between.",
   },
   "about-clients": {
     icon: "bi-tv-fill", title: "Your clients",
-    body: "Fire TV today, with more platforms planned. A native app that connects straight to your server to browse and play your library.",
+    body: "The SWARM app on your TV. It connects straight to this server so you can browse and play your library. Fire TV today, with more devices planned.",
   },
   "about-secure": {
     icon: "bi-shield-lock-fill", title: "Secure by design",
-    body: "Every device presents a certificate and proves who it is before it can connect — mutual verification over TLS 1.3, the same encryption standard used by online banking.",
+    body: "Every device has to prove who it is before it can connect, and everything sent between them is encrypted the same way online banking is.",
     link: "https://en.wikipedia.org/wiki/Transport_Layer_Security", linkLabel: "Learn about TLS",
   },
   "about-no-cloud": {
     icon: "bi-cloud-slash-fill", title: "No cloud, ever",
-    body: "Your files are never uploaded anywhere. Streaming happens directly between your own devices, so no third party ever stores or sees your media.",
+    body: "Your files are never uploaded. They go straight from your computer to your own devices, so nobody else can store or see them.",
   },
   "about-invite-only": {
     icon: "bi-key-fill", title: "Invite only",
-    body: "New devices join with a short one-time code you generate yourself — there's no public sign-up, and you decide exactly who's allowed in.",
+    body: "A new TV shows a short code, and it only gets in when you enter that code here. You decide who can watch.",
   },
   "about-merged-library": {
     icon: "bi-diagram-3-fill", title: "One library, everywhere",
-    body: "Run more than one SWARM server? Every device in your swarm sees one combined library — the same file on two servers is merged automatically instead of showing up twice.",
+    body: "Have SWARM on more than one computer? A TV approved by each of them shows one combined library, and the same movie on two computers only appears once. Each computer still approves its own TVs.",
   },
   "about-direct": {
     icon: "bi-wifi", title: "Direct device-to-device",
-    body: "Every stream travels straight from your server to your client over a private connection — no third-party relay ever sits in the middle.",
+    body: "Video goes straight from this server to your TV over a private connection. No one else's server sits in the middle.",
     link: "https://en.wikipedia.org/wiki/Peer-to-peer", linkLabel: "Learn about peer-to-peer",
   },
   "enabled-ai-tools": {
-    icon: "bi-stars", title: "Enabled AI tools",
+    icon: "bi-stars", title: "AI tools",
     body:
-      "Turn on the AI tools SWARM may call for the advanced features below (Scan & scrape assist, Reorganize media) — SWARM uses each tool's own command-line app and the sign-in already on this machine, so there's no API key to enter and nothing to save. Enabling a tool here is what makes those features usable at all; each one still asks again in its own way (a \"Check now\"/\"Ask AI\"/\"Scan for cleanup\" click) before it actually spends any usage.\n\n" +
-      "Whenever any enabled feature needs AI, SWARM tries the tools in the order they're listed above and uses the first one that's installed, signed in, and has at least 10% of its usage remaining — metered tools are skipped once they run low so a feature never gets silently blocked by one tool's quota. This list is shared by every AI feature in SWARM, including MCP-adjacent ones; it has nothing to do with the MCP Server further down this tab, which works the other way around — an AI tool connecting to SWARM, not SWARM calling out to one.",
+      "Choose which AI apps SWARM may use to fix titles and tidy your folders. SWARM uses the app already signed in on this computer, so there's no key to enter. Nothing runs until you click a button that asks for AI.\n\n" +
+      "SWARM tries the tools from top to bottom, and skips any that aren't installed, aren't signed in, or are almost out of usage.",
   },
   "mcp-server": {
     icon: "bi-hdd-network-fill", title: "MCP Server",
     body:
-      "The Model Context Protocol is an open standard that lets an AI assistant talk directly to outside tools and data. SWARM exposes a small, read-only MCP API so an assistant like Claude can look things up in your library on your behalf — it can search and check status, but it can't change settings or touch your files.\n\n" +
-      "Creating an access token is what turns the server on — there's no separate enable switch. Your AI tool sends that token with each MCP request so only clients you configure can access your library. The port is fixed at 7890; restart SWARM after creating or changing the token for it to take effect.\n\n" +
-      "Once you've added this MCP Server to an AI tool, just ask ordinary questions about your library — the tool picks the function it needs and turns the results into a conversational answer:\n" +
-      "You: What comedies are in my library?\n" +
-      "AI: I found 18 comedies. A few highlights are Game Night, Palm Springs, and Clue.\n\n" +
-      "Available functions:\n" +
-      "• search_library — find entries by title, kind, genre, rating, or liked status\n" +
-      "• get_entry_details — full synopsis, cast, rating, and genres for one entry\n" +
-      "• list_swarm_devices — which devices in your swarm are online\n" +
-      "• list_client_errors — recent playback/report issues, for triage",
+      "Lets an AI assistant, such as Claude, answer questions about your library. It can look things up but can't change settings or touch your files.\n\n" +
+      "Create an access token to turn it on, then add the settings shown here to your AI app. Keep the token private. Restart SWARM after creating or changing it.\n\n" +
+      "Then just ask, for example: \"What comedies are in my library?\"\n\n" +
+      "What the assistant can do:\n" +
+      "• Search your library\n" +
+      "• Read the details of a title\n" +
+      "• See which of your devices are online\n" +
+      "• See problems reported by your TVs",
     links: [
-      { href: "https://modelcontextprotocol.io", label: "Read the MCP spec" },
+      { href: "https://modelcontextprotocol.io", label: "Read about MCP" },
       { href: "https://developers.openai.com/codex/", label: "Learn about Codex" },
       { href: "https://claude.ai/", label: "Open Claude" },
     ],
   },
   "scan-scrape-assist": {
     icon: "bi-search-heart-fill", title: "Scan & scrape assist",
-    body: "Titles the last scan couldn't match on TMDb are listed in one table with their type (movie, TV episode, music). Filter by type or search, then click \"Ask AI for all\": AI identifies every listed file in one go, and each answer is checked against TMDb's movie and TV catalogs. \"Apply\" / \"Apply all matches\" fixes the metadata. AI also proposes a clean name for the file and its movie, show, and season folders — \"Rename\" / \"Review renames\" turns those into a plan on the Reorganize media tab, where nothing moves until you approve it (and you can undo it). A TV episode filed under Movies (or the reverse) is flagged and fixed by the rename. \"Auto-fix all\" asks AI and applies every same-type match without per-item review; renames are never automatic.",
+    body:
+      "Titles SWARM couldn't recognise in the last scan are listed here.\n\n" +
+      "\"Ask AI for all\" asks AI what each file is, and checks the answer against TMDb. \"Apply\" fixes the title. \"Rename\" plans tidier file and folder names on the Reorganize media tab, where nothing moves until you approve it.\n\n" +
+      "\"Auto-fix all\" applies every confident match at once. Files are never renamed automatically.",
   },
   "reorganize-media": {
     icon: "bi-folder-symlink-fill", title: "Reorganize media",
-    body: "Scan every configured Movies, Shows, and Music library and propose consistent folder names and file locations (subtitles included) so both the scanner and you can read your library easily. Each library gets its own review plan. Leftover subtitle/artwork files with no matching video are proposed for a move into an _orphaned/ holding folder. Content that belongs under another configured library is shown as a cross-library move in the review. Uncheck \"Include\" on any item you don't want touched — everything else still applies. Nothing changes until you review and approve each plan; SWARM never overwrites media files.",
+    body:
+      "Suggests tidy, consistent names and places for your files and subtitles, one plan per library. Leftover subtitles or artwork with no video go into an _orphaned folder.\n\n" +
+      "Untick anything you want left alone. Nothing moves until you approve the plan, files are never overwritten, and you can undo it.",
   },
   "approve-tv": {
     icon: "bi-shield-check", title: "Approve a TV",
-    body: "Enter the short-lived code shown on the device here. This one box works no matter how it found this server — locally, over plain HTTP, or through the SWARM service.",
+    body: "Enter the code shown on the TV. The same box works however the TV found this server.",
   },
-  "lan-network": {
-    icon: "bi-broadcast-pin", title: "Local network",
-    body: "TVs on the same Wi-Fi or wired network discover this server automatically without a SWARM service. Approve one above, then trusted TVs reconnect directly afterward.",
-    link: "https://en.wikipedia.org/wiki/Multicast_DNS", linkLabel: "Learn about mDNS",
+  "my-devices": {
+    icon: "bi-tv-fill", title: "My Devices",
+    body: "Every TV and player allowed to use this server. \"Anywhere\" devices also work away from home; the rest work on your home network. Removing a device cuts it off from this server straight away. Other servers it uses aren't affected.",
   },
-  "http-media-device": {
-    icon: "bi-wifi", title: "Plain-HTTP devices",
-    body: "Some devices can't use SWARM's peer protocol and pair over plain HTTP instead. Approve one above using the same code box; it gets its own access token here, separate from the local network list.",
-  },
-  "swarm-concept": {
-    icon: "bi-diagram-3-fill", title: "Swarm",
-    body: "A swarm is a private group of your own devices — servers and clients — that can find and stream from each other away from home. This server automatically creates and manages its own swarm; approve a TV above to add it.",
+  "remote-access": {
+    icon: "bi-globe2", title: "Remote access",
+    body: "Lets your approved TVs reach this server when they're away from home. Video still goes straight from this server to the TV. TVs at home work without it.",
   },
 };
 
@@ -320,7 +328,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function show(id) {
-  for (const el of document.querySelectorAll("#accountGateView, #onboardFolderView, #dashView")) {
+  for (const el of document.querySelectorAll("#accountGateView, #onboardFolderView, #moveView, #dashView")) {
     el.classList.toggle("d-none", el.id !== id);
   }
   // The CSS boot guard prevents the wrong persisted view flashing before
@@ -340,7 +348,7 @@ const pageTitles = {
   media: "Media library",
   metrics: "Performance and delivery",
   settings: "Settings",
-  swarm: "Your swarm",
+  swarm: "My Devices",
   notifications: "Notifications",
   ai: "AI tools",
   about: "About SWARM",
@@ -398,8 +406,8 @@ async function refreshMediaRootHealth() {
         const canRepairSmb = ["macos", "windows"].includes(desktopPlatform);
         const reconnectNote = canRepairSmb && unavailable.some(root => root.network_protocol === "SMB")
           ? desktopPlatform === "macos"
-            ? " SWARM retries network shares automatically. If one stays unavailable, use Repair SMB in Settings."
-            : " Use Repair SMB in Settings to reconnect the share."
+            ? " SWARM retries network shares automatically. If one stays unavailable, use Repair SMB in Settings → Library."
+            : " Use Repair SMB in Settings → Library to reconnect the share."
           : " Reconnect the drive or network share in your operating system.";
         copy.innerHTML = `${unavailable.length} configured media ${noun} not readable: ${paths}.${reconnectNote}${permissionNote} Playback, artwork, and subtitles will resume automatically after the share becomes available.`;
       }
@@ -413,7 +421,7 @@ async function refreshMediaRootHealth() {
 }
 
 document.getElementById("mediaRootWarningDetailsBtn").addEventListener("click", () => {
-  showTab("settings");
+  openSettingsSection("library");
 });
 
 // Issue #322: the initial library scan runs in the background and can take
@@ -515,6 +523,7 @@ document.getElementById("chooseFolderBtn").addEventListener("click", async () =>
     if (path) {
       progressToast = showToast("Starting the media server and scanning your folder…", "progress", { duration: 0 });
       await enterDashboard();
+      showTab("swarm");
     }
   } catch (err) {
     showToast(String(err), "error");
@@ -559,6 +568,8 @@ async function enterDashboard() {
   if (!libraryScanTimer) {
     libraryScanTimer = setInterval(refreshLibraryScanStatus, 2000);
   }
+  // Issue #598: the first-run tour, once per install (tour.js).
+  void maybeStartFirstRunTour();
 }
 
 const startAtLoginCheck = document.getElementById("startAtLoginCheck");
@@ -691,7 +702,7 @@ function renderAccountGate(status) {
     signed_out: ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."],
     waiting: ["Finish signing in", "We opened SWARM in your browser. Sign in there and approve this computer; this window continues on its own."],
     unreachable: ["Can't reach SWARM", "SWARM needs to confirm your sign-in each time it starts. Check your internet connection, then try again."],
-    disabled: ["Account disabled", "This SWARM account has been disabled. Contact your SWARM administrator, or sign in with another account."],
+    disabled: ["Account disabled", "This SWARM account has been disabled, so this media server is not serving media. Contact your SWARM administrator, or sign in with another account."],
   }[phase] || ["Sign in to SWARM", "Sign in with your SWARM account to start this media server."];
   title.textContent = copy[0];
   // The backend's own message (e.g. why a sign-in failed) beats the generic copy.
@@ -779,12 +790,18 @@ document.getElementById("accountDashboardBtn").addEventListener("click", async (
     showToast(`Could not open your SWARM account: ${err}`, "error");
   }
 });
+// Signing out stops the media server at once, so ask first.
+const SIGN_OUT_CONFIRM =
+  "Sign out of SWARM? The media server stops right away: anything playing on your TVs stops, " +
+  "and nothing is served until you sign in again.";
+
 document.getElementById("accountSignOutBtn").addEventListener("click", async event => {
   const button = event.currentTarget;
+  if (!confirm(SIGN_OUT_CONFIRM)) return;
   button.disabled = true;
   try {
     const status = await invoke("account_sign_out");
-    showToast("Signed out. Sign in again to keep serving media after SWARM restarts.", "success");
+    showToast("Signed out. The media server has stopped; sign in again to start it.", "success");
     accountStatus = status;
     renderAccountFoot(status);
     renderAccountGate(status);
@@ -841,9 +858,11 @@ async function boot() {
     const [message, complete] = settings.import_notice;
     showToast(message, complete ? "success" : "error", { duration: 12000 });
   }
+  // A server that moved away, or a move in progress, comes before the dashboard.
+  if (await showMoveAtBoot()) return;
   if (settings.retirement_notice) {
     show("dashView");
-    showTab("settings");
+    openSettingsSection("backup");
     document.getElementById("backupStatus").textContent = settings.retirement_notice;
     if (settings.retirement_notice.includes("Retry retirement")) {
       document.getElementById("retireBox").classList.remove("d-none");

@@ -245,6 +245,7 @@ struct ServerIdentity {
     pairing_port: u16,
     http_media_port: u16,
     http_media_tls_port: Option<u16>,
+    claimed_at_ms: i64,
 }
 
 struct Advertisement {
@@ -260,16 +261,27 @@ pub struct LanService {
     /// Behind a lock because the record's address must be replaced when the
     /// machine changes networks — see [`LanService::refresh_advertisement`].
     advertisement: std::sync::Mutex<Option<Advertisement>>,
+    /// Set while the media server is stopped: the advertisement is withdrawn
+    /// and must not be re-announced until [`LanService::resume`].
+    suspended: std::sync::atomic::AtomicBool,
+}
+
+/// Which server this is, and how it came to be on this computer.
+pub struct Claim {
+    pub fingerprint: String,
+    /// See `server_move::journal::Twin::claimed_at_ms`.
+    pub claimed_at_ms: i64,
 }
 
 impl LanService {
     pub async fn start(
-        server_fingerprint: String,
+        claim: Claim,
         peer_addr: SocketAddr,
         allowed: AllowedPeers,
         state_db: Arc<StateDb>,
         http_media_port: u16,
         http_media_tls_port: Option<u16>,
+        serving: tokio::sync::watch::Receiver<bool>,
     ) -> std::io::Result<Self> {
         // TCP and QUIC/UDP can share the same numeric port. Keeping activation
         // on the peer port avoids an unpredictable firewall exception.
@@ -283,11 +295,12 @@ impl LanService {
         let pairing_port = listener.local_addr()?.port();
         let identity = ServerIdentity {
             name: LAN_SERVER_DISPLAY_NAME,
-            fingerprint: server_fingerprint,
+            fingerprint: claim.fingerprint,
             peer_port: peer_addr.port(),
             pairing_port,
             http_media_port,
             http_media_tls_port,
+            claimed_at_ms: claim.claimed_at_ms,
         };
         let pairing = Arc::new(Mutex::new(PairingState::default()));
         let listener_pairing = Arc::clone(&pairing);
@@ -302,6 +315,11 @@ impl LanService {
                         return;
                     }
                 };
+                // A stopped server (signed out of SWARM) pairs nothing.
+                if !*serving.borrow() {
+                    drop(socket);
+                    continue;
+                }
                 let state = Arc::clone(&listener_pairing);
                 let request_allowed = listener_allowed.clone();
                 let request_identity = listener_identity.clone();
@@ -353,7 +371,29 @@ impl LanService {
             state_db,
             allowed,
             advertisement: std::sync::Mutex::new(advertisement),
+            suspended: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Withdraws the LAN advertisement while the media server is stopped, so
+    /// TVs stop discovering it. The daemon and record are kept for
+    /// [`LanService::resume`].
+    pub fn suspend(&self) {
+        self.suspended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let guard = self.advertisement.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(advertisement) = guard.as_ref() {
+            if let Err(err) = advertisement.daemon.unregister(&advertisement.fullname) {
+                tracing::warn!(%err, "could not withdraw mDNS advertisement");
+            }
+        }
+    }
+
+    /// Announces this server on the LAN again after [`LanService::suspend`].
+    pub fn resume(&self) {
+        self.suspended
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.reannounce();
     }
 
     /// Re-announces this server on the machine's *current* LAN address.
@@ -379,6 +419,9 @@ impl LanService {
     /// probe for a name conflict again). Returns the advertised address, or
     /// `None` when nothing is advertised.
     pub fn reannounce(&self) -> Option<IpAddr> {
+        if self.suspended.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let guard = self.advertisement.lock().unwrap_or_else(|p| p.into_inner());
         let advertisement = guard.as_ref()?;
         let address = swarm_p2p::local_addr::detect_local_ipv4();
@@ -543,6 +586,9 @@ struct PairResponse {
     http_media_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_media_tls_port: Option<u16>,
+    /// Only for another computer that holds a copy of this server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed_at_ms: Option<i64>,
 }
 
 /// Sends one multicast probe to the mDNS group and requires our own
@@ -657,6 +703,7 @@ async fn handle_pair_request(
                     pair_port: Some(identity.pairing_port),
                     http_media_port: Some(identity.http_media_port),
                     http_media_tls_port: identity.http_media_tls_port,
+                    claimed_at_ms: (identity.claimed_at_ms != 0).then_some(identity.claimed_at_ms),
                     ..PairResponse::default()
                 },
             )
@@ -918,8 +965,8 @@ async fn write_response(socket: &mut TcpStream, response: PairResponse) -> std::
     socket.write_all(&bytes).await
 }
 
-fn is_lan_address(ip: IpAddr) -> bool {
-    match ip {
+pub(crate) fn is_lan_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
     }
@@ -1003,6 +1050,7 @@ mod tests {
             pairing_port: 8543,
             http_media_port: 8546,
             http_media_tls_port: None,
+            claimed_at_ms: 0,
         }
     }
 

@@ -62,11 +62,12 @@ class AndroidCatalogCache(context: Context) : CatalogCache {
         testingResidue.edit().putStringSet("cache_names", names).commit()
     }
 
-    fun remove(serverId: String) {
+    override suspend fun remove(serverId: String) = withContext(Dispatchers.IO) {
         AtomicFile(cacheFile(serverId)).delete()
         val names = testingResidue.getStringSet("cache_names", emptySet()).orEmpty().toMutableSet()
         names -= cacheName(serverId)
         testingResidue.edit().putStringSet("cache_names", names).commit()
+        Unit
     }
 
     /** Removes derived data from a testing session that ended by process death. */

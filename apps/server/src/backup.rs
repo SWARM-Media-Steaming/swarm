@@ -64,11 +64,13 @@ pub struct BackupManifest {
 /// in the clear). Read from whichever store holds them — OS keyring or the
 /// `0600` fallback files — and written back through `TokenStore` on import.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct BackupSecrets {
+pub(crate) struct BackupSecrets {
     #[serde(default)]
     stun_token: Option<String>,
     #[serde(default)]
     managed_swarm_claim: Option<String>,
+    #[serde(default)]
+    platform_link: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,7 +153,7 @@ fn decrypt_envelope(envelope: &[u8], password: &str) -> Result<Vec<u8>, BackupEr
 /// Consistent snapshot of a live SQLite database via `VACUUM INTO` — never a
 /// raw copy of the live file plus WAL, which would be corrupt under write
 /// load (e.g. a scan or transcription running mid-backup).
-async fn snapshot_db(path: &Path, dest: &Path) -> Result<(), BackupError> {
+pub(crate) async fn snapshot_db(path: &Path, dest: &Path) -> Result<(), BackupError> {
     if !path.exists() {
         return Ok(());
     }
@@ -172,7 +174,7 @@ async fn snapshot_db(path: &Path, dest: &Path) -> Result<(), BackupError> {
 // ---------------------------------------------------------------------------
 
 /// Small, always-included single files relative to the data dir.
-const ALWAYS_FILES: &[&str] = &[
+pub(crate) const ALWAYS_FILES: &[&str] = &[
     "settings.json",
     "device-cert.pem",
     "device-key.pem",
@@ -183,7 +185,7 @@ const ALWAYS_FILES: &[&str] = &[
 const OPTIONAL_FILES: &[&str] = &["stun-token", "managed-swarm-claim"];
 
 /// Optional directories included best-effort (rebuildable, but large).
-const OPTIONAL_DIRS: &[&str] = &["http_ca", "artwork-cache", "models"];
+pub(crate) const OPTIONAL_DIRS: &[&str] = &["http_ca", "artwork-cache", "models"];
 
 /// Subtrees never included in a backup.
 fn excluded_dir_name(name: &str) -> bool {
@@ -207,7 +209,7 @@ fn is_excluded_file(name: &str) -> bool {
     false
 }
 
-fn sha256_file(path: &Path) -> Result<String, BackupError> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, BackupError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
@@ -221,7 +223,7 @@ fn sha256_file(path: &Path) -> Result<String, BackupError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn collect_dir(
+pub(crate) fn collect_dir(
     dir: &Path,
     prefix: &str,
     out: &mut Vec<(PathBuf, String)>,
@@ -264,7 +266,7 @@ fn backup_store(
     }
 }
 
-fn read_secrets(
+pub(crate) fn read_secrets(
     data_dir: &Path,
     fingerprint: &str,
     file_only: bool,
@@ -277,6 +279,11 @@ fn read_secrets(
     Ok(BackupSecrets {
         stun_token: load("swarm-server", "stun-token")?,
         managed_swarm_claim: load("swarm-server-managed-owner", "managed-swarm-claim")?,
+        platform_link: swarm_stun_client::TokenStore::file_only(
+            data_dir.join(crate::platform::LINK_FILE),
+        )
+        .load_for_backup()
+        .map_err(|error| BackupError::Other(format!("read platform registration: {error}")))?,
     })
 }
 
@@ -305,17 +312,24 @@ fn write_secrets(
             .save(token)
             .map_err(|e| BackupError::Other(format!("save {service} secret: {e}")))?;
     }
+    if let Some(link) = &secrets.platform_link {
+        swarm_stun_client::TokenStore::file_only(data_dir.join(crate::platform::LINK_FILE))
+            .save(link)
+            .map_err(|error| {
+                BackupError::Other(format!("restore platform registration: {error}"))
+            })?;
+    }
     Ok(())
 }
 
 #[cfg(unix)]
-fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
+pub(crate) fn restrict_owner_only(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(not(unix))]
-fn restrict_owner_only(_path: &Path) -> std::io::Result<()> {
+pub(crate) fn restrict_owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -330,7 +344,7 @@ pub fn inspect_fingerprint(data_dir: &Path) -> String {
 }
 
 /// Fingerprint recorded in the manifest: the QUIC identity TVs pin.
-fn read_fingerprint(data_dir: &Path) -> String {
+pub(crate) fn read_fingerprint(data_dir: &Path) -> String {
     let cert_file = data_dir.join("device-cert.pem");
     let Ok(pem) = std::fs::read_to_string(&cert_file) else {
         return String::new();
@@ -377,7 +391,7 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn read_media_roots_for_manifest(data_dir: &Path) -> Vec<BackupMediaRoot> {
+pub(crate) fn read_media_roots_for_manifest(data_dir: &Path) -> Vec<BackupMediaRoot> {
     let settings_path = data_dir.join("settings.json");
     let Ok(text) = std::fs::read_to_string(&settings_path) else {
         return Vec::new();
@@ -733,14 +747,14 @@ fn private_tempdir(parent: &Path, prefix: &str) -> std::io::Result<tempfile::Tem
     builder.tempdir_in(parent)
 }
 
-fn parent_dir(path: &Path) -> &Path {
+pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
 
 /// Only regular files from the backup inventory can become part of an install.
-fn allowed_entry(name: &str) -> bool {
+pub(crate) fn allowed_entry(name: &str) -> bool {
     if ALWAYS_FILES.contains(&name)
         || OPTIONAL_FILES.contains(&name)
         || matches!(
@@ -750,10 +764,15 @@ fn allowed_entry(name: &str) -> bool {
     {
         return true;
     }
-    let Some((tree, _)) = name.split_once('/') else {
-        return false;
-    };
-    OPTIONAL_DIRS.contains(&tree)
+    OPTIONAL_DIRS
+        .iter()
+        .any(|tree| portable_entry_in(name, tree))
+}
+
+/// Whether `name` is a plain relative path inside the directory `tree` on
+/// every OS SWARM runs on.
+pub(crate) fn portable_entry_in(name: &str, tree: &str) -> bool {
+    name.split_once('/').is_some_and(|(first, _)| first == tree)
         && !name.contains(['\\', ':', '\0'])
         && name
             .split('/')
@@ -804,6 +823,16 @@ impl StagedRestore {
             _temp: None,
             manifest,
         })
+    }
+
+    /// A tree whose every file the caller has already checked against
+    /// `manifest` while writing it (moving a server between computers).
+    pub(crate) fn received(dir: &Path, manifest: BackupManifest) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            _temp: None,
+            manifest,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -922,7 +951,7 @@ pub fn read_pending_options(dir: &Path) -> Option<RestoreOptions> {
     serde_json::from_reader(std::fs::File::open(path).ok()?).ok()
 }
 
-fn effective_roots(
+pub(crate) fn effective_roots(
     manifest: &BackupManifest,
     options: &RestoreOptions,
 ) -> Result<Vec<BackupMediaRoot>, BackupError> {
@@ -967,17 +996,47 @@ pub async fn apply_staged_restore(
     options: &RestoreOptions,
     progress: Option<&ProgressCallback>,
 ) -> Result<(BackupManifest, Vec<BackupMediaRoot>), BackupError> {
-    let manifest = staged.manifest();
-    let roots = effective_roots(manifest, options)?;
     let parent = parent_dir(data_dir);
     std::fs::create_dir_all(parent)?;
     let ready = private_tempdir(parent, "swarm-takeover-")?;
+    let roots = prepare_replacement(staged, ready.path(), options, &[], false, progress).await?;
+    let previous = data_dir.try_exists()?;
+    let rollback = rollback_path(data_dir)?;
+    install_replacement(ready.path(), data_dir, &rollback)?;
+    if previous && options.skip_safety_copy {
+        std::fs::remove_dir_all(rollback)?;
+    }
+    Ok((staged.manifest().clone(), roots))
+}
+
+/// Build the complete replacement data directory in `ready` from a verified
+/// staging tree: rewrite media folder paths, write credentials owner-only.
+/// Nothing outside `ready` (and, with `consume`, the staging tree) changes.
+///
+/// `consume` moves the staged files instead of copying them, for a staging
+/// tree on the same volume that is thrown away afterwards. `moved_dirs` are
+/// `(old, new)` locations of directories outside the media roots whose stored
+/// paths need rewriting too.
+pub(crate) async fn prepare_replacement(
+    staged: &StagedRestore,
+    ready: &Path,
+    options: &RestoreOptions,
+    moved_dirs: &[(String, String)],
+    consume: bool,
+    progress: Option<&ProgressCallback>,
+) -> Result<Vec<BackupMediaRoot>, BackupError> {
+    let manifest = staged.manifest();
+    let roots = effective_roots(manifest, options)?;
     let mut secrets = BackupSecrets::default();
     for (i, (name, expected)) in manifest.files.iter().enumerate() {
         let src = regular_staged_file(staged.path(), name)?;
-        let dest = ready.path().join(name);
+        let dest = ready.join(name);
         std::fs::create_dir_all(parent_dir(&dest))?;
-        std::fs::copy(src, &dest)?;
+        if consume {
+            std::fs::rename(src, &dest)?;
+        } else {
+            std::fs::copy(src, &dest)?;
+        }
         restrict_owner_only(&dest)?;
         if sha256_file(&dest)? != *expected {
             return Err(BackupError::Auth);
@@ -991,13 +1050,13 @@ pub async fn apply_staged_restore(
             cb((i + 1) as u64, manifest.files.len() as u64, name);
         }
     }
-    if manifest.identity_fingerprint != read_fingerprint(ready.path()) {
+    if manifest.identity_fingerprint != read_fingerprint(ready) {
         return Err(BackupError::Archive(
             "identity fingerprint differs from manifest".into(),
         ));
     }
     if !options.root_map.is_empty() || !options.label_map.is_empty() {
-        let path = ready.path().join("settings.json");
+        let path = ready.join("settings.json");
         let mut settings: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)
             .map_err(|e| BackupError::Archive(format!("invalid settings: {e}")))?;
         let entries = settings["media_roots"]
@@ -1028,33 +1087,50 @@ pub async fn apply_staged_restore(
         serde_json::to_writer_pretty(std::fs::File::create(&path)?, &settings)
             .map_err(|e| BackupError::Other(format!("write settings: {e}")))?;
     }
-    remap::database_paths(
-        &ready.path().join("library.sqlite"),
-        &manifest.media_roots,
-        &roots,
-    )
-    .await?;
+    let unlabeled = |path: &String| BackupMediaRoot {
+        label: String::new(),
+        path: path.clone(),
+        asset_type: String::new(),
+    };
+    let (mut original, mut effective) = (manifest.media_roots.clone(), roots.clone());
+    original.extend(moved_dirs.iter().map(|(old, _)| unlabeled(old)));
+    effective.extend(moved_dirs.iter().map(|(_, new)| unlabeled(new)));
+    remap::database_paths(&ready.join("library.sqlite"), &original, &effective).await?;
 
     // Finish all fallible preparation before moving the original installation.
     write_secrets(
-        ready.path(),
+        ready,
         &manifest.identity_fingerprint,
         &secrets,
         options.file_only_secrets,
     )?;
+    Ok(roots)
+}
+
+/// A fresh sibling of `data_dir` to keep the current installation in.
+pub(crate) fn rollback_path(data_dir: &Path) -> Result<PathBuf, BackupError> {
     let basename = data_dir
         .file_name()
         .ok_or_else(|| BackupError::Other("invalid data directory".into()))?;
     let mut rollback_name = basename.to_os_string();
     rollback_name.push(format!(".pre-restore-{:032x}", rand::random::<u128>()));
-    let rollback = parent.join(rollback_name);
+    Ok(parent_dir(data_dir).join(rollback_name))
+}
+
+/// Swap `ready` in as the data directory, keeping whatever was there intact
+/// at `rollback`. Puts the original back if the swap cannot be finished.
+pub(crate) fn install_replacement(
+    ready: &Path,
+    data_dir: &Path,
+    rollback: &Path,
+) -> Result<(), BackupError> {
     let previous = data_dir.try_exists()?;
     if previous {
-        std::fs::rename(data_dir, &rollback)?;
+        std::fs::rename(data_dir, rollback)?;
     }
-    if let Err(err) = std::fs::rename(ready.path(), data_dir) {
+    if let Err(err) = std::fs::rename(ready, data_dir) {
         if previous {
-            std::fs::rename(&rollback, data_dir).map_err(|undo| {
+            std::fs::rename(rollback, data_dir).map_err(|undo| {
                 BackupError::Other(format!(
                     "install failed ({err}); your original data is at {} ({undo})",
                     rollback.display()
@@ -1063,10 +1139,7 @@ pub async fn apply_staged_restore(
         }
         return Err(err.into());
     }
-    if previous && options.skip_safety_copy {
-        std::fs::remove_dir_all(rollback)?;
-    }
-    Ok((manifest.clone(), roots))
+    Ok(())
 }
 
 /// Media-root health check after import: which roots are reachable.
@@ -1110,7 +1183,7 @@ pub fn mark_retired(data_dir: &Path, notice: &str) -> Result<(), BackupError> {
     Ok(())
 }
 
-/// Both credentials must be erased, including copies left by older installs.
+/// Clear the local credentials, including copies left by older installs.
 /// The marker blocks startup even when the OS denies credential cleanup.
 pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupError> {
     mark_retired(data_dir, RETIRING_NOTICE)?;
@@ -1128,6 +1201,11 @@ pub fn retire_server(data_dir: &Path, fingerprint: &str) -> Result<(), BackupErr
         if let Err(err) = result {
             failures.push(format!("{service}: {err}"));
         }
+    }
+    if let Err(error) =
+        swarm_stun_client::TokenStore::file_only(data_dir.join(crate::platform::LINK_FILE)).delete()
+    {
+        failures.push(format!("platform registration: {error}"));
     }
     if !failures.is_empty() {
         return Err(BackupError::Other(failures.join(", ")));

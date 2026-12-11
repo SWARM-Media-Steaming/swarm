@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub database_url: String,
     pub http_bind: SocketAddr,
@@ -23,8 +23,7 @@ pub struct Config {
     /// not a client-membership expiry.
     pub managed_swarm_lease_secs: i64,
     pub managed_swarm_max_clients: i64,
-    /// `None` when unconfigured — verification/reset links are logged
-    /// instead of emailed (the zero-setup dev/test default; see `email.rs`).
+    /// Email delivery is disabled when no SMTP transport is configured.
     pub smtp: Option<SmtpConfig>,
     /// Accounts with these (lowercased) emails are always administrators,
     /// once the email is verified. `SWARM_ADMIN_EMAILS` (comma separated)
@@ -50,7 +49,7 @@ pub fn parse_secret_key(raw: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmtpConfig {
     pub host: String,
     pub port: u16,

@@ -785,6 +785,102 @@ pub fn connect_smb_share(
     }
 }
 
+/// A share address without a password, as saved in `reconnect_url`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareAddress {
+    pub server: String,
+    pub share: String,
+    pub username: Option<String>,
+}
+
+/// `smb://ann@nas/Media%20Share` into its parts.
+pub fn parse_share_url(url: &str) -> Option<ShareAddress> {
+    let rest = url.strip_prefix("smb://")?;
+    let (authority, share) = rest.split_once('/')?;
+    let (user, server) = match authority.rsplit_once('@') {
+        Some((user, server)) => (user.split(':').next(), server),
+        None => (None, authority),
+    };
+    let share = percent_decode(share.trim_matches('/'));
+    (!server.is_empty() && !share.is_empty()).then(|| ShareAddress {
+        server: server.to_string(),
+        share,
+        username: user.map(percent_decode).filter(|user| !user.is_empty()),
+    })
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = (bytes[at] == b'%')
+            .then(|| value.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        out.push(hex.unwrap_or(bytes[at]));
+        at += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Where a folder that was at `original` on another computer is on this one,
+/// now that its share is at `mounted`: the same subfolder, if it is there.
+pub fn folder_on_share(mounted: &str, original: &str) -> String {
+    // `/Volumes/<share>/…` or `//server/share/…`.
+    let original = original.replace('\\', "/");
+    let inside = match original.strip_prefix("/Volumes/") {
+        Some(rest) => rest.split_once('/').map(|(_, inside)| inside),
+        None => original.strip_prefix("//").and_then(|rest| rest.splitn(3, '/').nth(2)),
+    };
+    let folder = inside
+        .filter(|inside| !inside.is_empty())
+        .map(|inside| Path::new(mounted).join(inside.replace('/', std::path::MAIN_SEPARATOR_STR)));
+    match folder {
+        Some(folder) => {
+            let probe = folder.clone();
+            match bounded_probe(folder.clone(), PROBE_TIMEOUT, move || probe_media_root(&probe)) {
+                Ok(()) => folder.to_string_lossy().into_owned(),
+                Err(_) => mounted.to_string(),
+            }
+        }
+        None => mounted.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn share_addresses_are_read_back_as_they_were_saved() {
+    let address = |server: &str, share: &str, username: Option<&str>| {
+        Some(ShareAddress {
+            server: server.into(),
+            share: share.into(),
+            username: username.map(str::to_string),
+        })
+    };
+    assert_eq!(parse_share_url(&smb_url("nas.local", "My Media", Some("ann b"))), address("nas.local", "My Media", Some("ann b")));
+    assert_eq!(parse_share_url("smb://nas/media/"), address("nas", "media", None));
+    assert_eq!(parse_share_url("smb://ann:secret@nas/media"), address("nas", "media", Some("ann")));
+    assert_eq!(parse_share_url("smb://nas/100%"), address("nas", "100%", None));
+    for not_a_share in ["", "smb://nas", "smb:///media", "nfs://nas/media", "/Volumes/media"] {
+        assert_eq!(parse_share_url(not_a_share), None, "{not_a_share}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_is_found_again_on_its_share() {
+    let mounted = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mounted.path().join("TV/Shows")).unwrap();
+    let mounted = mounted.path().to_str().unwrap();
+    let inside = Path::new(mounted).join("TV").join("Shows").to_string_lossy().into_owned();
+    assert_eq!(folder_on_share(mounted, "/Volumes/media/TV/Shows"), inside);
+    assert_eq!(folder_on_share(mounted, r"\\nas\media\TV\Shows"), inside);
+    for whole in ["/Volumes/media", "/Volumes/media/Missing", r"Z:\TV\Shows", r"\\nas\media", "/mnt/media/TV"] {
+        assert_eq!(folder_on_share(mounted, whole), mounted, "{whole}");
+    }
+}
+
 #[cfg(windows)]
 fn windows_smb_location(path: &Path) -> Option<(String, String)> {
     use std::path::{Component, Prefix};
@@ -986,10 +1082,10 @@ pub struct Settings {
     /// below for the brand-new-install default, which deliberately differs.
     #[serde(default = "default_streaming_upload_budget_enabled")]
     pub streaming_upload_budget_enabled: bool,
-    /// Copy requested artwork into app data before serving it, avoiding
-    /// repeated reads from slower network shares. Off unless opted in.
-    #[serde(default)]
-    pub artwork_disk_cache_enabled: bool,
+    // Issue #598: the artwork disk cache is always on, so the old
+    // `artwork_disk_cache_enabled` preference is gone. A settings.json that
+    // still carries it (including `false`) loads fine; serde ignores the
+    // unknown field and the next save drops it.
     /// Generate English subtitles locally with Whisper. The model and queue
     /// live in app data; disabling pauses work without discarding progress.
     #[serde(default)]
@@ -1061,6 +1157,12 @@ pub struct Settings {
     /// extending that function, not this field's shape.
     #[serde(default = "default_ai_providers")]
     pub ai_providers: Vec<AiProviderSetting>,
+    /// Issue #598: whether the dashboard's first-run tour has been shown
+    /// (finished or skipped). Missing on every settings.json written before
+    /// the tour existed, so existing installs see it once after updating,
+    /// and new installs see it once after setup.
+    #[serde(default)]
+    pub tour_seen: bool,
 }
 
 fn default_local_credits_detection_enabled() -> bool {
@@ -1116,7 +1218,6 @@ impl Default for Settings {
             tmdb_api_key: None,
             opensubtitles_api_key: None,
             streaming_upload_budget_enabled: false,
-            artwork_disk_cache_enabled: false,
             local_transcription_enabled: false,
             local_credits_detection_enabled: default_local_credits_detection_enabled(),
             transcription_pause_while_streaming: true,
@@ -1137,6 +1238,7 @@ impl Default for Settings {
             hls_segment_seconds: default_hls_segment_seconds(),
             auto_update: default_auto_update(),
             ai_providers: default_ai_providers(),
+            tour_seen: false,
         }
     }
 }
@@ -1220,7 +1322,7 @@ mod tests {
         .unwrap();
         let loaded = load(&dir);
         assert!(loaded.streaming_upload_budget_enabled);
-        assert!(!loaded.artwork_disk_cache_enabled);
+        assert!(!loaded.tour_seen, "an install from before the tour sees it once");
         assert!(!loaded.local_transcription_enabled);
         assert!(loaded.local_credits_detection_enabled);
         assert!(loaded.transcription_pause_while_streaming);
@@ -1283,18 +1385,33 @@ mod tests {
     }
 
     #[test]
-    fn artwork_disk_cache_preference_round_trips() {
-        let dir = std::env::temp_dir().join(format!(
-            "swarm-artwork-cache-settings-test-{}",
-            rand::random::<u64>()
-        ));
-        let mut settings = Settings::default();
-        settings.artwork_disk_cache_enabled = true;
+    fn retired_artwork_cache_preference_still_loads() {
+        // Issue #598: an install that turned the artwork cache off keeps
+        // loading its settings (the field is ignored and dropped on save).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            settings_path(dir.path()),
+            r#"{"media_roots":[{"label":"local","path":"/media"}],"tmdb_api_key":"k","artwork_disk_cache_enabled":false}"#,
+        )
+        .unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.media_roots.len(), 1);
+        assert_eq!(loaded.tmdb_api_key.as_deref(), Some("k"));
+        save(dir.path(), &loaded).unwrap();
+        let saved = std::fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(!saved.contains("artwork_disk_cache_enabled"));
+    }
 
-        save(&dir, &settings).unwrap();
-
-        assert!(load(&dir).artwork_disk_cache_enabled);
-        std::fs::remove_dir_all(dir).unwrap();
+    #[test]
+    fn tour_seen_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!load(dir.path()).tour_seen, "a new install has not seen the tour");
+        let settings = Settings {
+            tour_seen: true,
+            ..Settings::default()
+        };
+        save(dir.path(), &settings).unwrap();
+        assert!(load(dir.path()).tour_seen);
     }
 
     #[test]

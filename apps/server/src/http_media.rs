@@ -109,6 +109,12 @@ impl AllocationLimiter {
         }
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
+        if state.len() >= 4096 && !state.contains_key(&ip) {
+            state.retain(|_, times| times.last().is_some_and(|at| now.duration_since(*at) < self.window));
+            if state.len() >= 4096 {
+                return false;
+            }
+        }
         let entries = state.entry(ip).or_default();
         entries.retain(|at| now.duration_since(*at) < self.window);
         if entries.len() >= self.max {
@@ -189,16 +195,13 @@ impl PairingState {
         requester_ip: IpAddr,
     ) -> Result<ActivationStarted, &'static str> {
         self.purge_expired();
-        if let Some(existing) = self.activations.iter().find(|activation| {
-            activation.name == name && activation.requester_ip == requester_ip
-        }) {
-            return Ok(started_from(existing));
-        }
+        // Device names and source addresses are not an authentication
+        // factor. A duplicate request must never get an earlier poll token.
         if self.activations.len() >= MAX_PENDING_ACTIVATIONS {
             return Err("too_many_pending_activations");
         }
         let code = loop {
-            let candidate = format!("{:08}", rand::random::<u32>() % 100_000_000);
+            let candidate = format!("{:08}", rand::Rng::gen_range(&mut OsRng, 0..100_000_000u32));
             if self
                 .activations
                 .iter()
@@ -318,6 +321,9 @@ struct AppState {
     http_ca_pem: Option<String>,
     /// Live SWARM-link status for `/health`.
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
+    /// `false` while the media server is stopped (signed out of SWARM); see
+    /// [`require_serving`].
+    serving: tokio::sync::watch::Receiver<bool>,
 }
 
 /// `.0` is the paired device's display name (dashboard/log label); `.1` is
@@ -342,6 +348,7 @@ pub async fn start(
     bind: SocketAddr,
     tls: Option<HttpMediaTlsConfig>,
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
+    serving: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<HttpMediaService> {
     let pairing = Arc::new(Mutex::new(PairingState::default()));
     let pair_limiter = Arc::new(AllocationLimiter::new(20, Duration::from_secs(3600)));
@@ -353,6 +360,7 @@ pub async fn start(
         pair_limiter,
         http_ca_pem,
         link_status,
+        serving,
     };
 
     let pairing_routes = Router::new()
@@ -422,7 +430,11 @@ pub async fn start(
     // route additionally logs the calling device's name via
     // `resolve_and_respond`'s own `tracing::info!`, since `AuthenticatedDevice`
     // isn't resolved yet at the point this layer runs.
-    let app = app.layer(TraceLayer::new_for_http()).with_state(state);
+    // Outermost after tracing: while the server is stopped nothing below runs.
+    let app = app
+        .layer(middleware::from_fn_with_state(state.clone(), require_serving))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
 
     let listener = TcpListener::bind(bind).await?;
     let local_addr = listener.local_addr()?;
@@ -490,6 +502,76 @@ async fn start_tls_listener(app: Router, config: HttpMediaTlsConfig) -> std::io:
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     let link = state.link_status.borrow().public();
     Json(serde_json::json!({ "ok": true, "swarm_link": link }))
+}
+
+/// Refuses every request with `503` while the media server is stopped (the
+/// desktop app was signed out of SWARM), and cuts off a response that is
+/// still streaming when it stops: the body ends with an error, so the
+/// connection is dropped instead of finishing a download or a segment.
+async fn require_serving(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !*state.serving.borrow() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let response = next.run(request).await;
+    let (parts, body) = response.into_parts();
+    Response::from_parts(parts, stop_with_server(body, state.serving.clone()))
+}
+
+fn stop_with_server(
+    body: axum::body::Body,
+    mut serving: tokio::sync::watch::Receiver<bool>,
+) -> axum::body::Body {
+    axum::body::Body::new(StopWithServer {
+        inner: body,
+        stopped: Box::pin(async move {
+            if serving.wait_for(|serving| !*serving).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }),
+        ended: false,
+    })
+}
+
+/// A response body that fails as soon as the media server stops serving.
+/// Keeps the inner body's size hint, so `Content-Length` is unchanged.
+struct StopWithServer {
+    inner: axum::body::Body,
+    stopped: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ended: bool,
+}
+
+impl http_body::Body for StopWithServer {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = &mut *self;
+        if this.ended {
+            return std::task::Poll::Ready(None);
+        }
+        if std::future::Future::poll(this.stopped.as_mut(), cx).is_ready() {
+            this.ended = true;
+            return std::task::Poll::Ready(Some(Err(axum::Error::new(std::io::Error::other(
+                "media server stopped",
+            )))));
+        }
+        http_body::Body::poll_frame(std::pin::Pin::new(&mut this.inner), cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.ended || http_body::Body::is_end_stream(&self.inner)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.inner)
+    }
 }
 
 async fn require_lan(
@@ -892,6 +974,34 @@ async fn resolve_and_respond(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_streaming_body_fails_as_soon_as_the_server_stops() {
+        use futures_util::StreamExt;
+        let (serving_tx, serving_rx) = tokio::sync::watch::channel(true);
+        let endless = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"chunk")), ()))
+        });
+        let body = stop_with_server(axum::body::Body::from_stream(endless), serving_rx);
+        let mut data = body.into_data_stream();
+        for _ in 0..3 {
+            assert!(data.next().await.expect("a chunk").is_ok());
+        }
+        serving_tx.send_replace(false);
+        let next = tokio::time::timeout(Duration::from_secs(5), data.next())
+            .await
+            .expect("the body must end promptly once the server stops");
+        assert!(matches!(next, Some(Err(_))), "the stream must fail, not finish cleanly");
+        assert!(data.next().await.is_none());
+    }
+
+    #[test]
+    fn the_stop_wrapper_keeps_the_body_length() {
+        let (_serving_tx, serving_rx) = tokio::sync::watch::channel(true);
+        let body = stop_with_server(axum::body::Body::from("hello"), serving_rx);
+        assert_eq!(http_body::Body::size_hint(&body).exact(), Some(5));
+    }
+
     fn ip() -> IpAddr {
         "192.168.1.20".parse().unwrap()
     }
@@ -918,12 +1028,19 @@ mod tests {
     }
 
     #[test]
-    fn repeated_begin_for_the_same_name_and_ip_reuses_one_pending_code() {
+    fn repeated_begin_does_not_disclose_another_requests_poll_token() {
         let mut state = PairingState::default();
         let first = state.begin("Roku".into(), ip()).unwrap();
         let second = state.begin("Roku".into(), ip()).unwrap();
-        assert_eq!(first.code, second.code);
-        assert_eq!(state.activations.len(), 1);
+        assert_ne!(first.code, second.code);
+        assert_ne!(first.poll_token, second.poll_token);
+        state.approve(&first.code).unwrap();
+        assert!(matches!(
+            state.poll(&first.activation_id, &second.poll_token, ip()), PollStatus::Expired
+        ));
+        assert!(matches!(
+            state.poll(&second.activation_id, &second.poll_token, ip()), PollStatus::Pending
+        ));
     }
 
     #[test]

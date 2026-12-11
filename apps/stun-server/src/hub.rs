@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use swarm_core::signal::SignalMessage;
 use tokio::sync::mpsc;
 
 pub struct Hub {
     inner: Mutex<HashMap<String, Connected>>,
+    route_hints: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 struct Connected {
@@ -27,6 +29,7 @@ impl Hub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
+            route_hints: Mutex::new(HashMap::new()),
         }
     }
 
@@ -63,6 +66,35 @@ impl Hub {
 
     pub fn is_online(&self, device_id: &str) -> bool {
         self.inner.lock().unwrap().contains_key(device_id)
+    }
+
+    /// Keep only the latest connectable address in memory. Clients refresh
+    /// it via the existing roster metadata API.
+    pub fn set_peer_addr(&self, device: &str, address: Option<&str>) {
+        let mut hints = self.route_hints.lock().unwrap();
+        let Some(address) = address.filter(|value| !value.is_empty()) else {
+            hints.remove(device);
+            return;
+        };
+        let now = Instant::now();
+        hints.retain(|_, (_, expiry)| *expiry > now);
+        if hints.len() < 10_000 || hints.contains_key(device) {
+            hints.insert(
+                device.to_owned(),
+                (address.to_owned(), now + Duration::from_secs(120)),
+            );
+        }
+    }
+
+    pub fn peer_addr(&self, device: &str) -> Option<String> {
+        let mut hints = self.route_hints.lock().unwrap();
+        match hints.get(device) {
+            Some((address, expiry)) if *expiry > Instant::now() => Some(address.clone()),
+            _ => {
+                hints.remove(device);
+                None
+            }
+        }
     }
 
     /// Push a message to a connected device. Returns false if it is offline

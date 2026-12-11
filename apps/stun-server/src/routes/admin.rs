@@ -427,17 +427,21 @@ pub async fn delete_user(
     require_csrf(&jar, &headers)?;
     let actor = require_admin(&state, &jar).await?;
     let email = guarded_target(&state, &actor, &user_id).await?;
+    let mut tx = state.db.begin().await?;
+    // A TV that someone else's media server also approved stays approved there.
+    super::devices::rehome_shared_devices(&mut tx, std::slice::from_ref(&user_id), None).await?;
     let device_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM devices WHERE user_id = $1")
         .bind(&user_id)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?;
     // Cascades to sessions, swarms they own, their devices, provider links,
     // and signed-in desktops; media-server swarms attached to the account
     // keep running and simply lose their account owner.
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(&user_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     for device_id in device_ids {
         state.hub.send_to(
             &device_id,

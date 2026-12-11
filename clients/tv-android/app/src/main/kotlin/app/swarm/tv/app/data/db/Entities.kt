@@ -35,13 +35,10 @@ data class ServerConnectionEntity(
 
 /**
  * One row per swarm this device belongs to on [ServerConnectionEntity]'s
- * server. At most one row has `is_active = 1` at a time — enforced by
- * [app.swarm.tv.app.data.db.SwarmDao.setActive] always sweeping every row
- * in one statement (never a separate clear-then-set pair, which could
- * leave two rows active if interrupted between them) rather than by a DB
- * constraint: SQLite partial unique indexes aren't expressible through
- * Room's `@Index` annotation, and hand-writing one outside Room's schema
- * tracking would desync its migration checksum validation.
+ * server: one per media server that approved this TV. All of them are in
+ * use at once. `is_active` dates from when the TV showed one swarm at a time;
+ * nothing reads it now, and it is kept so the schema (and an older app
+ * version reading it) stays unchanged.
  */
 @Entity(
     tableName = "swarm",

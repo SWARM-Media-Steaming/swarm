@@ -23,10 +23,6 @@ struct Configured {
 }
 
 impl Mailer {
-    /// `None` config (the `SWARM_SMTP_HOST`-unset default) yields a mailer
-    /// that logs instead of sending — matches this codebase's existing
-    /// dev/test behavior exactly, just centralized here instead of at each
-    /// call site.
     pub fn from_config(smtp: Option<&SmtpConfig>) -> Self {
         let Some(smtp) = smtp else {
             return Self { inner: None };
@@ -51,8 +47,8 @@ impl Mailer {
         };
         match configured() {
             Ok(c) => Self { inner: Some(c) },
-            Err(error) => {
-                tracing::error!(%error, "SMTP config invalid; falling back to logging verification/reset links");
+            Err(_) => {
+                tracing::error!("SMTP configuration is invalid");
                 Self { inner: None }
             }
         }
@@ -87,17 +83,16 @@ impl Mailer {
 
     async fn send(&self, to_email: &str, subject: &str, body: String, kind: &str) {
         let Some(configured) = &self.inner else {
-            tracing::info!(
-                to = to_email,
+            tracing::warn!(
                 kind,
-                "{kind} (SMTP not configured, logging instead): {body}"
+                "account message not delivered because SMTP is unavailable"
             );
             return;
         };
         let to = match to_email.parse() {
             Ok(addr) => Mailbox::new(None, addr),
-            Err(error) => {
-                tracing::error!(%error, to = to_email, "not a valid mailbox address, dropping {kind}");
+            Err(_) => {
+                tracing::warn!(kind, "account message has an invalid recipient");
                 return;
             }
         };
@@ -108,14 +103,14 @@ impl Mailer {
             .body(body)
         {
             Ok(m) => m,
-            Err(error) => {
-                tracing::error!(%error, to = to_email, "failed to build {kind} email");
+            Err(_) => {
+                tracing::warn!(kind, "could not build account message");
                 return;
             }
         };
         match configured.transport.send(message).await {
-            Ok(_) => tracing::info!(to = to_email, kind, "sent"),
-            Err(error) => tracing::error!(%error, to = to_email, kind, "SMTP send failed"),
+            Ok(_) => tracing::info!(kind, "account message sent"),
+            Err(_) => tracing::warn!(kind, "account message delivery failed"),
         }
     }
 }

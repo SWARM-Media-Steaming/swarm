@@ -2,6 +2,9 @@
 
 A free, secure, strictly peer-to-peer media streaming suite — Plex-like, but your media never touches a cloud. People who own their music and video stream it from their own machines to their own devices, end-to-end encrypted. The hosted STUN server coordinates devices and relays hole-punch signaling only; it cannot see or decrypt media.
 
+Media server owners can [link a SWARM account](docs/guide/managed-platform.md)
+to manage servers and remote devices. TVs still pair with a code.
+
 ## TL;DR — test the Fire TV client against a local STUN + media server
 
 Everything runs on this one machine; the Fire TV just needs to be on the same Wi-Fi/LAN. No mocks — these are the same real binaries the automated tests spawn as subprocesses, just left running.
@@ -21,12 +24,12 @@ In the window `run_now.sh` opened, choose a media folder. With the development S
 ```
 First time only: enable Developer Options on the Fire TV (**Settings → My Fire TV → About**, click the device name row ~7 times), then turn on **ADB debugging** under the new Developer Options entry, and accept the "Allow USB debugging?" prompt on the TV.
 
-On a first-run TV choose **Connect through SWARM**. From an already-connected TV use **Swarm → Add Server → Show Code**. The TV displays a short-lived activation code without asking for a service URL.
+On a first-run TV choose **Connect through SWARM**. From an already-connected TV use the settings button, then **Add Server → Show activation code**. The TV displays a short-lived activation code without asking for a service URL.
 
 **4. Approve the TV:**
-Open the desktop app's **Swarm** page, enter the activation code, verify the TV name shown, and approve it. The TV detects approval automatically and opens the swarm dashboard. LAN-discovered servers can still be paired directly without using the internet service.
+Open the desktop app's **My Devices** page, enter the activation code, verify the TV name shown, and approve it. The TV detects approval automatically and opens the library. LAN-discovered servers can still be paired directly without using the internet service.
 
-**5. Test it:** on the Fire TV, browse the merged catalog, play a movie, an episode, and a music track, and check movie and show hover previews. Both the GUI and the Fire TV should now show up as devices in that swarm on the STUN web UI.
+**5. Test it:** on the Fire TV, browse the merged catalog, play a movie, an episode, and a music track, and check movie and show hover previews. The Fire TV should now be listed under **My Devices** in the desktop app.
 
 For normal LAN playback with the installed SWARM Server, use the optimized
 APK that `./scripts/deploy_fire_tv.sh <tv-ip>` installs by default. See the
@@ -85,12 +88,12 @@ backend change.
 
 ## How it works
 
-1. Register on the STUN server web UI, create a **swarm** (a private device group), and generate an 8-digit join code.
-2. Enter the code on a device (server app or TV client). The device registers — submitting its metadata and its self-signed certificate fingerprint — and receives an access token (stored encrypted on-device).
-3. Devices in the same swarm find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. No relay exists; media flows only device-to-device.
+1. Each media server keeps its own list of approved devices (a **swarm** in the code). Servers are independent of one another; a TV can use several and shows them as one library.
+2. The TV shows an 8-digit code and the server's owner approves it. The TV registers — submitting its metadata and its self-signed certificate fingerprint — and receives an access token (stored encrypted on-device).
+3. A server and its approved devices find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. No relay exists; media flows only device-to-device.
 
 On the same LAN, STUN is optional: the media server advertises itself over mDNS, the TV client lists it automatically, and a short-lived six-digit code establishes certificate trust the first time. Later LAN connections reuse that persisted trust and go directly over QUIC.
-4. Clients merge the catalogs of every server in their swarms (keyed on content fingerprints, so the same file on two servers is one entry with two sources) and pick the best source at play time. Direct play when the client can decode the file; otherwise the server transcodes to HLS with an adaptive bitrate ladder.
+4. Clients merge the catalogs of every server that approved them (keyed on content fingerprints, so the same file on two servers is one entry with two sources) and pick the best source at play time. Direct play when the client can decode the file; otherwise the server transcodes to HLS with an adaptive bitrate ladder.
 
 Full protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md). Whole-system, audience-switching walkthrough (devices, media server, STUN server, LAN, security, technology choices, and the test strategy — toggle **User / Engineer**): [docs/guide/index.html](docs/guide/index.html), open it in a browser. Design lineage: patterns ported from [Batocera Fleet Federation / Batocera.Drone](../batocera-fleet-federation/) (pairing/pinning, transport selection, library delta-sync, transcode sessions); originals of the recovered protocol references are in [docs/reference/](docs/reference/).
 
@@ -150,7 +153,7 @@ stops it, and `launchctl bootout gui/$UID/app.swarm.server` stops the service.
 The library, TV pairings, and settings carry over (same `<app data dir>`). It
 is LAN-only; internet access still needs a compiled-in `SWARM_RENDEZVOUS_URL`.
 
-The desktop app persists media, scraper, streaming, transcoding, and AI settings in `<app data dir>/settings.json`. Technical overrides are `SWARM_PEER_BIND`, `SWARM_RENDEZVOUS_URL` (the public SWARM service, which can also be compiled into a release), `SWARM_MAX_UPLOAD_MBPS`, `SWARM_UPLOAD_RESERVE_PERCENT`, `SWARM_MAX_STREAMS`, `SWARM_FFMPEG_PATH`, `SWARM_FFPROBE_PATH`, `SWARM_TRANSCODING_DISABLED`, `SWARM_VIDEO_ENCODER`, `SWARM_MAX_TRANSCODE_HEIGHT`, and `SWARM_HLS_SEGMENT_SECONDS`.
+The desktop app persists media, scraper, streaming, transcoding, and AI settings in `<app data dir>/settings.json`. Technical overrides are `SWARM_PEER_BIND`, `SWARM_TRANSFER_BIND` (where [a move from another computer](docs/reference/server-move.md) arrives), `SWARM_RENDEZVOUS_URL` (the public SWARM service, which can also be compiled into a release), `SWARM_MAX_UPLOAD_MBPS`, `SWARM_UPLOAD_RESERVE_PERCENT`, `SWARM_MAX_STREAMS`, `SWARM_FFMPEG_PATH`, `SWARM_FFPROBE_PATH`, `SWARM_TRANSCODING_DISABLED`, `SWARM_VIDEO_ENCODER`, `SWARM_MAX_TRANSCODE_HEIGHT`, and `SWARM_HLS_SEGMENT_SECONDS`.
 
 On macOS and Windows, use **Connect SMB** during setup or under
 **Settings → Media roots**. Enter the NAS hostname, share name, and optional
@@ -281,12 +284,24 @@ use the beta channel. Each release includes these installers:
 - **macOS** — disk images for Apple Silicon and Intel
 
 GitHub publishes the release after all four builds are ready and the updater
-manifest contains their package signatures. The **Software update** card can
-notify you about a new version or install it automatically when playback is
-idle. Fire TV client updates are delivered through the Amazon Appstore.
+manifest contains their package signatures. SWARM checks the latest release
+at startup and every six hours. In **Notify me** mode, **Upgrade** appears
+above every tab. It downloads the signed update and restarts SWARM when
+playback and transcoding are idle. Stable installations check Stable releases.
+Beta installations also check for newer Beta releases. **Settings → Software
+update → Check now** lists recent Stable and Beta versions for manual selection.
 
-macOS builds are **not** notarized (self-signed only); a fresh `.dmg` install
-needs one right-click → Open, but in-place updates of an approved app do not.
+In **Automatically** mode, the banner appears after the update is staged.
+On macOS and Linux the new version takes effect at the next restart. On
+Windows, use **Quit SWARM** in the system tray to apply the downloaded update
+when idle, then open SWARM again. Tauri uses the package matching the
+installation (NSIS or MSI on Windows, AppImage, DEB or RPM on Linux). DEB and
+RPM updates need package-manager privileges and can also be installed with
+the system package manager. Fire TV client updates arrive through the Amazon
+Appstore.
+
+The macOS release workflow signs and notarizes the application when Apple
+Developer ID signing is configured.
 
 One-time setup: `scripts/ci/generate-signing-material.sh` generates the macOS
 certificate, the server updater keypair, and the Android upload keystore, and

@@ -63,8 +63,8 @@ impl IntoResponse for AppError {
 }
 
 impl From<sqlx::Error> for AppError {
-    fn from(err: sqlx::Error) -> Self {
-        tracing::error!(error = %err, "database error");
+    fn from(_err: sqlx::Error) -> Self {
+        tracing::error!("rendezvous database operation failed");
         AppError::internal("database error")
     }
 }

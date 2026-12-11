@@ -54,6 +54,7 @@ that specified it.
 | `ContinuePlaybackLifecycleUatTest` | Playback lifecycle | Continue Watching save/resume/completion removal, persisted restoration, server release acknowledgement, audio/subtitle choice, browse-preview movement and preview-to-play |
 | `KidModeUatTest` | Kid Mode | PIN setup, content-kind gating, wrong/correct PIN behavior, disabling Kid Mode, and persistence across a fresh Activity and ViewModel |
 | `EndOfMediaUatTest` | End of media | Continue-overlay Play Now/Cancel behavior and automatic music-track advance at end of media |
+| `MyServersUatTest` | My Servers (opt-in) | A server's actions on the SWARM page: Remove asks first, and Cancel keeps the server. Not in the suite's default list; run it with `--test MyServersUatTest` |
 | `ResilienceUatTest` | Resilience (opt-in) | Catalog and playback transport interruption/recovery; kept out of the default deterministic suite and run by `scripts/tests/tv_uat_resilience_suite.sh` |
 
 The canonical, current scenario matrix is in `scripts/tests/TV_TESTING.md`; update

@@ -31,7 +31,8 @@ use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use swarm_core::rest::{
     DesktopAccount, DesktopAuthStartRequest, DesktopAuthStartResponse, DesktopAuthStatus,
-    DesktopAuthTokenRequest, DesktopAuthTokenResponse,
+    DesktopAuthTokenRequest, DesktopAuthTokenResponse, MoveProofRequest, MoveProofResponse,
+    MoveProofStatus, MoveRole,
 };
 use utoipa::ToSchema;
 
@@ -39,6 +40,10 @@ use utoipa::ToSchema;
 type FlowRow = (String, Option<String>, i64, String, String, String, String);
 
 const FLOW_TTL_SECS: i64 = 600;
+const MOVE_PROOF_TTL_SECS: i64 = 600;
+/// Live move checks one account may hold, so a signed-in client cannot fill
+/// the table.
+const MOVE_PROOFS_PER_ACCOUNT: i64 = 32;
 
 fn bounded(value: &str, max: usize, field: &'static str) -> ApiResult<String> {
     let value = value.trim();
@@ -357,6 +362,72 @@ pub async fn logout(
     Ok(Json(StatusResponse {
         status: "ok".into(),
     }))
+}
+
+#[utoipa::path(post, path = "/api/v1/desktop-auth/move-proof", request_body = MoveProofRequest,
+    responses((status = 200, body = MoveProofResponse), (status = 401, body = swarm_core::rest::ApiError)),
+    security(("bearerAuth" = [])), tag = "desktop sign-in")]
+/// Moving a media server: both computers call this with their own sign-in and
+/// the id of the encrypted session between them, and the service says whether
+/// the two sign-ins belong to one account. Neither computer sees the other's
+/// token or account. The caller only ever learns about a session whose id it
+/// already knows, and that id is derived from the session's secret.
+pub async fn move_proof(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(req): Json<MoveProofRequest>,
+) -> ApiResult<Json<MoveProofResponse>> {
+    let user = resolve_desktop_token(&state, bearer(&headers)?).await?;
+    if req.session.len() != 64 || !req.session.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::bad_request(
+            "invalid_session",
+            "session must be 64 hexadecimal characters",
+        ));
+    }
+    let session = token_hash(&req.session.to_ascii_lowercase());
+    let (role, other) = match req.role {
+        MoveRole::Source => ("source", "destination"),
+        MoveRole::Destination => ("destination", "source"),
+    };
+    let ts = now();
+    sqlx::query("DELETE FROM server_move_proofs WHERE expires_at < $1")
+        .bind(ts)
+        .execute(&state.db)
+        .await?;
+    // The first sign-in to claim a side of the session keeps it; a later one
+    // cannot replace it.
+    sqlx::query(
+        "INSERT INTO server_move_proofs (session_hash, role, user_id, expires_at) \
+         SELECT $1, $2, $3, $4 \
+         WHERE (SELECT COUNT(*) FROM server_move_proofs WHERE user_id = $3) < $5 \
+         ON CONFLICT (session_hash, role) DO NOTHING",
+    )
+    .bind(&session)
+    .bind(role)
+    .bind(&user.user_id)
+    .bind(ts + MOVE_PROOF_TTL_SECS)
+    .bind(MOVE_PROOFS_PER_ACCOUNT)
+    .execute(&state.db)
+    .await?;
+    let sides: Vec<(String, String)> =
+        sqlx::query_as("SELECT role, user_id FROM server_move_proofs WHERE session_hash = $1")
+            .bind(&session)
+            .fetch_all(&state.db)
+            .await?;
+    let side = |wanted: &str| {
+        sides
+            .iter()
+            .find(|(role, _)| role == wanted)
+            .map(|(_, user_id)| user_id == &user.user_id)
+    };
+    let status = match (side(role), side(other)) {
+        // Over the per-account limit: the row was never written.
+        (None, _) => return Err(AppError::too_many_requests()),
+        (Some(false), _) | (_, Some(false)) => MoveProofStatus::Mismatched,
+        (Some(true), None) => MoveProofStatus::Waiting,
+        (Some(true), Some(true)) => MoveProofStatus::Matched,
+    };
+    Ok(Json(MoveProofResponse { status }))
 }
 
 #[derive(Serialize, ToSchema)]

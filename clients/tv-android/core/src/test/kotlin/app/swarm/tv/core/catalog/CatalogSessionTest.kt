@@ -125,6 +125,135 @@ class CatalogSessionTest {
         proxy.close()
     }
 
+    private fun oneMovieServer(id: String) = SwarmDevice(
+        deviceId = id,
+        name = id,
+        deviceType = DeviceType.SERVER,
+        certFingerprint = id.padEnd(64, '0'),
+        online = true,
+    )
+
+    private fun oneMovie(id: String) = CatalogManifest(
+        thumbprint = "v1-$id",
+        entries = listOf(
+            CatalogEntry(entryKey = "key-$id", fingerprint = "fp-$id", kind = MediaKind.MOVIE, title = "Movie $id", size = 1),
+        ),
+    )
+
+    @Test
+    fun `refresh shows one server's library while another is still loading`() = runBlocking {
+        val releaseA = java.util.concurrent.CountDownLatch(1)
+        val progress = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val proxy = PeerLoopbackProxy.start()
+        val identity = TestIdentity.generate()
+
+        CatalogSession(proxy, directConnector = { device, _, _ ->
+            if (device.deviceId == "a") {
+                releaseA.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                null
+            } else {
+                CatalogConnection(oneMovie("b"))
+            }
+        }).use { session ->
+            val result = session.refresh(
+                listOf(oneMovieServer("a"), oneMovieServer("b")),
+                identity.certificate,
+                identity.privateKey,
+            ) { soFar ->
+                progress += soFar.entries.map { it.entry.title }
+                releaseA.countDown()
+            }
+
+            assertEquals(listOf(listOf("Movie b")), progress)
+            assertEquals(listOf("Movie b"), result.entries.map { it.entry.title })
+            assertEquals(listOf("a"), result.unreachable.map { it.deviceId })
+        }
+        proxy.close()
+    }
+
+    @Test
+    fun `a stored library stays in view while its server is still loading`() = runBlocking {
+        val releaseA = java.util.concurrent.CountDownLatch(1)
+        val progress = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val cache = object : CatalogCache {
+            override suspend fun load(serverId: String) = oneMovie("a").takeIf { serverId == "a" }
+            override suspend fun store(serverId: String, manifest: CatalogManifest) = Unit
+        }
+        val proxy = PeerLoopbackProxy.start()
+        val identity = TestIdentity.generate()
+
+        CatalogSession(proxy, cache, directConnector = { device, _, _ ->
+            if (device.deviceId == "a") {
+                releaseA.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                null
+            } else {
+                CatalogConnection(oneMovie("b"))
+            }
+        }).use { session ->
+            session.refresh(
+                listOf(oneMovieServer("a"), oneMovieServer("b")),
+                identity.certificate,
+                identity.privateKey,
+            ) { soFar ->
+                progress += soFar.entries.map { it.entry.title }
+                releaseA.countDown()
+            }
+
+            assertEquals(listOf(listOf("Movie a", "Movie b")), progress)
+        }
+        proxy.close()
+    }
+
+    @Test
+    fun `a server that runs out of time does not cost the others theirs`() = runBlocking {
+        val proxy = PeerLoopbackProxy.start()
+        val identity = TestIdentity.generate()
+
+        CatalogSession(proxy, directConnector = { device, _, _ ->
+            if (device.deviceId == "a") StallingCatalogConnection() else CatalogConnection(oneMovie("b"))
+        }).use { session ->
+            val result = session.refresh(
+                listOf(oneMovieServer("a"), oneMovieServer("b")),
+                identity.certificate,
+                identity.privateKey,
+                serverTimeoutMs = 300,
+            )
+
+            assertEquals(listOf("Movie b"), result.entries.map { it.entry.title })
+            assertEquals(listOf("a"), result.failures.map { it.device.deviceId })
+        }
+        proxy.close()
+    }
+
+    @Test
+    fun `forgetting a server drops its library and no other`() = runBlocking {
+        val removed = mutableListOf<String>()
+        val cache = object : CatalogCache {
+            override suspend fun load(serverId: String): CatalogManifest? = null
+            override suspend fun store(serverId: String, manifest: CatalogManifest) = Unit
+            override suspend fun remove(serverId: String) {
+                removed += serverId
+            }
+        }
+        val proxy = PeerLoopbackProxy.start()
+        val identity = TestIdentity.generate()
+        val servers = listOf(oneMovieServer("a"), oneMovieServer("b"))
+
+        CatalogSession(proxy, cache, directConnector = { device, _, _ ->
+            CatalogConnection(oneMovie(device.deviceId))
+        }).use { session ->
+            session.refresh(servers, identity.certificate, identity.privateKey)
+            session.forget("a")
+
+            assertEquals(listOf("a"), removed)
+            assertEquals(
+                listOf("Movie b"),
+                session.cachedEntries(servers, identity.certificate, identity.privateKey).map { it.entry.title },
+            )
+        }
+        proxy.close()
+    }
+
     @Test
     fun `refresh abandons a stalled manifest fetch and recovers on the next attempt`() = runBlocking {
         // Regression coverage for #100: the initial Browse load failed with a

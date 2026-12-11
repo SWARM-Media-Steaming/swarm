@@ -36,12 +36,13 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
-          --health-timeout 3s
+          --health-timeout 5s
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -58,8 +59,14 @@ jobs:
           terraform -chdir=deploy/terraform/digitalocean fmt -check
           terraform -chdir=deploy/terraform/digitalocean init -backend=false -input=false -lockfile=readonly
           terraform -chdir=deploy/terraform/digitalocean validate
+          terraform -chdir=deploy/terraform/digitalocean/platform fmt -check
+          terraform -chdir=deploy/terraform/digitalocean/platform init -backend=false -input=false
+          terraform -chdir=deploy/terraform/digitalocean/platform validate
           helm lint deploy/stun-server/chart deploy/landing/chart
+          helm lint deploy/stun-server/chart --set platform.enabled=true
           node --check deploy/landing/site/app.js
+          node --check apps/stun-server/static/app.js
+          node --check apps/stun-server/static/admin.js
       - name: Install system dependencies for keyring/dbus
         run: |
           sudo apt-get update
@@ -68,6 +75,10 @@ jobs:
         env:
           SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: cargo test --locked -p stun-server -p swarm-stun-client
+      - name: Test rendezvous and migration on isolated PostgreSQL
+        env:
+          SWARM_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
+        run: cargo test --locked -p stun-server
       - name: Build containers without publishing
         if: github.event_name == 'pull_request'
         run: |
@@ -131,6 +142,7 @@ jobs:
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
       SWARM_STUN_HOST: ${{ vars.SWARM_STUN_HOST }}
+      SWARM_POSTGRES_ENABLED: ${{ vars.SWARM_POSTGRES_ENABLED }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       TF_VAR_digitalocean_token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
@@ -210,6 +222,17 @@ jobs:
       - name: Sync STUN SMTP secret
         if: steps.settings.outputs.deploy == 'true'
         run: |
+          for setting in SWARM_SMTP_HOST SWARM_SMTP_PORT SWARM_SMTP_USERNAME \
+            SWARM_SMTP_PASSWORD SWARM_SMTP_STARTTLS SWARM_EMAIL_FROM; do
+            if [[ -z "${!setting-}" ]]; then
+              echo "::error::Configure $setting in GitHub Actions secrets."
+              exit 1
+            fi
+          done
+          if [[ "$SWARM_SMTP_PORT" == "465" && "$SWARM_SMTP_STARTTLS" != "false" ]]; then
+            echo "::error::Port 465 uses implicit TLS. Set SWARM_SMTP_STARTTLS to false."
+            exit 1
+          fi
           before="$(kubectl -n swarm get secret swarm-stun-smtp -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
           kubectl -n swarm create secret generic swarm-stun-smtp \
             --from-literal=SWARM_SMTP_HOST="$SWARM_SMTP_HOST" \
@@ -256,6 +279,7 @@ jobs:
             deployment/swarm-stun --timeout=5m
           kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
           python3 deploy/stun-server/scripts/probe.py "$SWARM_STUN_HOST" --expected-ip "$SWARM_STUN_IP" --timeout 300
+          curl --fail --silent --retry 3 --retry-all-errors --max-time 5 "https://$SWARM_STUN_HOST/ready"
       - name: Verify landing page rollout and HTTPS
         if: ${{ !cancelled() && steps.applications.outcome == 'success' }}
         run: |

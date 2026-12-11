@@ -1,0 +1,49 @@
+{{- if .Values.platform.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: swarm-postgres-migrations
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ required "image is required" .Values.image | quote }}
+          args: [--migrate-postgres]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: SWARM_POSTGRES_MIGRATION_URL
+              valueFrom:
+                secretKeyRef:
+                  name: swarm-postgres-migration
+                  key: url
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/swarm/postgres
+              readOnly: true
+      volumes:
+        - name: database-ca
+          secret:
+            secretName: swarm-postgres-ca
+{{- end }}

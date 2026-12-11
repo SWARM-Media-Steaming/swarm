@@ -483,7 +483,7 @@
   <h2>Glossary</h2>
   <table class="grid">
     <tr><th>Term</th><th>Meaning</th></tr>
-    <tr><td><strong>Swarm</strong></td><td>A private group of your devices that are allowed to see each other and share catalogs.</td></tr>
+    <tr><td><strong>Swarm</strong></td><td>The private network connecting your devices to the media servers that approved them. Each server keeps its own list of devices, and one device can use several servers.</td></tr>
     <tr><td><strong>Media server</strong></td><td>The desktop app on the computer that holds your media and streams it out.</td></tr>
     <tr><td><strong>STUN / rendezvous server</strong></td><td>The small hosted service that helps devices discover each other and punch through home routers. Also issues short-lived TV approval codes.</td></tr>
     <tr><td><strong>Hole punching</strong></td><td>A standard technique where two devices behind home routers each send packets outward at the same moment so their routers let the other side's packets back in — creating a direct path with no middle server.</td></tr>
@@ -523,8 +523,8 @@
     </div>
     <div class="card">
       <h3>Your browser <span class="pill done">shipping</span></h3>
-      <p class="meta">Optional account web UI on the STUN server for creating a swarm and join
-      codes. Media servers now provision their own swarms, so this is mostly a fallback.</p>
+      <p class="meta">Optional account web UI on the STUN server. Media servers keep their own
+      device lists, so this is mostly a fallback.</p>
     </div>
   </div>
 
@@ -589,6 +589,7 @@ docs/                      PROTOCOL.md, this guide, recovered reference implemen
       WebVTT tracks then appear in the TV player's normal subtitle controls.</p>
     <h4>Technical overrides (env vars)</h4>
 <pre><code>SWARM_PEER_BIND              peer transport bind address
+SWARM_TRANSFER_BIND          where a server moved from another computer arrives (default :8548)
 SWARM_RENDEZVOUS_URL         public STUN service URL (can be compiled into a release)
 SWARM_MAX_UPLOAD_MBPS        upload ceiling (default 10)
 SWARM_UPLOAD_RESERVE_PERCENT headroom kept out of the streaming pool (default 90, capped 90)
@@ -617,6 +618,12 @@ SWARM_TRANSCODING_DISABLED   disable HLS, keep compatible direct play</code></pr
       <li>The TV opens your library. Pick something and play. If it stutters on your connection the
         picture quality steps down automatically and recovers when the network frees up.</li>
     </ol>
+    <h4>Using more than one media server</h4>
+    <p>A TV can use several servers, at home or elsewhere, and shows them as one library. A title
+      two servers both have appears once. Open the settings button on the browse page to see
+      <strong>My Servers</strong>, where you can add a server, disconnect one for a while, or remove
+      it. Each server approves the TV separately, so adding or removing one never affects another.
+      If a server can't be reached, the rest keep working.</p>
   </div>
   <div data-audience="engineer">
     <ul>
@@ -893,9 +900,9 @@ SWARM_TRANSCODING_DISABLED   disable HLS, keep compatible direct play</code></pr
       <tr><th>Concern</th><th>How SWARM handles it</th></tr>
       <tr><td>Someone intercepting a stream</td><td>Every media connection is encrypted (TLS 1.3 over QUIC). Devices only accept a connection from the exact certificate they recorded when first paired.</td></tr>
       <tr><td>The hosted server being compromised</td><td>It never carries media and holds nothing that could decrypt it. It stores only hashes of codes and tokens, so a database leak doesn't expose usable secrets.</td></tr>
-      <tr><td>A stranger's device joining your swarm</td><td>Devices join only by redeeming a short-lived, single-use code that you generate, and — for a TV — you still approve the specific device by name afterward.</td></tr>
+      <tr><td>A stranger's device using your server</td><td>A device gets in only with a short-lived, single-use code, and you approve it by name. Approval on one server gives no access to any other. You can see and remove approved devices under <strong>My Devices</strong> in the media server app.</td></tr>
       <tr><td>A malicious page on your Wi-Fi</td><td>The local pairing endpoint rejects browser-originated requests and anything off your local network, and rate-limits attempts.</td></tr>
-      <tr><td>Your access token being stolen off a device</td><td>It's stored in the OS keychain / Android Keystore (encrypted at rest). You can revoke any device instantly from the media server.</td></tr>
+      <tr><td>Your access token being stolen off a device</td><td>It's stored in the OS keychain / Android Keystore (encrypted at rest). You can remove any device from the media server's <strong>My Devices</strong> page.</td></tr>
       <tr><td>Your NAS password</td><td>The operating system handles SMB credentials. SWARM saves the media location.</td></tr>
     </table>
   </div>
@@ -1085,7 +1092,7 @@ SWARM_TRANSCODING_DISABLED   disable HLS, keep compatible direct play</code></pr
       <tr><td>Rust workspace + shared <code>swarm-core</code></td><td>One memory-safe language for the security-sensitive core; contracts defined once, no I/O in the contract crate; single static binaries.</td></tr>
       <tr><td>Tauri for the media server (vs Electron)</td><td>Native Rust core with a small web UI; far smaller footprint; the GUI process can own <code>ServerCore</code> directly.</td></tr>
       <tr><td>QUIC — <code>quinn</code> (Rust), <code>kwik</code> (Kotlin)</td><td>UDP-based (hole-punch friendly), TLS&nbsp;1.3 built in, multiplexed streams, connection migration. <code>kwik</code> pinned at 0.10.3 — 0.11 didn't fix the real issue (a loopback-only <code>LossDetector</code> assertion), which was the test harness enabling JVM assertions kwik never ships under.</td></tr>
-      <tr><td>Self-signed device certs + fingerprint pinning (TOFU)</td><td>No CA infrastructure for a P2P mesh; authorization is "shares a swarm AND matches the pinned fingerprint", checked at QUIC accept.</td></tr>
+      <tr><td>Self-signed device certs + fingerprint pinning (TOFU)</td><td>No CA infrastructure for a P2P mesh; authorization is "shares a swarm AND matches the pinned fingerprint", checked at QUIC accept. Servers accept devices only, never each other.</td></tr>
       <tr><td>Compose for TV + Media3/ExoPlayer</td><td>The standard, supported Fire TV stack; D-pad focus model; hardware-accelerated decode; HLS demuxer that needs no custom negotiation.</td></tr>
       <tr><td>H.264 High/4.1 + AAC, fMP4/CMAF HLS</td><td>Every target client hardware- or natively-decodes it; removes the "which lower-bandwidth codec" question entirely. Verified on real Fire TV hardware.</td></tr>
       <tr><td>SQLite via <code>sqlx</code> (STUN service, media server state, job queues)</td><td>Embedded, zero-admin, transactional; good enough for the row counts involved; relational schema for durable background jobs + checkpoints.</td></tr>

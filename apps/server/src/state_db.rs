@@ -40,6 +40,7 @@ pub struct LocalPeerRecord {
     pub fingerprint: String,
     pub name: String,
     pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
 }
 
 /// An HTTP-only paired device (no cert/mTLS — Roku-class clients, see
@@ -51,6 +52,7 @@ pub struct HttpMediaDeviceRecord {
     pub token_hash: String,
     pub name: String,
     pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,17 +288,18 @@ impl StateDb {
     }
 
     pub async fn local_peers(&self) -> sqlx::Result<Vec<LocalPeerRecord>> {
-        let rows: Vec<(String, String, i64)> = sqlx::query_as(
-            "SELECT fingerprint, name, paired_at FROM local_peer ORDER BY paired_at DESC",
+        let rows: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT fingerprint, name, paired_at, last_seen_at FROM local_peer ORDER BY paired_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(fingerprint, name, paired_at)| LocalPeerRecord {
+            .map(|(fingerprint, name, paired_at, last_seen_at)| LocalPeerRecord {
                 fingerprint,
                 name,
                 paired_at,
+                last_seen_at,
             })
             .collect())
     }
@@ -337,17 +340,18 @@ impl StateDb {
     }
 
     pub async fn http_media_devices(&self) -> sqlx::Result<Vec<HttpMediaDeviceRecord>> {
-        let rows: Vec<(String, String, i64)> = sqlx::query_as(
-            "SELECT token_hash, name, paired_at FROM http_media_device ORDER BY paired_at DESC",
+        let rows: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT token_hash, name, paired_at, last_seen_at FROM http_media_device ORDER BY paired_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(token_hash, name, paired_at)| HttpMediaDeviceRecord {
+            .map(|(token_hash, name, paired_at, last_seen_at)| HttpMediaDeviceRecord {
                 token_hash,
                 name,
                 paired_at,
+                last_seen_at,
             })
             .collect())
     }
@@ -388,9 +392,32 @@ impl StateDb {
 
     /// `(fingerprint, name)` pairs, ordered by name.
     pub async fn swarm_dependents(&self) -> sqlx::Result<Vec<(String, String)>> {
-        sqlx::query_as("SELECT fingerprint, name FROM swarm_dependent_device ORDER BY name, fingerprint")
-            .fetch_all(&self.pool)
-            .await
+        sqlx::query_as(
+            "SELECT fingerprint, name FROM swarm_dependent_device ORDER BY name, fingerprint",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Forgets one device without refreshing how old the others' entries are.
+    pub async fn remove_swarm_dependent(&self, fingerprint: &str) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM swarm_dependent_device WHERE fingerprint = ?")
+            .bind(fingerprint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn cached_swarm_dependents(&self, max_age: i64) -> sqlx::Result<Vec<(String, i64)>> {
+        let timestamp = now();
+        sqlx::query_as(
+            "SELECT fingerprint, updated_at FROM swarm_dependent_device
+             WHERE updated_at > ? AND updated_at <= ?",
+        )
+        .bind(timestamp - max_age)
+        .bind(timestamp)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Forgets the saved SWARM service link and its swarm memberships.

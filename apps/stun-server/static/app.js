@@ -136,6 +136,10 @@ function pendingDesktopFlow() {
   return sessionStorage.getItem("swarm-desktop-flow");
 }
 
+function pendingEnrollment() {
+  return sessionStorage.getItem("swarm-enroll");
+}
+
 // One-shot hash tokens from emails and provider redirects are consumed
 // here, then replaced with a normal route.
 async function consumeHashTokens() {
@@ -152,6 +156,11 @@ async function consumeHashTokens() {
   if (desktop) {
     sessionStorage.setItem("swarm-desktop-flow", desktop[1]);
     history.replaceState(null, "", "#/desktop");
+  }
+  const enroll = hash.match(/^enroll=([0-9a-f]{64})$/);
+  if (enroll) {
+    sessionStorage.setItem("swarm-enroll", enroll[1]);
+    history.replaceState(null, "", "#/dashboard");
   }
   const oauthError = hash.match(/^oauth_error=([a-z_]+)$/);
   if (oauthError) {
@@ -188,6 +197,7 @@ async function route() {
   $("#nav-signed-out").hidden = signedIn;
   if (!signedIn) {
     $("#desktop-hint").hidden = !pendingDesktopFlow();
+    $("#enroll-hint").hidden = !pendingEnrollment();
     renderSso();
     showView("auth");
     return;
@@ -355,7 +365,43 @@ function desktopDone(flow) {
 
 // ---------- dashboard ----------
 
+// Linking a media server always takes a click here, so a link someone else
+// sent can't register a server to this account.
+function renderEnrollment() {
+  $("#enroll-banner").hidden = !pendingEnrollment();
+  $("#enroll-confirm").hidden = !session.email_verified;
+  $("#enroll-status").textContent = session.email_verified
+    ? `Link this media server to ${session.email}?`
+    : "Confirm your email, then return to this tab to finish linking your media server.";
+}
+
+$("#enroll-confirm").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await api("/api/platform/v1/enrollments/claim", { method: "POST", body: { token: pendingEnrollment() } });
+    sessionStorage.removeItem("swarm-enroll");
+    toast("Media server linked to your account.", "success");
+    renderEnrollment();
+  } catch (err) { toast(err.message, "error"); } finally { button.disabled = false; }
+});
+
+$("#enroll-dismiss").addEventListener("click", () => {
+  sessionStorage.removeItem("swarm-enroll");
+  renderEnrollment();
+});
+
+// The email may have been confirmed in another tab.
+window.addEventListener("focus", async () => {
+  if (!pendingEnrollment() || !session.authenticated || session.email_verified) return;
+  try {
+    await refreshSession();
+    await route();
+  } catch (err) { toast(err.message, "error"); }
+});
+
 async function renderDashboard() {
+  renderEnrollment();
   $("#verify-banner").hidden = session.email_verified !== false;
   $("#dash-devices").innerHTML = `<div class="loading">Loading…</div>`;
   const [{ swarms }, { devices }] = await Promise.all([
@@ -426,7 +472,7 @@ document.addEventListener("click", async (event) => {
   if (!target) return;
   try {
     if (target.dataset.revoke) {
-      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "It loses access right away and must be set up again to reconnect.", "Sign out device")) return;
+      if (!await confirmAction(`Sign out ${target.dataset.name}?`, "It loses access to your media servers right away and must be set up again to reconnect. Media servers that belong to other people are not affected.", "Sign out device")) return;
       await api(`/api/v1/devices/${encodeURIComponent(target.dataset.revoke)}`, { method: "DELETE" });
       toast(`${target.dataset.name} was signed out.`, "success");
       await renderDashboard();
@@ -484,7 +530,97 @@ async function renderAccount() {
       <button type="button" class="button small danger" data-desktop-revoke="${esc(s.id)}" data-name="${esc(s.device_name)}">Sign out</button>
     </div>`).join("")
     : `<div class="empty">No computers yet. Open the SWARM media server app to sign in.</div>`;
+
+  $("#delete-account").disabled = !session.has_password;
+  $("#delete-password").disabled = !session.has_password;
+  $("#delete-hint").textContent = session.has_password
+    ? "Enter your password to delete your account, its swarms, and its server registrations."
+    : "Set a password above before deleting your account.";
+  const [servers, preferences] = await Promise.all([
+    api("/api/platform/v1/servers"),
+    api("/api/platform/v1/preferences"),
+  ]);
+  $("#analytics-preference").checked = preferences.analytics;
+  renderPlatformServers(servers);
 }
+
+const isoFromSeconds = (secs) => (secs ? new Date(secs * 1000).toISOString() : null);
+
+function renderPlatformServers(servers) {
+  const list = $("#platformServers");
+  list.innerHTML = servers.length ? "" : `<div class="empty">No linked servers. In the media server app, open Swarm and choose Link this server.</div>`;
+  for (const server of servers) {
+    const path = `/api/platform/v1/servers/${encodeURIComponent(server.id)}`;
+    const online = server.heartbeat_at && Date.now() / 1000 - server.heartbeat_at < 180;
+    const card = document.createElement("details");
+    card.innerHTML = `<summary>${status(online)} ${esc(server.name)} <span class="subtle">· last heartbeat ${esc(ago(isoFromSeconds(server.heartbeat_at)))}</span></summary>
+      <div class="list" data-server-devices style="margin: 10px 0"></div>
+      <form class="inline-form" style="margin-bottom: 10px">
+        <input type="text" value="${esc(server.name)}" maxlength="64" required aria-label="Server name" />
+        <button class="button small secondary" type="submit">Rename</button>
+        <button class="button small danger" type="button" data-remove>Remove</button>
+      </form>`;
+    const run = (action) => async (event) => {
+      event.preventDefault();
+      try { await action(); } catch (err) { toast(err.message, "error"); }
+    };
+    $("form", card).addEventListener("submit", run(async () => {
+      await api(path, { method: "PUT", body: { name: $("input", card).value } });
+      await renderAccount();
+    }));
+    $("[data-remove]", card).addEventListener("click", run(async () => {
+      if (!await confirmAction(`Remove ${server.name}?`, "It leaves your account. Its existing TV pairings stay in place.", "Remove server")) return;
+      await api(path, { method: "DELETE" });
+      await renderAccount();
+    }));
+    card.addEventListener("toggle", run(async () => {
+      if (!card.open) return;
+      const [devices, stats] = await Promise.all([api(`${path}/devices`), api(`${path}/statistics`)]);
+      const box = $("[data-server-devices]", card);
+      box.innerHTML = `<p class="subtle">Optional metrics, last 7 days · ${plural(stats.connections, "connection")} · ${plural(Math.round(stats.duration_seconds / 60), "minute")}</p>`
+        + (devices.length ? "" : `<p class="subtle">No remote devices paired.</p>`);
+      for (const device of devices) {
+        const row = document.createElement("div");
+        row.className = "item";
+        row.innerHTML = `${deviceIcon("client")}
+          <div><div class="item-title">${esc(device.name)} · ${device.online ? "Online" : "Offline"}</div>
+            <div class="item-meta">last seen ${esc(ago(isoFromSeconds(device.last_seen_at)))}</div></div>
+          <button type="button" class="button small danger">Revoke</button>`;
+        $("button", row).addEventListener("click", run(async () => {
+          if (!await confirmAction(`Revoke ${device.name}?`, "It loses access to this server right away.", "Revoke device")) return;
+          await api(`${path}/devices/${encodeURIComponent(device.id)}`, { method: "DELETE" });
+          row.remove();
+        }));
+        box.append(row);
+      }
+    }));
+    list.append(card);
+  }
+}
+
+$("#analytics-preference").addEventListener("change", async (event) => {
+  const box = event.currentTarget;
+  box.disabled = true;
+  try {
+    await api("/api/platform/v1/preferences", { method: "PUT", body: { analytics: box.checked } });
+  } catch (err) {
+    box.checked = !box.checked;
+    toast(err.message, "error");
+  } finally { box.disabled = false; }
+});
+
+$("#delete-account-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!await confirmAction("Delete your account?", "This permanently removes your account, its swarms, and its server registrations.", "Delete account")) return;
+  try {
+    await api("/api/v1/auth/account", { method: "DELETE", body: { password: $("#delete-password").value } });
+    $("#delete-password").value = "";
+    toast("Account deleted.", "success");
+    session = { authenticated: false };
+    history.replaceState(null, "", "#/");
+    await route();
+  } catch (err) { toast(err.message, "error"); }
+});
 
 $("#password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -719,7 +855,7 @@ async function handleAdminAction(el) {
       return;
     }
     if (el.dataset.deviceRevoke) {
-      if (!await confirmAction(`Revoke ${el.dataset.name}?`, "Its access stops immediately and it leaves every swarm.", "Revoke device")) return;
+      if (!await confirmAction(`Revoke ${el.dataset.name}?`, "Its access to every media server stops immediately.", "Revoke device")) return;
       await api(`/api/v1/admin/devices/${encodeURIComponent(el.dataset.deviceRevoke)}`, { method: "DELETE" });
       toast(`${el.dataset.name} was revoked.`, "success");
     } else {

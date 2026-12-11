@@ -277,37 +277,72 @@ pub async fn devices(
     let devices = rows
         .into_iter()
         .map(
-            |(device_id, name, device_type, cert_fingerprint, last_seen_at)| SwarmDevice {
-                online: state.hub.is_online(&device_id),
-                metadata: metadata.remove(&device_id).unwrap_or_default(),
-                device_id,
-                name,
-                device_type: parse_device_type(&device_type),
-                cert_fingerprint,
-                last_seen_at: last_seen_at.map(rfc3339),
+            |(device_id, name, device_type, cert_fingerprint, last_seen_at)| {
+                let mut metadata = metadata.remove(&device_id).unwrap_or_default();
+                if let Some(address) = state.hub.peer_addr(&device_id) {
+                    metadata.insert("peer_addr".into(), address);
+                }
+                SwarmDevice {
+                    online: state.hub.is_online(&device_id),
+                    metadata,
+                    device_id,
+                    name,
+                    device_type: parse_device_type(&device_type),
+                    cert_fingerprint,
+                    last_seen_at: last_seen_at.map(rfc3339),
+                }
             },
         )
         .collect();
     Ok(Json(SwarmDevicesResponse { swarm, devices }))
 }
 
-/// A device leaves one swarm it belongs to, without touching its other
-/// memberships or its access token — symmetric with `devices::join_swarm`.
-/// Self-only (mirrors `devices::patch_metadata`'s own-resource check): a
-/// device cannot be kicked from a swarm by another device, only by the
-/// swarm's owner deleting the whole swarm (`delete`, above).
+/// Take one device off one swarm, without touching its other memberships or
+/// its access token. Three callers may do it: the device itself, the media
+/// server that owns the swarm (removing a TV it approved), and the signed-in
+/// owner of the swarm in the browser. One client can never remove another.
+/// The removed device is not told over signaling: an error frame there would
+/// also abort connections it is opening to other people's servers.
 #[utoipa::path(delete, path = "/api/v1/swarms/{swarm_id}/devices/{device_id}",
     responses((status = 200, body = super::auth::StatusResponse)), security(("bearerAuth" = [])), tag = "swarms")]
 pub async fn leave(
     State(state): State<SharedState>,
+    jar: CookieJar,
     headers: HeaderMap,
     Path((swarm_id, device_id)): Path<(String, String)>,
 ) -> ApiResult<Json<super::auth::StatusResponse>> {
-    let device = require_device(&state, &headers).await?;
-    if device.device_id != device_id {
-        return Err(AppError::forbidden(
-            "a device may only remove its own swarm membership",
-        ));
+    let owner_device: Option<String> =
+        sqlx::query_scalar("SELECT owner_device_id FROM managed_swarm_owners WHERE swarm_id = $1")
+            .bind(&swarm_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        let device = require_device(&state, &headers).await?;
+        let owns_swarm = owner_device.as_deref() == Some(device.device_id.as_str());
+        if device.device_id != device_id && !owns_swarm {
+            return Err(AppError::forbidden(
+                "only the device itself or the swarm's media server may remove it",
+            ));
+        }
+    } else {
+        require_csrf(&jar, &headers)?;
+        let user = require_session(&state, &jar).await?;
+        let owned: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM swarms WHERE id = $1 AND (owner_user_id = $2 OR account_user_id = $2)",
+        )
+        .bind(&swarm_id)
+        .bind(&user.user_id)
+        .fetch_optional(&state.db)
+        .await?;
+        if owned.is_none() {
+            return Err(AppError::not_found("no such swarm"));
+        }
+        if owner_device.as_deref() == Some(device_id.as_str()) {
+            return Err(AppError::bad_request(
+                "owner_device",
+                "the media server that runs a swarm cannot be removed from it",
+            ));
+        }
     }
     sqlx::query("DELETE FROM swarm_devices WHERE swarm_id = $1 AND device_id = $2")
         .bind(&swarm_id)

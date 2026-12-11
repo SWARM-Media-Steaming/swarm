@@ -54,8 +54,8 @@
     <p class="eyebrow">YOUR PRIVATE MEDIA CLOUD</p>
     <h2>Welcome to SWARM</h2>
     <p class="tagline centered">Stream Whatever, Anywhere — Remote Media</p>
-    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to devices in your swarm.</p>
-    <p class="muted compact-help" data-macos-only>macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; App permissions.</p>
+    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to your TVs.</p>
+    <p class="muted compact-help" data-macos-only>macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; General.</p>
     <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then choose the mounted folder here.</p>
     <label for="onboardRootAssetType">Asset type</label>
     <select id="onboardRootAssetType">
@@ -67,8 +67,66 @@
     </select>
     <div class="onboarding-root-actions">
       <button id="chooseFolderBtn" class="primary-button"><i class="bi bi-folder2-open"></i>Choose media folder…</button>
+      <button id="onboardReceiveBtn" class="secondary-button"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i>Receive from another server…</button>
       <button id="onboardImportBtn" class="secondary-button"><i class="bi bi-upload"></i>Import a backup…</button>
       <button id="onboardNetworkRootBtn" class="secondary-button" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB…</button>
+    </div>
+  </div>
+  </div>
+</div>
+
+<div id="moveView" class="d-none">
+  <div class="onboarding-shell">
+  <div class="panel centered-card move-card">
+    <div class="onboarding-brand"><img src="badge.png" alt="" class="brand-mark"><span>SWARM SERVER</span></div>
+    <p class="eyebrow">MOVE YOUR SERVER</p>
+    <h2 id="moveTitle" tabindex="-1"></h2>
+    <p id="moveMessage" class="muted" role="status" aria-live="polite"></p>
+    <p id="moveNote" class="note d-none"></p>
+
+    <div id="moveCodeBox" class="account-code d-none">
+      <span class="muted">Code</span>
+      <strong id="moveCodeValue" class="mono"></strong>
+    </div>
+    <p id="moveCodeHelp" class="muted compact-help d-none"></p>
+
+    <div id="moveProgress" class="d-none">
+      <div id="moveProgressBar" class="progress-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><div id="moveProgressFill" class="progress-bar-fill"></div></div>
+      <p id="moveProgressText" class="muted compact-help"></p>
+    </div>
+
+    <div id="moveSendForm" class="move-form d-none">
+      <div id="moveReceiverList" class="onboarding-root-actions muted" aria-live="polite"></div>
+      <div class="onboarding-root-actions">
+        <button id="moveLookAgainBtn" class="text-button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Look again</button>
+      </div>
+      <label for="moveAddress">Address shown on the other computer</label>
+      <input id="moveAddress" placeholder="192.168.1.20" autocomplete="off" spellcheck="false">
+      <label for="moveCode">Code shown on the other computer</label>
+      <input id="moveCode" class="mono" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="off">
+      <p class="muted compact-help">Playback continues while SWARM copies your library, history, settings and paired devices. Your media files and share passwords are never copied.</p>
+    </div>
+
+    <div id="moveFolders" class="move-form d-none">
+      <div id="moveFolderList"></div>
+      <div class="row">
+        <button id="moveRecheckBtn" class="secondary-button compact"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Check again</button>
+      </div>
+      <div id="moveSkipFolders" class="d-none">
+        <label class="checkbox-label"><input id="moveSkipCheckbox" type="checkbox">Continue without the folders this computer cannot read</label>
+      </div>
+      <p id="moveSafetyNote" class="muted compact-help d-none">This computer already has a server. Its setup is kept, and you can go back to it in Settings.</p>
+    </div>
+
+    <div class="onboarding-root-actions">
+      <button id="moveSendBtn" class="primary-button d-none"><i class="bi bi-send" aria-hidden="true"></i>Copy to the other computer</button>
+      <button id="moveSwitchBtn" class="primary-button d-none"><i class="bi bi-check2" aria-hidden="true"></i>Switch to this computer…</button>
+      <button id="moveUseThisBtn" class="primary-button d-none"></button>
+      <button id="moveUseOtherBtn" class="secondary-button d-none"></button>
+      <button id="moveReceiveBackBtn" class="secondary-button d-none">Receive from another server…</button>
+      <button id="moveAgainBtn" class="primary-button d-none"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Try again</button>
+      <button id="moveCancelBtn" class="secondary-button d-none"><i class="bi bi-x-lg" aria-hidden="true"></i>Cancel</button>
+      <button id="moveCloseBtn" class="secondary-button d-none">Back</button>
     </div>
   </div>
   </div>
@@ -85,7 +143,7 @@
       <button id="tabBtn-media" class="nav-item tab-active" data-view-target="media" aria-label="Media" title="Media"><i class="bi bi-collection-play nav-icon"></i><span>Media</span></button>
       <button id="tabBtn-metrics" class="nav-item" data-view-target="metrics" aria-label="Metrics" title="Metrics"><i class="bi bi-speedometer2 nav-icon"></i><span>Metrics</span></button>
       <button id="tabBtn-settings" class="nav-item" data-view-target="settings" aria-label="Settings" title="Settings"><i class="bi bi-gear-fill nav-icon"></i><span>Settings</span></button>
-      <button id="tabBtn-swarm" class="nav-item" data-view-target="swarm" aria-label="Swarm" title="Swarm"><i class="bi bi-diagram-3 nav-icon"></i><span>Swarm</span><span id="swarmLinkBadge" class="badge-count d-none" title="Remote access is offline">!</span></button>
+      <button id="tabBtn-swarm" class="nav-item" data-view-target="swarm" aria-label="My Devices" title="My Devices"><i class="bi bi-diagram-3 nav-icon"></i><span>My Devices</span><span id="swarmLinkBadge" class="badge-count d-none" title="Remote access is offline">!</span></button>
       <button id="tabBtn-notifications" class="nav-item" data-view-target="notifications" aria-label="Notifications" title="Notifications"><i class="bi bi-bell-fill nav-icon"></i><span>Notifications</span><span id="notificationBadge" class="badge-count d-none">0</span></button>
       <button id="tabBtn-ai" class="nav-item" data-view-target="ai" aria-label="AI tools" title="AI tools"><i class="bi bi-stars nav-icon"></i><span>AI tools</span></button>
       <button id="tabBtn-about" class="nav-item" data-view-target="about" aria-label="About" title="About"><i class="bi bi-info-circle-fill nav-icon"></i><span>About</span></button>
@@ -116,6 +174,12 @@
     </header>
     <div class="view-stack">
 
+  <div id="softwareUpdateBanner" class="software-update-banner d-none">
+    <i class="bi bi-arrow-up-circle software-update-banner-icon" aria-hidden="true"></i>
+    <strong id="softwareUpdateBannerText" role="status"></strong>
+    <button id="upgradeUpdateBtn" class="primary-button compact" type="button">Upgrade</button>
+  </div>
+
   <div id="libraryScanBanner" class="library-scan-banner d-none" role="status" aria-live="polite">
     <i class="bi bi-arrow-repeat library-scan-banner-icon"></i>
     <div class="library-scan-banner-copy">
@@ -134,238 +198,388 @@
     <button id="mediaRootWarningDetailsBtn" class="secondary-button compact"><i class="bi bi-folder2-open"></i>View media roots</button>
   </div>
 
-  <section id="tabPanel-metrics" class="view d-none">
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="artwork-cache" tabindex="0" role="button"><i class="bi bi-images heading-icon"></i>Artwork cache <i class="bi bi-info-circle info-affordance"></i></h2>
-        <label class="toggle checkbox-label transcription-toggle"><input type="checkbox" id="artworkDiskCacheEnabledCheck"> Cache requested artwork</label>
-      </div>
-      <div class="grid" id="artworkCacheStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
-      <div class="cache-chart-controls">
-        <div class="cache-chart-legend" aria-label="Artwork cache chart legend">
-          <span><i class="cache-legend-dot cache-legend-fill"></i>Cached</span>
-          <span><i class="cache-legend-dot cache-legend-hit"></i>Served from cache</span>
-        </div>
-        <label for="artworkCacheClientSelect">Client</label>
-        <select id="artworkCacheClientSelect"><option value="">All clients</option></select>
-      </div>
-      <div class="bandwidth-chart-wrap">
-        <canvas id="artworkCacheChart" class="bandwidth-chart" aria-label="Artwork cache fills and hits over the last 60 minutes"></canvas>
-        <div id="artworkCacheChartEmpty" class="muted bandwidth-chart-empty d-none">No artwork cache activity in the last 60 minutes.</div>
-        <div id="artworkCacheTooltip" class="bandwidth-tooltip d-none"></div>
-      </div>
-      <div id="artworkCacheRecent" class="cache-recent muted">No recent cache activity.</div>
-      <details class="cache-explainer">
-        <summary><i class="bi bi-chevron-right"></i>How the artwork cache works</summary>
-        <div class="cache-explainer-body">
-          <p>With caching enabled, the first request copies an image from its media root to this server. Later clients read the local copy. Copies refresh after 30 days, and a scrape or artwork replacement changes the version immediately.</p>
-          <p>Cached artwork and its generated thumbnails are stored at:</p>
-          <div id="artworkCachePath" class="mono cache-path">Loading…</div>
-        </div>
-      </details>
-    </div>
-
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="streaming-bandwidth" tabindex="0" role="button"><i class="bi bi-graph-up heading-icon"></i>Streaming bandwidth <i class="bi bi-info-circle info-affordance"></i></h2>
-      </div>
-      <div class="grid" id="bandwidthStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
-      <div class="bandwidth-chart-wrap">
-        <canvas id="bandwidthChart" class="bandwidth-chart" aria-label="Total streaming bandwidth over the last 60 minutes"></canvas>
-        <div id="bandwidthChartEmpty" class="muted bandwidth-chart-empty d-none">No streaming activity in the last 60 minutes.</div>
-        <div id="bandwidthTooltip" class="bandwidth-tooltip d-none"></div>
-      </div>
-      <p class="muted compact-help">Bytes actually being sent to every connected client combined, sampled every 5 seconds.</p>
-      <label class="toggle checkbox-label upload-budget-toggle"><input type="checkbox" id="uploadBudgetEnabledCheck"> Limit internet streaming to the measured upload budget</label>
-      <p class="muted compact-help">LAN streaming is never throttled. Turn this off to let internet streams use all available upload bandwidth.</p>
-    </div>
-
-    <div class="panel">
+  <section id="tabPanel-metrics" class="view flat-view d-none">
+    <div class="section metrics-primary">
       <div class="card-head">
         <h2 class="info-trigger" data-info="transcoding" tabindex="0" role="button"><i class="bi bi-cpu heading-icon"></i>Transcoding <i class="bi bi-info-circle info-affordance"></i></h2>
-      </div>
-      <div class="grid" id="transcodingStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
-      <div class="cache-chart-controls">
         <div class="cache-chart-legend" aria-label="Transcoding chart legend">
-          <span><i class="cache-legend-dot cache-legend-fill"></i>Transcoding (ffmpeg)</span>
+          <span><i class="cache-legend-dot cache-legend-fill"></i>Converting video</span>
           <span><i class="cache-legend-dot cache-legend-hit"></i>Server &amp; subtitles</span>
         </div>
       </div>
+      <div class="grid" id="transcodingStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
       <div class="bandwidth-chart-wrap">
-        <canvas id="transcodingChart" class="bandwidth-chart" aria-label="CPU used by transcoding and subtitle generation over the last 60 minutes"></canvas>
-        <div id="transcodingChartEmpty" class="muted bandwidth-chart-empty d-none">No transcoding activity in the last 60 minutes.</div>
+        <canvas id="transcodingChart" class="bandwidth-chart chart-large" aria-label="Processor use for converting video and making subtitles over the last 60 minutes"></canvas>
+        <div id="transcodingChartEmpty" class="muted bandwidth-chart-empty d-none">No video was converted in the last 60 minutes.</div>
         <div id="transcodingTooltip" class="bandwidth-tooltip d-none"></div>
       </div>
-      <p class="muted compact-help">CPU spent on ffmpeg transcodes versus the rest of the server process (which includes Whisper subtitle generation), as a share of this machine, sampled every 5 seconds.</p>
-      <div class="transcoding-controls">
-        <label class="select-label" for="videoEncoderModeSelect">Video encoder
-          <select id="videoEncoderModeSelect">
-            <option value="auto">Auto (hardware when available)</option>
-            <option value="hardware">Force hardware</option>
-            <option value="software">Force software</option>
-          </select>
-        </label>
-        <label class="select-label" for="maxTranscodeHeightSelect">Max transcode resolution
-          <select id="maxTranscodeHeightSelect">
-            <option value="0">Source / client limit</option>
-            <option value="1080">1080p</option>
-            <option value="2160">4K</option>
-          </select>
-        </label>
-        <label class="select-label" for="hlsSegmentSecondsSelect">HLS segment length
-          <select id="hlsSegmentSecondsSelect">
-            <option value="2">2 seconds (fastest recovery)</option>
-            <option value="4">4 seconds</option>
-            <option value="6">6 seconds (smoothest)</option>
-          </select>
-        </label>
+      <p class="muted compact-help">How much of this computer's processor goes to converting video, and to everything else the server does, including subtitles.</p>
+      <div class="setting-list">
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-name" for="videoEncoderModeSelect">Video encoder</label>
+            <p class="setting-desc">Auto uses this computer's graphics chip when it can. Change it only if converted video looks wrong.</p>
+          </div>
+          <div class="setting-control">
+            <select id="videoEncoderModeSelect">
+              <option value="auto">Auto (hardware when available)</option>
+              <option value="hardware">Force hardware</option>
+              <option value="software">Force software</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-name" for="maxTranscodeHeightSelect">Highest converted quality</label>
+            <p class="setting-desc">A lower limit saves processor power when a video must be converted.</p>
+          </div>
+          <div class="setting-control">
+            <select id="maxTranscodeHeightSelect">
+              <option value="0">Source / client limit</option>
+              <option value="1080">1080p</option>
+              <option value="2160">4K</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-name" for="hlsSegmentSecondsSelect">Video chunk length</label>
+            <p class="setting-desc">Shorter chunks start and recover faster. Longer chunks play more smoothly. Applies to new streams.</p>
+          </div>
+          <div class="setting-control">
+            <select id="hlsSegmentSecondsSelect">
+              <option value="2">2 seconds (fastest recovery)</option>
+              <option value="4">4 seconds</option>
+              <option value="6">6 seconds (smoothest)</option>
+            </select>
+          </div>
+        </div>
       </div>
-      <p class="muted compact-help">Files the client can already play are copied without re-encoding; these settings apply only when a transcode is unavoidable.</p>
+      <p class="muted compact-help">Videos your TV can already play are sent as they are. These settings only apply when a video has to be converted.</p>
+    </div>
+
+    <div class="metrics-pair">
+      <div class="section">
+        <div class="card-head">
+          <h2 class="info-trigger" data-info="streaming-bandwidth" tabindex="0" role="button"><i class="bi bi-graph-up heading-icon"></i>Streaming bandwidth <i class="bi bi-info-circle info-affordance"></i></h2>
+        </div>
+        <div class="grid" id="bandwidthStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
+        <div class="bandwidth-chart-wrap">
+          <canvas id="bandwidthChart" class="bandwidth-chart" aria-label="Total streaming bandwidth over the last 60 minutes"></canvas>
+          <div id="bandwidthChartEmpty" class="muted bandwidth-chart-empty d-none">Nothing was streamed in the last 60 minutes.</div>
+          <div id="bandwidthTooltip" class="bandwidth-tooltip d-none"></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name" id="uploadBudgetName">Limit streaming away from home</div>
+            <p class="setting-desc">Keeps streams to TVs outside your home within your internet upload speed. Streams at home are never limited.</p>
+          </div>
+          <div class="setting-control">
+            <label class="checkbox-label setting-switch"><input type="checkbox" id="uploadBudgetEnabledCheck" aria-labelledby="uploadBudgetName"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="card-head">
+          <h2 class="info-trigger" data-info="artwork-cache" tabindex="0" role="button"><i class="bi bi-images heading-icon"></i>Artwork cache <i class="bi bi-info-circle info-affordance"></i></h2>
+          <div class="cache-chart-legend" aria-label="Artwork cache chart legend">
+            <span><i class="cache-legend-dot cache-legend-fill"></i>Saved</span>
+            <span><i class="cache-legend-dot cache-legend-hit"></i>Reused</span>
+          </div>
+        </div>
+        <div class="grid" id="artworkCacheStatusGrid"><div class="stat"><div class="label">Loading…</div></div></div>
+        <div class="bandwidth-chart-wrap">
+          <canvas id="artworkCacheChart" class="bandwidth-chart chart-compact" aria-label="Artwork saved and reused over the last 60 minutes"></canvas>
+          <div id="artworkCacheChartEmpty" class="muted bandwidth-chart-empty d-none">No artwork was requested in the last 60 minutes.</div>
+          <div id="artworkCacheTooltip" class="bandwidth-tooltip d-none"></div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <section id="tabPanel-settings" class="view d-none">
-    <div class="panel" data-macos-only>
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="app-permissions" tabindex="0" role="button"><i class="bi bi-shield-lock heading-icon"></i>App permissions <i class="bi bi-info-circle info-affordance"></i></h2>
-      </div>
-      <p class="muted compact-help">SWARM asks macOS for each of these once, the first time it's needed — usually during first-run setup. Once you allow one, macOS remembers that choice and SWARM never asks again unless you revoke it yourself.</p>
-      <div class="media-root-row">
-        <div class="media-root-info">
-          <div class="media-root-label">Folder access<span class="media-root-asset">Files and Folders</span></div>
-          <div class="muted compact-help">Lets SWARM read the media folders you add as library locations, including network shares and removable drives.</div>
-        </div>
-        <div class="media-root-actions">
-          <button id="grantFileAccessBtn" class="secondary-button compact"><i class="bi bi-shield-lock"></i>Open macOS Settings</button>
-        </div>
-      </div>
-      <div class="media-root-row">
-        <div class="media-root-info">
-          <div class="media-root-label">Local network access<span class="media-root-asset">Local Network</span></div>
-          <div class="muted compact-help">Lets SWARM advertise itself so Fire TV and Android TV apps on this network can find and pair with this server.</div>
-        </div>
-        <div class="media-root-actions">
-          <button id="grantLocalNetworkAccessBtn" class="secondary-button compact"><i class="bi bi-broadcast-pin"></i>Open macOS Settings</button>
-        </div>
-      </div>
+  <section id="tabPanel-settings" class="view flat-view d-none">
+    <div id="settingsSectionTabs" class="row pill-tabs settings-section-tabs" role="tablist" aria-label="Settings sections">
+      <button type="button" class="pill-tab tab-active" data-settings-section-target="library" role="tab" aria-selected="true"><i class="bi bi-collection-play"></i>Library</button>
+      <button type="button" class="pill-tab" data-settings-section-target="subtitles" role="tab" aria-selected="false"><i class="bi bi-badge-cc-fill"></i>Subtitles &amp; credits</button>
+      <button type="button" class="pill-tab" data-settings-section-target="general" role="tab" aria-selected="false"><i class="bi bi-sliders"></i>General</button>
+      <button type="button" class="pill-tab" data-settings-section-target="backup" role="tab" aria-selected="false"><i class="bi bi-cloud-arrow-up"></i>Backup</button>
     </div>
 
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="local-subtitles" tabindex="0" role="button"><i class="bi bi-badge-cc-fill heading-icon"></i>Local subtitles <i class="bi bi-info-circle info-affordance"></i></h2>
-        <label class="toggle checkbox-label transcription-toggle"><input type="checkbox" id="localTranscriptionEnabledCheck"> <i class="bi bi-cpu"></i>Generate with Whisper</label>
-      </div>
-      <p id="localTranscriptionSettingStatus" class="muted compact-help">Loading subtitle settings…</p>
-      <label class="toggle checkbox-label transcription-toggle"><input type="checkbox" id="transcriptionPauseWhileStreamingCheck"> <i class="bi bi-pause-circle"></i>Pause subtitle generation while clients are streaming</label>
-      <p class="muted compact-help">Recommended for smooth playback. Turn this off only if the server has enough CPU for streaming and Whisper at the same time.</p>
-      <label class="toggle checkbox-label transcription-toggle"><input type="checkbox" id="transcriptionSkipIfSubtitlesExistCheck"> <i class="bi bi-skip-forward"></i>Skip movies/episodes that already have subtitles</label>
-      <p class="muted compact-help">When bulk-generating, leave anything with an existing subtitle track (Whisper or downloaded) alone instead of regenerating it. Generating subtitles for one specific movie or episode from its Manage panel always runs regardless of this.</p>
-    </div>
-
-    <div id="startAtLoginPanel" class="panel d-none">
-      <label class="toggle checkbox-label"><input type="checkbox" id="startAtLoginCheck" disabled> Start SWARM when I sign in</label>
-    </div>
-
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="local-credits" tabindex="0" role="button"><i class="bi bi-skip-end-fill heading-icon"></i>Local end credits <i class="bi bi-info-circle info-affordance"></i></h2>
-        <label class="toggle checkbox-label transcription-toggle"><input type="checkbox" id="localCreditsDetectionEnabledCheck" aria-describedby="localCreditsDetectionSettingStatus" disabled> Detect end credits</label>
-      </div>
-      <p id="localCreditsDetectionSettingStatus" class="muted compact-help">Loading credits detection settings…</p>
-    </div>
-
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="media-roots" tabindex="0" role="button">Media roots <i class="bi bi-info-circle info-affordance"></i></h2>
-        <button id="connectNetworkRootBtn" class="secondary-button" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB share…</button>
-      </div>
-      <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then add the mounted folder as a media root.</p>
-      <label class="toggle checkbox-label"><input type="checkbox" id="autoLibraryWatchEnabledCheck"> Automatically detect new/changed/removed files and scrape their metadata</label>
-      <p class="muted compact-help">Checks every 15 minutes. Movies/shows scrape from TMDb only if a key is saved below; music always scrapes from MusicBrainz.</p>
-      <label class="toggle checkbox-label"><input type="checkbox" id="comprehensiveCheck"> Comprehensive Check</label>
-      <p class="muted compact-help">After the fast path/size/date comparison, verify existing files by fingerprint one at a time. Disabled by default to minimize disk I/O.</p>
-      <label class="toggle checkbox-label"><input type="checkbox" id="scanMusicTracksCheck"> Scan individual music tracks</label>
-      <p class="muted compact-help">Disabled by default. Artist and album metadata/artwork are still grouped and scraped once per album when tracks are indexed.</p>
-      <div id="mediaRootsList">Loading…</div>
-      <div class="media-roots-add">
-        <button id="openAddRootBtn" class="primary-button"><i class="bi bi-folder-plus"></i>Add media root…</button>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h2 class="info-trigger" data-info="tmdb-scraping" tabindex="0" role="button">TMDb scraping <i class="bi bi-info-circle info-affordance"></i></h2>
-      <div class="row">
-        <input id="tmdbKeyInput" placeholder="TMDb API key">
-        <button id="saveTmdbKeyBtn" class="secondary-button"><i class="bi bi-key"></i>Save key</button>
-      </div>
-      <p id="tmdbKeyStatus" class="note"></p>
-    </div>
-
-    <div class="panel">
-      <h2 class="info-trigger" data-info="opensubtitles-downloads" tabindex="0" role="button"><i class="bi bi-cloud-arrow-down heading-icon"></i>Subtitle downloads <i class="bi bi-info-circle info-affordance"></i></h2>
-      <div class="row">
-        <input id="openSubtitlesKeyInput" type="password" placeholder="OpenSubtitles.com API key">
-        <button id="saveOpenSubtitlesKeyBtn" class="secondary-button"><i class="bi bi-key"></i>Save key</button>
-      </div>
-      <p id="openSubtitlesKeyStatus" class="note"></p>
-    </div>
-
-    <div class="panel">
-      <h2 class="info-trigger" data-info="software-update" tabindex="0" role="button"><i class="bi bi-arrow-repeat heading-icon"></i>Software update <i class="bi bi-info-circle info-affordance"></i></h2>
-      <p class="muted compact-help">New versions publish automatically after each change passes tests. "Automatically" waits until nothing is actively streaming before installing, then swaps in place — the new version takes effect on the next restart.</p>
-      <div class="row">
-        <select id="autoUpdateModeSelect">
-          <option value="notify">Notify me when one is available</option>
-          <option value="auto">Automatically</option>
-        </select>
-        <button id="checkUpdateBtn" class="secondary-button"><i class="bi bi-search"></i>Check now</button>
-      </div>
-      <p id="softwareUpdateStatus" class="note"></p>
-      <button id="installUpdateBtn" class="primary-button d-none"><i class="bi bi-download"></i>Install &amp; restart</button>
-      <div id="updateCandidatesList" class="update-candidates d-none"></div>
-    </div>
-
-    <div class="panel">
-      <h2>Backup &amp; Restore</h2>
-      <p class="muted compact-help">Move this server to a new machine without re-pairing anything: a backup packages the library, settings, keys, paired devices and swarm link into one password-encrypted file. Importing it on another machine takes over as the same server.</p>
-      <div class="backup-grid">
-        <div class="backup-col">
-          <h3>Back up this server</h3>
-          <div class="row">
-            <input id="backupPassword" type="password" placeholder="Backup password (min 8 characters)" autocomplete="new-password">
+    <div class="settings-section" data-settings-section="library" role="tabpanel">
+      <div class="section">
+        <div class="card-head">
+          <h2 class="info-trigger" data-info="media-roots" tabindex="0" role="button"><i class="bi bi-folder2-open heading-icon"></i>Media folders <i class="bi bi-info-circle info-affordance"></i></h2>
+          <div class="card-head-actions">
+            <button id="connectNetworkRootBtn" class="secondary-button compact" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB share…</button>
+            <button id="openAddRootBtn" class="primary-button compact"><i class="bi bi-folder-plus"></i>Add folder…</button>
           </div>
-          <div class="row">
-            <input id="backupPassword2" type="password" placeholder="Repeat password" autocomplete="new-password">
+        </div>
+        <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share on this computer first, then add the connected folder here.</p>
+        <div id="mediaRootsList">Loading…</div>
+      </div>
+
+      <div class="section">
+        <h2>Scanning</h2>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="autoLibraryWatchName">Watch for changes</div>
+              <p class="setting-desc">Every 15 minutes, finds new, changed and removed files and fetches their details.</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="autoLibraryWatchEnabledCheck" aria-labelledby="autoLibraryWatchName"></label>
+            </div>
           </div>
-          <div class="row">
-            <button id="createBackupBtn" class="secondary-button"><i class="bi bi-download"></i>Create backup…</button>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="comprehensiveCheckName">Thorough check</div>
+              <p class="setting-desc">Also reads each file to confirm it hasn't changed. Slower, and uses the disk more.</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="comprehensiveCheck" aria-labelledby="comprehensiveCheckName"></label>
+            </div>
           </div>
-          <div id="retireBox" class="d-none">
-            <p class="muted compact-help">Retire the old server before starting the replacement. Retirement stops playback, clears this machine’s swarm credentials and keeps the server off until you import a backup.</p>
-            <div class="row">
-              <button id="retireServerBtn" class="secondary-button danger-button"><i class="bi bi-power"></i>Retire this server…</button>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="scanMusicTracksName">Scan individual songs</div>
+              <p class="setting-desc">Lists every song on its own. Artists and albums are found either way.</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="scanMusicTracksCheck" aria-labelledby="scanMusicTracksName"></label>
             </div>
           </div>
         </div>
-        <div class="backup-col">
-          <h3>Import a backup</h3>
-          <div class="row">
-            <button id="importBackupBtn" class="secondary-button"><i class="bi bi-upload"></i>Choose backup file…</button>
+      </div>
+
+      <div class="section">
+        <h2 class="info-trigger" data-info="tmdb-scraping" tabindex="0" role="button"><i class="bi bi-film heading-icon"></i>TMDb <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-row api-key-row" id="tmdbKeyRow" data-key-state="missing">
+          <div class="setting-copy">
+            <div class="setting-name">TMDb key</div>
+            <p class="setting-desc">Adds posters, summaries and cast to movies and TV shows. Music doesn't need a key.</p>
           </div>
-          <div id="importForm" class="d-none">
-            <p id="importArchiveName" class="muted compact-help"></p>
-            <div class="row">
-              <input id="importPassword" type="password" placeholder="Backup password" autocomplete="current-password">
-              <button id="inspectBackupBtn" class="secondary-button">Unlock</button>
+          <div class="setting-control">
+            <div id="tmdbKeyEntry" class="api-key-entry">
+              <input id="tmdbKeyInput" type="password" placeholder="Paste your TMDb key" autocomplete="off" spellcheck="false" aria-label="TMDb key">
+              <button id="saveTmdbKeyBtn" class="secondary-button compact"><i class="bi bi-key"></i>Save key</button>
             </div>
-            <div id="importManifest" class="d-none">
-              <p id="importVersionWarning" class="note d-none"></p>
-              <div id="importRootsList"></div>
-              <div class="row">
-                <button id="confirmImportBtn" class="primary-button"><i class="bi bi-check2"></i>Import &amp; take over</button>
+            <div id="tmdbKeySaved" class="api-key-saved d-none">
+              <span class="api-key-connected"><i class="bi bi-check-circle-fill"></i>Connected</span>
+              <button id="removeTmdbKeyBtn" class="secondary-button compact"><i class="bi bi-x-circle"></i>Remove key</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section d-none" data-settings-section="subtitles" role="tabpanel">
+      <div class="section">
+        <h2 class="info-trigger" data-info="local-subtitles" tabindex="0" role="button"><i class="bi bi-badge-cc-fill heading-icon"></i>Whisper subtitles <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="localTranscriptionName">Make subtitles with Whisper</div>
+              <p id="localTranscriptionSettingStatus" class="setting-desc">Loading subtitle settings…</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="localTranscriptionEnabledCheck" aria-labelledby="localTranscriptionName" aria-describedby="localTranscriptionSettingStatus"></label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="transcriptionPauseName">Pause while streaming</div>
+              <p class="setting-desc">Recommended. Keeps playback smooth. Turn off only if this computer is fast enough for both.</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="transcriptionPauseWhileStreamingCheck" aria-labelledby="transcriptionPauseName"></label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name" id="transcriptionSkipName">Skip videos that have subtitles</div>
+              <p class="setting-desc">Leaves alone anything that already has subtitles. Making subtitles for one video from its Manage panel always works.</p>
+            </div>
+            <div class="setting-control">
+              <label class="checkbox-label setting-switch"><input type="checkbox" id="transcriptionSkipIfSubtitlesExistCheck" aria-labelledby="transcriptionSkipName"></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2 class="info-trigger" data-info="opensubtitles-downloads" tabindex="0" role="button"><i class="bi bi-cloud-arrow-down heading-icon"></i>Subtitle downloads <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-row api-key-row" id="openSubtitlesKeyRow" data-key-state="missing">
+          <div class="setting-copy">
+            <div class="setting-name">OpenSubtitles key</div>
+            <p class="setting-desc">Lets you download subtitles for a movie or episode from its Manage panel.</p>
+          </div>
+          <div class="setting-control">
+            <div id="openSubtitlesKeyEntry" class="api-key-entry">
+              <input id="openSubtitlesKeyInput" type="password" placeholder="Paste your OpenSubtitles key" autocomplete="off" spellcheck="false" aria-label="OpenSubtitles key">
+              <button id="saveOpenSubtitlesKeyBtn" class="secondary-button compact"><i class="bi bi-key"></i>Save key</button>
+            </div>
+            <div id="openSubtitlesKeySaved" class="api-key-saved d-none">
+              <span class="api-key-connected"><i class="bi bi-check-circle-fill"></i>Connected</span>
+              <button id="removeOpenSubtitlesKeyBtn" class="secondary-button compact"><i class="bi bi-x-circle"></i>Remove key</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2 class="info-trigger" data-info="local-credits" tabindex="0" role="button"><i class="bi bi-skip-end-fill heading-icon"></i>End credits <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name" id="localCreditsDetectionName">Find end credits</div>
+            <p id="localCreditsDetectionSettingStatus" class="setting-desc">Loading…</p>
+          </div>
+          <div class="setting-control">
+            <label class="checkbox-label setting-switch"><input type="checkbox" id="localCreditsDetectionEnabledCheck" aria-labelledby="localCreditsDetectionName" aria-describedby="localCreditsDetectionSettingStatus" disabled></label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section d-none" data-settings-section="general" role="tabpanel">
+      <div id="startAtLoginPanel" class="section d-none">
+        <h2>Startup</h2>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name" id="startAtLoginName">Start at login</div>
+            <p class="setting-desc">Start SWARM when you sign in to this computer.</p>
+          </div>
+          <div class="setting-control">
+            <label class="checkbox-label setting-switch"><input type="checkbox" id="startAtLoginCheck" aria-labelledby="startAtLoginName" disabled></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2 class="info-trigger" data-info="software-update" tabindex="0" role="button"><i class="bi bi-arrow-repeat heading-icon"></i>Software updates <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-name" for="autoUpdateModeSelect">Install updates</label>
+            <p class="setting-desc">SWARM checks for updates when it starts and every six hours. Updates wait until nothing is playing.</p>
+          </div>
+          <div class="setting-control">
+            <select id="autoUpdateModeSelect">
+              <option value="notify">Ask me first</option>
+              <option value="auto">Automatically</option>
+            </select>
+            <button id="checkUpdateBtn" class="secondary-button compact"><i class="bi bi-search"></i>Check now</button>
+          </div>
+        </div>
+        <p id="softwareUpdateStatus" class="note"></p>
+        <button id="installUpdateBtn" class="primary-button d-none"><i class="bi bi-download"></i>Install &amp; restart</button>
+        <div id="updateCandidatesList" class="update-candidates d-none"></div>
+      </div>
+
+      <div class="section" data-macos-only>
+        <h2 class="info-trigger" data-info="app-permissions" tabindex="0" role="button"><i class="bi bi-shield-lock heading-icon"></i>macOS permissions <i class="bi bi-info-circle info-affordance"></i></h2>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Folder access</div>
+              <p class="setting-desc">Lets SWARM read your media folders, including network shares and external drives.</p>
+            </div>
+            <div class="setting-control">
+              <button id="grantFileAccessBtn" class="secondary-button compact"><i class="bi bi-shield-lock"></i>Open macOS Settings</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Local network access</div>
+              <p class="setting-desc">Lets TVs on your home network find and connect to this server.</p>
+            </div>
+            <div class="setting-control">
+              <button id="grantLocalNetworkAccessBtn" class="secondary-button compact"><i class="bi bi-broadcast-pin"></i>Open macOS Settings</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section d-none" data-settings-section="backup" role="tabpanel">
+      <div class="section">
+        <h2><i class="bi bi-arrow-left-right heading-icon"></i>Move to another computer</h2>
+        <p class="muted compact-help">Your TVs keep working without being set up again. Media files stay where they are.</p>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Send to another computer</div>
+              <p class="setting-desc">Copies your library, history, settings and devices over your home network. Both computers must use the same SWARM account.</p>
+            </div>
+            <div class="setting-control">
+              <button id="moveSendOpenBtn" class="secondary-button compact"><i class="bi bi-send" aria-hidden="true"></i>Choose computer…</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Receive from another server</div>
+              <p class="setting-desc">Makes this computer the server instead. Its current setup is kept aside.</p>
+              <div id="movedInBox" class="d-none">
+                <p id="movedInText" class="setting-desc"></p>
               </div>
-              <p class="muted compact-help">Importing replaces everything on this machine (a rollback copy is kept automatically). The app restarts if the server is running.</p>
             </div>
+            <div class="setting-control">
+              <button id="moveReceiveOpenBtn" class="secondary-button compact"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i>Show a code…</button>
+              <button id="moveUndoBtn" class="secondary-button compact d-none"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>Go back to it…</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2><i class="bi bi-file-earmark-lock heading-icon"></i>Backup file</h2>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Back up this server</div>
+              <p class="setting-desc">Saves everything except your media files to one password-protected file.</p>
+            </div>
+            <div class="setting-control backup-form">
+              <input id="backupPassword" type="password" placeholder="Password (8 or more characters)" autocomplete="new-password" aria-label="Backup password">
+              <input id="backupPassword2" type="password" placeholder="Repeat password" autocomplete="new-password" aria-label="Repeat backup password">
+              <button id="createBackupBtn" class="secondary-button compact"><i class="bi bi-download"></i>Create backup…</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-name">Import a backup</div>
+              <p class="setting-desc">This computer takes over as the server in the backup.</p>
+            </div>
+            <div class="setting-control">
+              <button id="importBackupBtn" class="secondary-button compact"><i class="bi bi-upload"></i>Choose backup file…</button>
+            </div>
+          </div>
+        </div>
+        <div id="importForm" class="import-form d-none">
+          <p id="importArchiveName" class="muted compact-help"></p>
+          <div class="row">
+            <input id="importPassword" type="password" placeholder="Backup password" autocomplete="current-password">
+            <button id="inspectBackupBtn" class="secondary-button">Unlock</button>
+          </div>
+          <div id="importManifest" class="d-none">
+            <p id="importVersionWarning" class="note d-none"></p>
+            <div id="importRootsList"></div>
+            <div class="row">
+              <button id="confirmImportBtn" class="primary-button"><i class="bi bi-check2"></i>Import &amp; take over</button>
+            </div>
+            <p class="muted compact-help">This replaces everything on this computer. A copy of the old setup is kept. SWARM restarts if the server is running.</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="retireBox" class="section d-none">
+        <h2><i class="bi bi-power heading-icon"></i>Retire this server</h2>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name">Retire before switching</div>
+            <p class="setting-desc">Do this before you start the new server. Playback stops, this computer signs out of SWARM, and the server stays off until you import a backup.</p>
+          </div>
+          <div class="setting-control">
+            <button id="retireServerBtn" class="danger-button compact"><i class="bi bi-power"></i>Retire this server…</button>
           </div>
         </div>
       </div>
@@ -373,8 +587,15 @@
     </div>
   </section>
 
-  <section id="tabPanel-swarm" class="view d-none">
-    <div class="panel">
+  <section id="tabPanel-swarm" class="view flat-view d-none">
+    <div class="section">
+      <h2>SWARM account</h2>
+      <p id="platformAccountStatus" class="muted" aria-live="polite">
+        Link this media server to manage it from your SWARM account.
+      </p>
+      <button type="button" id="platformAccountBtn" class="secondary-button">Link this server</button>
+    </div>
+    <div class="section">
       <div class="card-head">
         <h2 class="info-trigger" data-info="approve-tv" tabindex="0" role="button">Approve a TV <i class="bi bi-info-circle info-affordance"></i></h2>
       </div>
@@ -385,27 +606,22 @@
       </div>
       <div id="approveTvStatus" class="status-message d-none"></div>
     </div>
-    <div class="panel">
+    <div class="section">
       <div class="card-head">
-        <h2 class="info-trigger" data-info="lan-network" tabindex="0" role="button">Local network <i class="bi bi-info-circle info-affordance"></i></h2>
+        <h2 class="info-trigger" data-info="my-devices" tabindex="0" role="button">My Devices <i class="bi bi-info-circle info-affordance"></i></h2>
+        <button id="refreshMyDevicesBtn" class="secondary-button compact"><i class="bi bi-arrow-repeat"></i>Refresh</button>
       </div>
-      <div id="localPeersList" class="panel-list">Loading…</div>
+      <div id="myDevicesList" class="panel-list" aria-live="polite">Loading…</div>
     </div>
-    <div class="panel">
-      <div class="card-head">
-        <h2 class="info-trigger" data-info="http-media-device" tabindex="0" role="button">Plain-HTTP devices <i class="bi bi-info-circle info-affordance"></i></h2>
-      </div>
-      <div id="httpMediaDevicesList" class="panel-list">Loading…</div>
-    </div>
-    <div class="panel swarm-remote-card">
-      <h2 class="info-trigger" data-info="swarm-concept" tabindex="0" role="button">Swarm <i class="bi bi-info-circle info-affordance"></i></h2>
+    <div class="section swarm-remote-card">
+      <h2 class="info-trigger" data-info="remote-access" tabindex="0" role="button">Remote access <i class="bi bi-info-circle info-affordance"></i></h2>
       <div id="swarmLinkStatus" class="d-none" role="status" aria-live="polite"></div>
       <div id="swarmContent">Loading…</div>
     </div>
   </section>
 
-  <section id="tabPanel-notifications" class="view d-none">
-    <div class="panel">
+  <section id="tabPanel-notifications" class="view flat-view d-none">
+    <div class="section">
       <div class="card-head">
         <h2>Server notifications</h2>
         <div class="card-head-actions">
@@ -416,7 +632,7 @@
       <p class="muted panel-description">Important background-task results and errors from this media server. Select a notification to view its full details.</p>
       <div id="serverNotificationsList" class="notification-list">Loading…</div>
     </div>
-    <div class="panel">
+    <div class="section">
       <div class="card-head">
         <h2>Client errors</h2>
         <div class="card-head-actions">
@@ -478,19 +694,19 @@
     </div>
   </section>
 
-  <section id="tabPanel-ai" class="view d-none">
+  <section id="tabPanel-ai" class="view flat-view d-none">
     <div id="aiSectionTabs" class="row pill-tabs ai-section-tabs" role="tablist" aria-label="AI tools sections">
       <button type="button" class="pill-tab tab-active" data-ai-section-target="providers" role="tab" aria-selected="true"><i class="bi bi-stars"></i>AI tools</button>
       <button type="button" class="pill-tab" data-ai-section-target="scrape" role="tab" aria-selected="false"><i class="bi bi-search-heart-fill"></i>Scan &amp; scrape assist <span id="aiScrapeTabCount" class="muted"></span></button>
       <button type="button" class="pill-tab" data-ai-section-target="reorganize" role="tab" aria-selected="false"><i class="bi bi-folder-symlink-fill"></i>Reorganize media</button>
       <button type="button" class="pill-tab" data-ai-section-target="mcp" role="tab" aria-selected="false"><i class="bi bi-hdd-network-fill"></i>MCP Server</button>
     </div>
-    <div class="panel" data-ai-section="providers" role="tabpanel">
+    <div class="section" data-ai-section="providers" role="tabpanel">
       <p class="eyebrow">PROVIDERS</p>
       <h2 class="info-trigger" data-info="enabled-ai-tools" tabindex="0" role="button"><i class="bi bi-stars heading-icon"></i>Enabled AI tools <i class="bi bi-info-circle info-affordance"></i></h2>
       <div id="aiProvidersList"></div>
     </div>
-    <div class="panel d-none" id="scrapeAssistPanel" data-ai-section="scrape" role="tabpanel">
+    <div class="section d-none" id="scrapeAssistPanel" data-ai-section="scrape" role="tabpanel">
       <div class="card-head row scrape-assist-head">
         <h2 class="info-trigger grow" data-info="scan-scrape-assist" tabindex="0" role="button"><i class="bi bi-search-heart-fill heading-icon"></i>Scan &amp; scrape assist <i class="bi bi-info-circle info-affordance"></i></h2>
         <button id="askAiAllBtn" class="primary-button compact"><i class="bi bi-stars"></i>Ask AI for all</button>
@@ -517,7 +733,7 @@
         <p id="scrapeAssistSummary" class="muted count-label" aria-live="polite"></p>
       </div>
     </div>
-    <div class="panel d-none" id="aiReorganizePanel" data-ai-section="reorganize" role="tabpanel">
+    <div class="section d-none" id="aiReorganizePanel" data-ai-section="reorganize" role="tabpanel">
       <div class="card-head"><h2 class="info-trigger" data-info="reorganize-media" tabindex="0" role="button"><i class="bi bi-folder-symlink-fill heading-icon"></i>Reorganize media <i class="bi bi-info-circle info-affordance"></i></h2></div>
       <div id="aiReorganizeScanWrap" class="row action-row">
         <span id="aiReorganizeRootsSummary" class="note grow">Scans every configured Movies, Shows, and Music library.</span>
@@ -534,7 +750,7 @@
       </div>
       <div id="aiReorgPlansList"></div>
     </div>
-    <div class="panel d-none" data-ai-section="mcp" role="tabpanel">
+    <div class="section d-none" data-ai-section="mcp" role="tabpanel">
       <div class="card-head"><h2 class="info-trigger" data-info="mcp-server" tabindex="0" role="button"><i class="bi bi-hdd-network-fill heading-icon"></i>MCP Server <i class="bi bi-info-circle info-affordance"></i></h2></div>
       <div class="row token-row">
         <input id="mcpAccessTokenInput" class="mono" readonly placeholder="Create an access token first">
@@ -543,21 +759,22 @@
       </div>
       <p id="mcpStatus" class="note"></p>
     </div>
-    <div class="panel d-none" id="mcpConfigCard" data-ai-section="mcp" role="tabpanel">
+    <div class="section d-none" id="mcpConfigCard" data-ai-section="mcp" role="tabpanel">
       <h2><i class="bi bi-plug-fill heading-icon"></i>Connect an AI tool</h2>
       <p class="muted">Add this Streamable HTTP server to your AI tool's MCP configuration. Replace the LAN IP, keep the bearer token private, then restart the AI tool.</p>
       <pre id="mcpConfigSnippet" class="mono code-block"></pre>
     </div>
   </section>
 
-  <section id="tabPanel-about" class="view d-none">
-    <div class="panel about-hero">
+  <section id="tabPanel-about" class="view flat-view d-none">
+    <div class="section about-hero">
       <div class="about-hero-head">
         <img src="badge.png" alt="" class="about-hero-badge">
         <div>
           <h2 class="about-title">What is SWARM?</h2>
           <p class="muted about-summary">A private media server and a family of clients that stream your own library straight to your own devices — no cloud, no subscription, no middleman.</p>
         </div>
+        <button id="takeTourBtn" type="button" class="secondary-button compact about-tour-button"><i class="bi bi-signpost-split"></i>Take the tour</button>
       </div>
       <div class="about-flow">
         <div class="about-flow-step" data-info="about-server" tabindex="0" role="button">
@@ -622,7 +839,7 @@
     <details class="about-more" id="aboutMediaLayout">
       <summary><i class="bi bi-chevron-right"></i>How to organise your media folders</summary>
       <div class="about-more-body">
-        <p>SWARM scans one or more <strong>media roots</strong> — folders you point it at from the Settings tab. When you add a root you also pick its required <strong>asset type</strong> (Movies, TV shows, Music, or Photos &amp; videos) so SWARM knows what to expect there. A root can't overlap another root, and you can run with more than one.</p>
+        <p>SWARM scans one or more <strong>media roots</strong> — folders you add under Settings &rarr; Library. When you add a root you also pick its required <strong>asset type</strong> (Movies, TV shows, Music, or Photos &amp; videos) so SWARM knows what to expect there. A root can't overlap another root, and you can run with more than one.</p>
         <p>Inside a root, follow the same layout Plex, Jellyfin, and Kodi use:</p>
         <ul>
           <li><strong>Movies</strong> — <code>Movie Name (Year)/Movie Name (Year).mkv</code>. Extras go in <code>Featurettes/</code>, <code>Trailers/</code>, <code>Deleted Scenes/</code>, etc. beside the movie.</li>
@@ -630,7 +847,7 @@
           <li><strong>Music</strong> — <code>Artist/Album/01 Track Title.flac</code>. Disc folders (<code>CD1/</code>) are absorbed automatically.</li>
           <li><strong>Subtitles</strong> — a <code>.srt</code>/<code>.vtt</code> next to the video (optionally in a <code>Subs/</code> folder), named after it, e.g. <code>Movie Name (Year).en.srt</code>.</li>
         </ul>
-        <p>Older installations may retain a "Legacy mixed" root. New roots require one specific asset type. The <span class="modal-inline-link" data-info="media-roots">Media roots</span> info button on the Settings tab repeats this with more detail.</p>
+        <p>Older installations may retain a "Legacy mixed" root. New roots require one specific asset type. The <span class="modal-inline-link" data-info="media-roots">Media folders</span> help in Settings has a short version of this.</p>
       </div>
     </details>
 
@@ -669,17 +886,17 @@
   <div class="modal-box add-root-modal-box" role="dialog" aria-modal="true" aria-labelledby="addRootModalTitle">
     <button id="addRootModalClose" class="icon-button modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
     <div class="modal-icon"><i class="bi bi-folder-plus"></i></div>
-    <h2 id="addRootModalTitle">Add a media root</h2>
-    <p class="muted">Pick a folder SWARM should scan, and tell it what kind of media lives there. See <span class="modal-inline-link" data-info="media-roots">how to organise a media root</span> for the folder layout SWARM expects.</p>
+    <h2 id="addRootModalTitle">Add a media folder</h2>
+    <p class="muted">Choose a folder and say what's in it. See <span class="modal-inline-link" data-info="media-roots">how to arrange your folders</span>.</p>
     <div class="add-root-fields">
       <label>Folder</label>
       <div class="add-root-folder-row">
         <button id="addRootChooseBtn" class="secondary-button"><i class="bi bi-folder2-open"></i>Choose folder…</button>
         <span id="addRootChosenPath" class="mono muted">No folder chosen yet</span>
       </div>
-      <label for="addRootAssetType">Asset type <span class="req">required</span></label>
+      <label for="addRootAssetType">What's in it <span class="req">required</span></label>
       <select id="addRootAssetType">
-        <option value="" selected disabled>Choose asset type…</option>
+        <option value="" selected disabled>Choose a type…</option>
         <option value="movies">Movies only</option>
         <option value="shows">TV shows only</option>
         <option value="music">Music only</option>
@@ -688,7 +905,7 @@
     </div>
     <div class="add-root-modal-actions">
       <button id="addRootCancelBtn" class="secondary-button">Cancel</button>
-      <button id="addRootConfirmBtn" class="primary-button" disabled><i class="bi bi-plus-lg"></i>Add root</button>
+      <button id="addRootConfirmBtn" class="primary-button" disabled><i class="bi bi-plus-lg"></i>Add folder</button>
     </div>
   </div>
 </div>
@@ -698,28 +915,28 @@
     <button id="networkRootModalClose" class="icon-button modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
     <div class="modal-icon"><i class="bi bi-hdd-network"></i></div>
     <h2 id="networkRootModalTitle">Connect an SMB share</h2>
-    <p class="muted network-root-help">Connect a NAS share using your operating system’s credentials.</p>
+    <p class="muted network-root-help">Add a shared folder from a NAS or another computer on your network.</p>
     <div class="network-root-fields">
-      <label for="networkRootLabel">Label</label>
+      <label for="networkRootLabel">Name</label>
       <input id="networkRootLabel" placeholder="nas-movies" autocomplete="off">
-      <label for="networkRootServer">NAS hostname or IP address</label>
+      <label for="networkRootServer">NAS name or address</label>
       <input id="networkRootServer" placeholder="nas.local" autocomplete="off" spellcheck="false">
-      <label id="networkRootShareLabel" for="networkRootShare">SMB share name</label>
+      <label id="networkRootShareLabel" for="networkRootShare">Shared folder name</label>
       <input id="networkRootShare" placeholder="Media" autocomplete="off" spellcheck="false">
       <div id="networkRootUsernameField">
-        <label for="networkRootUsername">SMB username (optional)</label>
+        <label for="networkRootUsername">NAS user name (optional)</label>
         <input id="networkRootUsername" placeholder="Your NAS username" autocomplete="username">
       </div>
-      <label for="networkRootAssetType">Asset type</label>
+      <label for="networkRootAssetType">What's in it</label>
       <select id="networkRootAssetType">
-        <option value="" selected disabled>Choose asset type…</option>
+        <option value="" selected disabled>Choose a type…</option>
         <option value="movies">Movies</option>
         <option value="shows">TV shows</option>
         <option value="music">Music</option>
         <option value="photos_videos">Photos &amp; videos</option>
       </select>
     </div>
-    <p id="networkRootProtocolNote" class="muted compact-help">If prompted, enter the SMB password in your operating system’s credential dialog.</p>
+    <p id="networkRootProtocolNote" class="muted compact-help">If your computer asks for a password, enter the one for your NAS.</p>
     <div class="network-root-modal-actions">
       <button id="networkRootCancelBtn" class="secondary-button">Cancel</button>
       <button id="networkRootConnectBtn" class="primary-button"><i class="bi bi-link-45deg"></i>Connect and scan</button>
@@ -735,8 +952,8 @@
     <div id="notificationModalMeta" class="client-error-meta"></div>
     <div id="notificationModalBody" class="notification-modal-body"></div>
     <div id="notificationResolutionFields" class="d-none">
-      <label for="notificationResolutionComments">Resolution comments (optional)</label>
-      <textarea id="notificationResolutionComments" rows="4" placeholder="Tell the client what was fixed or what they should try next."></textarea>
+      <label for="notificationResolutionComments">Note for the TV (optional)</label>
+      <textarea id="notificationResolutionComments" rows="4" placeholder="Say what you fixed, or what to try next."></textarea>
     </div>
     <div class="notification-modal-actions">
       <button id="notificationModalCopy" class="secondary-button"><i class="bi bi-copy"></i>Copy notification</button>
@@ -765,20 +982,46 @@
   <div class="modal-box library-maintenance-modal-box" role="dialog" aria-modal="true" aria-labelledby="libraryMaintenanceModalTitle" aria-describedby="libraryMaintenanceModalBody">
     <button id="libraryMaintenanceModalClose" class="icon-button modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
     <div class="modal-icon"><i class="bi bi-arrow-repeat"></i></div>
-    <h2 id="libraryMaintenanceModalTitle">Update library metadata</h2>
-    <p id="libraryMaintenanceModalBody">Choose how metadata should be handled. Replacing existing data redownloads titles, artwork, and details; missing-only keeps what you have and fills gaps. Both options scan files, scrape metadata, then repair classifications.</p>
+    <h2 id="libraryMaintenanceModalTitle">Update library details</h2>
+    <p id="libraryMaintenanceModalBody">Both options scan your folders and look up titles, artwork and descriptions. "Only fill in missing details" keeps what you have. "Replace all details" downloads everything again, including anything you changed by hand.</p>
     <div class="library-maintenance-modal-actions">
-      <button id="libraryMaintenanceMissingBtn" class="secondary-button"><i class="bi bi-plus-circle"></i>Only scrape missing data</button>
-      <button id="libraryMaintenanceOverrideBtn" class="primary-button"><i class="bi bi-arrow-repeat"></i>Replace existing metadata</button>
+      <button id="libraryMaintenanceMissingBtn" class="secondary-button"><i class="bi bi-plus-circle"></i>Only fill in missing details</button>
+      <button id="libraryMaintenanceOverrideBtn" class="primary-button"><i class="bi bi-arrow-repeat"></i>Replace all details</button>
+    </div>
+  </div>
+</div>
+
+<!--
+  First-run tour (issue #598) — see tour.js. One overlay: a highlight ring
+  moved over the current step's target, and a dialog card beside it.
+-->
+<div id="tourBackdrop" class="tour-backdrop d-none">
+  <div id="tourSpotlight" class="tour-spotlight d-none" aria-hidden="true"></div>
+  <div id="tourCard" class="tour-card tour-card-centered" role="dialog" aria-modal="true" aria-labelledby="tourTitle" aria-describedby="tourBody">
+    <button id="tourCloseBtn" class="icon-button modal-close" aria-label="Close the tour"><i class="bi bi-x-lg"></i></button>
+    <div class="tour-head">
+      <span class="modal-icon tour-icon"><i id="tourIcon" class="bi bi-stars"></i></span>
+      <span id="tourProgress" class="eyebrow" aria-live="polite"></span>
+    </div>
+    <h2 id="tourTitle"></h2>
+    <p id="tourBody" class="muted"></p>
+    <div class="tour-actions">
+      <button id="tourSkipBtn" type="button" class="text-button">Skip tour</button>
+      <div class="tour-nav">
+        <button id="tourBackBtn" type="button" class="secondary-button compact d-none">Back</button>
+        <button id="tourNextBtn" type="button" class="primary-button compact">Next</button>
+      </div>
     </div>
   </div>
 </div>
 
 <script src="app.js"></script>
 <script src="details.js"></script>
+<script src="move.js"></script>
 <script src="swarm.js"></script>
 <script src="notifications.js"></script>
 <script src="media.js"></script>
 <script src="ai.js"></script>
+<script src="tour.js"></script>
 </body>
 </html>

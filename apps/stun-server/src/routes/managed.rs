@@ -7,9 +7,12 @@
 use crate::authn::require_device;
 use crate::db::{now, rfc3339};
 use crate::error::{ApiResult, AppError};
-use crate::routes::devices::{add_membership, replace_metadata, validate_registration};
+use crate::routes::devices::{
+    add_membership, detach_foreign_approvals, rehome_shared_devices, replace_metadata,
+    validate_registration,
+};
 use crate::routes::swarms::device_type_str;
-use crate::security::{generate_join_code, generate_token, new_id, token_hash};
+use crate::security::{generate_join_code, generate_token, new_id, token_hash, AllocationLimiter};
 use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -17,6 +20,8 @@ use axum::Json;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::LazyLock;
+use std::time::Duration;
 use swarm_core::rest::{
     ActivationPreview, ActivationStatus, ActivationStatusResponse, CreateActivationRequest,
     CreateActivationResponse, DeviceRegistration, DeviceType, LookupActivationRequest,
@@ -24,6 +29,8 @@ use swarm_core::rest::{
 };
 
 const MAX_MANAGED_SWARMS: i64 = 10_000;
+static ACTIVATION_LOOKUPS: LazyLock<AllocationLimiter> =
+    LazyLock::new(|| AllocationLimiter::strict(30, Duration::from_secs(60)));
 const APPROVED_ACTIVATION_AUDIT_SECS: i64 = 30 * 24 * 3600;
 
 #[derive(sqlx::FromRow)]
@@ -70,13 +77,50 @@ async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(Str
     let device = require_device(state, headers).await?;
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT m.swarm_id, s.name FROM managed_swarm_owners m JOIN swarms s ON s.id = m.swarm_id \
-         WHERE m.owner_device_id = $1 AND m.lease_expires_at >= $2",
+         LEFT JOIN media_servers p ON p.swarm_id = m.swarm_id
+         LEFT JOIN managed_server_registration_policy policy ON policy.swarm_id = m.swarm_id
+         WHERE m.owner_device_id = $1 AND (m.lease_expires_at >= $2 OR p.id IS NOT NULL)
+           AND (policy.swarm_id IS NULL OR p.id IS NOT NULL)",
     )
     .bind(&device.device_id)
     .bind(now())
     .fetch_optional(&state.db)
     .await?;
     row.ok_or_else(|| AppError::forbidden("this device does not own an active managed swarm"))
+}
+
+/// Reclaim the complete synthetic owner graph for expired managed swarms.
+/// Deleting the user cascades its swarm, devices, metadata, memberships and
+/// owner row, so leases actually bound storage. TVs that other servers also
+/// approved keep their record, whichever server approved them first.
+async fn reclaim_expired_swarms(state: &SharedState) -> ApiResult<()> {
+    let ts = now();
+    let mut tx = state.db.begin().await?;
+    let expired: Vec<String> = sqlx::query_scalar(
+        "SELECT s.owner_user_id FROM swarms s \
+         JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1 \
+         AND NOT EXISTS (SELECT 1 FROM media_servers p WHERE p.swarm_id = s.id)",
+    )
+    .bind(ts)
+    .fetch_all(&mut *tx)
+    .await?;
+    rehome_shared_devices(&mut tx, &expired, None).await?;
+    sqlx::query("DELETE FROM users WHERE id = ANY($1) AND is_managed")
+        .bind(&expired)
+        .execute(&mut *tx)
+        .await?;
+    // A TV given its own record is reclaimed once no server lists it and it
+    // has been silent for as long as a server's lease.
+    sqlx::query(
+        "DELETE FROM users u WHERE u.is_managed AND u.email LIKE 'managed-device+%@internal.invalid' \
+         AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id AND (COALESCE(d.last_seen_at, d.created_at) >= $1 \
+             OR EXISTS (SELECT 1 FROM swarm_devices sd WHERE sd.device_id = d.id)))",
+    )
+    .bind(ts - state.config.managed_swarm_lease_secs)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn upsert_device(
@@ -168,16 +212,7 @@ pub async fn provision(
     .await?;
     let is_new = existing.is_none();
     if is_new {
-        // Reclaim the complete synthetic owner graph for expired managed
-        // swarms. Deleting the user cascades its swarm, devices, metadata,
-        // memberships and owner row, so leases actually bound storage.
-        sqlx::query(
-            "DELETE FROM users WHERE id IN (SELECT s.owner_user_id FROM swarms s \
-             JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1)",
-        )
-        .bind(now())
-        .execute(&state.db)
-        .await?;
+        reclaim_expired_swarms(&state).await?;
         let managed_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_swarm_owners")
             .fetch_one(&state.db)
             .await?;
@@ -223,13 +258,15 @@ pub async fn provision(
             .bind(ts)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES ($1, $2, $3, $4)")
-            .bind(&req.swarm_id)
-            .bind(&user_id)
-            .bind(name)
-            .bind(ts)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(&req.swarm_id)
+        .bind(&user_id)
+        .bind(name)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await?;
         (user_id, StatusCode::CREATED)
     } else {
         let user_id: String = sqlx::query_scalar("SELECT owner_user_id FROM swarms WHERE id = $1")
@@ -252,7 +289,17 @@ pub async fn provision(
     )
     .bind(&req.swarm_id).bind(&device_id).bind(&claim_hash).bind(lease).bind(ts).bind(ts)
     .execute(&mut *tx).await?;
+    if is_new && std::env::var("SWARM_REQUIRE_SERVER_ACCOUNT").as_deref() == Ok("true") {
+        sqlx::query("INSERT INTO managed_server_registration_policy (swarm_id) VALUES ($1)")
+            .bind(&req.swarm_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
+    state.hub.set_peer_addr(
+        &device_id,
+        req.device.metadata.get("peer_addr").map(String::as_str),
+    );
     state.blocker.record_success(addr.ip());
     Ok((
         status,
@@ -299,7 +346,9 @@ pub async fn create_activation(
     let poll_token = generate_token();
     let access_token = generate_token();
     let expires = ts + state.config.activation_ttl_secs;
-    let metadata_json = serde_json::to_string(&req.device.metadata)
+    let mut metadata = req.device.metadata.clone();
+    metadata.remove("peer_addr");
+    let metadata_json = serde_json::to_string(&metadata)
         .map_err(|_| AppError::bad_request("invalid_metadata", "metadata could not be encoded"))?;
     let requesting_device_id = if headers.contains_key(axum::http::header::AUTHORIZATION) {
         Some(require_device(&state, &headers).await?.device_id)
@@ -354,7 +403,7 @@ pub async fn lookup_activation(
     headers: HeaderMap,
     Json(req): Json<LookupActivationRequest>,
 ) -> ApiResult<Json<ActivationPreview>> {
-    if state.blocker.is_blocked(addr.ip()) {
+    if !ACTIVATION_LOOKUPS.allow(addr.ip()) || state.blocker.is_blocked(addr.ip()) {
         return Err(AppError::too_many_requests());
     }
     owner_swarm(&state, &headers).await?;
@@ -478,6 +527,7 @@ pub async fn approve_activation(
             app_version,
             metadata,
         };
+        detach_foreign_approvals(&mut tx, &user_id, &registration.machine_id).await?;
         upsert_device(&mut tx, &user_id, &registration, &access_hash).await?
     };
     add_membership(&mut tx, &swarm_id, &device_id).await?;

@@ -14,6 +14,7 @@
 //! `MediaService` hold is swapped and a scan run against the new set.
 
 mod gui_account;
+mod gui_move;
 mod mcp;
 mod settings;
 
@@ -230,6 +231,53 @@ fn configured_rendezvous_url() -> Option<String> {
         })
 }
 
+/// Serializes [`sync_core_with_account`], so the last account change always
+/// decides whether the core serves.
+static ACCOUNT_SYNC: Mutex<()> = Mutex::const_new(());
+
+/// Makes a running media server match the SWARM sign-in. Signed in: it
+/// serves, with the account token. Anything else (signed out, account
+/// disabled): it stops serving everything at once — see
+/// `ServerCore::stop_serving` — and the background subtitle and credits
+/// workers pause. Called after every account change; a no-op when no core
+/// has started or no account gate is registered (debug `SWARM_ACCOUNT_GATE=off`,
+/// the backend test harness).
+pub(crate) async fn sync_core_with_account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(account) = account_state(app) else { return };
+    if !account.is_signed_in().await {
+        gui_move::receive_screen_left(app);
+    }
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let _sync = ACCOUNT_SYNC.lock().await;
+    let Some(core) = state.core.get() else { return };
+    match account.credential().await {
+        Some(credential) => {
+            core.set_account_token(Some(credential));
+            // While a move holds the server, only note that it may serve.
+            if core.is_serving_held() {
+                core.resume_serving();
+            } else if !core.is_serving() {
+                core.resume_serving();
+                if let Ok(dir) = app_data_dir(app) {
+                    let settings = settings::load(&dir);
+                    core.set_local_transcription_enabled(settings.local_transcription_enabled);
+                    core.set_local_credits_detection_enabled(settings.local_credits_detection_enabled);
+                }
+            }
+        }
+        None => {
+            core.set_account_token(None);
+            // Held by a move, it must not start again when the move ends.
+            if core.is_serving() || core.is_serving_held() {
+                core.stop_serving();
+                // In memory only: the saved preferences come back on resume.
+                core.set_local_transcription_enabled(false);
+                core.set_local_credits_detection_enabled(false);
+            }
+        }
+    }
+}
+
 /// Serialize core initialization with an inline restore or retirement. The
 /// desktop process owns one install, and running commands keep their Arc.
 static SERVER_LIFECYCLE: Mutex<()> = Mutex::const_new(());
@@ -265,16 +313,45 @@ impl AppState {
     /// sentinel `"not_configured"` when no media folder has been chosen yet
     /// — the frontend checks for that exact string to show onboarding
     /// instead of a raw error.
+    ///
+    /// Also fails with `"account_required"` whenever the SWARM sign-in is not
+    /// verified — before the first start, and after a sign-out or a rejected
+    /// recheck stopped the running core (see [`sync_core_with_account`]).
     async fn core<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<Arc<ServerCore>, String> {
-        if let Some(core) = self.core.get() { return Ok(Arc::clone(core)); }
         // Nothing loads until the SWARM sign-in is verified on this launch.
         // Only main() registers the account state, so tests are ungated.
-        let account = app.try_state::<Arc<gui_account::AccountState>>().map(|s| Arc::clone(&s));
+        let account = account_state(app);
         if let Some(account) = &account {
             if !account.is_signed_in().await {
                 return Err("account_required".to_string());
             }
         }
+        if let Some(core) = self.core.get() {
+            if account.is_some() && !core.is_serving() && !core.is_serving_held() {
+                // Signed in again after a stop nothing has undone yet.
+                sync_core_with_account(app).await;
+                if !core.is_serving() {
+                    return Err("account_required".to_string());
+                }
+            }
+            return Ok(Arc::clone(core));
+        }
+        let core = self.start_core(app, account.as_ref()).await?;
+        if account.is_some() {
+            // A sign-out that landed while the core was starting stops it now.
+            sync_core_with_account(app).await;
+            if !core.is_serving() && !core.is_serving_held() {
+                return Err("account_required".to_string());
+            }
+        }
+        Ok(core)
+    }
+
+    async fn start_core<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        account: Option<&Arc<gui_account::AccountState>>,
+    ) -> Result<Arc<ServerCore>, String> {
         let _lifecycle = SERVER_LIFECYCLE.lock().await;
         self.core
             .get_or_try_init(|| async {
@@ -282,6 +359,7 @@ impl AppState {
                 if swarm_server::backup::retired_marker(&dir).exists() {
                     return Err("retired: import a backup to start this server again.".to_string());
                 }
+                gui_move::refuse_to_start(app, &dir).await?;
                 let mut settings = settings::load(&dir);
                 if settings.media_roots.is_empty() {
                     return Err("not_configured".to_string());
@@ -379,11 +457,13 @@ impl AppState {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                if let Some(account) = &account {
-                    core.set_account_token(account.token().await);
+                if let Some(account) = account {
+                    core.set_account_token(account.credential().await);
                 }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
-                core.set_artwork_disk_cache_enabled(settings.artwork_disk_cache_enabled);
+                // Issue #598: artwork is always cached (the old opt-out toggle
+                // is gone), including on installs that had turned it off.
+                core.set_artwork_disk_cache_enabled(true);
                 // Lets TV "Report a problem → Artwork" reports trigger a
                 // targeted provider re-scrape (see swarm_media::adhoc).
                 core.set_adhoc_scrape_config(settings.tmdb_api_key.clone().map(|tmdb_api_key| {
@@ -419,6 +499,7 @@ impl AppState {
                 // process while it owns the data dir. Stale after a crash —
                 // the CLI treats a dead/foreign pid as absent.
                 swarm_server::backup::write_server_lock(&recovery_settings_dir);
+                gui_move::watch_twin(app, &recovery_settings_dir);
                 Ok(core)
             })
             .await
@@ -1381,7 +1462,6 @@ struct SettingsView {
     has_tmdb_key: bool,
     has_opensubtitles_key: bool,
     streaming_upload_budget_enabled: bool,
-    artwork_disk_cache_enabled: bool,
     local_transcription_enabled: bool,
     local_credits_detection_enabled: bool,
     transcription_pause_while_streaming: bool,
@@ -1398,6 +1478,7 @@ struct SettingsView {
     app_version: String,
     desktop_platform: &'static str,
     ai_providers: Vec<AiProviderView>,
+    tour_seen: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1446,7 +1527,6 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         has_tmdb_key: settings.tmdb_api_key.is_some(),
         has_opensubtitles_key: settings.opensubtitles_api_key.is_some(),
         streaming_upload_budget_enabled: settings.streaming_upload_budget_enabled,
-        artwork_disk_cache_enabled: settings.artwork_disk_cache_enabled,
         local_transcription_enabled: settings.local_transcription_enabled,
         local_credits_detection_enabled: settings.local_credits_detection_enabled,
         transcription_pause_while_streaming: settings.transcription_pause_while_streaming,
@@ -1463,7 +1543,23 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         app_version: app.package_info().version.to_string(),
         desktop_platform: std::env::consts::OS,
         ai_providers: ai_provider_views(&settings.ai_providers),
+        tour_seen: settings.tour_seen,
     })
+}
+
+/// Issue #598: records that the dashboard's first-run tour was shown
+/// (finished or skipped) so it never opens on its own again. Replaying it
+/// from the About tab does not need this.
+#[tauri::command]
+async fn mark_tour_seen<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    let dir = app_data_dir(&app)?;
+    let _settings_write = settings::write_lock().await;
+    let mut settings = settings::load(&dir);
+    if settings.tour_seen {
+        return Ok(());
+    }
+    settings.tour_seen = true;
+    settings::save(&dir, &settings).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1585,14 +1681,18 @@ async fn set_scan_music_tracks<R: tauri::Runtime>(
 
 const GITHUB_REPO: &str = "SWARM-Media-Steaming/swarm";
 const RELEASE_TAG_PREFIX: &str = "server-v";
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const UPDATE_IDLE_RETRY: Duration = Duration::from_secs(30);
 
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct UpdateSummary {
     current_version: String,
     version: String,
     notes: String,
     pub_date: String,
+    prerelease: bool,
+    install_on_quit: bool,
 }
 
 impl UpdateSummary {
@@ -1602,8 +1702,61 @@ impl UpdateSummary {
             version: update.version.clone(),
             notes: update.body.clone().unwrap_or_default(),
             pub_date: update.date.map(|date| date.to_string()).unwrap_or_default(),
+            prerelease: semver::Version::parse(&update.version)
+                .is_ok_and(|version| !version.pre.is_empty()),
+            install_on_quit: cfg!(windows),
         }
     }
+}
+
+#[derive(serde::Serialize, Clone, PartialEq, Eq)]
+#[serde(tag = "status", content = "summary", rename_all = "camelCase")]
+enum UpdateNotice {
+    Available(UpdateSummary),
+    Staged(UpdateSummary),
+}
+
+#[derive(Default)]
+struct SoftwareUpdates {
+    // Keep the latest notice for webviews that start listening after the
+    // startup check (or reload after an update has already been staged).
+    notice: std::sync::Mutex<Option<UpdateNotice>>,
+    check_requested: tokio::sync::Notify,
+    installing: Mutex<()>,
+    // Tauri's Windows installer exits this process as soon as it launches.
+    // Keep the verified download until the user quits SWARM from the tray.
+    #[cfg(windows)]
+    staged_package: std::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
+}
+
+impl SoftwareUpdates {
+    fn set_notice<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, next: Option<UpdateNotice>) {
+        let mut notice = self.notice.lock().unwrap();
+        if *notice == next {
+            return;
+        }
+        match &next {
+            Some(UpdateNotice::Available(summary)) => {
+                let _ = app.emit("update-available", summary);
+            }
+            Some(UpdateNotice::Staged(summary)) => {
+                let _ = app.emit("update-staged", summary);
+            }
+            None => {
+                let _ = app.emit("update-cleared", ());
+            }
+        }
+        *notice = next;
+    }
+
+    fn is_staged(&self) -> bool {
+        matches!(*self.notice.lock().unwrap(), Some(UpdateNotice::Staged(_)))
+    }
+}
+
+#[tauri::command]
+fn get_update_notice(updates: tauri::State<'_, SoftwareUpdates>) -> Option<UpdateNotice> {
+    updates.notice.lock().unwrap().clone()
 }
 
 /// The `semver` crate (which the updater plugin uses for comparison)
@@ -1622,34 +1775,59 @@ fn release_is_newer(current: semver::Version, release: tauri_plugin_updater::Rem
     }
 }
 
-/// Checks the fixed "latest" endpoint from `tauri.conf.json` — used by the
-/// startup check and the "notify"/"Automatically" flows, never by "Check
-/// now" (see [`check_for_update`]).
+/// Stable installations follow the fixed "latest" endpoint. An installation
+/// already on Beta can also follow newer beta releases, which GitHub keeps
+/// out of that endpoint.
 async fn pending_update<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
-    app.updater_builder()
+    let stable = app
+        .updater_builder()
+        // Windows launches the installer before exiting. Keep Tauri running
+        // normally if the installer fails to launch.
+        .on_before_exit(|| {})
         .version_comparator(release_is_newer)
         .build()
         .map_err(|e| e.to_string())?
         .check()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    let current = &app.package_info().version;
+    if !current.pre.as_str().starts_with("beta.") {
+        return stable;
+    }
+    // If one channel is temporarily unavailable, keep the other usable.
+    let releases = match github_releases().await {
+        Ok(releases) => releases,
+        Err(error) if matches!(&stable, Ok(None)) => return Err(error),
+        Err(_) => return stable,
+    };
+    let stable_version = stable
+        .as_ref()
+        .ok()
+        .and_then(|update| update.as_ref())
+        .and_then(|update| semver::Version::parse(&update.version).ok());
+    if let Some(tag) = newer_beta_tag(&releases, current, stable_version.as_ref()) {
+        match release_update(app, tag).await {
+            Ok(Some(update)) => return Ok(Some(update)),
+            Ok(None) => {}
+            Err(error) if !matches!(&stable, Ok(Some(_))) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    stable
 }
 
 /// Zero when no `ServerCore` has started yet (unconfigured, or simply not
 /// built yet) — no core running means nothing could possibly be playing.
 /// Reuses the exact session count the Metrics tab already shows (issue
 /// #309 explicitly calls out not inventing a second "busy" concept).
-async fn active_playback_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> usize {
+fn active_playback_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> usize {
     let Some(state) = app.try_state::<AppState>() else {
         return 0;
     };
-    match state.core(app).await {
-        Ok(core) => core.active_playback_sessions(),
-        Err(_) => 0,
-    }
+    state.core.get().map_or(0, |core| core.active_playback_sessions())
 }
 
 #[cfg(target_os = "macos")]
@@ -1681,8 +1859,15 @@ async fn set_auto_update<R: tauri::Runtime>(
     let dir = app_data_dir(&app)?;
     let _settings_write = settings::write_lock().await;
     let mut settings = settings::load(&dir);
+    let automatic = mode == "auto";
     settings.auto_update = mode;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())
+    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    let updates = app.state::<SoftwareUpdates>();
+    if automatic && !updates.is_staged() {
+        updates.set_notice(&app, None);
+    }
+    updates.check_requested.notify_one();
+    Ok(())
 }
 
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -1692,6 +1877,28 @@ struct GithubRelease {
     draft: bool,
     prerelease: bool,
     published_at: Option<String>,
+}
+
+fn newer_beta_tag<'a>(
+    releases: &'a [GithubRelease],
+    current: &semver::Version,
+    stable: Option<&semver::Version>,
+) -> Option<&'a str> {
+    releases
+        .iter()
+        .filter(|release| !release.draft && release.prerelease)
+        .filter_map(|release| {
+            let tag_version = release.tag_name.strip_prefix(RELEASE_TAG_PREFIX)?;
+            let version = semver::Version::parse(tag_version).ok()?;
+            Some((version, release.tag_name.as_str()))
+        })
+        .filter(|(version, _)| {
+            version.pre.as_str().starts_with("beta.")
+                && version > current
+                && stable.is_none_or(|stable| version > stable)
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, tag)| tag)
 }
 
 /// One of the six versions "Check now" offers: the 3 most recent stable
@@ -1741,19 +1948,21 @@ fn update_candidates(releases: &[GithubRelease], current_version: &semver::Versi
         .collect()
 }
 
-/// "Check now": unlike [`pending_update`] (which only ever sees whichever
-/// release GitHub currently calls "latest"), this lists real candidates
-/// straight from the Releases API so the user can pick any of the last 3
-/// stable or last 3 beta builds — see [`install_update`] for how a specific
-/// pick is actually installed.
+/// "Check now" lists candidates so the user can pick a specific stable or
+/// beta release, regardless of the channel of the current installation.
 #[tauri::command]
 async fn check_for_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<UpdateCandidate>, String> {
-    let current_version = app.package_info().version.clone();
+    let releases = github_releases().await?;
+    Ok(update_candidates(&releases, &app.package_info().version))
+}
+
+async fn github_releases() -> Result<Vec<GithubRelease>, String> {
     let client = reqwest::Client::builder()
         .user_agent("swarm-server-updater")
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
-    let releases: Vec<GithubRelease> = client
+    client
         .get(format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"))
         .send()
         .await
@@ -1762,26 +1971,29 @@ async fn check_for_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result
         .map_err(|e| e.to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(update_candidates(&releases, &current_version))
+        .map_err(|e| e.to_string())
 }
 
-/// Builds an `Updater` pointed at one specific release's own manifest —
-/// always "an update", regardless of version ordering, since the UI already
-/// enforces "not older than what's running" before this is ever called.
+/// Builds an updater for a repo release's own manifest. Validate the tag
+/// before building the URL, and reject a different manifest or a downgrade.
 async fn release_update<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     tag: &str,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    let version = tag
+        .strip_prefix(RELEASE_TAG_PREFIX)
+        .and_then(|version| semver::Version::parse(version).ok())
+        .ok_or_else(|| "Invalid SWARM Server release tag.".to_string())?;
     let endpoint = reqwest::Url::parse(&format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{tag}/latest.json"
     ))
     .map_err(|e| e.to_string())?;
     app.updater_builder()
+        .on_before_exit(|| {})
         .endpoints(vec![endpoint])
         .map_err(|e| e.to_string())?
-        .version_comparator(|_, _| true)
+        .version_comparator(move |current, release| release.version == version && version >= current)
         .build()
         .map_err(|e| e.to_string())?
         .check()
@@ -1789,78 +2001,170 @@ async fn release_update<R: tauri::Runtime>(
         .map_err(|e| e.to_string())
 }
 
-/// Downloads and applies the update, then relaunches. `tag` selects a
-/// specific "Check now" candidate; omitted, this installs whatever the
-/// fixed "latest" endpoint currently answers with (the plain "Install &
-/// restart" button on a "notify"-mode banner). The caller is expected to
-/// warn the user first — this drops any live playback connection, unlike
-/// the "Automatically" path in `install_when_idle`, which waits one out.
+/// Downloads a signed update and restarts once the playback admission gate
+/// can be closed. Both Settings actions and the app-wide Upgrade use this.
 #[tauri::command]
 async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>, tag: Option<String>) -> Result<(), String> {
+    let updates = app.state::<SoftwareUpdates>();
+    let _install = updates.installing.try_lock()
+        .map_err(|_| "A software update is already in progress.".to_string())?;
     let update = match &tag {
         Some(tag) => release_update(&app, tag).await?,
         None => pending_update(&app).await?,
     };
     let Some(update) = update else {
+        if tag.is_none() && !updates.is_staged() {
+            updates.set_notice(&app, None);
+        }
         return Err("No update is available.".into());
     };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    strip_quarantine();
-    app.restart()
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    install_when_idle(&app, &update, &bytes, false).await
 }
 
-/// Never install "Automatically" over a live client stream/transcode: wait
-/// for zero active sessions, then re-check immediately before the actual
-/// install — not just once at the top of the wait — since a session can
-/// start during the (potentially slow) download itself. A session starting
-/// in that gap sends this back to waiting rather than installing.
-async fn install_when_idle<R: tauri::Runtime>(app: tauri::AppHandle<R>, update: tauri_plugin_updater::Update) {
+/// Acquire the same admission gate used by new playback and file transfers.
+/// SERVER_LIFECYCLE also keeps a core that is still starting from admitting
+/// playback between the idle check and installation.
+async fn install_when_idle<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+    automatic: bool,
+) -> Result<(), String> {
+    let dir = app_data_dir(app)?;
+    let state = app.state::<AppState>();
+    let mut waiting_announced = false;
     loop {
-        while active_playback_sessions(&app).await > 0 {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }
-        let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
-            return;
-        };
-        if active_playback_sessions(&app).await == 0 {
-            if update.install(&bytes).is_ok() {
-                strip_quarantine();
-                let _ = app.emit("update-staged", UpdateSummary::from_update(&update));
+        {
+            let _lifecycle = SERVER_LIFECYCLE.lock().await;
+            let _settings = settings::write_lock().await;
+            if automatic && settings::load(&dir).auto_update != "auto" {
+                return Ok(());
             }
-            return;
+
+            let core = state.core.get();
+            let moving = gui_move::is_active(app);
+            let idle = core.filter(|_| !moving).and_then(|core| {
+                core.media_service().transcode_manager().try_begin_idle_update()
+            });
+            if (core.is_none() && !moving) || idle.is_some() {
+                update.install(bytes).map_err(|e| e.to_string())?;
+                strip_quarantine();
+                if !automatic {
+                    app.restart();
+                }
+                app.state::<SoftwareUpdates>().set_notice(
+                    app,
+                    Some(UpdateNotice::Staged(UpdateSummary::from_update(update))),
+                );
+                return Ok(());
+            }
         }
-        // A session started during the download above — drop these bytes
-        // and go back to waiting instead of installing over it.
+        if !automatic && !waiting_announced {
+            let _ = app.emit("update-waiting-for-idle", ());
+            waiting_announced = true;
+        }
+        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
     }
 }
 
-/// Honour `auto_update` once at startup, off the main thread. `"auto"`
-/// ("Automatically" in the UI) waits for playback to go idle before
-/// installing (see `install_when_idle`); `"notify"` just emits
-/// `update-available` and lets the user install from the banner.
-fn spawn_startup_update_check<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+async fn refresh_update_notice<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &std::path::Path) -> Result<(), String> {
+    let updates = app.state::<SoftwareUpdates>();
+    if updates.is_staged() {
+        return Ok(());
+    }
+    let pending = pending_update(app).await?;
+    {
+        let _settings = settings::write_lock().await;
+        if updates.is_staged() {
+            return Ok(());
+        }
+        if settings::load(dir).auto_update != "auto" {
+            updates.set_notice(app, pending.as_ref().map(|update| {
+                UpdateNotice::Available(UpdateSummary::from_update(update))
+            }));
+            return Ok(());
+        }
+        updates.set_notice(app, None);
+    }
+    let Some(update) = pending else {
+        return Ok(());
+    };
+    while active_playback_sessions(app) > 0 {
+        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
+    }
+    let _install = updates.installing.lock().await;
+    if settings::load(dir).auto_update != "auto" {
+        return Ok(());
+    }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+
+    #[cfg(not(windows))]
+    return install_when_idle(app, &update, &bytes, true).await;
+
+    #[cfg(windows)]
+    {
+        let _settings = settings::write_lock().await;
+        if settings::load(dir).auto_update == "auto" {
+            let summary = UpdateSummary::from_update(&update);
+            *updates.staged_package.lock().unwrap() = Some((update, bytes));
+            updates.set_notice(app, Some(UpdateNotice::Staged(summary)));
+        }
+        Ok(())
+    }
+}
+
+fn spawn_update_checks<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
-        let mode = match app_data_dir(&app) {
-            Ok(dir) => settings::load(&dir).auto_update,
-            Err(_) => return,
-        };
-        let Ok(Some(update)) = pending_update(&app).await else {
+        let Ok(dir) = app_data_dir(&app) else {
             return;
         };
-        if mode == "auto" {
-            install_when_idle(app, update).await;
-        } else {
-            let _ = app.emit("update-available", UpdateSummary::from_update(&update));
+        let updates = app.state::<SoftwareUpdates>();
+        loop {
+            let next_check = tokio::time::sleep(UPDATE_CHECK_INTERVAL);
+            tokio::pin!(next_check);
+            tokio::select! {
+                result = refresh_update_notice(&app, &dir) => {
+                    if result.is_err() {
+                        tracing::warn!("Background software update check or staging failed");
+                    }
+                }
+                _ = &mut next_check => continue,
+                _ = updates.check_requested.notified() => continue,
+            }
+            tokio::select! {
+                _ = next_check => {},
+                _ = updates.check_requested.notified() => {},
+            }
         }
     });
 }
 
+fn quit_with_staged_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(windows)]
+    if app.state::<SoftwareUpdates>().is_staged() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let updates = app.state::<SoftwareUpdates>();
+            let _install = updates.installing.lock().await;
+            let package = updates.staged_package.lock().unwrap().take();
+            if let Some((update, bytes)) = package {
+                let update = update.restart_after_install(false);
+                if let Err(error) = install_when_idle(&app, &update, &bytes, false).await {
+                    *updates.staged_package.lock().unwrap() = Some((update, bytes));
+                    let _ = app.emit("update-install-error", error);
+                }
+            }
+        });
+        return;
+    }
+
+    app.exit(0);
+}
+
 #[cfg(test)]
 mod software_update_tests {
-    use super::{release_is_newer, update_candidates, GithubRelease};
+    use super::{newer_beta_tag, release_is_newer, update_candidates, GithubRelease};
 
     fn v(s: &str) -> semver::Version {
         semver::Version::parse(s).unwrap()
@@ -1874,6 +2178,20 @@ mod software_update_tests {
             prerelease,
             published_at: Some("2026-01-01T00:00:00Z".to_string()),
         }
+    }
+
+    #[test]
+    fn beta_check_prefers_the_newest_release_across_channels() {
+        let releases = vec![
+            release("server-v1.3.0-beta.5", true, true),
+            release("server-v1.2.1-beta.2", true, false),
+            release("other-v1.3.1-beta.1", true, false),
+            release("server-v1.2.1-beta.10", true, false),
+        ];
+        let current = v("1.2.0-beta.1");
+        assert_eq!(newer_beta_tag(&releases, &current, None), Some("server-v1.2.1-beta.10"));
+        assert_eq!(newer_beta_tag(&releases, &current, Some(&v("1.2.1"))), None);
+        assert_eq!(newer_beta_tag(&releases, &v("1.2.1-beta.10"), None), None);
     }
 
     #[test]
@@ -2455,23 +2773,6 @@ async fn set_streaming_upload_budget_enabled<R: tauri::Runtime>(
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
     if let Some(core) = state.core.get() {
         core.set_streaming_upload_budget_enabled(enabled);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn set_artwork_disk_cache_enabled<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    enabled: bool,
-) -> Result<(), String> {
-    let dir = app_data_dir(&app)?;
-    let _settings_write = settings::write_lock().await;
-    let mut settings = settings::load(&dir);
-    settings.artwork_disk_cache_enabled = enabled;
-    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
-    if let Some(core) = state.core.get() {
-        core.set_artwork_disk_cache_enabled(enabled);
     }
     Ok(())
 }
@@ -3540,6 +3841,7 @@ async fn backup_restore<R: tauri::Runtime>(
     root_map: std::collections::HashMap<String, String>,
     label_map: std::collections::HashMap<String, String>,
 ) -> Result<BackupRestoreResult, String> {
+    gui_move::ensure_idle(&app)?;
     let dir = app_data_dir(&app)?;
     let _lifecycle = SERVER_LIFECYCLE.lock().await;
     let options = swarm_server::backup::RestoreOptions {
@@ -3574,6 +3876,7 @@ async fn backup_retire<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    gui_move::ensure_idle(&app)?;
     let dir = app_data_dir(&app)?;
     let _lifecycle = SERVER_LIFECYCLE.lock().await;
     swarm_server::backup::mark_retired(&dir, swarm_server::backup::RETIRING_NOTICE)
@@ -5257,18 +5560,6 @@ async fn list_local_peers<R: tauri::Runtime>(
     core.local_peers().await.map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn revoke_local_peer<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    fingerprint: String,
-) -> Result<(), String> {
-    let core = state.core(&app).await?;
-    core.revoke_local_peer(&fingerprint)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Accepts the short-lived code displayed by an HTTP-only (Roku-class)
 /// device — the plain-HTTP counterpart of `approve_lan_pairing` above, see
 /// `http_media.rs`'s module doc comment for how the two flows differ.
@@ -5301,25 +5592,58 @@ async fn approve_http_media_pairing<R: tauri::Runtime>(
     Ok(name)
 }
 
+/// Every TV or player approved for this server — the My Devices list.
 #[tauri::command]
-async fn list_http_media_devices<R: tauri::Runtime>(
+async fn list_my_devices<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<swarm_server::HttpMediaDeviceRecord>, String> {
+) -> Result<swarm_server::MyDevices, String> {
     let core = state.core(&app).await?;
-    core.http_media_devices().await.map_err(|e| e.to_string())
+    core.my_devices().await.map_err(|e| e.to_string())
+}
+
+/// Takes a device off this server. Servers elsewhere that approved it are
+/// unaffected — see `ServerCore::remove_my_device`.
+#[tauri::command]
+async fn remove_my_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    core.remove_my_device(&id).await.map_err(|err| match err {
+        swarm_server::ServerError::Stun(swarm_stun_client::StunClientError::Api {
+            status: 403,
+            ..
+        }) => "This device was added on the SWARM website. Remove it there.".to_string(),
+        swarm_server::ServerError::Stun(err) => {
+            format!("SWARM can't be reached to remove this device. Try again in a moment. ({err})")
+        }
+        err => err.to_string(),
+    })
 }
 
 #[tauri::command]
-async fn revoke_http_media_device<R: tauri::Runtime>(
+async fn platform_account_registered<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
-    token_hash: String,
+) -> Result<bool, String> {
+    Ok(state.core(&app).await?.platform_registered())
+}
+
+#[tauri::command]
+async fn platform_open_enrollment<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     let core = state.core(&app).await?;
-    core.revoke_http_media_device(&token_hash)
+    let url = core
+        .platform_enrollment_url()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(str::to_owned)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| "Could not open the SWARM account page.".into())
 }
 
 #[tauri::command]
@@ -5353,37 +5677,6 @@ async fn resync_swarm<R: tauri::Runtime>(
 ) -> Result<usize, String> {
     let core = state.core(&app).await?;
     core.resync().await.map_err(|e| e.to_string())
-}
-
-/// Leave one joined swarm, keeping the STUN link (and other memberships)
-/// intact — see `ServerCore::leave_swarm`.
-#[tauri::command]
-async fn leave_swarm<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    swarm_id: String,
-) -> Result<(), String> {
-    let core = state.core(&app).await?;
-    core.leave_swarm(&swarm_id).await.map_err(|e| e.to_string())
-}
-
-/// One joined swarm's full device roster (type, online status, fingerprint,
-/// last-seen, free-form metadata) — see `ServerCore::swarm_devices`. Passcode
-/// *generation* isn't exposed here: the STUN server only allows the swarm's
-/// owning user (a session-cookie browser login) to mint join codes, and this
-/// device only ever holds a Bearer access token — that's a real auth-model
-/// gap, not an oversight, and codes are generated from the STUN server's own
-/// admin page today (see `get_swarm_link`'s `base_url`).
-#[tauri::command]
-async fn get_swarm_devices<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    swarm_id: String,
-) -> Result<swarm_core::rest::SwarmDevicesResponse, String> {
-    let core = state.core(&app).await?;
-    core.swarm_devices(&swarm_id)
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// Wire shape for the swarm page's Errors panel — a plain struct rather than
@@ -5625,11 +5918,46 @@ async fn get_account_status<R: tauri::Runtime>(
     };
     let current = account.status().await;
     let status = if refresh.unwrap_or(false) || current.phase == gui_account::AccountPhase::Checking {
-        account.verify().await
+        let status = account.verify().await;
+        sync_core_with_account(&app).await;
+        status
     } else {
         current
     };
     serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+/// Re-confirms the sign-in of a signed-in app with the service and applies
+/// the answer to the running server: a rejection (401/403) stops it, and the
+/// window (if open) shows the matching sign-in screen. An unreachable service
+/// changes nothing. Returns `None` when not signed in (nothing to recheck).
+async fn recheck_account<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<gui_account::AccountStatus> {
+    let account = account_state(app)?;
+    if !account.is_signed_in().await {
+        return None;
+    }
+    let status = account.verify().await;
+    sync_core_with_account(app).await;
+    let _ = app.emit(gui_account::STATUS_EVENT, &status);
+    Some(status)
+}
+
+/// Rechecks the sign-in every `RECHECK_INTERVAL` for the life of the
+/// process, whether the window is open or hidden to the tray.
+fn spawn_account_recheck<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let interval = gui_account::RECHECK_INTERVAL;
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            if let Some(status) = recheck_account(&app).await {
+                tracing::debug!(phase = ?status.phase, "rechecked SWARM sign-in");
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -5644,17 +5972,19 @@ async fn cancel_account_sign_in<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> 
     Ok(account.cancel_sign_in().await)
 }
 
-/// Sign this computer out. The running media server stops serving new
-/// requests only when the app next starts; the window returns to sign-in.
+/// Sign this computer out. The media server stops serving at once (streams
+/// in progress end, new requests are refused) and the window returns to
+/// sign-in; signing in again starts it without a relaunch.
 #[tauri::command]
 async fn account_sign_out<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<gui_account::AccountStatus, String> {
     let account = account_state(&app).ok_or("sign-in is not required in this build")?;
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Some(core) = state.core.get() {
-            core.set_account_token(None);
-        }
+    let (status, token) = account.sign_out_locally().await;
+    sync_core_with_account(&app).await;
+    if let Some(token) = token {
+        // Revoking needs the network; the server has already stopped.
+        tauri::async_runtime::spawn(async move { account.revoke(&token).await });
     }
-    Ok(account.sign_out().await)
+    Ok(status)
 }
 
 #[tauri::command]
@@ -5685,6 +6015,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// running until the user chooses Quit from the tray menu.
 #[tauri::command]
 fn hide_to_tray<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    gui_move::receive_screen_left(&app);
     app.get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window is unavailable".to_string())?
         .hide()
@@ -5710,7 +6041,7 @@ fn install_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_main_window(app),
-            "tray-quit" => app.exit(0),
+            "tray-quit" => quit_with_staged_update(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -5754,21 +6085,29 @@ fn main() {
                     eprintln!("Retirement cleanup failed: {error}");
                 }
             }
-            if let Some(notice) = tauri::async_runtime::block_on(finish_pending_restore(dir)) {
+            if let Some(notice) = tauri::async_runtime::block_on(finish_pending_restore(dir.clone())) {
                 app.manage(notice);
+            }
+            // Like an import, before anything in the data directory is open.
+            if let Some(notice) = swarm_server::server_move::journal::finish_at_startup(&dir) {
+                app.manage(StartupImportNotice(notice.message, notice.success));
             }
             init_logging(app.handle());
             if account_gate_enabled() {
                 let data_dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
                 app.manage(Arc::new(gui_account::AccountState::new(
                     data_dir,
-                    configured_rendezvous_url(),
+                    gui_account::service_url_for_build(
+                        cfg!(debug_assertions),
+                        configured_rendezvous_url(),
+                    ),
                 )));
+                spawn_account_recheck(app.handle().clone());
             } else {
                 tracing::warn!("SWARM account sign-in is disabled (debug build, SWARM_ACCOUNT_GATE=off)");
             }
             install_tray(app)?;
-            spawn_startup_update_check(app.handle().clone());
+            spawn_update_checks(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -5776,9 +6115,11 @@ fn main() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    gui_move::receive_screen_left(window.app_handle());
                 }
             }
         })
+        .manage(SoftwareUpdates::default())
         .manage(AppState {
             core: OnceCell::new(),
             library_maintenance_cancel: Mutex::new(None),
@@ -5816,12 +6157,13 @@ fn main() {
             set_opensubtitles_api_key,
             download_subtitle,
             set_streaming_upload_budget_enabled,
-            set_artwork_disk_cache_enabled,
+            mark_tour_seen,
             set_auto_library_watch_enabled,
             set_comprehensive_check,
             set_scan_music_tracks,
             set_auto_update,
             check_for_update,
+            get_update_notice,
             install_update,
             set_video_encoder_mode,
             set_max_transcode_height,
@@ -5861,15 +6203,14 @@ fn main() {
             forget_swarm_link,
             approve_lan_pairing,
             list_local_peers,
-            revoke_local_peer,
             approve_http_media_pairing,
-            list_http_media_devices,
-            revoke_http_media_device,
+            list_my_devices,
+            remove_my_device,
+            platform_account_registered,
+            platform_open_enrollment,
             lookup_tv_activation,
             approve_tv_activation,
             resync_swarm,
-            leave_swarm,
-            get_swarm_devices,
             list_client_errors,
             client_error_count,
             delete_client_error,
@@ -5902,6 +6243,17 @@ fn main() {
             backup_path_readable,
             backup_restore,
             backup_retire,
+            gui_move::move_status,
+            gui_move::move_dismiss,
+            gui_move::move_cancel,
+            gui_move::move_receive_start,
+            gui_move::move_check_folders,
+            gui_move::move_connect_share,
+            gui_move::move_receive_switch,
+            gui_move::move_find_receivers,
+            gui_move::move_send_start,
+            gui_move::move_resolve,
+            gui_move::move_undo,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build SWARM Server");

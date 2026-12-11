@@ -45,6 +45,7 @@
         </div>
         <div class="auth-card">
           <div class="banner info" id="desktop-hint" hidden>Sign in to finish connecting the SWARM desktop app.</div>
+          <div class="banner info" id="enroll-hint" hidden>Sign in or create an account to link your media server.</div>
           <div class="switch" role="group" aria-label="Sign in or create an account">
             <button type="button" aria-pressed="true" data-auth-mode="login">Sign in</button>
             <button type="button" aria-pressed="false" data-auth-mode="register">Create account</button>
@@ -99,6 +100,13 @@
           </div>
           <a class="button secondary small" href="https://swarm-media.tv/#downloads">Get the media server</a>
         </div>
+        <div id="enroll-banner" class="banner info" hidden>
+          <span id="enroll-status"></span>
+          <div class="row-actions">
+            <button type="button" class="button small ghost" id="enroll-dismiss">Not now</button>
+            <button type="button" class="button small primary" id="enroll-confirm">Link server</button>
+          </div>
+        </div>
         <div id="verify-banner" class="banner" hidden>
           <span>Confirm your email address to secure your account.</span>
           <button type="button" class="button small secondary" id="resend-verify">Resend email</button>
@@ -142,6 +150,10 @@
               <div class="panel-head"><div><h3>Computers signed in</h3><p class="subtle">SWARM media servers using this account. Signing one out stops it until you sign in again.</p></div></div>
               <div id="account-desktops" class="list"></div>
             </div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Linked media servers</h3><p class="subtle">Servers registered to this account. Removing one keeps its existing TV pairings.</p></div></div>
+              <div id="platformServers" class="list"></div>
+            </div>
           </div>
           <div>
             <div class="panel">
@@ -160,6 +172,18 @@
                   <input type="password" id="new-password" required minlength="10" autocomplete="new-password" />
                 </div>
                 <button class="button primary small" type="submit">Save password</button>
+              </form>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><div><h3>Privacy &amp; data</h3><p class="subtle">SWARM receives account details, remote pairing records, and the latest server heartbeat. Optional metrics include connection times, durations, and transport. Detailed metrics are kept for up to 30 days, then rolled into daily totals with no server or device identifiers.</p></div></div>
+              <label style="display: block; margin-bottom: 14px"><input type="checkbox" id="analytics-preference" /> Share optional connection metrics</label>
+              <form id="delete-account-form">
+                <div class="field">
+                  <label for="delete-password">Password</label>
+                  <input type="password" id="delete-password" required autocomplete="current-password" />
+                  <span class="subtle" id="delete-hint">Enter your password to delete your account, its swarms, and its server registrations.</span>
+                </div>
+                <button class="button danger small" type="submit" id="delete-account">Delete account</button>
               </form>
             </div>
           </div>

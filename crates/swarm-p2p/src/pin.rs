@@ -28,6 +28,7 @@ pub struct AllowedPeers {
 #[derive(Default)]
 struct AllowedPeerSets {
     persistent: HashSet<String>,
+    remote: HashMap<String, std::time::Instant>,
     /// Short-lived grants are keyed by an activation/run id so expiry of an
     /// older grant cannot accidentally revoke a newer grant for the same
     /// certificate. They are intentionally kept separate from [persistent]
@@ -43,6 +44,12 @@ impl AllowedPeers {
 
     pub fn replace(&self, fingerprints: impl IntoIterator<Item = String>) {
         self.inner.write().unwrap().persistent = fingerprints.into_iter().collect();
+    }
+
+    /// Replace the server's last known remote roster. Expiration is checked
+    /// at TLS admission, without a network round trip or a timer task.
+    pub fn replace_remote(&self, peers: impl IntoIterator<Item = (String, std::time::Instant)>) {
+        self.inner.write().unwrap().remote = peers.into_iter().collect();
     }
 
     pub fn insert(&self, fingerprint: &str) {
@@ -85,17 +92,37 @@ impl AllowedPeers {
         }
     }
 
+    /// Withdraw every kind of trust in one certificate.
+    pub fn revoke(&self, fingerprint: &str) {
+        let mut inner = self.inner.write().unwrap();
+        inner.persistent.remove(fingerprint);
+        inner.remote.remove(fingerprint);
+        inner.ephemeral.remove(fingerprint);
+    }
+
+    /// Whether the certificate was approved for good (on this network or
+    /// through a roster, even one that has since gone stale), as opposed to
+    /// holding only a short-lived grant.
+    pub fn is_approved(&self, fingerprint: &str) -> bool {
+        let inner = self.inner.read().unwrap();
+        inner.persistent.contains(fingerprint) || inner.remote.contains_key(fingerprint)
+    }
+
     pub fn contains(&self, fingerprint: &str) -> bool {
         let inner = self.inner.read().unwrap();
-        inner.persistent.contains(fingerprint) || inner.ephemeral.contains_key(fingerprint)
+        inner.persistent.contains(fingerprint)
+            || inner.ephemeral.contains_key(fingerprint)
+            || inner.remote.get(fingerprint).is_some_and(|until| *until > std::time::Instant::now())
     }
 
     pub fn len(&self) -> usize {
         let inner = self.inner.read().unwrap();
+        let now = std::time::Instant::now();
         inner
             .persistent
             .iter()
             .chain(inner.ephemeral.keys())
+            .chain(inner.remote.iter().filter_map(|(peer, until)| (*until > now).then_some(peer)))
             .collect::<HashSet<_>>()
             .len()
     }
@@ -283,6 +310,23 @@ mod tests {
     use super::AllowedPeers;
 
     #[test]
+    fn remote_expiry_does_not_remove_local_trust() {
+        use std::time::{Duration, Instant};
+        let allowed = AllowedPeers::new();
+        allowed.insert("local");
+        let now = Instant::now();
+        allowed.replace_remote([
+            ("expired".to_owned(), now),
+            ("live".to_owned(), now + Duration::from_secs(60)),
+        ]);
+        assert!(!allowed.contains("expired"));
+        assert!(allowed.contains("live"));
+        allowed.replace_remote([]);
+        assert!(!allowed.contains("live"));
+        assert!(allowed.contains("local"));
+    }
+
+    #[test]
     fn ephemeral_grants_survive_roster_replace_and_expire_independently() {
         let allowed = AllowedPeers::new();
         allowed.replace(["permanent".to_string()]);
@@ -298,6 +342,27 @@ mod tests {
         assert!(allowed.contains("testing"));
         allowed.remove_ephemeral("testing", "run-b");
         assert!(!allowed.contains("testing"));
+    }
+
+    #[test]
+    fn revoking_withdraws_every_kind_of_trust_in_one_certificate() {
+        use std::time::{Duration, Instant};
+        let allowed = AllowedPeers::new();
+        for fingerprint in ["tv", "other"] {
+            allowed.insert(fingerprint);
+            allowed.insert_ephemeral(fingerprint, "run");
+        }
+        allowed.replace_remote([("tv".to_owned(), Instant::now() + Duration::from_secs(60))]);
+        assert!(allowed.is_approved("tv"));
+
+        allowed.revoke("tv");
+        assert!(!allowed.contains("tv"));
+        assert!(!allowed.is_approved("tv"));
+        assert!(allowed.contains("other"));
+
+        allowed.insert_ephemeral("guest", "run");
+        assert!(allowed.contains("guest"));
+        assert!(!allowed.is_approved("guest"));
     }
 
     #[test]

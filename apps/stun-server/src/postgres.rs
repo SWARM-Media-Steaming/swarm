@@ -182,6 +182,21 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("swarm-import-{}.sqlite", crate::security::new_id()));
         let sqlite = crate::db::connect_sqlite(path.to_str().unwrap()).await.unwrap();
+        // The import rejects a snapshot that lacks any of these tables.
+        sqlx::raw_sql(
+            "CREATE TABLE swarms (id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL,
+                name TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE devices (id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                name TEXT NOT NULL, device_type TEXT NOT NULL, machine_id TEXT NOT NULL,
+                cert_fingerprint TEXT NOT NULL, platform TEXT NOT NULL,
+                app_version TEXT NOT NULL, access_token_hash TEXT NOT NULL,
+                revoked_at INTEGER, last_seen_at INTEGER, created_at INTEGER NOT NULL);
+             CREATE TABLE swarm_devices (swarm_id TEXT NOT NULL, device_id TEXT NOT NULL,
+                joined_at INTEGER NOT NULL, PRIMARY KEY (swarm_id, device_id));",
+        )
+        .execute(&sqlite)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES ('fixture', 'fixture@example.test', 'fixture-hash', 5)")
             .execute(&sqlite).await.unwrap();
         sqlite.close().await;

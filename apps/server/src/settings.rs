@@ -785,6 +785,102 @@ pub fn connect_smb_share(
     }
 }
 
+/// A share address without a password, as saved in `reconnect_url`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareAddress {
+    pub server: String,
+    pub share: String,
+    pub username: Option<String>,
+}
+
+/// `smb://ann@nas/Media%20Share` into its parts.
+pub fn parse_share_url(url: &str) -> Option<ShareAddress> {
+    let rest = url.strip_prefix("smb://")?;
+    let (authority, share) = rest.split_once('/')?;
+    let (user, server) = match authority.rsplit_once('@') {
+        Some((user, server)) => (user.split(':').next(), server),
+        None => (None, authority),
+    };
+    let share = percent_decode(share.trim_matches('/'));
+    (!server.is_empty() && !share.is_empty()).then(|| ShareAddress {
+        server: server.to_string(),
+        share,
+        username: user.map(percent_decode).filter(|user| !user.is_empty()),
+    })
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = (bytes[at] == b'%')
+            .then(|| value.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        out.push(hex.unwrap_or(bytes[at]));
+        at += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Where a folder that was at `original` on another computer is on this one,
+/// now that its share is at `mounted`: the same subfolder, if it is there.
+pub fn folder_on_share(mounted: &str, original: &str) -> String {
+    // `/Volumes/<share>/…` or `//server/share/…`.
+    let original = original.replace('\\', "/");
+    let inside = match original.strip_prefix("/Volumes/") {
+        Some(rest) => rest.split_once('/').map(|(_, inside)| inside),
+        None => original.strip_prefix("//").and_then(|rest| rest.splitn(3, '/').nth(2)),
+    };
+    let folder = inside
+        .filter(|inside| !inside.is_empty())
+        .map(|inside| Path::new(mounted).join(inside.replace('/', std::path::MAIN_SEPARATOR_STR)));
+    match folder {
+        Some(folder) => {
+            let probe = folder.clone();
+            match bounded_probe(folder.clone(), PROBE_TIMEOUT, move || probe_media_root(&probe)) {
+                Ok(()) => folder.to_string_lossy().into_owned(),
+                Err(_) => mounted.to_string(),
+            }
+        }
+        None => mounted.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn share_addresses_are_read_back_as_they_were_saved() {
+    let address = |server: &str, share: &str, username: Option<&str>| {
+        Some(ShareAddress {
+            server: server.into(),
+            share: share.into(),
+            username: username.map(str::to_string),
+        })
+    };
+    assert_eq!(parse_share_url(&smb_url("nas.local", "My Media", Some("ann b"))), address("nas.local", "My Media", Some("ann b")));
+    assert_eq!(parse_share_url("smb://nas/media/"), address("nas", "media", None));
+    assert_eq!(parse_share_url("smb://ann:secret@nas/media"), address("nas", "media", Some("ann")));
+    assert_eq!(parse_share_url("smb://nas/100%"), address("nas", "100%", None));
+    for not_a_share in ["", "smb://nas", "smb:///media", "nfs://nas/media", "/Volumes/media"] {
+        assert_eq!(parse_share_url(not_a_share), None, "{not_a_share}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_is_found_again_on_its_share() {
+    let mounted = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mounted.path().join("TV/Shows")).unwrap();
+    let mounted = mounted.path().to_str().unwrap();
+    let inside = Path::new(mounted).join("TV").join("Shows").to_string_lossy().into_owned();
+    assert_eq!(folder_on_share(mounted, "/Volumes/media/TV/Shows"), inside);
+    assert_eq!(folder_on_share(mounted, r"\\nas\media\TV\Shows"), inside);
+    for whole in ["/Volumes/media", "/Volumes/media/Missing", r"Z:\TV\Shows", r"\\nas\media", "/mnt/media/TV"] {
+        assert_eq!(folder_on_share(mounted, whole), mounted, "{whole}");
+    }
+}
+
 #[cfg(windows)]
 fn windows_smb_location(path: &Path) -> Option<(String, String)> {
     use std::path::{Component, Prefix};

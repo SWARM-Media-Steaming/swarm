@@ -9,6 +9,8 @@ and reflector service lives in `apps/stun-server`.
 - For accounts, enrollment and telemetry, follow the
   [managed platform architecture](docs/reference/platform-architecture.md).
   Keep central service calls out of the media request path.
+- For moving a server between computers, follow the
+  [server move reference](docs/reference/server-move.md).
 - Follow the [public site conventions](.claude/rules/swarm-public-site.md) for
   download links, articles about Plex compatibility, and ChompWorks branding.
 - [Desktop UI conventions](.claude/rules/ui-design-system.md) and

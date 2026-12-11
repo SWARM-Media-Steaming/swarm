@@ -245,6 +245,7 @@ struct ServerIdentity {
     pairing_port: u16,
     http_media_port: u16,
     http_media_tls_port: Option<u16>,
+    claimed_at_ms: i64,
 }
 
 struct Advertisement {
@@ -265,9 +266,16 @@ pub struct LanService {
     suspended: std::sync::atomic::AtomicBool,
 }
 
+/// Which server this is, and how it came to be on this computer.
+pub struct Claim {
+    pub fingerprint: String,
+    /// See `server_move::journal::Twin::claimed_at_ms`.
+    pub claimed_at_ms: i64,
+}
+
 impl LanService {
     pub async fn start(
-        server_fingerprint: String,
+        claim: Claim,
         peer_addr: SocketAddr,
         allowed: AllowedPeers,
         state_db: Arc<StateDb>,
@@ -287,11 +295,12 @@ impl LanService {
         let pairing_port = listener.local_addr()?.port();
         let identity = ServerIdentity {
             name: LAN_SERVER_DISPLAY_NAME,
-            fingerprint: server_fingerprint,
+            fingerprint: claim.fingerprint,
             peer_port: peer_addr.port(),
             pairing_port,
             http_media_port,
             http_media_tls_port,
+            claimed_at_ms: claim.claimed_at_ms,
         };
         let pairing = Arc::new(Mutex::new(PairingState::default()));
         let listener_pairing = Arc::clone(&pairing);
@@ -577,6 +586,9 @@ struct PairResponse {
     http_media_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_media_tls_port: Option<u16>,
+    /// Only for another computer that holds a copy of this server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed_at_ms: Option<i64>,
 }
 
 /// Sends one multicast probe to the mDNS group and requires our own
@@ -691,6 +703,7 @@ async fn handle_pair_request(
                     pair_port: Some(identity.pairing_port),
                     http_media_port: Some(identity.http_media_port),
                     http_media_tls_port: identity.http_media_tls_port,
+                    claimed_at_ms: (identity.claimed_at_ms != 0).then_some(identity.claimed_at_ms),
                     ..PairResponse::default()
                 },
             )
@@ -952,8 +965,8 @@ async fn write_response(socket: &mut TcpStream, response: PairResponse) -> std::
     socket.write_all(&bytes).await
 }
 
-fn is_lan_address(ip: IpAddr) -> bool {
-    match ip {
+pub(crate) fn is_lan_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
     }
@@ -1037,6 +1050,7 @@ mod tests {
             pairing_port: 8543,
             http_media_port: 8546,
             http_media_tls_port: None,
+            claimed_at_ms: 0,
         }
     }
 

@@ -14,6 +14,7 @@
 //! `MediaService` hold is swapped and a scan run against the new set.
 
 mod gui_account;
+mod gui_move;
 mod mcp;
 mod settings;
 
@@ -243,13 +244,19 @@ static ACCOUNT_SYNC: Mutex<()> = Mutex::const_new(());
 /// the backend test harness).
 pub(crate) async fn sync_core_with_account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(account) = account_state(app) else { return };
+    if !account.is_signed_in().await {
+        gui_move::receive_screen_left(app);
+    }
     let Some(state) = app.try_state::<AppState>() else { return };
     let _sync = ACCOUNT_SYNC.lock().await;
     let Some(core) = state.core.get() else { return };
     match account.credential().await {
         Some(credential) => {
             core.set_account_token(Some(credential));
-            if !core.is_serving() {
+            // While a move holds the server, only note that it may serve.
+            if core.is_serving_held() {
+                core.resume_serving();
+            } else if !core.is_serving() {
                 core.resume_serving();
                 if let Ok(dir) = app_data_dir(app) {
                     let settings = settings::load(&dir);
@@ -260,7 +267,8 @@ pub(crate) async fn sync_core_with_account<R: tauri::Runtime>(app: &tauri::AppHa
         }
         None => {
             core.set_account_token(None);
-            if core.is_serving() {
+            // Held by a move, it must not start again when the move ends.
+            if core.is_serving() || core.is_serving_held() {
                 core.stop_serving();
                 // In memory only: the saved preferences come back on resume.
                 core.set_local_transcription_enabled(false);
@@ -319,7 +327,7 @@ impl AppState {
             }
         }
         if let Some(core) = self.core.get() {
-            if account.is_some() && !core.is_serving() {
+            if account.is_some() && !core.is_serving() && !core.is_serving_held() {
                 // Signed in again after a stop nothing has undone yet.
                 sync_core_with_account(app).await;
                 if !core.is_serving() {
@@ -332,7 +340,7 @@ impl AppState {
         if account.is_some() {
             // A sign-out that landed while the core was starting stops it now.
             sync_core_with_account(app).await;
-            if !core.is_serving() {
+            if !core.is_serving() && !core.is_serving_held() {
                 return Err("account_required".to_string());
             }
         }
@@ -351,6 +359,7 @@ impl AppState {
                 if swarm_server::backup::retired_marker(&dir).exists() {
                     return Err("retired: import a backup to start this server again.".to_string());
                 }
+                gui_move::refuse_to_start(app, &dir).await?;
                 let mut settings = settings::load(&dir);
                 if settings.media_roots.is_empty() {
                     return Err("not_configured".to_string());
@@ -488,6 +497,7 @@ impl AppState {
                 // process while it owns the data dir. Stale after a crash —
                 // the CLI treats a dead/foreign pid as absent.
                 swarm_server::backup::write_server_lock(&recovery_settings_dir);
+                gui_move::watch_twin(app, &recovery_settings_dir);
                 Ok(core)
             })
             .await
@@ -2016,10 +2026,11 @@ async fn install_when_idle<R: tauri::Runtime>(
             }
 
             let core = state.core.get();
-            let idle = core.and_then(|core| {
+            let moving = gui_move::is_active(app);
+            let idle = core.filter(|_| !moving).and_then(|core| {
                 core.media_service().transcode_manager().try_begin_idle_update()
             });
-            if core.is_none() || idle.is_some() {
+            if (core.is_none() && !moving) || idle.is_some() {
                 update.install(bytes).map_err(|e| e.to_string())?;
                 strip_quarantine();
                 if !automatic {
@@ -3830,6 +3841,7 @@ async fn backup_restore<R: tauri::Runtime>(
     root_map: std::collections::HashMap<String, String>,
     label_map: std::collections::HashMap<String, String>,
 ) -> Result<BackupRestoreResult, String> {
+    gui_move::ensure_idle(&app)?;
     let dir = app_data_dir(&app)?;
     let _lifecycle = SERVER_LIFECYCLE.lock().await;
     let options = swarm_server::backup::RestoreOptions {
@@ -3864,6 +3876,7 @@ async fn backup_retire<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    gui_move::ensure_idle(&app)?;
     let dir = app_data_dir(&app)?;
     let _lifecycle = SERVER_LIFECYCLE.lock().await;
     swarm_server::backup::mark_retired(&dir, swarm_server::backup::RETIRING_NOTICE)
@@ -6035,6 +6048,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// running until the user chooses Quit from the tray menu.
 #[tauri::command]
 fn hide_to_tray<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    gui_move::receive_screen_left(&app);
     app.get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window is unavailable".to_string())?
         .hide()
@@ -6104,8 +6118,12 @@ fn main() {
                     eprintln!("Retirement cleanup failed: {error}");
                 }
             }
-            if let Some(notice) = tauri::async_runtime::block_on(finish_pending_restore(dir)) {
+            if let Some(notice) = tauri::async_runtime::block_on(finish_pending_restore(dir.clone())) {
                 app.manage(notice);
+            }
+            // Like an import, before anything in the data directory is open.
+            if let Some(notice) = swarm_server::server_move::journal::finish_at_startup(&dir) {
+                app.manage(StartupImportNotice(notice.message, notice.success));
             }
             init_logging(app.handle());
             if account_gate_enabled() {
@@ -6130,6 +6148,7 @@ fn main() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    gui_move::receive_screen_left(window.app_handle());
                 }
             }
         })
@@ -6260,6 +6279,17 @@ fn main() {
             backup_path_readable,
             backup_restore,
             backup_retire,
+            gui_move::move_status,
+            gui_move::move_dismiss,
+            gui_move::move_cancel,
+            gui_move::move_receive_start,
+            gui_move::move_check_folders,
+            gui_move::move_connect_share,
+            gui_move::move_receive_switch,
+            gui_move::move_find_receivers,
+            gui_move::move_send_start,
+            gui_move::move_resolve,
+            gui_move::move_undo,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build SWARM Server");

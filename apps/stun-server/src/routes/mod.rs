@@ -28,7 +28,7 @@ use utoipa::{Modify, OpenApi};
         auth::register, auth::login, auth::logout, auth::session, auth::change_password,
         auth::verify_email, auth::request_reset, auth::reset_password,
         auth::resend_verification, auth::providers,
-        desktop::start, desktop::token, desktop::whoami, desktop::logout,
+        desktop::start, desktop::token, desktop::whoami, desktop::logout, desktop::move_proof,
         swarms::list, swarms::create, swarms::delete, swarms::create_code, swarms::devices, swarms::leave,
         devices::register, devices::join_swarm, devices::my_devices, devices::revoke, devices::patch_metadata,
         devices::report_lan_clients,
@@ -48,6 +48,8 @@ use utoipa::{Modify, OpenApi};
         swarm_core::rest::DesktopAuthStartRequest, swarm_core::rest::DesktopAuthStartResponse,
         swarm_core::rest::DesktopAuthTokenRequest, swarm_core::rest::DesktopAuthTokenResponse,
         swarm_core::rest::DesktopAuthStatus, swarm_core::rest::DesktopAccount,
+        swarm_core::rest::MoveProofRequest, swarm_core::rest::MoveProofResponse,
+        swarm_core::rest::MoveRole, swarm_core::rest::MoveProofStatus,
         swarm_core::rest::LanClientReport, swarm_core::rest::LanClientsReport,
         swarm_core::rest::ClaimManagedSwarmAccountRequest,
     )),
@@ -113,6 +115,7 @@ pub fn build_router_with_telemetry(
         .route("/desktop-auth/token", post(desktop::token))
         .route("/desktop-auth/whoami", get(desktop::whoami))
         .route("/desktop-auth/logout", post(desktop::logout))
+        .route("/desktop-auth/move-proof", post(desktop::move_proof))
         .route("/desktop-auth/{flow_id}", get(desktop::preview))
         .route("/desktop-auth/{flow_id}/approve", post(desktop::approve))
         .route("/admin/overview", get(admin::overview))

@@ -117,7 +117,7 @@ pub fn code_challenge(verifier: &str) -> String {
 
 /// The computer's friendly name, shown on the approval page and in the
 /// account's list of signed-in computers.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     if let Ok(name) = std::env::var("SWARM_DEVICE_NAME") {
         if !name.trim().is_empty() {
             return name.trim().to_string();

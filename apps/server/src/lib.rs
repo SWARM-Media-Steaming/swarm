@@ -12,6 +12,7 @@ pub mod link;
 mod platform;
 pub mod punch_connect;
 pub mod reorganize;
+pub mod server_move;
 mod state_db;
 mod subtitle_download;
 pub mod transcode_activity;
@@ -255,7 +256,7 @@ pub struct ServerCore {
     /// of the same root set could race each other's reconciliation and
     /// resurrect/delete entries incorrectly. A later caller simply waits its
     /// turn rather than being rejected.
-    scan_lock: tokio::sync::Mutex<()>,
+    scan_lock: Arc<tokio::sync::Mutex<()>>,
     scan_active: Arc<AtomicBool>,
     scan_status: tokio::sync::watch::Sender<ScanState>,
     /// Published once the startup scan and its artwork reconciliation have
@@ -275,6 +276,10 @@ pub struct ServerCore {
     /// listener (QUIC, HTTP media, LAN activation), the remote link and the
     /// platform heartbeat watch it.
     serving: watch::Sender<bool>,
+    /// Set while this server is being handed to (or replaced by) another
+    /// computer's: nothing may start serving until it is released. Holds
+    /// whether the server should serve once it is.
+    serving_hold: std::sync::Mutex<Option<bool>>,
 }
 
 /// The desktop app's SWARM account sign-in, as handed to the core.
@@ -505,7 +510,10 @@ impl ServerCore {
         let endpoint = swarm_p2p::endpoint::listen(config.bind, &identity, allowed.clone())?;
         let listen_addr = endpoint.local_addr()?;
         let lan_service = lan::LanService::start(
-            identity.fingerprint.clone(),
+            lan::Claim {
+                fingerprint: identity.fingerprint.clone(),
+                claimed_at_ms: server_move::journal::claimed_at_ms(&config.data_dir),
+            },
             listen_addr,
             allowed.clone(),
             Arc::clone(&state_db),
@@ -648,7 +656,7 @@ impl ServerCore {
             link_op: Mutex::new(()),
             retry_now: AtomicBool::new(false),
             scraping: AtomicBool::new(false),
-            scan_lock: tokio::sync::Mutex::new(()),
+            scan_lock: Arc::default(),
             scan_active,
             scan_status: tokio::sync::watch::Sender::new(ScanState::NotStarted),
             initial_scan_result: tokio::sync::watch::Sender::new(None),
@@ -656,6 +664,7 @@ impl ServerCore {
             comprehensive_check: AtomicBool::new(config.scan_options.comprehensive_check),
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
             serving,
+            serving_hold: std::sync::Mutex::new(None),
         });
         {
             // Remember when each app-paired TV last connected (throttled to
@@ -2603,6 +2612,14 @@ impl ServerCore {
     /// saved link are kept so [`Self::resume_serving`] can bring everything
     /// back without a restart. Idempotent.
     pub fn stop_serving(&self) {
+        let mut hold = self.serving_hold.lock().unwrap();
+        if let Some(resume) = hold.as_mut() {
+            *resume = false;
+        }
+        self.stop_serving_now();
+    }
+
+    fn stop_serving_now(&self) {
         if !self.serving.send_replace(false) {
             return;
         }
@@ -2616,6 +2633,16 @@ impl ServerCore {
     /// advertisement is re-announced, and the SWARM link reconnects now
     /// rather than at the supervisor's next tick. Idempotent.
     pub fn resume_serving(&self) {
+        let mut hold = self.serving_hold.lock().unwrap();
+        if let Some(resume) = hold.as_mut() {
+            // Another computer may be running as this server right now.
+            *resume = true;
+            return;
+        }
+        self.resume_serving_now();
+    }
+
+    fn resume_serving_now(&self) {
         if self.is_serving() {
             return;
         }
@@ -2628,6 +2655,30 @@ impl ServerCore {
         self.lan_service.resume();
         self.retry_swarm_link_now();
         tracing::info!("media server serving again");
+    }
+
+    /// Stops serving and keeps it stopped, whatever the account sign-in does
+    /// meanwhile, until [`Self::release_serving`]. Used while another
+    /// computer takes over as this server. Idempotent.
+    pub fn hold_serving(&self) {
+        let mut hold = self.serving_hold.lock().unwrap();
+        if hold.is_none() {
+            *hold = Some(self.is_serving());
+        }
+        self.stop_serving_now();
+    }
+
+    /// Undoes [`Self::hold_serving`], serving again if it would have been
+    /// serving by now without the hold.
+    pub fn release_serving(&self) {
+        let mut hold = self.serving_hold.lock().unwrap();
+        if hold.take() == Some(true) {
+            self.resume_serving_now();
+        }
+    }
+
+    pub fn is_serving_held(&self) -> bool {
+        self.serving_hold.lock().unwrap().is_some()
     }
 
     /// Best-effort: tell the SWARM service which TVs are paired directly

@@ -235,6 +235,24 @@ impl StunClient {
         Ok(())
     }
 
+    /// Ask whether the computer on the other end of `session` is signed in
+    /// to the same account (moving a server to another computer).
+    pub async fn desktop_move_proof(
+        &self,
+        desktop_token: &str,
+        session: &str,
+        role: swarm_core::rest::MoveRole,
+    ) -> Result<swarm_core::rest::MoveProofStatus, StunClientError> {
+        let request = swarm_core::rest::MoveProofRequest {
+            session: session.to_string(),
+            role,
+        };
+        let response: swarm_core::rest::MoveProofResponse = self
+            .post_json("/api/v1/desktop-auth/move-proof", &request, Some(desktop_token))
+            .await?;
+        Ok(response.status)
+    }
+
     /// Replace this server's list of directly paired (LAN) clients.
     pub async fn report_lan_clients(
         &self,

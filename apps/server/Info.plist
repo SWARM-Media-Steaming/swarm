@@ -38,10 +38,11 @@
 	  the "Allow" answer sticks for good.
 	-->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>SWARM Server advertises itself on your local network so Fire TV and Android TV apps can find and pair with this server.</string>
+	<string>SWARM Server uses your local network so Fire TV and Android TV apps can find and pair with this server, and to move the server to another computer.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_swarm-peer._udp.</string>
+		<string>_swarm-transfer._tcp.</string>
 	</array>
 </dict>
 </plist>

@@ -129,6 +129,10 @@ impl CreditsDetectionManager {
         });
     }
 
+    pub fn is_enabled(&self) -> bool {
+        *self.enabled.borrow()
+    }
+
     pub async fn status(&self) -> Result<CreditsDetectionStatus, sqlx::Error> {
         let queue = self.library.credits_queue_status().await?;
         let mut runtime = self.runtime.read().await.clone();

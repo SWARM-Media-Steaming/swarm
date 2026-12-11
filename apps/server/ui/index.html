@@ -67,8 +67,66 @@
     </select>
     <div class="onboarding-root-actions">
       <button id="chooseFolderBtn" class="primary-button"><i class="bi bi-folder2-open"></i>Choose media folder…</button>
+      <button id="onboardReceiveBtn" class="secondary-button"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i>Receive from another server…</button>
       <button id="onboardImportBtn" class="secondary-button"><i class="bi bi-upload"></i>Import a backup…</button>
       <button id="onboardNetworkRootBtn" class="secondary-button" data-native-smb><i class="bi bi-hdd-network"></i>Connect SMB…</button>
+    </div>
+  </div>
+  </div>
+</div>
+
+<div id="moveView" class="d-none">
+  <div class="onboarding-shell">
+  <div class="panel centered-card move-card">
+    <div class="onboarding-brand"><img src="badge.png" alt="" class="brand-mark"><span>SWARM SERVER</span></div>
+    <p class="eyebrow">MOVE YOUR SERVER</p>
+    <h2 id="moveTitle" tabindex="-1"></h2>
+    <p id="moveMessage" class="muted" role="status" aria-live="polite"></p>
+    <p id="moveNote" class="note d-none"></p>
+
+    <div id="moveCodeBox" class="account-code d-none">
+      <span class="muted">Code</span>
+      <strong id="moveCodeValue" class="mono"></strong>
+    </div>
+    <p id="moveCodeHelp" class="muted compact-help d-none"></p>
+
+    <div id="moveProgress" class="d-none">
+      <div id="moveProgressBar" class="progress-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><div id="moveProgressFill" class="progress-bar-fill"></div></div>
+      <p id="moveProgressText" class="muted compact-help"></p>
+    </div>
+
+    <div id="moveSendForm" class="move-form d-none">
+      <div id="moveReceiverList" class="onboarding-root-actions muted" aria-live="polite"></div>
+      <div class="onboarding-root-actions">
+        <button id="moveLookAgainBtn" class="text-button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Look again</button>
+      </div>
+      <label for="moveAddress">Address shown on the other computer</label>
+      <input id="moveAddress" placeholder="192.168.1.20" autocomplete="off" spellcheck="false">
+      <label for="moveCode">Code shown on the other computer</label>
+      <input id="moveCode" class="mono" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="off">
+      <p class="muted compact-help">Playback continues while SWARM copies your library, history, settings and paired devices. Your media files and share passwords are never copied.</p>
+    </div>
+
+    <div id="moveFolders" class="move-form d-none">
+      <div id="moveFolderList"></div>
+      <div class="row">
+        <button id="moveRecheckBtn" class="secondary-button compact"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Check again</button>
+      </div>
+      <div id="moveSkipFolders" class="d-none">
+        <label class="checkbox-label"><input id="moveSkipCheckbox" type="checkbox">Continue without the folders this computer cannot read</label>
+      </div>
+      <p id="moveSafetyNote" class="muted compact-help d-none">This computer already has a server. Its setup is kept, and you can go back to it in Settings.</p>
+    </div>
+
+    <div class="onboarding-root-actions">
+      <button id="moveSendBtn" class="primary-button d-none"><i class="bi bi-send" aria-hidden="true"></i>Copy to the other computer</button>
+      <button id="moveSwitchBtn" class="primary-button d-none"><i class="bi bi-check2" aria-hidden="true"></i>Switch to this computer…</button>
+      <button id="moveUseThisBtn" class="primary-button d-none"></button>
+      <button id="moveUseOtherBtn" class="secondary-button d-none"></button>
+      <button id="moveReceiveBackBtn" class="secondary-button d-none">Receive from another server…</button>
+      <button id="moveAgainBtn" class="primary-button d-none"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i>Try again</button>
+      <button id="moveCancelBtn" class="secondary-button d-none"><i class="bi bi-x-lg" aria-hidden="true"></i>Cancel</button>
+      <button id="moveCloseBtn" class="secondary-button d-none">Back</button>
     </div>
   </div>
   </div>
@@ -333,8 +391,28 @@
 
     <div class="panel">
       <h2>Backup &amp; Restore</h2>
-      <p class="muted compact-help">Move this server to a new machine without re-pairing anything: a backup packages the library, settings, keys, paired devices and swarm link into one password-encrypted file. Importing it on another machine takes over as the same server.</p>
+      <p class="muted compact-help">Move this server to a new machine without re-pairing anything, either straight over your home network or with a backup file. The new machine takes over as the same server. Media files stay where they are.</p>
       <div class="backup-grid">
+        <div class="backup-col">
+          <h3>Move to another machine</h3>
+          <p class="muted compact-help">Copies the library, history, settings, keys, paired devices and swarm link over your home network. Both computers must be signed in to the same SWARM account.</p>
+          <div class="row">
+            <button id="moveSendOpenBtn" class="secondary-button"><i class="bi bi-send" aria-hidden="true"></i>Choose computer…</button>
+          </div>
+        </div>
+        <div class="backup-col">
+          <h3>Receive from another server</h3>
+          <p class="muted compact-help">Makes this computer the server in place of another one. Whatever is set up on this computer is kept aside.</p>
+          <div class="row">
+            <button id="moveReceiveOpenBtn" class="secondary-button"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i>Show a code…</button>
+          </div>
+          <div id="movedInBox" class="d-none">
+            <p id="movedInText" class="muted compact-help"></p>
+            <div class="row">
+              <button id="moveUndoBtn" class="secondary-button"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>Go back to it…</button>
+            </div>
+          </div>
+        </div>
         <div class="backup-col">
           <h3>Back up this server</h3>
           <div class="row">
@@ -789,6 +867,7 @@
 
 <script src="app.js"></script>
 <script src="details.js"></script>
+<script src="move.js"></script>
 <script src="swarm.js"></script>
 <script src="notifications.js"></script>
 <script src="media.js"></script>

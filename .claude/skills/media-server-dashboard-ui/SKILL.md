@@ -177,7 +177,7 @@ Kotlin side too rather than letting one app silently drift off-palette.
   `open_external_url` invoke) for any new outbound link rather than a
   raw anchor tag.
 - `.row` — a flex row of inputs/buttons for an inline form (used for
-  "add a root", "join a swarm", etc.).
+  "add a root", "Approve a TV", etc.).
 - `.muted`, `.mono`, `.d-none`, `button.secondary`, `button.danger` —
   standing utility classes; reach for these before writing new CSS.
 - Icons are Bootstrap Icons (`<i class="bi bi-icon-name">`), always
@@ -265,8 +265,8 @@ and a per-row delete button (`data-delete-*` attribute + a single
 dynamically-created rows). Copy this shape for any new "list of things
 from the backend that accumulate and get dismissed" panel rather than
 designing a new list layout from scratch. This panel moved here from the
-Swarm tab once its badge grew into its own "things to look at" surface
-distinct from swarm membership/roster management — a similar future
+My Devices tab once its badge grew into its own "things to look at" surface
+distinct from device management — a similar future
 panel might belong on this tab too rather than wherever its data
 technically originates.
 
@@ -285,7 +285,7 @@ delineation" once there was more than one entry — the fix is the same
 
 ## One code box, several pairing paths tried in sequence
 
-The Swarm tab's "Approve a TV" box (`approveTvCode`/`approveTvBtn` in
+The My Devices tab's "Approve a TV" box (`approveTvCode`/`approveTvBtn` in
 `index.html`, the click handler in `swarm.js`) is shared across every
 device-pairing flow this app has, not one box per flow. Each flow is
 tried in turn — fully local, no-network-round-trip checks first

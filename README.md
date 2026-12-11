@@ -24,12 +24,12 @@ In the window `run_now.sh` opened, choose a media folder. With the development S
 ```
 First time only: enable Developer Options on the Fire TV (**Settings → My Fire TV → About**, click the device name row ~7 times), then turn on **ADB debugging** under the new Developer Options entry, and accept the "Allow USB debugging?" prompt on the TV.
 
-On a first-run TV choose **Connect through SWARM**. From an already-connected TV use **Swarm → Add Server → Show Code**. The TV displays a short-lived activation code without asking for a service URL.
+On a first-run TV choose **Connect through SWARM**. From an already-connected TV use the settings button, then **Add Server → Show activation code**. The TV displays a short-lived activation code without asking for a service URL.
 
 **4. Approve the TV:**
-Open the desktop app's **Swarm** page, enter the activation code, verify the TV name shown, and approve it. The TV detects approval automatically and opens the swarm dashboard. LAN-discovered servers can still be paired directly without using the internet service.
+Open the desktop app's **My Devices** page, enter the activation code, verify the TV name shown, and approve it. The TV detects approval automatically and opens the library. LAN-discovered servers can still be paired directly without using the internet service.
 
-**5. Test it:** on the Fire TV, browse the merged catalog, play a movie, an episode, and a music track, and check movie and show hover previews. Both the GUI and the Fire TV should now show up as devices in that swarm on the STUN web UI.
+**5. Test it:** on the Fire TV, browse the merged catalog, play a movie, an episode, and a music track, and check movie and show hover previews. The Fire TV should now be listed under **My Devices** in the desktop app.
 
 For normal LAN playback with the installed SWARM Server, use the optimized
 APK that `./scripts/deploy_fire_tv.sh <tv-ip>` installs by default. See the
@@ -88,12 +88,12 @@ backend change.
 
 ## How it works
 
-1. Register on the STUN server web UI, create a **swarm** (a private device group), and generate an 8-digit join code.
-2. Enter the code on a device (server app or TV client). The device registers — submitting its metadata and its self-signed certificate fingerprint — and receives an access token (stored encrypted on-device).
-3. Devices in the same swarm find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. No relay exists; media flows only device-to-device.
+1. Each media server keeps its own list of approved devices (a **swarm** in the code). Servers are independent of one another; a TV can use several and shows them as one library.
+2. The TV shows an 8-digit code and the server's owner approves it. The TV registers — submitting its metadata and its self-signed certificate fingerprint — and receives an access token (stored encrypted on-device).
+3. A server and its approved devices find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. No relay exists; media flows only device-to-device.
 
 On the same LAN, STUN is optional: the media server advertises itself over mDNS, the TV client lists it automatically, and a short-lived six-digit code establishes certificate trust the first time. Later LAN connections reuse that persisted trust and go directly over QUIC.
-4. Clients merge the catalogs of every server in their swarms (keyed on content fingerprints, so the same file on two servers is one entry with two sources) and pick the best source at play time. Direct play when the client can decode the file; otherwise the server transcodes to HLS with an adaptive bitrate ladder.
+4. Clients merge the catalogs of every server that approved them (keyed on content fingerprints, so the same file on two servers is one entry with two sources) and pick the best source at play time. Direct play when the client can decode the file; otherwise the server transcodes to HLS with an adaptive bitrate ladder.
 
 Full protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md). Whole-system, audience-switching walkthrough (devices, media server, STUN server, LAN, security, technology choices, and the test strategy — toggle **User / Engineer**): [docs/guide/index.html](docs/guide/index.html), open it in a browser. Design lineage: patterns ported from [Batocera Fleet Federation / Batocera.Drone](../batocera-fleet-federation/) (pairing/pinning, transport selection, library delta-sync, transcode sessions); originals of the recovered protocol references are in [docs/reference/](docs/reference/).
 

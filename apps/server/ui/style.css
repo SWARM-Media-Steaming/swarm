@@ -267,7 +267,6 @@ td.mono {
 .group-artwork-row { margin: 10px 0 4px; align-items: center; }
 .group-artwork-note { font-size: .76rem; }
 .swarm-actions { margin-top: 12px; }
-.swarm-card { margin-top: 10px; }
 
 /* SWARM service link status (Swarm tab). Amber, not red: an unreachable
    service is a degraded state (SWARM-paired TVs can't see this server) while
@@ -399,8 +398,6 @@ td.mono {
 .upload-budget-toggle { margin-top: 16px; }
 .compact-help { margin-top: 5px; font-size: .78rem; }
 .swarm-remote-card { margin-top: 28px; }
-.swarm-name { display: inline-flex; align-items: center; gap: 8px; }
-.swarm-name i { color: var(--accent); }
 
 /* Persistent storage warning. Unlike a toast, this stays visible across
    every tab until all configured roots are readable again. */

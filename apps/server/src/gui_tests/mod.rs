@@ -30,6 +30,7 @@ mod harness;
 mod media_root_lifecycle;
 mod library_scan;
 mod tv_pairing;
+mod my_devices;
 mod notifications_and_errors;
 mod metadata_editing;
 mod mcp_tokens;

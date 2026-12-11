@@ -373,7 +373,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List every device in this server's swarm(s) and whether it's currently online."
+        description = "List this server and every device approved to use it, and whether each is currently online."
     )]
     async fn list_swarm_devices(&self) -> Result<Json<Vec<SwarmDeviceInfo>>, String> {
         let Some(link) = self.core.stun_link().await else {
@@ -432,7 +432,7 @@ impl ServerHandler for McpServer {
         info.instructions = Some(
             "Query this SWARM media server: search the library (search_library), \
              inspect one entry in full (get_entry_details), browse actual filenames \
-             and folder structure (browse_media_files), check which swarm \
+             and folder structure (browse_media_files), check which approved \
              devices are online (list_swarm_devices), and review recent \
              client-reported errors (list_client_errors). All tools are read-only."
                 .into(),

@@ -5560,18 +5560,6 @@ async fn list_local_peers<R: tauri::Runtime>(
     core.local_peers().await.map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn revoke_local_peer<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    fingerprint: String,
-) -> Result<(), String> {
-    let core = state.core(&app).await?;
-    core.revoke_local_peer(&fingerprint)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Accepts the short-lived code displayed by an HTTP-only (Roku-class)
 /// device — the plain-HTTP counterpart of `approve_lan_pairing` above, see
 /// `http_media.rs`'s module doc comment for how the two flows differ.
@@ -5604,25 +5592,35 @@ async fn approve_http_media_pairing<R: tauri::Runtime>(
     Ok(name)
 }
 
+/// Every TV or player approved for this server — the My Devices list.
 #[tauri::command]
-async fn list_http_media_devices<R: tauri::Runtime>(
+async fn list_my_devices<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<swarm_server::HttpMediaDeviceRecord>, String> {
+) -> Result<swarm_server::MyDevices, String> {
     let core = state.core(&app).await?;
-    core.http_media_devices().await.map_err(|e| e.to_string())
+    core.my_devices().await.map_err(|e| e.to_string())
 }
 
+/// Takes a device off this server. Servers elsewhere that approved it are
+/// unaffected — see `ServerCore::remove_my_device`.
 #[tauri::command]
-async fn revoke_http_media_device<R: tauri::Runtime>(
+async fn remove_my_device<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
-    token_hash: String,
+    id: String,
 ) -> Result<(), String> {
     let core = state.core(&app).await?;
-    core.revoke_http_media_device(&token_hash)
-        .await
-        .map_err(|e| e.to_string())
+    core.remove_my_device(&id).await.map_err(|err| match err {
+        swarm_server::ServerError::Stun(swarm_stun_client::StunClientError::Api {
+            status: 403,
+            ..
+        }) => "This device was added on the SWARM website. Remove it there.".to_string(),
+        swarm_server::ServerError::Stun(err) => {
+            format!("SWARM can't be reached to remove this device. Try again in a moment. ({err})")
+        }
+        err => err.to_string(),
+    })
 }
 
 #[tauri::command]
@@ -5679,37 +5677,6 @@ async fn resync_swarm<R: tauri::Runtime>(
 ) -> Result<usize, String> {
     let core = state.core(&app).await?;
     core.resync().await.map_err(|e| e.to_string())
-}
-
-/// Leave one joined swarm, keeping the STUN link (and other memberships)
-/// intact — see `ServerCore::leave_swarm`.
-#[tauri::command]
-async fn leave_swarm<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    swarm_id: String,
-) -> Result<(), String> {
-    let core = state.core(&app).await?;
-    core.leave_swarm(&swarm_id).await.map_err(|e| e.to_string())
-}
-
-/// One joined swarm's full device roster (type, online status, fingerprint,
-/// last-seen, free-form metadata) — see `ServerCore::swarm_devices`. Passcode
-/// *generation* isn't exposed here: the STUN server only allows the swarm's
-/// owning user (a session-cookie browser login) to mint join codes, and this
-/// device only ever holds a Bearer access token — that's a real auth-model
-/// gap, not an oversight, and codes are generated from the STUN server's own
-/// admin page today (see `get_swarm_link`'s `base_url`).
-#[tauri::command]
-async fn get_swarm_devices<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    swarm_id: String,
-) -> Result<swarm_core::rest::SwarmDevicesResponse, String> {
-    let core = state.core(&app).await?;
-    core.swarm_devices(&swarm_id)
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// Wire shape for the swarm page's Errors panel — a plain struct rather than
@@ -6236,17 +6203,14 @@ fn main() {
             forget_swarm_link,
             approve_lan_pairing,
             list_local_peers,
-            revoke_local_peer,
             approve_http_media_pairing,
-            list_http_media_devices,
-            revoke_http_media_device,
+            list_my_devices,
+            remove_my_device,
             platform_account_registered,
             platform_open_enrollment,
             lookup_tv_activation,
             approve_tv_activation,
             resync_swarm,
-            leave_swarm,
-            get_swarm_devices,
             list_client_errors,
             client_error_count,
             delete_client_error,

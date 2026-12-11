@@ -92,6 +92,22 @@ impl AllowedPeers {
         }
     }
 
+    /// Withdraw every kind of trust in one certificate.
+    pub fn revoke(&self, fingerprint: &str) {
+        let mut inner = self.inner.write().unwrap();
+        inner.persistent.remove(fingerprint);
+        inner.remote.remove(fingerprint);
+        inner.ephemeral.remove(fingerprint);
+    }
+
+    /// Whether the certificate was approved for good (on this network or
+    /// through a roster, even one that has since gone stale), as opposed to
+    /// holding only a short-lived grant.
+    pub fn is_approved(&self, fingerprint: &str) -> bool {
+        let inner = self.inner.read().unwrap();
+        inner.persistent.contains(fingerprint) || inner.remote.contains_key(fingerprint)
+    }
+
     pub fn contains(&self, fingerprint: &str) -> bool {
         let inner = self.inner.read().unwrap();
         inner.persistent.contains(fingerprint)
@@ -326,6 +342,27 @@ mod tests {
         assert!(allowed.contains("testing"));
         allowed.remove_ephemeral("testing", "run-b");
         assert!(!allowed.contains("testing"));
+    }
+
+    #[test]
+    fn revoking_withdraws_every_kind_of_trust_in_one_certificate() {
+        use std::time::{Duration, Instant};
+        let allowed = AllowedPeers::new();
+        for fingerprint in ["tv", "other"] {
+            allowed.insert(fingerprint);
+            allowed.insert_ephemeral(fingerprint, "run");
+        }
+        allowed.replace_remote([("tv".to_owned(), Instant::now() + Duration::from_secs(60))]);
+        assert!(allowed.is_approved("tv"));
+
+        allowed.revoke("tv");
+        assert!(!allowed.contains("tv"));
+        assert!(!allowed.is_approved("tv"));
+        assert!(allowed.contains("other"));
+
+        allowed.insert_ephemeral("guest", "run");
+        assert!(allowed.contains("guest"));
+        assert!(!allowed.is_approved("guest"));
     }
 
     #[test]

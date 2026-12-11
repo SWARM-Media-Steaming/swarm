@@ -41,7 +41,10 @@ async fn spawn_stun_server() -> String {
     let config = StunConfig {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
-        reflector_ports: vec![],
+        // Never contacted, but a server advertising none leaves the signaling
+        // link down, so the supervisor re-provisions mid-test and rotates the
+        // access token under an in-flight request.
+        reflector_ports: vec![9],
         public_url: "http://test.invalid".into(),
         session_ttl_secs: 3600,
         join_code_ttl_secs: 900,

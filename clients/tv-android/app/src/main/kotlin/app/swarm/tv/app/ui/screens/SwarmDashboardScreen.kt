@@ -90,6 +90,7 @@ fun SwarmDashboardScreen(
     onReconnectServer: (fingerprint: String) -> Unit,
     onRemoveServer: (fingerprint: String) -> Unit,
     onBackToBrowse: () -> Unit,
+    onTryDemo: (() -> Unit)? = null,
 ) {
     val initialActionFocusRequester = remember { FocusRequester() }
     val firstServerFocusRequester = remember { FocusRequester() }
@@ -307,6 +308,14 @@ fun SwarmDashboardScreen(
                         )
                     }
                 }
+            }
+            if (onTryDemo != null) {
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onTryDemo,
+                    enabled = !lanPairingBusy,
+                    colors = swarmActionButtonColors(),
+                ) { Text("Try the demo server") }
             }
         }
 

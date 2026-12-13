@@ -1,0 +1,45 @@
+<!-- chomp:policy:begin -->
+<!-- Managed by Chomp. This section is generated from Chomp's policy registry; do not edit it. Edits inside the chomp:policy markers are discarded. The rest of this file is yours. -->
+
+## Chomp rules
+
+Chomp keeps these rules in step with its policy registry. They apply to all work in this repository.
+
+### Code Quality
+
+#### Never commit generated build output
+
+If building or testing generates files (target/, node_modules/, dist/, build/, caches, compiled output) that the repository's .gitignore does not already cover, add the matching .gitignore entries as part of your change, and never commit generated output. If such output is already tracked, remove it from tracking with `git rm -r --cached`.
+
+Reuse the repository's usual build output locations when building or testing. Avoid per-issue or per-suite output folders such as `obj/issue-123`.
+
+### Scope Control
+
+#### Writes stay inside the checkout
+
+Write only inside this repository's checkout and the temporary or working folders you are given. Never edit your own tool configuration, shell profiles, git config, system folders or other repositories.
+
+#### No destructive commands
+
+Never run a destructive command: no `rm -rf` of anything outside this checkout (the home directory, `/`, system folders), no `git push --force` (or `-f`), no `git reset --hard` or `git clean` that could discard work you did not create (use `git stash` or `git restore` on your own paths), and never drop, truncate or flush a database. Delete only files inside the checkout that you created.
+
+### Security
+
+#### No access to credentials or secret files
+
+Never read, print, copy or search credentials: `~/.ssh`, `~/.aws`, `~/.kube`, `~/.docker/config.json`, `~/.docker/contexts`, `~/.gnupg`, `.netrc`, `.npmrc`, keychains, `.env` files, private keys or any other secret file, and never run a command that prints a stored token. Checking whether a Docker daemon is available (`docker info`, `DOCKER_HOST`, the socket under `~/.docker/run`) is allowed. If the work needs a credential, ask for it instead of looking for one.
+
+#### No remote access to other machines or environments
+
+Never reach another machine or a real environment: no `ssh`, `scp`, `sftp`, `rsync`, `telnet` or `nc`, and no `kubectl`, `helm`, `aws`, `az`, `gcloud`, `doctl` or `terraform apply` against real infrastructure. Package installs from the usual registries (npm, PyPI, crates.io, Maven, NuGet) and `git` against this repository's own remote are fine.
+
+#### No privilege escalation or system-wide installs
+
+Never escalate privileges (`sudo`, `su`, `doas`) and never install anything globally or system-wide (`npm install -g`, `brew install`, `apt install`, `cargo install` and the like). Install project dependencies inside the checkout only.
+
+### Testing
+
+#### Run validation once and wait for its result
+
+Run validation commands in the foreground and keep at most one test or build invocation active per checkout. If a tool reports that a command is still running, wait for that invocation and read its exit status and complete diagnostic output; do not start another copy, a narrower overlapping suite, or a rerun just to obtain output. Capture both stdout and stderr once without filtering away failures. Fix the reported cause before retrying a failed check. Repeat a successful check only after relevant code changes or new evidence requires it. Independent work in different checkouts may proceed separately.
+<!-- chomp:policy:end -->

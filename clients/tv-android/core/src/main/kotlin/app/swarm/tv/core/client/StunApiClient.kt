@@ -12,6 +12,8 @@ import app.swarm.tv.core.rest.ApiError
 import app.swarm.tv.core.rest.ActivationStatusResponse
 import app.swarm.tv.core.rest.CreateActivationRequest
 import app.swarm.tv.core.rest.CreateActivationResponse
+import app.swarm.tv.core.rest.DemoAvailabilityResponse
+import app.swarm.tv.core.rest.DemoJoinRequest
 import app.swarm.tv.core.rest.JoinSwarmRequest
 import app.swarm.tv.core.rest.RegisterDeviceRequest
 import app.swarm.tv.core.rest.RegisterDeviceResponse
@@ -30,6 +32,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 sealed class StunClientError(message: String) : Exception(message) {
     class Network(message: String) : StunClientError(message)
@@ -44,6 +47,19 @@ class StunApiClient(
     baseUrl: String,
     private val http: OkHttpClient = OkHttpClient(),
 ) {
+    companion object {
+        private val demoHttp = OkHttpClient.Builder()
+            .callTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+
+        /** Bound the whole call, including slow response bodies, during demo onboarding. */
+        fun forDemo(baseUrl: String): StunApiClient = StunApiClient(baseUrl, demoHttp)
+
+        private val demoId = Regex("[A-Za-z0-9_-]{1,128}")
+        private val demoBearer = Regex("[A-Za-z0-9._~+/-]+=*")
+    }
+
     private val base = baseUrl.trimEnd('/')
     private val jsonMediaType = "application/json".toMediaType()
 
@@ -55,6 +71,22 @@ class StunApiClient(
 
     suspend fun activationStatus(activationId: String, pollToken: String): ActivationStatusResponse =
         getJson("/api/v1/activations/$activationId", bearer = pollToken)
+
+    suspend fun demoAvailability(): DemoAvailabilityResponse =
+        getJson("/api/v1/demo", bearer = null)
+
+    suspend fun joinDemo(device: DeviceRegistration): RegisterDeviceResponse {
+        val joined = postJson<DemoJoinRequest, RegisterDeviceResponse>(
+            "/api/v1/demo/join", DemoJoinRequest(device), bearer = null,
+        )
+        // These identities are reused in roster and removal URL paths.
+        if (!demoId.matches(joined.swarm.id) || !demoId.matches(joined.deviceId) ||
+            joined.accessToken.length > 4096 || !demoBearer.matches(joined.accessToken)
+        ) {
+            throw StunClientError.Decode("Invalid demo membership")
+        }
+        return joined
+    }
 
     suspend fun joinSwarm(accessToken: String, code: String): SwarmSummary =
         postJson("/api/v1/swarms/join", JoinSwarmRequest(code), bearer = accessToken)
@@ -91,27 +123,24 @@ class StunApiClient(
     }
 
     private suspend inline fun <reified Resp> execute(request: Request): Resp = withContext(Dispatchers.IO) {
-        val response = try {
-            http.newCall(request).execute()
+        val (status, bodyText) = try {
+            http.newCall(request).execute().use { it.code to it.body?.string().orEmpty() }
         } catch (e: IOException) {
             throw StunClientError.Network(e.message ?: "network error")
         }
-        response.use {
-            val bodyText = it.body?.string().orEmpty()
-            if (it.isSuccessful) {
-                try {
-                    SwarmJson.decodeFromString<Resp>(bodyText)
-                } catch (e: SerializationException) {
-                    throw StunClientError.Decode(e.message ?: "malformed response body")
-                }
-            } else {
-                val apiError = runCatching { SwarmJson.decodeFromString<ApiError>(bodyText) }.getOrNull()
-                throw StunClientError.Api(
-                    status = it.code,
-                    code = apiError?.code ?: "unknown",
-                    apiMessage = apiError?.message ?: "request failed with status ${it.code}",
-                )
+        if (status in 200..299) {
+            try {
+                SwarmJson.decodeFromString<Resp>(bodyText)
+            } catch (e: SerializationException) {
+                throw StunClientError.Decode(e.message ?: "malformed response body")
             }
+        } else {
+            val apiError = runCatching { SwarmJson.decodeFromString<ApiError>(bodyText) }.getOrNull()
+            throw StunClientError.Api(
+                status = status,
+                code = apiError?.code ?: "unknown",
+                apiMessage = apiError?.message ?: "request failed with status $status",
+            )
         }
     }
 }

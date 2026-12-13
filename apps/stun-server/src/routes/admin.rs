@@ -54,8 +54,11 @@ pub struct Overview {
     pub disabled_users: i64,
     pub new_users_7d: i64,
     pub active_users_7d: i64,
+    /// Real devices only; demo TVs are counted in `demo_devices`.
     pub devices: i64,
     pub devices_online: i64,
+    pub demo_devices: i64,
+    pub demo_devices_online: i64,
     pub media_servers: i64,
     pub clients: i64,
     pub lan_clients: i64,
@@ -82,15 +85,17 @@ pub async fn overview(
     require_admin(&state, &jar).await?;
     let t = now();
     let day = 86_400;
-    let active_ids: Vec<(String, String)> =
-        sqlx::query_as("SELECT id, device_type FROM devices WHERE revoked_at IS NULL")
+    let active: Vec<(String, String, bool)> =
+        sqlx::query_as("SELECT id, device_type, is_demo FROM devices WHERE revoked_at IS NULL")
             .fetch_all(&state.db)
             .await?;
-    let devices_online = active_ids
-        .iter()
-        .filter(|(id, _)| state.hub.is_online(id))
-        .count() as i64;
-    let media_servers = active_ids.iter().filter(|(_, t)| t != "client").count() as i64;
+    let (demo, active): (Vec<_>, Vec<_>) = active.into_iter().partition(|(_, _, is_demo)| *is_demo);
+    let online = |rows: &[(String, String, bool)]| {
+        rows.iter().filter(|(id, _, _)| state.hub.is_online(id)).count() as i64
+    };
+    let devices_online = online(&active);
+    let demo_devices_online = online(&demo);
+    let media_servers = active.iter().filter(|(_, t, _)| t != "client").count() as i64;
 
     let since = t - 13 * day;
     let start_day = since - since.rem_euclid(day);
@@ -148,10 +153,12 @@ pub async fn overview(
             Some(t - 7 * day),
         )
         .await?,
-        devices: active_ids.len() as i64,
+        devices: active.len() as i64,
         devices_online,
+        demo_devices: demo.len() as i64,
+        demo_devices_online,
         media_servers,
-        clients: active_ids.len() as i64 - media_servers,
+        clients: active.len() as i64 - media_servers,
         lan_clients: scalar(&state, "SELECT COUNT(*) FROM lan_clients", None).await?,
         swarms: scalar(&state, "SELECT COUNT(*) FROM swarms", None).await?,
         managed_swarms: scalar(&state, "SELECT COUNT(*) FROM managed_swarm_owners", None).await?,
@@ -470,6 +477,7 @@ struct DeviceRow {
     owner_email: Option<String>,
     owner_id: Option<String>,
     managed: bool,
+    is_demo: bool,
     swarm_names: Option<String>,
     media_servers: Option<String>,
 }
@@ -491,6 +499,8 @@ pub struct AdminDevice {
     pub owner_id: Option<String>,
     /// Joined through a media server's own swarm rather than a join code.
     pub managed: bool,
+    /// A TV that joined the public demo swarm; counted apart from real devices.
+    pub demo: bool,
     pub swarms: Option<String>,
     /// For clients: the media servers it shares a swarm with.
     pub media_servers: Option<String>,
@@ -511,7 +521,7 @@ async fn load_devices(state: &SharedState, user_id: Option<&str>) -> ApiResult<V
               WHERE s.owner_user_id = u.id LIMIT 1) ELSE u.email END AS owner_email, \
          CASE WHEN u.is_managed THEN (SELECT s.account_user_id FROM swarms s WHERE s.owner_user_id = u.id LIMIT 1) \
               ELSE u.id END AS owner_id, \
-         u.is_managed AS managed, \
+         u.is_managed AS managed, d.is_demo AS is_demo, \
          (SELECT string_agg(s.name, ', ' ORDER BY s.name) FROM swarm_devices sd JOIN swarms s ON s.id = sd.swarm_id \
               WHERE sd.device_id = d.id) AS swarm_names, \
          (SELECT string_agg(DISTINCT d2.name, ', ') FROM swarm_devices sd JOIN swarm_devices sd2 ON sd2.swarm_id = sd.swarm_id \
@@ -558,6 +568,7 @@ async fn load_devices(state: &SharedState, user_id: Option<&str>) -> ApiResult<V
             owner_email: r.owner_email,
             owner_id: r.owner_id,
             managed: r.managed,
+            demo: r.is_demo,
             swarms: r.swarm_names,
             media_servers: r.media_servers,
         })

@@ -29,6 +29,13 @@ def application(target):
     }
     if not landing:
         values["platform"] = {"enabled": os.environ.get("SWARM_POSTGRES_ENABLED") == "true"}
+        # Optional repository variables. Unset or empty leaves the demo off
+        # (and the member cap at the service default).
+        demo = {
+            key: os.environ.get(variable, "").strip()
+            for key, variable in (("swarmId", "SWARM_DEMO_SWARM_ID"), ("maxMembers", "SWARM_DEMO_MAX_MEMBERS"))
+        }
+        values["demo"] = {key: value for key, value in demo.items() if value}
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",

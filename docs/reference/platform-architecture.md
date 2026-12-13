@@ -59,6 +59,48 @@ whether both sides signed in to the same account: `waiting`, `matched` or
 `mismatched`. Only a hash of the id is stored, for ten minutes. See
 [moving a server](server-move.md).
 
+## Public demo swarm
+
+A deployment can open one media-server-owned swarm to any TV, with no pairing
+code and no account, so reviewers and new users can try SWARM without their own
+server. It is rendezvous-only: the join happens once, before streaming starts,
+and media then flows between the TV and the demo server like any other swarm.
+No central call sits on the media request path.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/v1/demo` | No authentication. `{ "available": bool }`, always `200`. `false` when the demo is off, its swarm does not exist or the member cap is reached. |
+| `POST /api/v1/demo/join` | No authentication. Registers the device (or refreshes it by `machine_id`), adds it to the demo swarm and returns a `RegisterDeviceResponse`. Errors: `404 not_found`, `429 rate_limited`, `503 demo_full`, `400`. |
+
+| Setting | Meaning |
+| --- | --- |
+| `SWARM_DEMO_SWARM_ID` | Id of the demo media server's swarm. Unset or empty turns the demo off. Helm `demo.swarmId`, from the optional GitHub Actions repository variable `SWARM_DEMO_SWARM_ID`. Deploying without it works and leaves the demo off. |
+| `SWARM_DEMO_MAX_MEMBERS` | Most demo memberships at once. Default 500. Helm `demo.maxMembers`, from the optional repository variable of the same name. |
+
+- **Limits.** Joins are limited to 30 per hour for each client address
+  (`AllocationLimiter`, like activations) and by the member cap. A join for an
+  existing `machine_id` is a refresh and is allowed at the cap.
+- **Isolation.** The service marks the device and membership with `is_demo`.
+  An anonymous refresh locks the device and refuses any record with a private
+  membership, membership in another swarm or server ownership. The demo grants
+  no account access. HTTP and WebSocket authentication require the configured
+  demo membership. A demo TV sees only itself and the managed server in the
+  roster and can signal only that server. Other swarms reject the token even
+  if an old membership row still exists.
+- **Private pairing.** A demo token receives `401` from `POST /api/v1/activations`.
+  The TV retries without it and receives a separate device identity on approval.
+  `POST /api/v1/swarms/join` returns `403` and leaves the code available for
+  registration.
+- **Expiry.** The maintenance sweep (every ten minutes) removes a demo
+  membership seven days after its device was last seen, then deletes a demo
+  device left with no swarm. Other memberships are never touched.
+- **Counts.** The admin overview, operator dashboard and daily population
+  report `demo_devices` separately. The device list flags each demo TV and
+  `registered_remote_clients` excludes it. PostgreSQL serves live requests.
+  The optional SQLite migration in `apps/stun-server/migrations/sqlite` adds
+  the markers to offline snapshots. Import still reads older snapshots
+  unchanged and defaults existing devices and memberships to private.
+
 ## Security boundaries
 
 | Threat | Mitigation |
@@ -71,6 +113,7 @@ whether both sides signed in to the same account: `waiting`, `matched` or
 | Spoofed metrics and resource exhaustion | Server authentication, strict typed payloads, timestamp limits, idempotency, server quotas, and bounded queues and pools. A compromised server can spoof its own event reports. |
 | Forged desktop sign-in | Release builds verify the desktop sign-in only against `https://stun.swarm-media.tv`; `SWARM_RENDEZVOUS_URL` overrides it in debug builds only. The account token is only sent to the origin that issued it. The sign-in is rechecked every 15 minutes; a 401 or 403 stops the server, an outage does not. |
 | Server takeover by another computer | Moving a server needs a short-lived code checked with SPAKE2 and, confirmed by the service for each computer separately, the same account on both. The service never relays the move, and neither computer sees the other's sign-in. |
+| Anonymous demo joins | A demo membership grants one swarm only, with per-address budgets, a member cap, a seven-day expiry and no visibility of other demo TVs. A demo token cannot pair with another server, and a join cannot refresh a record that is anywhere but the demo swarm. |
 | Logging leaks | Suppress DB and SMTP payloads. Keep known route hints in memory and disable hosted access logs that include request data. |
 
 ## Rollout and remaining validation

@@ -197,6 +197,7 @@ struct Population {
     accounts: i64,
     servers: i64,
     devices: i64,
+    demo_devices: i64,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -223,6 +224,8 @@ struct Metrics {
     new_accounts: i64,
     servers: i64,
     devices: i64,
+    /// Demo TVs, counted apart from `devices`.
+    demo_devices: i64,
     online_servers: i64,
     active_servers: Activity,
     active_remote_devices: Activity,
@@ -348,13 +351,18 @@ async fn metrics(
         .collect();
     let today = ts / DAY * DAY;
     let mut population_trend: Vec<Population> = sqlx::query_as(
-        "SELECT day, accounts, servers, devices FROM daily_population WHERE day >= $1 AND day < $2 ORDER BY day",
+        "SELECT day, accounts, servers, devices, demo_devices FROM daily_population WHERE day >= $1 AND day < $2 ORDER BY day",
     ).bind(since).bind(today).fetch_all(&state.telemetry).await?;
+    let demo_devices: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE is_demo AND revoked_at IS NULL")
+            .fetch_one(&state.app.db)
+            .await?;
     population_trend.push(Population {
         day: today,
         accounts,
         servers,
         devices,
+        demo_devices,
     });
     let connection_reports = sqlx::query_as(
         "SELECT day, CAST(SUM(direct) AS BIGINT) AS direct, CAST(SUM(relayed) AS BIGINT) AS relayed,
@@ -397,6 +405,7 @@ async fn metrics(
         new_accounts,
         servers,
         devices,
+        demo_devices,
         online_servers,
         active_servers,
         active_remote_devices,

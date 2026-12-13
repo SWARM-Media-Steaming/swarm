@@ -33,6 +33,14 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   are confirmed. Keep migration and runtime credentials distinct and import
   the offline SQLite snapshot before enabling PostgreSQL on an existing
   deployment. Check datastore readiness independently of STUN liveness.
+- The public demo swarm is optional and off by default. The optional GitHub
+  Actions repository variables `SWARM_DEMO_SWARM_ID` and
+  `SWARM_DEMO_MAX_MEMBERS` feed the chart's `demo.swarmId` and
+  `demo.maxMembers` through `deploy/scripts/render-deploy.py`, which sets the
+  service's `SWARM_DEMO_SWARM_ID` and `SWARM_DEMO_MAX_MEMBERS`. Deploying
+  without them must keep working, with the demo off. Keep the chart lint in the
+  workflow covering both cases. See the
+  [platform architecture](../../../docs/reference/platform-architecture.md).
 - The deploy workflow copies the `SWARM_SMTP_*` and `SWARM_EMAIL_FROM` GitHub
   secrets into `swarm-stun-smtp` and restarts STUN only when the secret
   changes. Port 465 is implicit TLS, so `SWARM_SMTP_STARTTLS` stays `false`.

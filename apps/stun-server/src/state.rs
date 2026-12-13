@@ -13,6 +13,8 @@ pub struct AppState {
     pub config: Config,
     pub blocker: BruteForceBlocker,
     pub activation_allocations: AllocationLimiter,
+    /// Per-IP budget for joining the public demo swarm.
+    pub demo_allocations: AllocationLimiter,
     pub managed_swarm_allocations: AllocationLimiter,
     pub desktop_auth_allocations: AllocationLimiter,
     /// Outbound HTTPS client for sign-in provider token and user-info calls.

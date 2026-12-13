@@ -230,7 +230,9 @@ pub async fn devices(
     // Two audiences: the owning user's browser session, or a device (Bearer)
     // that is itself a member of the swarm — the roster is what peers pin
     // fingerprints from.
-    let swarm = if let Some(user) = session_user(&state, &jar).await? {
+    // `viewer` is set for a demo TV: it sees the media server and itself, but
+    // never the other demo TVs (their names, certificates and addresses).
+    let (swarm, viewer) = if let Some(user) = session_user(&state, &jar).await? {
         // The account owner of a media server's swarm may view its roster.
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT id, name FROM swarms WHERE id = $1 AND (owner_user_id = $2 OR account_user_id = $2)",
@@ -239,35 +241,49 @@ pub async fn devices(
         .bind(&user.user_id)
         .fetch_optional(&state.db)
         .await?;
-        row.map(|(id, name)| SwarmSummary { id, name })
-            .ok_or_else(|| AppError::not_found("no such swarm"))?
+        let swarm = row
+            .map(|(id, name)| SwarmSummary { id, name })
+            .ok_or_else(|| AppError::not_found("no such swarm"))?;
+        (swarm, None)
     } else {
         let device = require_device(&state, &headers).await?;
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id \
-             WHERE s.id = $1 AND sd.device_id = $2",
+             WHERE s.id = $1 AND sd.device_id = $2 AND sd.is_demo = $3 \
+               AND (NOT sd.is_demo OR s.id = $4)",
         )
         .bind(&swarm_id)
         .bind(&device.device_id)
+        .bind(device.is_demo)
+        .bind(&state.config.demo.swarm_id)
         .fetch_optional(&state.db)
         .await?;
-        row.map(|(id, name)| SwarmSummary { id, name })
-            .ok_or_else(|| AppError::forbidden("device is not a member of this swarm"))?
+        let (id, name) =
+            row.ok_or_else(|| AppError::forbidden("device is not a member of this swarm"))?;
+        (
+            SwarmSummary { id, name },
+            device.is_demo.then_some(device.device_id),
+        )
     };
 
     let rows: Vec<(String, String, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT d.id, d.name, d.device_type, d.cert_fingerprint, d.last_seen_at FROM devices d \
-         JOIN swarm_devices sd ON sd.device_id = d.id \
-         WHERE sd.swarm_id = $1 AND d.revoked_at IS NULL ORDER BY d.created_at",
+         JOIN swarm_devices sd ON sd.device_id = d.id AND sd.is_demo = d.is_demo \
+         LEFT JOIN managed_swarm_owners m ON m.swarm_id = sd.swarm_id \
+         WHERE sd.swarm_id = $1 AND d.revoked_at IS NULL \
+           AND ($2::TEXT IS NULL OR d.id = m.owner_device_id OR d.id = $2) \
+           AND (NOT d.is_demo OR sd.swarm_id = $3) ORDER BY d.created_at",
     )
     .bind(&swarm_id)
+    .bind(&viewer)
+    .bind(&state.config.demo.swarm_id)
     .fetch_all(&state.db)
     .await?;
+    let visible_ids: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
     let meta_rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT dm.device_id, dm.key, dm.value FROM device_metadata dm \
-         JOIN swarm_devices sd ON sd.device_id = dm.device_id WHERE sd.swarm_id = $1",
+        "SELECT device_id, key, value FROM device_metadata WHERE device_id = ANY($1)",
     )
-    .bind(&swarm_id)
+    .bind(&visible_ids)
     .fetch_all(&state.db)
     .await?;
     let mut metadata: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -318,6 +334,12 @@ pub async fn leave(
             .await?;
     if headers.contains_key(axum::http::header::AUTHORIZATION) {
         let device = require_device(&state, &headers).await?;
+        if device.is_demo
+            && (state.config.demo.swarm_id.as_deref() != Some(swarm_id.as_str())
+                || device.device_id != device_id)
+        {
+            return Err(AppError::forbidden("a demo device may only leave the demo"));
+        }
         let owns_swarm = owner_device.as_deref() == Some(device.device_id.as_str());
         if device.device_id != device_id && !owns_swarm {
             return Err(AppError::forbidden(

@@ -520,6 +520,36 @@
     },
     {
       "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-611/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.data.DemoServiceBoundaryTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-fire-tv-demo-service-boundaries",
+      "name": "Adversarial: Fire TV demo response boundaries",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": ["java"],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-611/init.gradle",
+          "tests/adversarial/issue-611/src/DemoServiceBoundaryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
         "python3",
         "tests/adversarial/test_roku_zero_season_shows.py"
       ],

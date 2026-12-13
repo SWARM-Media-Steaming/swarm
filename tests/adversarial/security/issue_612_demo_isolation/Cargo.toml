@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "adversarial-security-issue-612-demo-isolation"
+description = "Adversarial security tests for issue #612: an anonymous demo join must not get a token or a pinned certificate for a TV that another swarm approved."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = "1"
+stun-server = { path = "../../../../apps/stun-server" }
+swarm-core = { path = "../../../../crates/swarm-core" }
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

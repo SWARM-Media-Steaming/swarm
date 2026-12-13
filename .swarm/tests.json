@@ -3380,6 +3380,43 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
+        "--test",
+        "demo_token_isolation",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-612-demo-isolation",
+      "name": "Adversarial-security: issue #612 an anonymous demo join cannot take over a TV that another swarm approved",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
+          "tests/adversarial/security/issue_612_demo_isolation/Cargo.lock",
+          "tests/adversarial/security/issue_612_demo_isolation/tests/demo_token_isolation.rs",
+          "apps/stun-server/src/routes/demo.rs",
+          "apps/stun-server/src/routes/managed.rs",
+          "apps/stun-server/src/routes/devices.rs",
+          "apps/stun-server/src/routes/swarms.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

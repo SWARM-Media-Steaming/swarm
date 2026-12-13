@@ -3417,6 +3417,47 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "env",
+        "SWARM_TEST_KEEP_SCRATCH=1",
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
+        "--test",
+        "demo_owner_identity",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-612-demo-owner-identity",
+      "name": "Issue #612 keeps an unrelated server out of the demo roster after lease expiry",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
+          "tests/adversarial/security/issue_612_demo_isolation/Cargo.lock",
+          "tests/adversarial/security/issue_612_demo_isolation/tests/demo_owner_identity.rs",
+          "apps/stun-server/src/db.rs",
+          "apps/stun-server/src/config.rs",
+          "apps/stun-server/src/routes/demo.rs",
+          "apps/stun-server/src/routes/managed.rs",
+          "apps/stun-server/src/routes/swarms.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

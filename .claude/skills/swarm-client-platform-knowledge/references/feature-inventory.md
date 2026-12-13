@@ -23,6 +23,7 @@ differences from Fire TV.
 | Feature | Fire TV | Roku | Notes |
 |---|---|---|---|
 | STUN registration / activation code flow | Complete | Not implemented | Roku Settings validates and stores the service URL. Swarm membership and activation still need a Roku-compatible service and transport flow. |
+| Demo server onboarding | Complete when the service reports availability | Not implemented | **Deferred (#611).** Fire TV joins through SWARM and reaches the hosted peer over QUIC. Roku's HTTP `/pair/*` endpoints accept LAN callers only. Roku needs a remote enrollment and authenticated HTTP media path before it can offer the button. |
 | Use several media servers at once | Complete | Not implemented | **Gap, tracked** (#597). Fire TV loads the device list of every server that approved it, plus servers paired on the LAN, and lists each once by certificate in **My Servers** (`mergeRosters`, `myServerRows`). There is no switching. Roku keeps one saved connection. Any Roku work must keep servers independent: adding, removing or losing one never affects another. |
 | Add / remove one server | Complete | Partial | Fire TV removes a server through SWARM and on the LAN in one step, leaving the rest alone. Roku forgets its single paired server. |
 | LAN discovery (mDNS) | Complete (`NsdManager`) | Complete | `Swarm.Mdns` and `MdnsDiscoveryTask` use DNS-SD over `roDatagramSocket`. The Backyard 55 discovered and listed the paired server in Settings. |

@@ -1,0 +1,10 @@
+def regressionSources = new File(initscript.sourceFile.parentFile, 'src')
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.getByName('test').java.srcDir(regressionSources)
+            project.dependencies.add('testImplementation', project.libs.okhttp.mockwebserver)
+        }
+    }
+}

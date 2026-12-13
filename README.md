@@ -312,6 +312,10 @@ the GitHub Release, upload them as a new version in the Amazon Developer
 Console, target the appropriate ABI devices, and submit the version for review.
 Once Amazon approves it, the Appstore manages delivery to installed Fire TVs.
 
+Use this Amazon submission testing note once the hosted demo is available.
+
+> SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
+
 ## Roadmap
 
 Phases 0–6 with exit criteria are tracked in the project plan: contracts → STUN MVP → server library + LAN direct play → TV client MVP → cross-network hole punch → transcode/ABR → polish + Appstore submission. Direct/punched QUIC playback and upload-budgeted HLS negotiation are implemented; real-device throughput/decoder validation and product-level server bandwidth controls remain before Appstore submission.

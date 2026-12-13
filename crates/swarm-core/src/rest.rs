@@ -75,6 +75,22 @@ pub struct RegisterDeviceResponse {
     pub swarm: SwarmSummary,
 }
 
+/// `GET /api/v1/demo` — whether the public demo is accepting new members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DemoAvailabilityResponse {
+    pub available: bool,
+}
+
+/// `POST /api/v1/demo/join` — join or refresh a demo membership.
+/// Success returns [RegisterDeviceResponse].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DemoJoinRequest {
+    pub device: DeviceRegistration,
+}
+
 /// `POST /api/v1/managed-swarms/provision` — idempotently create or renew
 /// the private swarm owned by a media server. `swarm_id` and `claim_token`
 /// are generated and retained by that server, so the rendezvous service
@@ -213,6 +229,56 @@ pub struct ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_contract_fixtures() {
+        for available in [true, false] {
+            let response = DemoAvailabilityResponse { available };
+            let json = serde_json::to_string(&response).unwrap();
+            assert_eq!(json, format!(r#"{{"available":{available}}}"#));
+            assert_eq!(
+                serde_json::from_str::<DemoAvailabilityResponse>(&json).unwrap(),
+                response
+            );
+        }
+
+        let request = DemoJoinRequest {
+            device: DeviceRegistration {
+                name: "Living Room TV".into(),
+                device_type: DeviceType::Client,
+                machine_id: "a1b2c3".into(),
+                cert_fingerprint: "ab".repeat(32),
+                platform: "firetv-api25".into(),
+                app_version: "0.1.0".into(),
+                metadata: BTreeMap::new(),
+            },
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            json,
+            r#"{"device":{"name":"Living Room TV","device_type":"client","machine_id":"a1b2c3","cert_fingerprint":"abababababababababababababababababababababababababababababababab","platform":"firetv-api25","app_version":"0.1.0","metadata":{}}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<DemoJoinRequest>(&json).unwrap(),
+            request
+        );
+        let mut unknown = serde_json::to_value(&request).unwrap();
+        unknown["extra"] = true.into();
+        assert!(serde_json::from_value::<DemoJoinRequest>(unknown).is_err());
+
+        let response = RegisterDeviceResponse {
+            access_token: "example-token".into(),
+            device_id: "dev-1".into(),
+            swarm: SwarmSummary {
+                id: "sw-1".into(),
+                name: "SWARM Demo".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&response).unwrap(),
+            r#"{"access_token":"example-token","device_id":"dev-1","swarm":{"id":"sw-1","name":"SWARM Demo"}}"#
+        );
+    }
 
     #[test]
     fn register_request_roundtrip() {

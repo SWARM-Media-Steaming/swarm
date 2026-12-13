@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -129,6 +130,9 @@ class SignalingClient private constructor(
             } catch (e: TimeoutCancellationException) {
                 webSocket.cancel()
                 throw SignalingError.HelloTimeout
+            } catch (e: CancellationException) {
+                webSocket.cancel()
+                throw e
             } catch (e: SignalingError) {
                 webSocket.cancel()
                 throw e

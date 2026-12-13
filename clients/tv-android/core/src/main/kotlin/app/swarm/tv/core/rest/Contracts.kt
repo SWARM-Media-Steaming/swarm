@@ -51,6 +51,12 @@ data class RegisterDeviceResponse(
 )
 
 @Serializable
+data class DemoAvailabilityResponse(val available: Boolean)
+
+@Serializable
+data class DemoJoinRequest(val device: DeviceRegistration)
+
+@Serializable
 data class CreateActivationRequest(val device: DeviceRegistration)
 
 @Serializable

@@ -3458,6 +3458,69 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "adversarial-issue-613-demo-mode"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-613-demo-mode-rust",
+      "name": "Adversarial: issue #613 demo mode (env switch, refusals on QUIC+HTTP, background jobs off)",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "Cargo.toml",
+          "tests/adversarial/demo_mode_613/Cargo.toml",
+          "tests/adversarial/demo_mode_613/src/lib.rs",
+          "tests/adversarial/demo_mode_613/tests/common/mod.rs",
+          "tests/adversarial/demo_mode_613/tests/demo_refusals.rs",
+          "tests/adversarial/demo_mode_613/tests/demo_env_switch.rs",
+          "tests/adversarial/demo_mode_613/tests/demo_background_jobs.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "-I",
+        "tests/adversarial/demo_mode_613/test_demo_banner.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-613-demo-banner",
+      "name": "Adversarial: issue #613 dashboard demo-mode banner (static UI checks)",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/demo_mode_613/test_demo_banner.py",
+          "apps/server/ui/index.html",
+          "apps/server/ui/style.css",
+          "apps/server/ui/app.js"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ],
   "version": 1

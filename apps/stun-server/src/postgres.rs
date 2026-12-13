@@ -170,6 +170,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_markers_survive_sqlite_snapshot_import() {
+        let path = std::env::temp_dir().join(format!("swarm-{}.sqlite", crate::security::new_id()));
+        let source = crate::db::connect_sqlite(path.to_str().unwrap())
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0001_rendezvous.sql"))
+            .execute(&source)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, password_hash, created_at) VALUES ('u', 'u@fixture.test', 'x', 0);
+             INSERT INTO swarms VALUES ('s', 'u', 'Demo', 0);
+             INSERT INTO devices VALUES ('old', 'u', 'TV', 'client', 'a', 'fp', 'tv', '1', 'a', NULL, 1, 0);
+             INSERT INTO swarm_devices VALUES ('s', 'old', 0);",
+        )
+        .execute(&source)
+        .await
+        .unwrap();
+        sqlx::migrate!("./migrations/sqlite")
+            .run(&source)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO devices VALUES ('new', 'u', 'TV', 'client', 'b', 'fp', 'tv', '1', 'b', NULL, 1, 0, 1);
+             INSERT INTO swarm_devices VALUES ('s', 'new', 0, 1);
+             INSERT INTO daily_population VALUES (0, 0, 0, 1, 1);",
+        )
+        .execute(&source)
+        .await
+        .unwrap();
+        source.close().await;
+
+        let (pool, scratch) =
+            crate::db::connect_scratch_db(&crate::db::test_database_url(), "snapshot")
+                .await
+                .unwrap();
+        MIGRATIONS.run(&pool).await.unwrap();
+        import_rendezvous(&pool, path.to_str().unwrap())
+            .await
+            .unwrap();
+        let markers: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT d.id, d.is_demo, sd.is_demo FROM devices d
+             JOIN swarm_devices sd ON sd.device_id = d.id ORDER BY d.id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            markers,
+            [("new".into(), true, true), ("old".into(), false, false)]
+        );
+        let counts: (i64, i64) = sqlx::query_as("SELECT devices, demo_devices FROM daily_population")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+        pool.close().await;
+        scratch.cleanup().await;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     async fn migrate_fixture_into_local_postgres() {
         let Ok(url) = std::env::var("SWARM_TEST_POSTGRES_URL") else {
             return;

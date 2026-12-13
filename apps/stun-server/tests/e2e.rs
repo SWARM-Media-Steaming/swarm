@@ -2339,6 +2339,26 @@ async fn demo_join_gives_access_to_the_demo_swarm_only_and_rejoining_refreshes()
         .await
         .unwrap();
     assert_eq!(lookup.status(), 403);
+    // Nor can the demo token pair with another server. Activation answers 401,
+    // which makes the TV app ask again without the token (so the approving
+    // server gives it a separate record), and a join code is refused before
+    // it is checked.
+    let activation = reqwest::Client::new()
+        .post(format!("{base}/api/v1/activations"))
+        .bearer_auth(&joined.access_token)
+        .json(&serde_json::json!({ "device": demo_tv("tv-a", "31") }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(activation).await, (401, "unauthorized".into()));
+    let join = reqwest::Client::new()
+        .post(format!("{base}/api/v1/swarms/join"))
+        .bearer_auth(&joined.access_token)
+        .json(&serde_json::json!({"code": "12345678"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(join).await, (403, "forbidden".into()));
     let memberships: Vec<(String, bool)> =
         sqlx::query_as("SELECT swarm_id, is_demo FROM swarm_devices WHERE device_id = $1")
             .bind(&joined.device_id)
@@ -2407,6 +2427,83 @@ async fn demo_join_gives_access_to_the_demo_swarm_only_and_rejoining_refreshes()
 }
 
 #[tokio::test]
+async fn demo_signaling_and_leave_ignore_stale_private_memberships() {
+    let (base, scratch, pool) = spawn_demo_server(500, 100).await;
+    let demo = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let home = provision_server(&base, "ee", "Home").await;
+    let tv = demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    let (paired, _) = approve_tv(&base, &demo, family_tv(), None).await;
+    // Simulate an old database containing a private membership on a demo row.
+    sqlx::query("INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, 0)")
+        .bind(&home.swarm.id)
+        .bind(&tv.device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        roster_status(&base, &home.swarm.id, &tv.access_token).await,
+        403
+    );
+    assert_eq!(
+        remove_from_swarm(&base, &home.swarm.id, &tv.device_id, &tv.access_token).await,
+        403
+    );
+    let private_roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", home.swarm.id))
+        .bearer_auth(&home.access_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(private_roster.devices.len(), 1);
+    assert_eq!(private_roster.devices[0].device_id, home.device_id);
+    let refresh = demo_join(&base, &demo_tv("tv-a", "32")).await;
+    assert_eq!(
+        error_code(refresh).await,
+        (400, "invalid_machine_id".into())
+    );
+    let mut server = ws_connect(&base, &demo.device_id, &demo.access_token).await;
+    let mut client = ws_connect(&base, &tv.device_id, &tv.access_token).await;
+    assert!(matches!(recv_signal(&mut server).await,
+        SignalMessage::Presence { device_id, swarm_ids, .. }
+        if device_id == tv.device_id && swarm_ids == [demo.swarm.id]));
+    for target in [home.device_id, paired, demo.device_id.clone()] {
+        let message = SignalMessage::Signal {
+            from: None,
+            to: target.clone(),
+            payload: SignalPayload::Punched {
+                punch_id: "test".into(),
+                ok: true,
+            },
+        };
+        client
+            .send(WsMessage::Text(serde_json::to_string(&message).unwrap()))
+            .await
+            .unwrap();
+        if target == demo.device_id {
+            assert!(matches!(recv_signal(&mut server).await,
+                SignalMessage::Signal { from: Some(from), .. } if from == tv.device_id));
+        } else {
+            // The server broadcasts presence asynchronously after hello_ack.
+            let mut reply = recv_signal(&mut client).await;
+            if let SignalMessage::Presence { device_id, .. } = &reply {
+                assert_eq!(device_id, &demo.device_id);
+                reply = recv_signal(&mut client).await;
+            }
+            assert!(
+                matches!(&reply, SignalMessage::Error { code, .. } if code == "not_swarm_mates"),
+                "unexpected response for {target}: {reply:?}"
+            );
+        }
+    }
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
 async fn a_demo_join_cannot_take_over_the_demo_servers_own_record() {
     let (base, scratch, _) = spawn_demo_server(500, 100).await;
     let demo_server = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
@@ -2425,6 +2522,13 @@ async fn a_demo_join_cannot_take_over_the_demo_servers_own_record() {
 async fn demo_join_validates_the_device() {
     let (base, scratch, _) = spawn_demo_server(500, 100).await;
     provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let unknown_field = reqwest::Client::new()
+        .post(format!("{base}/api/v1/demo/join"))
+        .json(&serde_json::json!({ "device": demo_tv("tv-a", "31"), "swarm_id": "other" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(unknown_field).await, (400, "bad_request".into()));
     let mut bad = demo_tv("tv-a", "31");
     bad.cert_fingerprint = "nothex".into();
     assert_eq!(error_code(demo_join(&base, &bad).await).await, (400, "invalid_fingerprint".into()));

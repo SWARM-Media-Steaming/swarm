@@ -7,9 +7,13 @@
 //!
 //! The demo grants membership in that one swarm and nothing else: the device
 //! gets no account, is never added anywhere else, and cannot see other demo
-//! TVs (see the roster and signaling filters). Demo devices and memberships
-//! are marked `is_demo`; the maintenance sweep expires a membership a week
-//! after the device was last seen. None of this sits on the media path.
+//! TVs (see the roster and signaling filters). Its token cannot pair with
+//! another server either: activation and join codes refuse demo tokens, so a
+//! TV that later adds its own server gets a separate record. A join refreshes
+//! only a record that is in the demo swarm alone, because the machine_id that
+//! selects it is not a secret. Demo devices and memberships are marked
+//! `is_demo`; the maintenance sweep expires a membership a week after the
+//! device was last seen. None of this sits on the media path.
 
 use crate::db::now;
 use crate::error::{ApiResult, AppError};
@@ -17,7 +21,7 @@ use crate::routes::devices::{replace_metadata, validate_registration};
 use crate::routes::swarms::device_type_str;
 use crate::security::{generate_token, new_id, token_hash};
 use crate::state::SharedState;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{rejection::JsonRejection, ConnectInfo, State};
 use axum::http::StatusCode;
 use axum::Json;
 use sqlx::PgConnection;
@@ -64,11 +68,13 @@ pub async fn availability(State(state): State<SharedState>) -> Json<DemoAvailabi
 pub async fn join(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Json(req): Json<DemoJoinRequest>,
+    body: Result<Json<DemoJoinRequest>, JsonRejection>,
 ) -> ApiResult<Json<RegisterDeviceResponse>> {
     let Some(swarm_id) = state.config.demo.swarm_id.clone() else {
         return Err(AppError::not_found("the demo is not available"));
     };
+    let Json(req) =
+        body.map_err(|_| AppError::bad_request("bad_request", "invalid demo join request"))?;
     validate_registration(&req.device)?;
     if req.device.device_type == DeviceType::Server {
         return Err(AppError::bad_request(
@@ -104,27 +110,31 @@ pub async fn join(
     .bind(&req.device.machine_id)
     .fetch_optional(&mut *tx)
     .await?;
-    // The demo swarm's own media server (and any TV its owner approved) lives
-    // under the same synthetic owner. A demo join must never take over one of
-    // those records by presenting its machine_id.
-    if matches!(existing, Some((_, false))) {
-        return Err(AppError::bad_request(
-            "invalid_machine_id",
-            "machine_id is not available for the demo",
-        ));
-    }
-    let existing_id = existing.map(|(id, _)| id);
-    let already_member = match &existing_id {
-        Some(id) => {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM swarm_devices WHERE swarm_id = $1 AND device_id = $2)",
+    let (existing_id, already_member) = match existing {
+        None => (None, false),
+        Some((id, is_demo)) => {
+            // A machine_id is public. Check every membership after locking
+            // the device, before rotating either its certificate or its token.
+            // A demo TV that left can rejoin if there is still room.
+            let (in_demo, protected): (bool, bool) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM swarm_devices
+                                WHERE device_id = $1 AND swarm_id = $2 AND is_demo),
+                        EXISTS (SELECT 1 FROM swarm_devices
+                                WHERE device_id = $1 AND (swarm_id <> $2 OR NOT is_demo))
+                        OR EXISTS (SELECT 1 FROM managed_swarm_owners WHERE owner_device_id = $1)",
             )
+            .bind(&id)
             .bind(&swarm_id)
-            .bind(id)
             .fetch_one(&mut *tx)
-            .await?
+            .await?;
+            if !is_demo || protected {
+                return Err(AppError::bad_request(
+                    "invalid_machine_id",
+                    "machine_id is not available for the demo",
+                ));
+            }
+            (Some(id), in_demo)
         }
-        None => false,
     };
     if !already_member {
         let members: i64 = sqlx::query_scalar(
@@ -153,7 +163,7 @@ pub async fn join(
     .await?;
     sqlx::query(
         "INSERT INTO swarm_devices (swarm_id, device_id, joined_at, is_demo) VALUES ($1, $2, $3, TRUE) \
-         ON CONFLICT (swarm_id, device_id) DO UPDATE SET is_demo = TRUE",
+         ON CONFLICT (swarm_id, device_id) DO NOTHING",
     )
     .bind(&swarm_id)
     .bind(&device_id)

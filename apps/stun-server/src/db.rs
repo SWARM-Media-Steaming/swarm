@@ -27,6 +27,7 @@ pub async fn connect_pool(database_url: &str, max_connections: u32) -> sqlx::Res
 
 /// Open a SQLite file for an offline snapshot fixture. Production traffic uses
 /// Postgres; this exists so the import path and its test can build a source file.
+#[cfg(test)]
 pub(crate) async fn connect_sqlite(database_path: &str) -> sqlx::Result<sqlx::SqlitePool> {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     let options = SqliteConnectOptions::from_str(&format!("sqlite://{database_path}"))?
@@ -60,6 +61,10 @@ pub struct ScratchDb {
 
 impl ScratchDb {
     pub async fn cleanup(self) {
+        // Local test environments can require non-destructive teardown.
+        if std::env::var("SWARM_TEST_KEEP_SCRATCH").as_deref() == Ok("1") {
+            return;
+        }
         let admin_options = match PgConnectOptions::from_str(&self.admin_url) {
             Ok(options) => options,
             Err(_) => return,

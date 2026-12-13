@@ -172,6 +172,19 @@ pub(crate) async fn add_membership(
     swarm_id: &str,
     device_id: &str,
 ) -> ApiResult<()> {
+    // All regular registration paths converge here, including a tokenless
+    // activation whose machine_id collides with a demo TV under this owner.
+    // Roll back the whole registration, including any credential changes.
+    let is_demo: bool = sqlx::query_scalar("SELECT is_demo FROM devices WHERE id = $1 FOR SHARE")
+        .bind(device_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    if is_demo {
+        return Err(AppError::bad_request(
+            "invalid_machine_id",
+            "this machine_id is reserved for the public demo on this server",
+        ));
+    }
     sqlx::query(
         "INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, $3) ON CONFLICT (swarm_id, device_id) DO NOTHING",
     )
@@ -329,6 +342,13 @@ pub async fn join_swarm(
         return Err(AppError::too_many_requests());
     }
     let device = require_device(&state, &headers).await?;
+    // A demo token is good for the demo swarm only. The code stays unused, so
+    // the TV can register with it instead and get a separate record.
+    if device.is_demo {
+        return Err(AppError::forbidden(
+            "a demo device cannot join another swarm; register with the code instead",
+        ));
+    }
     let mut tx = state.db.begin().await?;
     let swarm = match redeem_code(&mut tx, &req.code, &device.device_id).await {
         Ok(swarm) => swarm,
@@ -613,7 +633,7 @@ pub async fn report_lan_clients(
     Json(req): Json<swarm_core::rest::LanClientsReport>,
 ) -> ApiResult<Json<super::auth::StatusResponse>> {
     let device = require_device(&state, &headers).await?;
-    if device.device_id != device_id {
+    if device.is_demo || device.device_id != device_id {
         return Err(AppError::forbidden("a server may only report its own clients"));
     }
     if req.clients.len() > MAX_LAN_CLIENTS {

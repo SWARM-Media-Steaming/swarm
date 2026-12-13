@@ -80,20 +80,26 @@ No central call sits on the media request path.
 - **Limits.** Joins are limited to 30 per hour for each client address
   (`AllocationLimiter`, like activations) and by the member cap. A join for an
   existing `machine_id` is a refresh and is allowed at the cap.
-- **Isolation.** The swarm must be a managed swarm. A demo join creates a
-  device marked `is_demo` and a membership marked `is_demo` in that swarm only. It
-  creates no account and never adds the device to another swarm, and the token
-  is refused by every other swarm's routes. A join cannot reuse the
-  `machine_id` of a device that is not a demo device, so it cannot replace the
-  demo server's own record. Demo TVs see only the server and themselves in the
-  roster, and signaling never relays between two demo TVs.
+- **Isolation.** The service marks the device and membership with `is_demo`.
+  An anonymous refresh locks the device and refuses any record with a private
+  membership, membership in another swarm or server ownership. The demo grants
+  no account access. HTTP and WebSocket authentication require the configured
+  demo membership. A demo TV sees only itself and the managed server in the
+  roster and can signal only that server. Other swarms reject the token even
+  if an old membership row still exists.
+- **Private pairing.** A demo token receives `401` from `POST /api/v1/activations`.
+  The TV retries without it and receives a separate device identity on approval.
+  `POST /api/v1/swarms/join` returns `403` and leaves the code available for
+  registration.
 - **Expiry.** The maintenance sweep (every ten minutes) removes a demo
   membership seven days after its device was last seen, then deletes a demo
   device left with no swarm. Other memberships are never touched.
-- **Counts.** The demo is counted apart from real devices: the admin overview
-  and device list report `demo_devices`, the operator dashboard and daily
-  population report `demo_devices`, and `registered_remote_clients` leaves demo
-  devices out.
+- **Counts.** The admin overview, operator dashboard and daily population
+  report `demo_devices` separately. The device list flags each demo TV and
+  `registered_remote_clients` excludes it. PostgreSQL serves live requests.
+  The optional SQLite migration in `apps/stun-server/migrations/sqlite` adds
+  the markers to offline snapshots. Import still reads older snapshots
+  unchanged and defaults existing devices and memberships to private.
 
 ## Security boundaries
 
@@ -107,7 +113,7 @@ No central call sits on the media request path.
 | Spoofed metrics and resource exhaustion | Server authentication, strict typed payloads, timestamp limits, idempotency, server quotas, and bounded queues and pools. A compromised server can spoof its own event reports. |
 | Forged desktop sign-in | Release builds verify the desktop sign-in only against `https://stun.swarm-media.tv`; `SWARM_RENDEZVOUS_URL` overrides it in debug builds only. The account token is only sent to the origin that issued it. The sign-in is rechecked every 15 minutes; a 401 or 403 stops the server, an outage does not. |
 | Server takeover by another computer | Moving a server needs a short-lived code checked with SPAKE2 and, confirmed by the service for each computer separately, the same account on both. The service never relays the move, and neither computer sees the other's sign-in. |
-| Anonymous demo joins | A demo membership grants one swarm only, with per-address budgets, a member cap, a seven-day expiry, no visibility of other demo TVs and no way to replace a non-demo device record. |
+| Anonymous demo joins | A demo membership grants one swarm only, with per-address budgets, a member cap, a seven-day expiry and no visibility of other demo TVs. A demo token cannot pair with another server, and a join cannot refresh a record that is anywhere but the demo swarm. |
 | Logging leaks | Suppress DB and SMTP payloads. Keep known route hints in memory and disable hosted access logs that include request data. |
 
 ## Rollout and remaining validation

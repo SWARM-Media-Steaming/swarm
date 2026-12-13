@@ -8,9 +8,10 @@
 //! device pushes an updated `presence` (e.g. a server advertising transcode
 //! load).
 
+use crate::authn::authenticate_device;
 use crate::db::now;
 use crate::routes::swarms::parse_device_type;
-use crate::security::{new_id, token_hash};
+use crate::security::new_id;
 use crate::state::SharedState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -36,36 +37,30 @@ async fn send(socket: &mut WebSocket, message: &SignalMessage) -> bool {
     socket.send(to_frame(message)).await.is_ok()
 }
 
-/// Online swarm-mates of `device_id`, each with the swarm ids they share.
-async fn swarm_mates(state: &SharedState, device_id: &str) -> Vec<(String, Vec<String>)> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT sd2.device_id, sd1.swarm_id FROM swarm_devices sd1 \
-         JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id AND sd2.device_id != sd1.device_id \
-         WHERE sd1.device_id = $1 AND NOT (sd1.is_demo AND sd2.is_demo) \
-         ORDER BY sd2.device_id, sd1.swarm_id",
+/// Apply the same policy in both directions for presence and direct signals.
+/// Even a stale regular membership cannot grant a demo device a private peer.
+async fn peers(
+    state: &SharedState,
+    device_id: &str,
+    target: Option<&str>,
+) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT b.device_id, a.swarm_id FROM swarm_devices a
+         JOIN swarm_devices b ON b.swarm_id = a.swarm_id AND b.device_id <> a.device_id
+         JOIN devices sender ON sender.id = a.device_id AND sender.is_demo = a.is_demo
+         JOIN devices recipient ON recipient.id = b.device_id AND recipient.is_demo = b.is_demo
+         LEFT JOIN managed_swarm_owners m ON m.swarm_id = a.swarm_id
+         WHERE a.device_id = $1 AND ($2::text IS NULL OR b.device_id = $2)
+           AND (NOT a.is_demo OR (a.swarm_id = $3 AND b.device_id = m.owner_device_id))
+           AND (NOT b.is_demo OR (b.swarm_id = $3 AND a.device_id = m.owner_device_id))
+         ORDER BY b.device_id, a.swarm_id",
     )
     .bind(device_id)
+    .bind(target)
+    .bind(&state.config.demo.swarm_id)
     .fetch_all(&state.db)
     .await
-    .unwrap_or_default();
-    let mut mates = BTreeMap::<String, Vec<String>>::new();
-    for (mate, swarm) in rows {
-        mates.entry(mate).or_default().push(swarm);
-    }
-    mates.into_iter().collect()
-}
-
-async fn shares_swarm(state: &SharedState, a: &str, b: &str) -> bool {
-    let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT CAST(1 AS BIGINT) FROM swarm_devices sd1 JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id \
-         WHERE sd1.device_id = $1 AND sd2.device_id = $2 AND NOT (sd1.is_demo AND sd2.is_demo) LIMIT 1",
-    )
-    .bind(a)
-    .bind(b)
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
-    row.is_some()
+    .unwrap_or_default()
 }
 
 async fn broadcast_presence(
@@ -75,7 +70,11 @@ async fn broadcast_presence(
     online: bool,
     streaming: Option<StreamingStatus>,
 ) {
-    for (mate, shared_swarm_ids) in swarm_mates(state, device_id).await {
+    let mut mates = BTreeMap::<String, Vec<String>>::new();
+    for (mate, swarm) in peers(state, device_id, None).await {
+        mates.entry(mate).or_default().push(swarm);
+    }
+    for (mate, shared_swarm_ids) in mates {
         state.hub.send_to(
             &mate,
             SignalMessage::Presence {
@@ -130,15 +129,7 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
             return;
         }
     };
-    let row: Option<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT device_type, revoked_at FROM devices WHERE id = $1 AND access_token_hash = $2",
-    )
-    .bind(&device_id)
-    .bind(token_hash(&token))
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
-    let Some((device_type_raw, None)) = row else {
+    let Ok(device) = authenticate_device(&state, &token, Some(&device_id)).await else {
         state.blocker.record_failure(addr.ip());
         let _ = send(
             &mut socket,
@@ -150,7 +141,7 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
         .await;
         return;
     };
-    let device_type = parse_device_type(&device_type_raw);
+    let device_type = parse_device_type(&device.device_type);
 
     let session_id = new_id();
     let mut inbox = state.hub.connect(&device_id, &session_id);
@@ -167,11 +158,6 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
         state.hub.disconnect(&device_id, &session_id);
         return;
     }
-    let _ = sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2")
-        .bind(now())
-        .bind(&device_id)
-        .execute(&state.db)
-        .await;
     tracing::debug!("signaling session open");
     broadcast_presence(&state, &device_id, device_type, true, None).await;
 
@@ -206,7 +192,7 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
                         }
                     }
                     SignalMessage::Signal { to, payload, .. } => {
-                        if !shares_swarm(&state, &device_id, &to).await {
+                        if peers(&state, &device_id, Some(&to)).await.is_empty() {
                             let _ = send(&mut socket, &SignalMessage::Error {
                                 code: "not_swarm_mates".into(),
                                 message: "target device does not share a swarm with you".into(),

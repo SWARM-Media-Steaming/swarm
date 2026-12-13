@@ -27,16 +27,23 @@ Either side can end it. `DELETE /api/v1/swarms/{id}/devices/{device_id}` is open
 A deployment can open one media-server-owned swarm to anyone, so app reviewers and new users can try a TV app without a server of their own. It is off unless the service has `SWARM_DEMO_SWARM_ID` set to that swarm's id. Neither call needs authentication.
 
 - `GET /api/v1/demo` returns `{ "available": true | false }` and is always `200`. It is `false` when the demo is off, its swarm has not been created yet, or it is at its member cap.
-- `POST /api/v1/demo/join` takes `{ "device": DeviceRegistration }` (the same registration a TV sends for activation; `device_type` may not be `server`) and returns `200` with the same `RegisterDeviceResponse` an approved activation gives: `{ access_token, device_id, swarm }`. The TV continues with its normal post-activation path.
+- `POST /api/v1/demo/join` accepts `{ "device": DeviceRegistration }` using the same registration as activation. The device type must be `client` or `both`. Success returns `200` with the usual `RegisterDeviceResponse` containing `access_token`, `device_id` and `swarm`. The TV continues with its normal post-activation flow.
 
 | Status | `code` | When |
 |---|---|---|
 | `404` | `not_found` | The demo is off or its swarm does not exist |
 | `429` | `rate_limited` | Too many joins from this address (30 per hour) |
 | `503` | `demo_full` | The swarm holds `SWARM_DEMO_MAX_MEMBERS` demo members (default 500) |
-| `400` | `bad_request` codes such as `invalid_fingerprint`, `invalid_device_type`, `invalid_machine_id` | The registration is invalid or its `machine_id` belongs to a non-demo device |
+| `400` | `bad_request`, `invalid_fingerprint`, `invalid_device_type`, `invalid_machine_id` or another registration error | The request is invalid or the matching record is protected |
 
-Joining again with the same `machine_id` refreshes the one membership and returns a new token (the old one stops working); it never creates a second one, and still works when the demo is full. A demo membership gives access to the demo swarm only: the device has no account, is added to no other swarm, and its token is refused by every other swarm's routes. A demo TV sees the demo server and itself in the roster, never other demo TVs, and signaling is relayed only between a demo TV and the server, never between two demo TVs. A membership expires seven days after its device was last seen and is removed by the service's cleanup sweep; the device's other memberships are untouched.
+A repeat join with the same `machine_id` refreshes one demo membership even at capacity. The new token replaces the old one. Anyone can supply a machine ID, so a join can refresh only a demo device with no private memberships, other swarm memberships or server ownership. It cannot change a private TV's token or pinned certificate.
+
+A demo token grants no account access. The TV can list itself and the configured demo server, signal that server and leave the demo. Other swarms refuse the token. To add a private server, use a separate device record.
+
+- `POST /api/v1/activations` returns `401` for a demo token. The TV retries without the token and uses the new credentials after approval.
+- `POST /api/v1/swarms/join` returns `403` for a demo token. The code remains available for `POST /api/v1/devices/register`.
+
+The cleanup sweep removes a demo membership after seven days of inactivity and preserves all other memberships.
 
 ### STUN-free LAN discovery and pairing
 

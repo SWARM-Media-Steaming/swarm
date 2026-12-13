@@ -107,8 +107,14 @@ pub fn require_csrf(jar: &CookieJar, headers: &HeaderMap) -> Result<(), AppError
     }
 }
 
+#[derive(sqlx::FromRow)]
 pub struct DeviceAuth {
     pub device_id: String,
+    pub device_type: String,
+    /// The device joined through the public demo. Its token is good for the
+    /// demo swarm only, so a route that would add a device to another swarm
+    /// must refuse it.
+    pub is_demo: bool,
 }
 
 /// Resolve `Authorization: Bearer <access_token>` to a non-revoked device,
@@ -122,22 +128,31 @@ pub async fn require_device(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(|| AppError::unauthorized("bearer token required"))?;
-    let hash = token_hash(token);
-    let row: Option<(String, Option<i64>)> =
-        sqlx::query_as("SELECT id, revoked_at FROM devices WHERE access_token_hash = $1")
-            .bind(&hash)
-            .fetch_optional(&state.db)
-            .await?;
-    match row {
-        Some((device_id, None)) => {
-            sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2")
-                .bind(now())
-                .bind(&device_id)
-                .execute(&state.db)
-                .await?;
-            Ok(DeviceAuth { device_id })
-        }
-        Some((_, Some(_))) => Err(AppError::unauthorized("device revoked")),
-        None => Err(AppError::unauthorized("unknown access token")),
-    }
+    authenticate_device(state, token, None).await
+}
+
+/// Bearer requests and signaling use the same device identity. A demo token
+/// stops working when the membership goes away or the configured demo changes.
+pub(crate) async fn authenticate_device(
+    state: &SharedState,
+    token: &str,
+    claimed_id: Option<&str>,
+) -> Result<DeviceAuth, AppError> {
+    sqlx::query_as(
+        "UPDATE devices d SET last_seen_at = $1
+         WHERE d.access_token_hash = $2 AND d.revoked_at IS NULL
+           AND ($3::text IS NULL OR d.id = $3)
+           AND (NOT d.is_demo OR EXISTS (
+               SELECT 1 FROM swarm_devices sd JOIN managed_swarm_owners m ON m.swarm_id = sd.swarm_id
+               WHERE sd.device_id = d.id AND sd.is_demo AND sd.swarm_id = $4
+           ))
+         RETURNING d.id AS device_id, d.device_type, d.is_demo",
+    )
+    .bind(now())
+    .bind(token_hash(token))
+    .bind(claimed_id)
+    .bind(&state.config.demo.swarm_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::unauthorized("unknown access token"))
 }

@@ -451,9 +451,10 @@ impl AppState {
                     token_store_mode: TokenStoreMode::FileOnly,
                     managed_rendezvous_url: configured_rendezvous_url(),
                 };
-                let core = ServerCore::start_with_local_credits_detection(
+                let core = ServerCore::start_with_demo_mode(
                     config,
                     settings.local_credits_detection_enabled,
+                    settings.demo_mode,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -486,7 +487,11 @@ impl AppState {
                 start_auto_library_watch(Arc::clone(&core), recovery_settings_dir.clone());
                 // The MCP server has no separate enable toggle — creating an
                 // access token (AI tab) is itself the enable action.
-                if let Some(access_token) = settings.mcp_access_token.filter(|token| !token.is_empty()) {
+                // AI tools are off on the public demo server.
+                if let Some(access_token) = settings
+                    .mcp_access_token
+                    .filter(|token| !token.is_empty() && !core.is_demo_mode())
+                {
                     let mcp_core = Arc::clone(&core);
                     tokio::spawn(async move {
                         if let Err(err) = mcp::serve(mcp_core, settings.mcp_port, access_token).await {
@@ -1285,6 +1290,10 @@ fn start_auto_library_watch(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 tracing::warn!(%error, "could not save library-change notification");
             }
             if report.added + report.updated == 0 {
+                continue;
+            }
+            // Demo content is curated; nothing scrapes on its own.
+            if core.is_demo_mode() {
                 continue;
             }
             let tmdb_api_key = settings.tmdb_api_key.clone();

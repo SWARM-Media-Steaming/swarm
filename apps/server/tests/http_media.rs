@@ -1080,3 +1080,130 @@ async fn pair_over_http_learns_ca_then_media_is_reachable_over_pinned_tls() {
     drop(core);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Demo mode (hidden, public demo server): a TV can browse and play but
+/// anything that would change shared state is refused with a clear 403 on both
+/// the HTTP surface and the QUIC peer dispatch, and the library is untouched.
+/// Background jobs stay off even when asked to start.
+#[tokio::test]
+async fn demo_mode_is_browse_and_play_only_on_http_and_peer_surfaces() {
+    use swarm_core::peer::{ClientErrorReport, LikeToggle, PeerRequest};
+
+    let base = std::env::temp_dir().join(format!("swarm-http-demo-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let media_root = base.join("media");
+    std::fs::create_dir_all(&media_root).unwrap();
+
+    let core = ServerCore::start_with_demo_mode(
+        test_config(&media_root, base.join("server-data")),
+        true,
+        true,
+    )
+    .await
+    .unwrap();
+    core.wait_for_scan().await.unwrap();
+    assert!(core.is_demo_mode());
+
+    // The library scan stays on: a new file still shows up.
+    std::fs::create_dir_all(media_root.join("movies")).unwrap();
+    std::fs::write(media_root.join("movies/scanned.mp4"), deterministic_bytes(500, 3)).unwrap();
+    let scan = core.rescan(None).await.unwrap();
+    assert_eq!(scan.added, 1);
+
+    let relative_path = "movies/example.mp4";
+    let media_bytes = deterministic_bytes(1_000, 21);
+    let media_path = media_root.join(relative_path);
+    std::fs::create_dir_all(media_path.parent().unwrap()).unwrap();
+    std::fs::write(&media_path, &media_bytes).unwrap();
+    let entry = direct_play_entry("eeee11112222333344445555", relative_path, media_bytes.len() as u64);
+    core.library.upsert(&entry).await.unwrap();
+
+    let base_url = format!("http://{}", core.http_media_addr);
+    let client = reqwest::Client::new();
+    let token = pair_and_get_token(&client, &base_url, &core, "Reviewer TV").await;
+
+    // Browsing and playing still work.
+    let media = client
+        .get(format!("{base_url}/media/{}", entry.entry_key))
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-99")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(media.status(), 206);
+    assert_eq!(client.get(format!("{base_url}/catalog/thumbprint")).bearer_auth(&token).send().await.unwrap().status(), 200);
+
+    // Writes are refused over HTTP with the reason spelled out.
+    let like = json!({
+        "device_id": "tv-a", "device_name": "TV A", "entry_key": entry.entry_key, "liked": true,
+    });
+    let report = json!({
+        "device_id": "tv-a", "device_name": "TV A", "entry_key": entry.entry_key,
+        "message": "playback failed", "occurred_at_ms": 1_700_000_000_000i64,
+    });
+    for (route, body) in [("/likes/toggle", like), ("/errors/report", report)] {
+        let response = client
+            .post(format!("{base_url}{route}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{route}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "demo_mode", "{route}");
+        assert!(body["message"].as_str().unwrap().contains("demo"), "{route}");
+    }
+
+    // The same refusal on the QUIC peer dispatch.
+    let peer_like = PeerRequest {
+        path: "/likes/toggle".into(),
+        range: None,
+        if_none_match: None,
+        playback: None,
+        error_report: None,
+        like: Some(LikeToggle {
+            device_id: "tv-b".into(),
+            device_name: "TV B".into(),
+            entry_key: entry.entry_key.clone(),
+            liked: true,
+        }),
+    };
+    let peer_report = PeerRequest {
+        path: "/errors/report".into(),
+        like: None,
+        error_report: Some(ClientErrorReport {
+            device_id: "tv-b".into(),
+            device_name: "TV B".into(),
+            entry_key: None,
+            asset_title: None,
+            kind: None,
+            message: "boom".into(),
+            context: None,
+            occurred_at_ms: 1_700_000_000_000,
+        }),
+        ..peer_like.clone()
+    };
+    for request in [peer_like, peer_report] {
+        let resolved = core.media_service().resolve(&request).await;
+        assert_eq!(resolved.header.status, 403, "{}", request.path);
+    }
+
+    // The library did not change.
+    assert!(core.library.like_counts().await.unwrap().is_empty());
+    assert!(core.library.list_client_errors().await.unwrap().is_empty());
+
+    // Background jobs stay off even when settings ask for them.
+    core.set_local_transcription_enabled(true);
+    core.set_local_credits_detection_enabled(true);
+    assert!(!core.transcription_status().await.unwrap().enabled);
+    assert_eq!(core.credits_detection_status().await.unwrap().phase, "disabled");
+    assert!(core.generate_subtitles_for_entry(&entry.entry_key).await.is_err());
+    assert!(core
+        .run_scrape(Default::default(), None, false)
+        .await
+        .is_err());
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(&base);
+}

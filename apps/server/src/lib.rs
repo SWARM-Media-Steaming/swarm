@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod backup;
+pub mod demo_mode;
 mod bandwidth;
 mod http_media;
 pub mod lan;
@@ -141,6 +142,8 @@ pub struct ServerStatus {
     /// take minutes, and without this the dashboard had nothing to show
     /// while it ran beyond a static "Loading…", which reads as a hang.
     pub scan_progress: Option<ScanProgressEvent>,
+    /// True on the hidden public demo server; the dashboard shows a note.
+    pub demo_mode: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -188,6 +191,9 @@ struct StunContext {
 }
 
 pub struct ServerCore {
+    /// Hidden hosted-demo mode: browse and play only, fast roster sync, no
+    /// background jobs. See [`demo_mode`].
+    demo_mode: bool,
     pub identity: DeviceIdentity,
     pub library: Arc<Library>,
     pub media_roots: SharedRootResolver,
@@ -429,6 +435,8 @@ pub enum ServerError {
     Stun(#[from] swarm_stun_client::StunClientError),
     #[error("token storage error: {0}")]
     TokenStore(#[from] swarm_stun_client::TokenStoreError),
+    #[error("demo mode: background jobs such as metadata scraping are off")]
+    DemoMode,
     #[error("a scrape is already running")]
     ScrapeInProgress,
     #[error("scrape error: {0}")]
@@ -459,11 +467,33 @@ impl ServerCore {
         Self::start_with_local_credits_detection(config, true).await
     }
 
+    /// Starts with explicit demo mode (see [`demo_mode`]): `SWARM_DEMO_MODE`
+    /// in the environment also turns it on. The desktop app passes its
+    /// settings-file flag here.
+    pub async fn start_with_demo_mode(
+        config: ServerConfig,
+        local_credits_detection_enabled: bool,
+        demo_mode: bool,
+    ) -> Result<Arc<Self>, ServerError> {
+        Self::start_inner(config, local_credits_detection_enabled, demo_mode).await
+    }
+
     /// Starts the credits worker with the saved preference before it can claim work.
     pub async fn start_with_local_credits_detection(
         config: ServerConfig,
         local_credits_detection_enabled: bool,
     ) -> Result<Arc<Self>, ServerError> {
+        Self::start_inner(config, local_credits_detection_enabled, false).await
+    }
+
+    async fn start_inner(
+        config: ServerConfig,
+        local_credits_detection_enabled: bool,
+        demo_mode: bool,
+    ) -> Result<Arc<Self>, ServerError> {
+        let demo_mode = demo_mode || demo_mode::env_enabled();
+        // Background queues that compete with streaming never start in demo mode.
+        let local_credits_detection_enabled = local_credits_detection_enabled && !demo_mode;
         let configured_managed_url = config
             .managed_rendezvous_url
             .as_deref()
@@ -560,6 +590,7 @@ impl ServerCore {
             transcode_config,
             config.data_dir.join("artwork-cache"),
         ));
+        service.set_demo_mode(demo_mode);
         service.replace_client_names(
             local_peers
                 .into_iter()
@@ -680,6 +711,7 @@ impl ServerCore {
             comprehensive_check: AtomicBool::new(config.scan_options.comprehensive_check),
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
             serving,
+            demo_mode,
             approvals_changed,
             serving_hold: std::sync::Mutex::new(None),
         });
@@ -1279,6 +1311,7 @@ impl ServerCore {
             active_playback_sessions: self.active_playback_sessions(),
             scanning: matches!(&*self.scan_status.borrow(), ScanState::Scanning),
             scan_progress: self.scan_progress(),
+            demo_mode: self.demo_mode,
         })
     }
 
@@ -1322,8 +1355,13 @@ impl ServerCore {
 
     /// Enables or pauses the durable local subtitle worker. Pausing is
     /// cooperative and preserves every completed ten-minute segment.
+    /// Whether this server is the hidden public demo (see [`demo_mode`]).
+    pub fn is_demo_mode(&self) -> bool {
+        self.demo_mode
+    }
+
     pub fn set_local_transcription_enabled(&self, enabled: bool) {
-        self.transcription.set_enabled(enabled);
+        self.transcription.set_enabled(enabled && !self.demo_mode);
     }
 
     pub fn set_transcription_pause_while_streaming(&self, enabled: bool) {
@@ -1345,13 +1383,16 @@ impl ServerCore {
     }
 
     pub fn set_local_credits_detection_enabled(&self, enabled: bool) {
-        self.credits_detection.set_enabled(enabled);
+        self.credits_detection.set_enabled(enabled && !self.demo_mode);
     }
 
     /// Targeted, user-triggered subtitle generation for one movie/episode —
     /// jumps the queue and (re)generates regardless of the bulk
     /// skip-if-exists preference or a previously completed job.
     pub async fn generate_subtitles_for_entry(&self, entry_key: &str) -> Result<(), String> {
+        if self.demo_mode {
+            return Err(demo_mode::BACKGROUND_JOBS_OFF.to_string());
+        }
         self.transcription.enqueue_entry(entry_key).await
     }
 
@@ -1404,7 +1445,9 @@ impl ServerCore {
     /// TMDb key (`None` disables provider re-scrapes; reports are still
     /// persisted for triage either way).
     pub fn set_adhoc_scrape_config(&self, config: Option<ScrapeConfig>) {
-        self.service.set_adhoc_scrape_config(config);
+        // No provider lookups in demo mode (TV problem reports are refused anyway).
+        self.service
+            .set_adhoc_scrape_config(config.filter(|_| !self.demo_mode));
     }
 
     /// Scrape metadata/artwork for entries that don't have any yet. Rejects
@@ -1446,6 +1489,9 @@ impl ServerCore {
         force: bool,
         cancel: Arc<AtomicBool>,
     ) -> Result<BulkScrapeReport, ServerError> {
+        if self.demo_mode {
+            return Err(ServerError::DemoMode);
+        }
         if self.scraping.swap(true, Ordering::AcqRel) {
             return Err(ServerError::ScrapeInProgress);
         }
@@ -2044,7 +2090,12 @@ impl ServerCore {
             return;
         }
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(ROSTER_SYNC_INTERVAL);
+            let period = if self.demo_mode {
+                demo_mode::ROSTER_SYNC_INTERVAL
+            } else {
+                ROSTER_SYNC_INTERVAL
+            };
+            let mut interval = tokio::time::interval(period);
             interval.tick().await; // fires immediately; start()/register already did one sync
             loop {
                 interval.tick().await;

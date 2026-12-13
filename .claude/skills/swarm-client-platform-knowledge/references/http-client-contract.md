@@ -20,10 +20,16 @@ prefix on Fire TV, or `https://{server}:8547` / relay host on Roku.
 | POST | `/api/v1/devices/register` | none | First-time device registration with a join code → `access_token` |
 | POST | `/api/v1/activations` | optional bearer | Start an activation (device shows a code, owner approves) |
 | GET | `/api/v1/activations/{id}` | bearer = poll token | Poll activation status: `pending` / `approved` / `expired` |
+| GET | `/api/v1/demo` | none | `200` with `{"available":false}` if the demo is unconfigured or full, and `{"available":true}` when it can accept a join |
+| POST | `/api/v1/demo/join` | none | `{"device": DeviceRegistration}` returns `200` with the standard `RegisterDeviceResponse`. The same machine ID refreshes the existing membership and gets a fresh token. |
 | POST | `/api/v1/swarms/join` | bearer = access token | Legacy: join by 8-char code. Clients add a server through an activation instead |
 | GET | `/api/v1/swarms/{id}/devices` | bearer | One server's approved devices, with `metadata`. A client reads this for each server that approved it; `403` means that server removed it |
 | DELETE | `/api/v1/swarms/{id}/devices/{deviceId}` | bearer | Remove a device from one server: the device itself, or the swarm's media server |
 | PATCH | `/api/v1/devices/{id}/metadata` | bearer | Publish routing metadata (`peer_addr`, `relay_addr`, …) |
+
+Demo join errors use the standard `ApiError` shape. The service returns `404 not_found`
+when the demo is unconfigured, `429 rate_limited` when the caller exceeds the join limit,
+`503 demo_full` when it reaches capacity, and `400` for invalid registration.
 
 `SwarmDevice.metadata` is a free-form string map — this is how a server publishes its
 reachability (QUIC `peer_addr`, or a Roku-relevant `http_media_port`/`relay_addr` once

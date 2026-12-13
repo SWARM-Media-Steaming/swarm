@@ -30,6 +30,7 @@ import app.swarm.tv.core.proxy.PeerLoopbackProxy
 import app.swarm.tv.core.rest.DeviceRegistration
 import app.swarm.tv.core.rest.DeviceType
 import app.swarm.tv.core.rest.ActivationStatus
+import app.swarm.tv.core.rest.RegisterDeviceResponse
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.rest.SwarmSummary
 import app.swarm.tv.core.token.TokenStore
@@ -45,6 +46,7 @@ import java.security.cert.X509Certificate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -195,6 +197,7 @@ sealed class UiState {
         val prepared: Player? = null,
     ) : UiState()
     data object RequestingActivation : UiState()
+    data class ConnectingDemo(val previous: Dashboard, val error: String? = null) : UiState()
     data class Activating(
         val code: String,
         val expiresAt: String,
@@ -211,6 +214,7 @@ sealed class UiState {
          * down every server is unknowable through it, and the dashboard must
          * say that. */
         val serviceUnreachable: Boolean = false,
+        val demoAvailable: Boolean = false,
     ) : UiState()
     data class Settings(
         val baseUrl: String,
@@ -579,6 +583,7 @@ class SwarmViewModel(
     private var deviceId: String? = null
     private var signaling: SignalingClient? = null
     private var activationJob: Job? = null
+    private var demoJob: Job? = null
     private var lanPairingJob: Job? = null
     private var testingModeTimerJob: Job? = null
     private var testingPairingJob: Job? = null
@@ -814,11 +819,7 @@ class SwarmViewModel(
     fun startActivation(deviceName: String) {
         val returnState = _state.value as? UiState.Dashboard ?: return
         activationReturnState = returnState
-        val url = baseUrl
-            ?.trim()
-            ?.trimEnd('/')
-            ?.takeIf { it.isNotEmpty() }
-            ?: rendezvousUrl.trim().trimEnd('/')
+        val url = activationServiceUrl()
         if (url.isEmpty()) {
             val message = "This app build does not have a SWARM service configured."
             _state.value = returnState.withActivationError(message)
@@ -869,20 +870,11 @@ class SwarmViewModel(
                             val approvedDeviceId = status.deviceId ?: throw StunClientError.Decode("approved activation had no device")
                             val approvedSwarm = status.swarm ?: throw StunClientError.Decode("approved activation had no swarm")
                             val effectiveToken = priorToken ?: activation.accessToken
-                            if (priorToken == null) tokenStore.save(effectiveToken)
-                            client = api
-                            accessToken = effectiveToken
-                            deviceId = approvedDeviceId
-                            baseUrl = url
-                            localSession = false
-                            this@SwarmViewModel.deviceName = name
-                            if (priorToken == null) {
-                                cachedSwarms = listOf(approvedSwarm)
-                                connectionStore.saveNewConnection(url, name, approvedDeviceId, approvedSwarm)
-                            } else {
-                                cachedSwarms = (cachedSwarms + approvedSwarm).distinctBy { it.id }
-                                connectionStore.updateSwarms(cachedSwarms)
-                            }
+                            saveApprovedMembership(
+                                api, url, name,
+                                RegisterDeviceResponse(effectiveToken, approvedDeviceId, approvedSwarm),
+                                reuseToken = priorToken != null,
+                            )
                             establishSignaling(url, effectiveToken, approvedDeviceId)
                             restoreRemovedServers(api, effectiveToken, approvedSwarm.id)
                             activationReturnState = null
@@ -914,6 +906,145 @@ class SwarmViewModel(
         activationJob = null
         _state.value = activationReturnState ?: connectionSetupDashboard()
         activationReturnState = null
+    }
+
+    private fun activationServiceUrl(): String =
+        baseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            ?: rendezvousUrl.trim().trimEnd('/')
+
+    private suspend fun saveApprovedMembership(
+        api: StunApiClient,
+        url: String,
+        name: String,
+        membership: RegisterDeviceResponse,
+        reuseToken: Boolean,
+    ) {
+        val swarms = if (reuseToken) {
+            (cachedSwarms + membership.swarm).distinctBy { it.id }
+        } else {
+            listOf(membership.swarm)
+        }
+        if (reuseToken) {
+            connectionStore.updateSwarms(swarms)
+        } else {
+            tokenStore.save(membership.accessToken)
+            connectionStore.saveNewConnection(url, name, membership.deviceId, membership.swarm)
+        }
+        cachedSwarms = swarms
+        client = api
+        accessToken = membership.accessToken
+        deviceId = membership.deviceId
+        baseUrl = url
+        deviceName = name
+        localSession = false
+    }
+
+    /** Called once the setup dashboard is visible. Its other actions work during the check. */
+    suspend fun checkDemoAvailability() {
+        val dashboard = _state.value as? UiState.Dashboard ?: return
+        if (!dashboard.connectionSetup || _testingMode.value != null || cachedSwarms.isNotEmpty()) return
+        val url = activationServiceUrl()
+        val available = try {
+            url.isNotEmpty() && StunApiClient.forDemo(url).demoAvailability().available
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            false
+        }
+        val current = _state.value as? UiState.Dashboard ?: return
+        if (current.connectionSetup && _testingMode.value == null && activationServiceUrl() == url) {
+            _state.value = current.copy(demoAvailable = available)
+        }
+    }
+
+    fun startDemo(name: String, appVersion: String) {
+        val dashboard = _state.value as? UiState.Dashboard ?: return
+        if (!dashboard.connectionSetup || !dashboard.demoAvailable || cachedSwarms.isNotEmpty() ||
+            _testingMode.value != null || lanPairingJob?.isActive == true
+        ) return
+        val url = activationServiceUrl()
+        val clientName = name.ifBlank { "Fire TV" }
+        val connecting = UiState.ConnectingDemo(dashboard.copy(demoAvailable = false))
+        _state.value = connecting
+        demoJob = viewModelScope.launch {
+            var peer: SwarmDevice? = null
+            var saved = false
+            val previousSignaling = signaling
+            try {
+                val api = StunApiClient.forDemo(url)
+                val joined = api.joinDemo(
+                    DeviceRegistration(
+                        name = clientName,
+                        deviceType = DeviceType.CLIENT,
+                        machineId = machineId,
+                        certFingerprint = certFingerprint,
+                        platform = "firetv-api25",
+                        appVersion = appVersion,
+                    ),
+                )
+                val signalJob = launch { establishSignaling(url, joined.accessToken, joined.deviceId) }
+                try {
+                    var peerAdvertised = false
+                    val connected = awaitDemoConnection {
+                        val roster = try {
+                            api.swarmDevices(joined.accessToken, joined.swarm.id)
+                        } catch (_: StunClientError) {
+                            return@awaitDemoConnection null
+                        }
+                        val server = roster.devices.singleOrNull { it.isMediaServer() }
+                            ?.copy(name = DEMO_SERVER_NAME, online = true)
+                            ?: return@awaitDemoConnection null
+                        peerAdvertised = true
+                        if (server.deviceId != peer?.deviceId) peer?.let { catalogSession.disconnect(it.deviceId) }
+                        peer = server
+                        val result = catalogSession.refresh(listOf(server), clientCertificate, clientKey)
+                        result.takeIf { it.unreachable.isEmpty() }?.let { server to it.entries }
+                    }
+                    if (connected == null) {
+                        _state.value = connecting.copy(
+                            error = if (peerAdvertised) DEMO_CONNECTION_FAILED else DEMO_UNAVAILABLE,
+                        )
+                        return@launch
+                    }
+                    val (server, entries) = connected
+                    withContext(NonCancellable) {
+                        markConnected(normalizeFingerprint(server.certFingerprint))
+                        val membership = joined.copy(swarm = joined.swarm.copy(name = DEMO_SERVER_NAME))
+                        saveApprovedMembership(StunApiClient(url), url, clientName, membership, reuseToken = false)
+                        rosterServers = listOf(RosterServer(server, setOf(membership.swarm.id)))
+                        saved = true
+                        openCatalog(UiState.Dashboard(dashboardDevices(listOf(server))), entries)
+                    }
+                } finally {
+                    signalJob.cancel()
+                }
+            } catch (error: CancellationException) {
+                if (_state.value == connecting) _state.value = connecting.previous
+                throw error
+            } catch (error: StunClientError) {
+                _state.value = connecting.copy(error = demoJoinError(error))
+            } catch (_: Exception) {
+                _state.value = connecting.copy(error = DEMO_UNAVAILABLE)
+            } finally {
+                if (!saved) {
+                    peer?.let { catalogSession.disconnect(it.deviceId) }
+                    if (signaling !== previousSignaling) {
+                        signaling?.close()
+                        signaling = null
+                        catalogSession.punchFallback = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun backFromDemo() {
+        val current = _state.value as? UiState.ConnectingDemo ?: return
+        if (current.error == null) {
+            demoJob?.cancel()
+        } else {
+            _state.value = current.previous
+        }
     }
 
     /**
@@ -1634,7 +1765,7 @@ class SwarmViewModel(
         if (current !is UiState.Settings) return
         settingsReturnDashboard?.let { dashboard ->
             settingsReturnDashboard = null
-            _state.value = dashboard
+            _state.value = dashboard.copy(demoAvailable = false)
             // A SWARM-backed session can refresh its roster after the screen
             // has changed. LAN-only sessions already have their authoritative
             // discovered server route and must not depend on this API call.
@@ -1732,7 +1863,7 @@ class SwarmViewModel(
     /** Transitions directly from a resolved startup dashboard to Browse.
      * [current] does not need to have been published to [_state], which
      * prevents a one-frame SWARM-page flash during cold start. */
-    private fun openCatalog(current: UiState.Dashboard) {
+    private fun openCatalog(current: UiState.Dashboard, loadedEntries: List<MergedEntry>? = null) {
         catalogUpdatesJob?.cancel()
         // Resolve the route again at the point of use. This covers the narrow
         // startup interleaving where discovery populated latestLanServers
@@ -1746,8 +1877,13 @@ class SwarmViewModel(
         _state.value = UiState.Catalog(
             devices = connectionDevices,
             dashboardDevices = current.devices,
-            loading = true,
+            loading = loadedEntries == null,
         )
+        if (loadedEntries != null) {
+            showCatalogEntries(generation, loadedEntries)
+            startCatalogChangeFeed(connectionDevices)
+            return
+        }
         viewModelScope.launch {
             try {
             // Paint the last successful per-server snapshots first. On a
@@ -3749,10 +3885,17 @@ class SwarmViewModel(
     private suspend fun establishSignaling(baseUrl: String, accessToken: String, deviceId: String) {
         val (signalingClient, signalRx) = try {
             SignalingClient.connect(baseUrl, accessToken, deviceId, capabilities = playbackCapabilities)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return
         }
-        val reflectorAddr = resolveReflectorAddr(baseUrl, signalingClient.reflectorPorts)
+        val reflectorAddr = try {
+            resolveReflectorAddr(baseUrl, signalingClient.reflectorPorts)
+        } catch (e: CancellationException) {
+            signalingClient.close()
+            throw e
+        }
         if (reflectorAddr == null) {
             signalingClient.close()
             return
@@ -3788,7 +3931,16 @@ class SwarmViewModel(
                 list.devices.find { normalizeFingerprint(it.certFingerprint) == normalizeFingerprint(certFingerprint) }
             }
             ?.let { deviceId = it.deviceId }
-        rosterServers = mergeRosters(fetched, rosterServers).filterNot { it.fingerprint in removedServers }
+        val demoSwarmIds = cachedSwarms.filter { it.name == DEMO_SERVER_NAME }.mapTo(hashSetOf()) { it.id }
+        rosterServers = mergeRosters(fetched, rosterServers)
+            .filterNot { it.fingerprint in removedServers }
+            .map { server ->
+                if (server.swarmIds.singleOrNull()?.let { it in demoSwarmIds } == true) {
+                    server.copy(device = server.device.copy(name = DEMO_SERVER_NAME))
+                } else {
+                    server
+                }
+            }
 
         val previous = _state.value as? UiState.Dashboard
         if (previous == null && !openBrowseWhenConnected) return

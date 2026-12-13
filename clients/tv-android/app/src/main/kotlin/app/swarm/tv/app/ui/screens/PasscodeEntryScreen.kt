@@ -11,8 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +31,30 @@ import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.app.ui.theme.SwarmError
 import app.swarm.tv.app.ui.theme.SwarmMuted
 import app.swarm.tv.app.ui.theme.SwarmText
+
+@Composable
+fun DemoConnectionScreen(error: String?, onBack: () -> Unit) {
+    val backFocus = remember { FocusRequester() }
+    BackHandler(onBack = onBack)
+    LaunchedEffect(Unit) { backFocus.requestFocus() }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (error == null) {
+            Text("Connecting to SWARM Demo", color = SwarmText, fontSize = 26.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(18.dp))
+            SwarmLoadingIndicator()
+        } else {
+            Text(error, color = SwarmError, fontSize = 18.sp)
+        }
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onBack, modifier = Modifier.focusRequester(backFocus), colors = swarmActionButtonColors()) {
+            Text(if (error == null) "Cancel" else "Back")
+        }
+    }
+}
 
 @Composable
 fun ActivationRequestScreen(onCancel: () -> Unit) {

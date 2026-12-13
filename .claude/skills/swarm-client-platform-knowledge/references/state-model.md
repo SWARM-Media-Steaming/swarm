@@ -32,7 +32,8 @@ visibly flash the wrong screen for however long the restore's network round-trip
 `Loading`, `PlaybackLoading` (mid-session handoff, e.g. next-episode/reseek — keep the
 last video frame or a plain black backdrop, never a spinner overlay), `PreparingPlayback`
 (fresh play request; shows title+artwork+a Resume-when-ready affordance), `RequestingActivation`,
-`Activating` (shows the pairing code), `Dashboard`, `Settings`, `Catalog`, `ArtistShelf`,
+`Activating` (shows the pairing code), `ConnectingDemo` (Fire TV demo join and connection),
+`Dashboard`, `Settings`, `Catalog`, `ArtistShelf`,
 `ArtistAlbums`, `MovieShelf`, `MovieDetail`, `ShowShelf`, `ShowSeasons`, `Player` (branches
 internally to a video vs. music treatment based on `MediaKind`). `MovieShelf` /
 `ShowShelf` / `ArtistShelf` carry the originating catalog-shelf title (Movies/Shows/Music
@@ -42,6 +43,11 @@ that same subset rather than widening a genre grid back to the whole kind.
 Global overlays render as siblings on top of whatever the current state is, not as their
 own state variant: a toast/notification host, a minimized-player mini-bar, an exit-confirm
 modal, a testing-mode banner (debug builds).
+
+Fire TV renders its setup dashboard while the demo availability check runs. A successful
+demo join uses the approved activation storage path once the peer serves its catalog.
+The first connection retries within a 35-second budget, then offers Back with a plain
+error message. The demo appears in My Servers and follows the same removal flow.
 
 ## Servers are independent
 

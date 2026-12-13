@@ -20,6 +20,26 @@ import org.junit.jupiter.api.Test
 class ContractsTest {
 
     @Test
+    fun `demo contracts round trip with Rust's demo fixtures`() {
+        for (available in listOf(true, false)) {
+            val json = """{"available":$available}"""
+            val response = DemoAvailabilityResponse(available)
+            assertEquals(response, SwarmJson.decodeFromString<DemoAvailabilityResponse>(json))
+            assertEquals(json, SwarmJson.encodeToString(response))
+        }
+        val request = DemoJoinRequest(
+            DeviceRegistration("Living Room TV", DeviceType.CLIENT, "a1b2c3", "ab".repeat(32), "firetv-api25", "0.1.0"),
+        )
+        val requestJson = """{"device":{"name":"Living Room TV","device_type":"client","machine_id":"a1b2c3","cert_fingerprint":"${"ab".repeat(32)}","platform":"firetv-api25","app_version":"0.1.0","metadata":{}}}"""
+        assertEquals(request, SwarmJson.decodeFromString<DemoJoinRequest>(requestJson))
+        assertEquals(requestJson, SwarmJson.encodeToString(request))
+        val response = RegisterDeviceResponse("example-token", "dev-1", SwarmSummary("sw-1", "SWARM Demo"))
+        val responseJson = """{"access_token":"example-token","device_id":"dev-1","swarm":{"id":"sw-1","name":"SWARM Demo"}}"""
+        assertEquals(response, SwarmJson.decodeFromString<RegisterDeviceResponse>(responseJson))
+        assertEquals(responseJson, SwarmJson.encodeToString(response))
+    }
+
+    @Test
     fun `kotlin decodes a real serde-produced register response`() {
         val json = """{"access_token":"tok-abc123","device_id":"dev-1","swarm":{"id":"sw-1","name":"Home"}}"""
         val response = SwarmJson.decodeFromString<RegisterDeviceResponse>(json)

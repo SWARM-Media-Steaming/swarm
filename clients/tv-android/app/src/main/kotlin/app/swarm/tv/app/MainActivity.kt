@@ -106,6 +106,7 @@ import app.swarm.tv.app.ui.screens.SeasonScreen
 import app.swarm.tv.app.ui.screens.resumeEpisode
 import app.swarm.tv.app.ui.screens.ShowShelfScreen
 import app.swarm.tv.app.ui.screens.SwarmDashboardScreen
+import app.swarm.tv.app.ui.screens.DemoConnectionScreen
 import app.swarm.tv.app.ui.screens.SwarmSettingsScreen
 import app.swarm.tv.app.ui.theme.SwarmBackdrop
 import app.swarm.tv.app.ui.theme.SwarmError
@@ -270,6 +271,10 @@ class MainActivity : ComponentActivity() {
                         viewModel.notifications.collect(toastHostState::show)
                     }
                     val state by viewModel.state.collectAsState()
+                    val showingSetup = (state as? UiState.Dashboard)?.connectionSetup == true
+                    LaunchedEffect(viewModel, showingSetup) {
+                        if (showingSetup) viewModel.checkDemoAvailability()
+                    }
                     val likedFingerprints by viewModel.likedFingerprints.collectAsState()
                     val watchStates by viewModel.watchStates.collectAsState()
                     val watchlistKeys by viewModel.watchlistKeys.collectAsState()
@@ -352,6 +357,8 @@ class MainActivity : ComponentActivity() {
                         fullArtworkUrl = viewModel::fullArtworkUrl,
                         onStartActivation = viewModel::startActivation,
                         onCancelActivation = viewModel::cancelActivation,
+                        onStartDemo = { viewModel.startDemo(defaultDeviceName, BuildConfig.VERSION_NAME) },
+                        onBackFromDemo = viewModel::backFromDemo,
                         onBrowseCatalog = viewModel::browseCatalog,
                         onStartBuzz = viewModel::startBuzz,
                         onAnswerBuzz = viewModel::answerBuzz,
@@ -514,6 +521,8 @@ private fun SwarmApp(
     fullArtworkUrl: (MergedEntry) -> String?,
     onStartActivation: (deviceName: String) -> Unit,
     onCancelActivation: () -> Unit,
+    onStartDemo: () -> Unit,
+    onBackFromDemo: () -> Unit,
     onBrowseCatalog: () -> Unit,
     onStartBuzz: (String) -> Unit,
     onAnswerBuzz: (String) -> Unit,
@@ -907,6 +916,8 @@ private fun SwarmApp(
                 )
             is UiState.RequestingActivation ->
                 ActivationRequestScreen(onCancel = onCancelActivation)
+            is UiState.ConnectingDemo ->
+                DemoConnectionScreen(error = state.error, onBack = onBackFromDemo)
             is UiState.Activating ->
                 ActivationCodeScreen(
                     code = state.code,
@@ -935,6 +946,7 @@ private fun SwarmApp(
                     onBrowseCatalog = onBrowseCatalog,
                     onOpenSettings = onOpenSettings,
                     onAddServer = { onStartActivation(defaultDeviceName) },
+                    onTryDemo = onStartDemo.takeIf { state.connectionSetup && state.demoAvailable },
                     onConnectLan = onConnectLan,
                     onStartLanPairing = onStartLanPairing,
                     onCancelLanPairing = onCancelLanPairing,

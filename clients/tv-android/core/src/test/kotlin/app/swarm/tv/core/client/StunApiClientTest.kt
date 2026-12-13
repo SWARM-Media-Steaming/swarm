@@ -6,14 +6,18 @@ import app.swarm.tv.core.rest.ActivationStatus
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import java.util.concurrent.TimeUnit
 
 class StunApiClientTest {
     private lateinit var server: MockWebServer
@@ -39,6 +43,65 @@ class StunApiClientTest {
         platform = "test",
         appVersion = "0.1.0",
     )
+
+    @Test
+    fun `demo service can enable onboarding and join without a bearer token`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"available":true}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"access_token":"demo-token","device_id":"dev-1","swarm":{"id":"sw-1","name":"SWARM Demo"}}""",
+            ),
+        )
+        assertTrue(client.demoAvailability().available)
+        assertEquals("SWARM Demo", client.joinDemo(sampleDevice()).swarm.name)
+        val availability = server.takeRequest()
+        assertEquals("GET", availability.method)
+        assertEquals("/api/v1/demo", availability.path)
+        assertNull(availability.getHeader("Authorization"))
+        val join = server.takeRequest()
+        assertEquals("POST", join.method)
+        assertEquals("/api/v1/demo/join", join.path)
+        assertNull(join.getHeader("Authorization"))
+        assertTrue(join.body.readUtf8().startsWith("""{"device":{"""))
+    }
+
+    @Test
+    fun `demo availability distinguishes false missing and unavailable`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"available":false}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertFalse(client.demoAvailability().available)
+        assertEquals(404, assertThrows<StunClientError.Api> { client.demoAvailability() }.status)
+        assertEquals(500, assertThrows<StunClientError.Api> { client.demoAvailability() }.status)
+    }
+
+    @Test
+    fun `stalled demo availability is a network error`() = runTest {
+        val shortCalls = OkHttpClient.Builder().callTimeout(250, TimeUnit.MILLISECONDS).build()
+        val shortClient = StunApiClient(server.url("/").toString(), shortCalls)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        assertThrows<StunClientError.Network> { shortClient.demoAvailability() }
+    }
+
+    @Test
+    fun `demo join surfaces full and rate limited responses`() = runTest {
+        for ((status, code) in listOf(503 to "demo_full", 429 to "rate_limited")) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody("""{"code":"$code","message":"Demo blocked"}"""))
+            val error = assertThrows<StunClientError.Api> { client.joinDemo(sampleDevice()) }
+            assertEquals(status, error.status)
+            assertEquals(code, error.code)
+        }
+    }
+
+    @Test
+    fun `demo join rejects membership identifiers that could change roster request paths`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"access_token":"demo-token","device_id":"dev-1","swarm":{"id":"../other","name":"SWARM Demo"}}""",
+            ),
+        )
+        assertThrows<StunClientError.Decode> { client.joinDemo(sampleDevice()) }
+    }
 
     @Test
     fun `register device success`() = runTest {

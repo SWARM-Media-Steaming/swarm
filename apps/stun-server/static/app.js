@@ -717,7 +717,7 @@ function adminOverview() {
       <div class="stat gold"><b>${o.users}</b><span>Users</span><small>${o.verified_users} confirmed · ${o.admins} admin</small></div>
       <div class="stat"><b>${o.active_users_7d}</b><span>Active this week</span><small>${o.new_users_7d} new</small></div>
       <div class="stat"><b>${o.media_servers}</b><span>Media servers</span><small>${o.signed_in_desktops} signed-in apps</small></div>
-      <div class="stat"><b>${o.devices_online}<span class="subtle"> / ${o.devices}</span></b><span>Devices online</span><small>${o.clients} clients</small></div>
+      <div class="stat"><b>${o.devices_online}<span class="subtle"> / ${o.devices}</span></b><span>Devices online</span><small>${o.clients} clients · ${o.demo_devices} demo (${o.demo_devices_online} online)</small></div>
       <div class="stat"><b>${o.lan_clients}</b><span>Home-network TVs</span><small>reported by servers</small></div>
       <div class="stat"><b>${o.swarms}</b><span>Swarms</span><small>${o.managed_swarms} from media servers</small></div>
     </div>
@@ -881,17 +881,18 @@ async function handleAdminAction(el) {
 }
 
 function deviceTypeCell(d) {
-  return `<span class="pill${d.device_type === "client" ? "" : " gold"}">${esc(DEVICE_TYPES[d.device_type] || d.device_type)}</span>`;
+  return `<span class="pill${d.device_type === "client" ? "" : " gold"}">${esc(DEVICE_TYPES[d.device_type] || d.device_type)}</span>${d.demo ? ` <span class="pill">Demo</span>` : ""}`;
 }
 
 let deviceFilter = "all";
 function adminDevices() {
   const rerender = () => adminDevices();
-  const filters = { all: "All", servers: "Media servers", clients: "Clients", online: "Online", revoked: "Revoked" };
+  const filters = { all: "All", servers: "Media servers", clients: "Clients", demo: "Demo", online: "Online", revoked: "Revoked" };
   const rows = adminData.devices.filter((d) => ({
-    all: !d.revoked,
+    all: !d.revoked && !d.demo,
     servers: !d.revoked && d.device_type !== "client",
-    clients: !d.revoked && d.device_type === "client",
+    clients: !d.revoked && !d.demo && d.device_type === "client",
+    demo: !d.revoked && d.demo,
     online: d.online,
     revoked: d.revoked,
   })[deviceFilter]);

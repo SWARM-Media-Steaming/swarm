@@ -87,6 +87,7 @@ async function showMetrics() {
     for (const [label, count] of [
       ["Accounts", metrics.accounts], ["New accounts in range", metrics.new_accounts],
       ["Registered servers", metrics.servers], ["Remote paired devices", metrics.devices],
+      ["Demo devices", metrics.demo_devices],
       ["Online servers", metrics.online_servers], ["Offline servers", metrics.servers - metrics.online_servers],
       ["Current QUIC connections", metrics.current_quic_connections],
       ["Peak concurrent connections", metrics.peak_connections],

@@ -41,7 +41,8 @@ async fn swarm_mates(state: &SharedState, device_id: &str) -> Vec<(String, Vec<S
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT sd2.device_id, sd1.swarm_id FROM swarm_devices sd1 \
          JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id AND sd2.device_id != sd1.device_id \
-         WHERE sd1.device_id = $1 ORDER BY sd2.device_id, sd1.swarm_id",
+         WHERE sd1.device_id = $1 AND NOT (sd1.is_demo AND sd2.is_demo) \
+         ORDER BY sd2.device_id, sd1.swarm_id",
     )
     .bind(device_id)
     .fetch_all(&state.db)
@@ -57,7 +58,7 @@ async fn swarm_mates(state: &SharedState, device_id: &str) -> Vec<(String, Vec<S
 async fn shares_swarm(state: &SharedState, a: &str, b: &str) -> bool {
     let row: Option<(i64,)> = sqlx::query_as(
         "SELECT CAST(1 AS BIGINT) FROM swarm_devices sd1 JOIN swarm_devices sd2 ON sd2.swarm_id = sd1.swarm_id \
-         WHERE sd1.device_id = $1 AND sd2.device_id = $2 LIMIT 1",
+         WHERE sd1.device_id = $1 AND sd2.device_id = $2 AND NOT (sd1.is_demo AND sd2.is_demo) LIMIT 1",
     )
     .bind(a)
     .bind(b)

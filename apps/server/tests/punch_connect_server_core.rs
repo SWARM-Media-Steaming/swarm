@@ -48,6 +48,7 @@ async fn spawn_stun_server_with_reflector() -> (String, SocketAddr) {
         activation_ttl_secs: 600,
         managed_swarm_lease_secs: 2_592_000,
         managed_swarm_max_clients: 20,
+        demo: Default::default(),
         smtp: None,
         admin_emails: Vec::new(),
         secret_key: None,
@@ -57,6 +58,10 @@ async fn spawn_stun_server_with_reflector() -> (String, SocketAddr) {
         hub: Hub::new(),
         config,
         blocker: BruteForceBlocker::new(),
+        demo_allocations: stun_server::security::AllocationLimiter::new(
+            30,
+            std::time::Duration::from_secs(3600),
+        ),
         activation_allocations: stun_server::security::AllocationLimiter::new(
             20,
             std::time::Duration::from_secs(3600),

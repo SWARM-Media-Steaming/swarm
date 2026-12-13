@@ -230,7 +230,9 @@ pub async fn devices(
     // Two audiences: the owning user's browser session, or a device (Bearer)
     // that is itself a member of the swarm — the roster is what peers pin
     // fingerprints from.
-    let swarm = if let Some(user) = session_user(&state, &jar).await? {
+    // `viewer` is set for a demo TV: it sees the media server and itself, but
+    // never the other demo TVs (their names, certificates and addresses).
+    let (swarm, viewer) = if let Some(user) = session_user(&state, &jar).await? {
         // The account owner of a media server's swarm may view its roster.
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT id, name FROM swarms WHERE id = $1 AND (owner_user_id = $2 OR account_user_id = $2)",
@@ -239,35 +241,45 @@ pub async fn devices(
         .bind(&user.user_id)
         .fetch_optional(&state.db)
         .await?;
-        row.map(|(id, name)| SwarmSummary { id, name })
-            .ok_or_else(|| AppError::not_found("no such swarm"))?
+        let swarm = row
+            .map(|(id, name)| SwarmSummary { id, name })
+            .ok_or_else(|| AppError::not_found("no such swarm"))?;
+        (swarm, None)
     } else {
         let device = require_device(&state, &headers).await?;
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id \
+        let row: Option<(String, String, bool)> = sqlx::query_as(
+            "SELECT s.id, s.name, sd.is_demo FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id \
              WHERE s.id = $1 AND sd.device_id = $2",
         )
         .bind(&swarm_id)
         .bind(&device.device_id)
         .fetch_optional(&state.db)
         .await?;
-        row.map(|(id, name)| SwarmSummary { id, name })
-            .ok_or_else(|| AppError::forbidden("device is not a member of this swarm"))?
+        let (id, name, is_demo) =
+            row.ok_or_else(|| AppError::forbidden("device is not a member of this swarm"))?;
+        (
+            SwarmSummary { id, name },
+            is_demo.then_some(device.device_id),
+        )
     };
 
     let rows: Vec<(String, String, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT d.id, d.name, d.device_type, d.cert_fingerprint, d.last_seen_at FROM devices d \
          JOIN swarm_devices sd ON sd.device_id = d.id \
-         WHERE sd.swarm_id = $1 AND d.revoked_at IS NULL ORDER BY d.created_at",
+         WHERE sd.swarm_id = $1 AND d.revoked_at IS NULL \
+           AND ($2::TEXT IS NULL OR NOT sd.is_demo OR d.id = $2) ORDER BY d.created_at",
     )
     .bind(&swarm_id)
+    .bind(&viewer)
     .fetch_all(&state.db)
     .await?;
     let meta_rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT dm.device_id, dm.key, dm.value FROM device_metadata dm \
-         JOIN swarm_devices sd ON sd.device_id = dm.device_id WHERE sd.swarm_id = $1",
+         JOIN swarm_devices sd ON sd.device_id = dm.device_id WHERE sd.swarm_id = $1 \
+           AND ($2::TEXT IS NULL OR NOT sd.is_demo OR dm.device_id = $2)",
     )
     .bind(&swarm_id)
+    .bind(&viewer)
     .fetch_all(&state.db)
     .await?;
     let mut metadata: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();

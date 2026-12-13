@@ -22,6 +22,22 @@ Either side can end it. `DELETE /api/v1/swarms/{id}/devices/{device_id}` is open
 - **Device access_token** — opaque 256-bit bearer issued when an 8-digit, single-use, ~15-minute, swarm-scoped join code is redeemed at `POST /api/v1/devices/register`. Stored hashed server-side (revocation = delete row); stored encrypted on-device (OS keychain / Android Keystore).
 - **Device certificate** — self-signed, generated on first run, key never leaves the device. Its SHA-256 fingerprint is submitted at registration (the TOFU moment) and re-confirmed inside `signal` offers/answers. Peer authorization = *shares ≥1 swarm AND presented cert's fingerprint matches the pinned roster entry*, enforced at QUIC accept. A media server authorizes only client devices this way, never another server it shares a swarm with, and closes a device's connections once it is no longer approved. No CA, no hostname verification.
 
+### Public demo swarm
+
+A deployment can open one media-server-owned swarm to anyone, so app reviewers and new users can try a TV app without a server of their own. It is off unless the service has `SWARM_DEMO_SWARM_ID` set to that swarm's id. Neither call needs authentication.
+
+- `GET /api/v1/demo` returns `{ "available": true | false }` and is always `200`. It is `false` when the demo is off, its swarm has not been created yet, or it is at its member cap.
+- `POST /api/v1/demo/join` takes `{ "device": DeviceRegistration }` (the same registration a TV sends for activation; `device_type` may not be `server`) and returns `200` with the same `RegisterDeviceResponse` an approved activation gives: `{ access_token, device_id, swarm }`. The TV continues with its normal post-activation path.
+
+| Status | `code` | When |
+|---|---|---|
+| `404` | `not_found` | The demo is off or its swarm does not exist |
+| `429` | `rate_limited` | Too many joins from this address (30 per hour) |
+| `503` | `demo_full` | The swarm holds `SWARM_DEMO_MAX_MEMBERS` demo members (default 500) |
+| `400` | `bad_request` codes such as `invalid_fingerprint`, `invalid_device_type`, `invalid_machine_id` | The registration is invalid or its `machine_id` belongs to a non-demo device |
+
+Joining again with the same `machine_id` refreshes the one membership and returns a new token (the old one stops working); it never creates a second one, and still works when the demo is full. A demo membership gives access to the demo swarm only: the device has no account, is added to no other swarm, and its token is refused by every other swarm's routes. A demo TV sees the demo server and itself in the roster, never other demo TVs, and signaling is relayed only between a demo TV and the server, never between two demo TVs. A membership expires seven days after its device was last seen and is removed by the service's cleanup sweep; the device's other memberships are untouched.
+
 ### STUN-free LAN discovery and pairing
 
 Media servers also advertise `_swarm-peer._udp.local.` over mDNS with their QUIC port, certificate fingerprint, and local pairing port. Android clients browse that service with DNS-SD and construct the same pinned `SwarmDevice` shape used by a STUN roster; catalog and playback traffic therefore continue over the existing mutually authenticated QUIC transport and never pass through the pairing socket.

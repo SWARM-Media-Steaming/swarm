@@ -281,6 +281,9 @@ pub(super) async fn maintain(pool: &PgPool, ts: i64) -> sqlx::Result<()> {
     if lock.rows_affected() == 0 {
         return Ok(());
     }
+    // Demo memberships expire a week after the device was last seen. This runs
+    // before the population snapshot so the snapshot counts what remains.
+    crate::routes::demo::expire_memberships(&mut tx, ts).await?;
     // Use complete UTC days and leave headroom for the job interval.
     let cutoff = ((ts / DAY) - 28) * DAY;
     sqlx::query(
@@ -298,13 +301,15 @@ pub(super) async fn maintain(pool: &PgPool, ts: i64) -> sqlx::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO daily_population (day, accounts, servers, devices)
+        "INSERT INTO daily_population (day, accounts, servers, devices, demo_devices)
          SELECT CAST($1 AS BIGINT),
           (SELECT COUNT(*) FROM users WHERE NOT EXISTS (SELECT 1 FROM swarms s
             JOIN managed_swarm_owners o ON o.swarm_id = s.id WHERE s.owner_user_id = users.id)),
-          (SELECT COUNT(*) FROM media_servers), (SELECT COUNT(*) FROM registered_remote_clients)
+          (SELECT COUNT(*) FROM media_servers), (SELECT COUNT(*) FROM registered_remote_clients),
+          (SELECT COUNT(*) FROM devices WHERE is_demo AND revoked_at IS NULL)
          WHERE 1=1 ON CONFLICT (day) DO UPDATE SET accounts = excluded.accounts,
-             servers = excluded.servers, devices = excluded.devices",
+             servers = excluded.servers, devices = excluded.devices,
+             demo_devices = excluded.demo_devices",
     )
     .bind(ts / DAY * DAY)
     .execute(&mut *tx)
@@ -418,6 +423,85 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, 0);
+        pool.close().await;
+        scratch.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn demo_memberships_expire_a_week_after_the_device_was_last_seen() {
+        let (pool, scratch) =
+            crate::db::connect_scratch_db(&crate::db::test_database_url(), "demoexpiry")
+                .await
+                .unwrap();
+        let ts = 100 * DAY;
+        let week = 7 * DAY;
+        let device = |id: &str, last_seen: i64, demo: bool| {
+            format!(
+                "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint,
+                    platform, app_version, access_token_hash, last_seen_at, created_at, is_demo)
+                 VALUES ('{id}', 'owner', '{id}', 'client', '{id}', 'cert', 'test', '1', 'tok-{id}',
+                    {last_seen}, 0, {demo});"
+            )
+        };
+        sqlx::raw_sql(&format!(
+            "INSERT INTO users (id, email, password_hash, created_at) VALUES ('owner', 'o@fixture.test', 'x', 0);
+             INSERT INTO swarms (id, owner_user_id, name, created_at) VALUES
+                ('demo', 'owner', 'SWARM Demo', 0), ('home', 'owner', 'Home', 0);
+             {} {} {} {} {}
+             INSERT INTO swarm_devices (swarm_id, device_id, joined_at, is_demo) VALUES
+                ('demo', 'stale', 0, TRUE), ('demo', 'stale-shared', 0, TRUE), ('home', 'stale-shared', 0, FALSE),
+                ('demo', 'fresh', 0, TRUE), ('demo', 'edge', 0, TRUE), ('home', 'real-old', 0, FALSE);",
+            device("stale", ts - week - 1, true),
+            device("stale-shared", ts - week - 1, true),
+            device("fresh", ts - week + 60, true),
+            device("edge", ts - week, true),
+            device("real-old", ts - 60 * DAY, false),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        maintain(&pool, ts).await.unwrap();
+
+        let memberships: Vec<(String, String)> = sqlx::query_as(
+            "SELECT swarm_id, device_id FROM swarm_devices ORDER BY swarm_id, device_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            memberships,
+            [
+                ("demo", "edge"),
+                ("demo", "fresh"),
+                ("home", "real-old"),
+                ("home", "stale-shared"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string())),
+            "only the stale demo memberships go; the other swarm membership stays"
+        );
+        let devices: Vec<String> = sqlx::query_scalar("SELECT id FROM devices ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            devices,
+            ["edge", "fresh", "real-old", "stale-shared"],
+            "a demo device with no swarm left is removed; one with another swarm stays"
+        );
+        // Counted apart: the snapshot records demo devices, and the real-client
+        // view leaves them out.
+        let (demo_devices,): (i64,) = sqlx::query_as("SELECT demo_devices FROM daily_population WHERE day = $1")
+            .bind(ts / DAY * DAY)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(demo_devices, 3, "stale-shared, fresh and edge");
+        let remote: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM registered_remote_clients")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remote, 0, "demo devices are not real remote clients");
         pool.close().await;
         scratch.cleanup().await;
     }

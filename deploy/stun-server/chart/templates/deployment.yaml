@@ -52,6 +52,16 @@ spec:
                   key: SWARM_DATABASE_URL
             - name: SWARM_REFLECTOR_PORTS
               value: "9443,3478"
+            {{- with .Values.demo }}
+            {{- if .swarmId }}
+            - name: SWARM_DEMO_SWARM_ID
+              value: {{ .swarmId | toString | quote }}
+            {{- end }}
+            {{- if .maxMembers }}
+            - name: SWARM_DEMO_MAX_MEMBERS
+              value: {{ .maxMembers | toString | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.platform.enabled }}
             - name: SWARM_REQUIRE_SERVER_ACCOUNT
               value: "true"

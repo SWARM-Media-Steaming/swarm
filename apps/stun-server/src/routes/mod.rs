@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod demo;
 pub mod desktop;
 pub mod devices;
 pub mod managed;
@@ -34,6 +35,7 @@ use utoipa::{Modify, OpenApi};
         devices::report_lan_clients,
         managed::provision, managed::claim_account, managed::create_activation, managed::lookup_activation,
         managed::approve_activation, managed::activation_status,
+        demo::availability, demo::join,
     ),
     components(schemas(
         swarm_core::rest::DeviceType, swarm_core::rest::RegisterDeviceRequest,
@@ -52,6 +54,7 @@ use utoipa::{Modify, OpenApi};
         swarm_core::rest::MoveRole, swarm_core::rest::MoveProofStatus,
         swarm_core::rest::LanClientReport, swarm_core::rest::LanClientsReport,
         swarm_core::rest::ClaimManagedSwarmAccountRequest,
+        swarm_core::rest::DemoAvailabilityResponse, swarm_core::rest::DemoJoinRequest,
     )),
     modifiers(&SecuritySchemes),
     tags(
@@ -60,6 +63,7 @@ use utoipa::{Modify, OpenApi};
         (name = "devices", description = "Device registration and management"),
         (name = "managed swarms", description = "Media-server-owned automatic swarms"),
         (name = "activation", description = "Short-lived TV activation approved by a media server"),
+        (name = "demo", description = "Public demo swarm any TV can join without pairing"),
         (name = "desktop sign-in", description = "Browser sign-in for the desktop media server"),
     )
 )]
@@ -161,6 +165,8 @@ pub fn build_router_with_telemetry(
             "/activations/{activation_id}/approve",
             post(managed::approve_activation),
         )
+        .route("/demo", get(demo::availability))
+        .route("/demo/join", post(demo::join))
         .route("/ws", get(ws::upgrade));
 
     let mut router = Router::new()

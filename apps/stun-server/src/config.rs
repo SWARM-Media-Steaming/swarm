@@ -23,6 +23,8 @@ pub struct Config {
     /// not a client-membership expiry.
     pub managed_swarm_lease_secs: i64,
     pub managed_swarm_max_clients: i64,
+    /// The public demo swarm (`SWARM_DEMO_SWARM_ID`, `SWARM_DEMO_MAX_MEMBERS`).
+    pub demo: DemoConfig,
     /// Email delivery is disabled when no SMTP transport is configured.
     pub smtp: Option<SmtpConfig>,
     /// Accounts with these (lowercased) emails are always administrators,
@@ -33,6 +35,61 @@ pub struct Config {
     /// (`SWARM_SECRET_KEY`, 64 hex chars). `None` disables saving provider
     /// secrets; already-saved providers stay unusable until it is set.
     pub secret_key: Option<[u8; 32]>,
+}
+
+pub const DEFAULT_DEMO_MAX_MEMBERS: i64 = 500;
+
+/// Public demo swarm settings. Demo is off unless a swarm id is configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DemoConfig {
+    /// Id of the (media-server-owned) swarm TVs may join without pairing.
+    pub swarm_id: Option<String>,
+    /// Most demo memberships the swarm holds at once.
+    pub max_members: i64,
+}
+
+impl Default for DemoConfig {
+    fn default() -> Self {
+        Self {
+            swarm_id: None,
+            max_members: DEFAULT_DEMO_MAX_MEMBERS,
+        }
+    }
+}
+
+impl DemoConfig {
+    /// An unset, empty or whitespace-only id leaves the demo off. An unusable
+    /// member cap falls back to the default rather than silently turning the
+    /// demo into an unlimited one.
+    pub fn parse(swarm_id: Option<&str>, max_members: Option<&str>) -> Self {
+        let swarm_id = swarm_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let max_members = match max_members.map(str::trim).filter(|raw| !raw.is_empty()) {
+            None => DEFAULT_DEMO_MAX_MEMBERS,
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(value) if value >= 0 => value,
+                _ => {
+                    tracing::error!(
+                        "SWARM_DEMO_MAX_MEMBERS must be a whole number of 0 or more; using the default"
+                    );
+                    DEFAULT_DEMO_MAX_MEMBERS
+                }
+            },
+        };
+        Self {
+            swarm_id,
+            max_members,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        Self::parse(
+            std::env::var("SWARM_DEMO_SWARM_ID").ok().as_deref(),
+            std::env::var("SWARM_DEMO_MAX_MEMBERS").ok().as_deref(),
+        )
+    }
 }
 
 pub const DEFAULT_ADMIN_EMAILS: &[&str] = &["mr_jerrodh@hotmail.com"];
@@ -81,6 +138,7 @@ impl Config {
             activation_ttl_secs: 10 * 60,
             managed_swarm_lease_secs: 30 * 24 * 3600,
             managed_swarm_max_clients: 20,
+            demo: DemoConfig::from_env(),
             smtp: SmtpConfig::from_env(),
             admin_emails: std::env::var("SWARM_ADMIN_EMAILS")
                 .map(|raw| parse_admin_emails(&raw))
@@ -130,5 +188,31 @@ impl SmtpConfig {
             from_name: std::env::var("SWARM_EMAIL_FROM_DISPLAY_NAME")
                 .unwrap_or_else(|_| "SWARM".into()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_is_off_without_a_swarm_id() {
+        for raw in [None, Some(""), Some("   ")] {
+            let demo = DemoConfig::parse(raw, None);
+            assert_eq!(demo.swarm_id, None);
+            assert_eq!(demo.max_members, 500);
+        }
+    }
+
+    #[test]
+    fn demo_member_cap_is_parsed_or_defaulted() {
+        let demo = DemoConfig::parse(Some(" abc "), Some("12"));
+        assert_eq!(demo.swarm_id.as_deref(), Some("abc"));
+        assert_eq!(demo.max_members, 12);
+        for bad in ["-1", "many", "1.5"] {
+            assert_eq!(DemoConfig::parse(Some("abc"), Some(bad)).max_members, 500);
+        }
+        assert_eq!(DemoConfig::parse(Some("abc"), Some("")).max_members, 500);
+        assert_eq!(DemoConfig::parse(Some("abc"), Some("0")).max_members, 0);
     }
 }

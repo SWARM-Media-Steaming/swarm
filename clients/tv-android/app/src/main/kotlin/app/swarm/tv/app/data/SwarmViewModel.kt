@@ -991,7 +991,7 @@ class SwarmViewModel(
                         } catch (_: StunClientError) {
                             return@awaitDemoConnection null
                         }
-                        val server = roster.devices.singleOrNull { it.isMediaServer() }
+                        val server = selectDemoServer(roster.devices, joined.deviceId)
                             ?.copy(name = DEMO_SERVER_NAME, online = true)
                             ?: return@awaitDemoConnection null
                         peerAdvertised = true

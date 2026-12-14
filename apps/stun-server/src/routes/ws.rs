@@ -21,12 +21,63 @@ use std::net::SocketAddr;
 use swarm_core::signal::{SignalMessage, StreamingStatus};
 use swarm_core::PROTOCOL_VERSION;
 
+/// Largest signaling frame accepted. Real frames (hello, presence, a
+/// hole-punch payload) are a few hundred bytes; the cap keeps one session from
+/// making the server and its peers handle huge messages.
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Frames one session may send per window, and the multiple of that at which
+/// the session is closed instead of just ignored.
+const FRAME_BUDGET: u32 = 120;
+const FRAME_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const FRAME_DISCONNECT_FACTOR: u32 = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Allow,
+    Drop,
+    Close,
+}
+
+/// Per-session fixed-window frame counter. A device flooding the relay (for
+/// example a stranger on the public demo) is ignored, then disconnected,
+/// before it costs a database lookup or fills a peer's inbox per frame.
+struct FrameBudget {
+    window_start: std::time::Instant,
+    count: u32,
+}
+
+impl FrameBudget {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            window_start: now,
+            count: 0,
+        }
+    }
+
+    fn admit(&mut self, now: std::time::Instant) -> Admission {
+        if now.duration_since(self.window_start) >= FRAME_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count > FRAME_BUDGET * FRAME_DISCONNECT_FACTOR {
+            Admission::Close
+        } else if self.count > FRAME_BUDGET {
+            Admission::Drop
+        } else {
+            Admission::Allow
+        }
+    }
+}
+
 pub async fn upgrade(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle(state, addr, socket))
+    ws.max_message_size(MAX_FRAME_BYTES)
+        .max_frame_size(MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| handle(state, addr, socket))
 }
 
 fn to_frame(message: &SignalMessage) -> Message {
@@ -162,6 +213,7 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
     broadcast_presence(&state, &device_id, device_type, true, None).await;
 
     // --- Main loop: fan hub messages out, route socket messages in. ---
+    let mut budget = FrameBudget::new(std::time::Instant::now());
     loop {
         tokio::select! {
             outbound = inbox.recv() => {
@@ -178,6 +230,11 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
             inbound = socket.recv() => {
                 let Some(Ok(frame)) = inbound else { break };
                 let Message::Text(text) = frame else { continue };
+                match budget.admit(std::time::Instant::now()) {
+                    Admission::Allow => {}
+                    Admission::Drop => continue,
+                    Admission::Close => break,
+                }
                 let Ok(message) = serde_json::from_str::<SignalMessage>(&text) else {
                     let _ = send(&mut socket, &SignalMessage::Error {
                         code: "bad_message".into(),
@@ -232,4 +289,40 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
         .await;
     tracing::debug!("signaling session closed");
     broadcast_presence(&state, &device_id, device_type, false, None).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_flooding_session_is_ignored_then_closed_and_recovers_next_window() {
+        let start = Instant::now();
+        let mut budget = FrameBudget::new(start);
+        let outcomes: Vec<_> = (0..FRAME_BUDGET * FRAME_DISCONNECT_FACTOR + 1)
+            .map(|_| budget.admit(start))
+            .collect();
+        assert!(outcomes[..FRAME_BUDGET as usize]
+            .iter()
+            .all(|o| *o == Admission::Allow));
+        assert!(outcomes[FRAME_BUDGET as usize..outcomes.len() - 1]
+            .iter()
+            .all(|o| *o == Admission::Drop));
+        assert_eq!(outcomes.last(), Some(&Admission::Close));
+        assert_eq!(
+            budget.admit(start + FRAME_WINDOW + Duration::from_millis(1)),
+            Admission::Allow
+        );
+    }
+
+    #[test]
+    fn ordinary_signaling_traffic_is_never_limited() {
+        let start = Instant::now();
+        let mut budget = FrameBudget::new(start);
+        for second in 0..60 {
+            let at = start + Duration::from_secs(second);
+            assert_eq!(budget.admit(at), Admission::Allow);
+        }
+    }
 }

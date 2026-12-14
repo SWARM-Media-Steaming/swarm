@@ -1,6 +1,7 @@
 package app.swarm.tv.app.data
 
 import app.swarm.tv.core.client.StunClientError
+import app.swarm.tv.core.rest.SwarmDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -29,3 +30,12 @@ internal suspend fun <T : Any> awaitDemoConnection(attempt: suspend () -> T?): T
         }
         connected
     }
+
+/**
+ * The one media server in the demo roster, or null while it is not there yet.
+ * This TV's own record is never the server, and a roster with two servers is
+ * not trusted at all: the service only lists the demo's own server to a demo
+ * TV, so anything else means we cannot tell which one is ours.
+ */
+internal fun selectDemoServer(roster: List<SwarmDevice>, ownDeviceId: String): SwarmDevice? =
+    roster.filter { it.deviceId != ownDeviceId && it.isMediaServer() }.singleOrNull()

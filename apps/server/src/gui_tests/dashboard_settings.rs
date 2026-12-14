@@ -101,3 +101,35 @@ async fn the_tour_is_marked_seen_once_and_stays_seen() {
     mark_tour_seen(app.clone()).await.expect("mark seen again");
     assert!(get_settings(app.clone()).await.unwrap().tour_seen);
 }
+
+/// Hidden demo mode (`demo_mode` in the settings file): the dashboard status
+/// reports it so the note shows, and a saved "Whisper subtitles on" setting
+/// cannot start the background queue.
+#[tokio::test]
+async fn demo_mode_setting_shows_in_status_and_keeps_background_jobs_off() {
+    let test_app = test_app();
+    let app = test_app.handle();
+    let root = empty_media_root_dir();
+    add_media_root(
+        app.clone(),
+        app.state(),
+        "Movies".to_string(),
+        root.path().to_string_lossy().to_string(),
+        Some("movies".to_string()),
+    )
+    .await
+    .expect("add media root");
+
+    let dir = crate::app_data_dir(&app).expect("data dir");
+    let mut settings = crate::settings::load(&dir);
+    settings.demo_mode = true;
+    settings.local_transcription_enabled = true;
+    settings.local_credits_detection_enabled = true;
+    crate::settings::save(&dir, &settings).expect("save settings");
+
+    let core = app.state::<AppState>().core(&app).await.expect("core starts");
+    core.wait_for_scan().await.expect("startup scan");
+    assert!(core.status().await.expect("status").demo_mode);
+    assert!(!core.transcription_status().await.unwrap().enabled);
+    assert_eq!(core.credits_detection_status().await.unwrap().phase, "disabled");
+}

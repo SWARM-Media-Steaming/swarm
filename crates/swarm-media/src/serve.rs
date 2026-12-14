@@ -72,6 +72,9 @@ pub struct MediaService {
     /// `None` until a key exists, in which case reports are still persisted
     /// for triage but no provider re-scrape runs.
     adhoc_scrape_config: Arc<std::sync::RwLock<Option<ScrapeConfig>>>,
+    /// Demo mode (hosted public demo server): TVs may browse and play only.
+    /// Requests that would change shared server state are refused with 403.
+    demo_mode: AtomicBool,
     /// True while the queue worker task is alive. Artwork reports go into the
     /// durable `artwork_refresh_queue` table, and one worker runs them one at
     /// a time, so refreshes never overlap or stack up.
@@ -439,6 +442,16 @@ async fn resolve_existing_media_file(
     }
 }
 
+/// The clear error a TV gets when it asks a demo server to change shared state.
+pub const DEMO_REFUSAL_MESSAGE: &str = "This is a demo server: TVs can browse and play only.";
+
+fn demo_refusal() -> Resolved {
+    json_response(
+        403,
+        &serde_json::json!({ "error": "demo_mode", "message": DEMO_REFUSAL_MESSAGE }),
+    )
+}
+
 fn status(status: u16) -> Resolved {
     Resolved {
         header: PeerResponseHeader {
@@ -593,12 +606,25 @@ impl MediaService {
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
             adhoc_scrape_config: Arc::new(std::sync::RwLock::new(None)),
+            demo_mode: AtomicBool::new(false),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
             connection_observer: std::sync::OnceLock::new(),
             active_quic_connections: AtomicU64::new(0),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Turns demo mode on or off. While on, the peer and HTTP surfaces refuse
+    /// likes and problem reports (the only shared state a TV can write), so
+    /// one reviewer can never change what the next one sees. Playback state
+    /// (watched, resume points) lives on each device and is not touched.
+    pub fn set_demo_mode(&self, enabled: bool) {
+        self.demo_mode.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_demo_mode(&self) -> bool {
+        self.demo_mode.load(Ordering::Acquire)
     }
 
     pub fn set_artwork_disk_cache_enabled(&self, enabled: bool) {
@@ -796,6 +822,7 @@ impl MediaService {
             "/catalog/manifest.gz" => self.manifest(true).await,
             "/catalog/changes" => self.catalog_changes(query, false).await,
             "/catalog/changes.gz" => self.catalog_changes(query, true).await,
+            "/errors/report" | "/likes/toggle" if self.is_demo_mode() => demo_refusal(),
             "/errors/report" => self.report_error(request).await,
             "/likes/toggle" => self.set_like(request, playback_owner).await,
             "/buzz" => self.buzz(query, playback_owner).await,

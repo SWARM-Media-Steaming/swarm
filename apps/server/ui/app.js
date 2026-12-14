@@ -451,6 +451,7 @@ async function refreshLibraryScanStatus() {
   const banner = document.getElementById("libraryScanBanner");
   try {
     const status = await invoke("get_status");
+    document.getElementById("demoModeBanner").classList.toggle("d-none", !status.demo_mode);
     banner.classList.toggle("d-none", !status.scanning);
     if (status.scanning) {
       document.getElementById("libraryScanBannerText").textContent =

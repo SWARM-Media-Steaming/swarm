@@ -1113,6 +1113,10 @@ pub struct Settings {
     /// live-apply path either.
     #[serde(default)]
     pub mcp_access_token: Option<String>,
+    /// Hidden hosted-demo mode (see `demo_mode.rs`); `SWARM_DEMO_MODE=1` in
+    /// the environment does the same. Never shown in the settings UI.
+    #[serde(default)]
+    pub demo_mode: bool,
     /// Periodically re-scan every media root for added/removed/updated
     /// files and, for anything newly found, automatically trigger metadata
     /// scraping (TMDb for movies/shows, MusicBrainz for music) — see
@@ -1230,6 +1234,7 @@ impl Default for Settings {
             transcription_skip_if_subtitles_exist: true,
             mcp_port: default_mcp_port(),
             mcp_access_token: None,
+            demo_mode: false,
             auto_library_watch_enabled: true,
             comprehensive_check: false,
             scan_music_tracks: false,

@@ -37,6 +37,25 @@ Give the pull-token owner access to both packages if they do not inherit that
 access from the repository. The workflow sends the pull credentials directly
 to the `swarm` namespace and keeps them out of Terraform state.
 
+## Demo server droplet
+
+The same root creates the public demo server: one droplet (`swarm-demo`,
+2 GB, NYC1), its firewall (UDP 443 for QUIC, TCP 80 for the uptime check, SSH
+only when configured) and a DigitalOcean uptime check, in `demo.tf` and
+`demo-cloud-init.yaml.tftpl`. It is a droplet and not part of the cluster so TVs
+reach it from one stable public address. No DNS record is needed. The droplet
+holds no Spaces keys. It reads `demo-media/` from the bucket's public address.
+The API token also needs droplet, firewall, monitoring and uptime scopes. Merging
+to `main` creates it and starts the cost (about $12 a month). See
+[the demo runbook](../../demo/README.md). Optional repository variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `SWARM_DEMO_ALERT_EMAIL` | Address for the uptime alert. Empty creates the check without an alert. |
+| `SWARM_DEMO_SSH_PUBLIC_KEY` | Public key for the one-time sign-in. Set before the first deploy, or rebuild. |
+| `SWARM_DEMO_SSH_CIDRS` | Comma-separated addresses allowed to reach SSH. Empty keeps SSH closed. |
+| `SWARM_DEMO_REBUILD_GENERATION` | Raise to rebuild the droplet. Routine deploys never replace it. |
+
 ## First deployment and Namecheap DNS
 
 1. Configure the Actions values and merge the workflow to `main`. Check the

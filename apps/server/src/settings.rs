@@ -1113,6 +1113,10 @@ pub struct Settings {
     /// live-apply path either.
     #[serde(default)]
     pub mcp_access_token: Option<String>,
+    /// Hidden hosted-demo mode (see `demo_mode.rs`); `SWARM_DEMO_MODE=1` in
+    /// the environment does the same. Never shown in the settings UI.
+    #[serde(default)]
+    pub demo_mode: bool,
     /// Periodically re-scan every media root for added/removed/updated
     /// files and, for anything newly found, automatically trigger metadata
     /// scraping (TMDb for movies/shows, MusicBrainz for music) — see
@@ -1230,6 +1234,7 @@ impl Default for Settings {
             transcription_skip_if_subtitles_exist: true,
             mcp_port: default_mcp_port(),
             mcp_access_token: None,
+            demo_mode: false,
             auto_library_watch_enabled: true,
             comprehensive_check: false,
             scan_music_tracks: false,
@@ -1365,6 +1370,27 @@ mod tests {
         };
         save(dir.path(), &settings).unwrap();
         assert!(!load(dir.path()).local_credits_detection_enabled);
+    }
+
+    #[test]
+    fn demo_droplet_seed_settings_load_as_intended() {
+        // deploy/demo/droplet/settings.seed.json is what a new demo droplet
+        // starts with. It must keep parsing into exactly these values: one
+        // library folder, no TMDb key (so no copyrighted artwork or metadata
+        // is fetched) and automatic updates.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            settings_path(dir.path()),
+            include_str!("../../../deploy/demo/droplet/settings.seed.json"),
+        )
+        .unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.media_roots.len(), 1);
+        assert_eq!(loaded.media_roots[0].path, "/var/lib/swarm-demo/library");
+        assert_eq!(loaded.tmdb_api_key, None);
+        assert_eq!(loaded.auto_update, "auto");
+        assert!(!loaded.local_transcription_enabled);
+        assert_eq!(loaded.opensubtitles_api_key, None);
     }
 
     #[test]

@@ -41,3 +41,6 @@ override.tf.json
 *_override.tf.json
 nohup.out
 /scripts/tests/tv_test_device.local.json
+
+__pycache__/
+*.pyc

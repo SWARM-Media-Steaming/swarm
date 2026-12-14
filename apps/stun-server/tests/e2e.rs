@@ -2519,6 +2519,46 @@ async fn a_demo_join_cannot_take_over_the_demo_servers_own_record() {
 }
 
 #[tokio::test]
+async fn an_expired_demo_lease_does_not_let_a_stranger_take_over_the_demo_swarm() {
+    let (base, scratch, pool) = spawn_demo_server(500, 100).await;
+    let demo_server = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let tv = demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    // The demo server has been offline past its lease, and another server
+    // registers, which runs the expired-lease cleanup.
+    sqlx::query("UPDATE managed_swarm_owners SET lease_expires_at = 1 WHERE swarm_id = $1")
+        .bind(demo_swarm_id())
+        .execute(&pool)
+        .await
+        .unwrap();
+    provision_server(&base, "c1", "Server C").await;
+
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM swarms WHERE id = $1")
+        .bind(demo_swarm_id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "the demo swarm is not reclaimed");
+    // The demo id is public, so a stranger tries to register under it.
+    let hijack = reqwest::Client::new()
+        .post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&serde_json::json!({
+            "swarm_id": demo_swarm_id(),
+            "claim_token": "ee".repeat(32),
+            "swarm_name": "Fake demo",
+            "device": registration("Intruder", DeviceType::Server, "intruder", "ee"),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack.status(), 403);
+    assert_eq!(roster_status(&base, &demo_swarm_id(), &tv.access_token).await, 200);
+    assert_eq!(roster_status(&base, &demo_swarm_id(), &demo_server.access_token).await, 200);
+    // The real demo server can still renew with its own claim token.
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
 async fn demo_join_validates_the_device() {
     let (base, scratch, _) = spawn_demo_server(500, 100).await;
     provision_server(&base, DEMO_BYTE, "SWARM Demo").await;

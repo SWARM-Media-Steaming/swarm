@@ -102,9 +102,11 @@ async fn reclaim_expired_swarms(state: &SharedState) -> ApiResult<()> {
     let expired: Vec<String> = sqlx::query_scalar(
         "SELECT s.owner_user_id FROM swarms s \
          JOIN managed_swarm_owners m ON m.swarm_id = s.id WHERE m.lease_expires_at < $1 \
-         AND NOT EXISTS (SELECT 1 FROM media_servers p WHERE p.swarm_id = s.id)",
+         AND NOT EXISTS (SELECT 1 FROM media_servers p WHERE p.swarm_id = s.id) \
+         AND ($2::text IS NULL OR s.id <> $2)",
     )
     .bind(ts)
+    .bind(&state.config.demo.swarm_id)
     .fetch_all(&mut *tx)
     .await?;
     rehome_shared_devices(&mut tx, &expired, None).await?;

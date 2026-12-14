@@ -1,0 +1,20 @@
+[package]
+name = "adversarial-issue-613-demo-mode"
+description = "Adversarial UAT for issue #613: hidden SWARM_DEMO_MODE (browse and play only, background jobs off)."
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[dev-dependencies]
+hex = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+swarm-core = { workspace = true }
+swarm-media = { path = "../../../crates/swarm-media" }
+swarm-server = { path = "../../../apps/server", default-features = false }
+tokio = { workspace = true }

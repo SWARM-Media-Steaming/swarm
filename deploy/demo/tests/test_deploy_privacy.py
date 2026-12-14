@@ -73,3 +73,32 @@ terraform() {
                     self.assertNotIn(value, public)
                 if not failure:
                     self.assertIn("192.0.2.99", summary.read_text())
+
+
+class DemoScriptSyntaxCheckTests(unittest.TestCase):
+    """The CI syntax check must catch an error in any demo shell script."""
+
+    SCRIPTS = (
+        "deploy/demo/publish-content.sh",
+        "deploy/demo/droplet/install_server.sh",
+        "deploy/demo/droplet/bootstrap.sh",
+    )
+
+    def _check_lines(self):
+        workflow = yaml.safe_load((REPO / ".github/workflows/deploy-digitalocean.yml").read_text())
+        steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
+        step = next(s for s in steps if s.get("name", "").startswith("Test the demo content publisher"))
+        return [l for l in step["run"].splitlines() if "bash -n" in l]
+
+    def test_syntax_error_in_any_script_fails_the_check(self):
+        for broken in (None,) + self.SCRIPTS:
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as tmp:
+                for rel in self.SCRIPTS:
+                    path = Path(tmp) / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("if then fi (\n" if rel == broken else "true\n")
+                result = subprocess.run(
+                    ["bash", "-e", "-c", "\n".join(self._check_lines())],
+                    cwd=tmp, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode != 0, broken is not None, result.stderr)

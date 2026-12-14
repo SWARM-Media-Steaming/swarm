@@ -166,6 +166,7 @@ write_files:
       [Service]
       Type=oneshot
       Environment=SWARM_DEMO_RELEASE_REPO=${release_repo}
+      InaccessiblePaths=/var/lib/swarm-demo
       ExecStart=/usr/local/sbin/swarm-demo-install
       TimeoutStartSec=1h
 

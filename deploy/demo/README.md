@@ -107,9 +107,9 @@ open on your own computer.
 
 1. Set the repository variables `SWARM_DEMO_SSH_PUBLIC_KEY` (your public key) and
    `SWARM_DEMO_SSH_CIDRS` (your address, such as `203.0.113.7/32`). Both are
-   optional and off by default, which keeps SSH closed. **Set the key before
-   the first deploy**: the `swarmadmin` account is created when the droplet
-   first boots. On an existing droplet, set the key and raise
+   required to open SSH. Leave the address list empty to keep SSH closed.
+   **Set the key before the first deploy** because the droplet creates the
+   `swarmadmin` account on first boot. On an existing droplet, set the key and raise
    `SWARM_DEMO_REBUILD_GENERATION` to rebuild it (see below). Rerun the deploy
    workflow so Terraform opens port 22 to your address. Changing only
    `SWARM_DEMO_SSH_CIDRS` later updates the firewall without a rebuild.
@@ -127,6 +127,12 @@ open on your own computer.
 
 The sign-in is stored in the server's data on the droplet. If the
 machine has no desktop keychain, the server keeps it in a private file.
+
+Keep using the existing repository variables for the SSH addresses, public
+key and alert email. The deploy workflow passes them as masked inputs to the
+infrastructure job. Public logs show the resources changing and the location
+of any errors. The addresses and email remain in private Terraform state.
+Use a public key without a personal comment and never supply a private key.
 
 ## Rebuild the droplet
 
@@ -153,8 +159,10 @@ DigitalOcean**. The old droplet is destroyed and a new one comes up. Then:
   the stable channel because the droplet installs the latest stable release (the
   channel comes from the installed version). A daily timer
   (`swarm-demo-update`) also installs a newer stable release, after checking its
-  signature with the app's updater key, so the demo server never falls behind the
-  TV app.
+  signature with the app's updater key. The updater records successful installs
+  in `/var/lib/swarm-demo-update`, accessible only to root. It ignores any
+  version file in the server account's home. Rebuild any droplet created with
+  the earlier updater to pick up this protection.
 - **Content sync.** `swarm-demo-content-sync.timer` runs at boot and hourly. The
   droplet holds no Spaces keys and uses only the public address.
 - **Health answer.** `swarm-demo-health` answers `GET /healthz` on port 80 with

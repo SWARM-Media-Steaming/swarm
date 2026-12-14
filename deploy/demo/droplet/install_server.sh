@@ -11,10 +11,13 @@ set -euo pipefail
 
 repo="${SWARM_DEMO_RELEASE_REPO:?SWARM_DEMO_RELEASE_REPO is not set}"
 pubkey=/etc/swarm-demo/updater.pub
-state=/var/lib/swarm-demo/installed-version
+# The server owns its home. Never read or migrate a version from there.
+state_dir=/var/lib/swarm-demo-update
+state="$state_dir/installed-version"
 
 exec 9>/run/swarm-demo-install.lock
 flock -n 9 || { echo "another install is running"; exit 0; }
+install -d -m 0700 "$state_dir"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -42,7 +45,10 @@ print(version, url, signature)
 PY
 )
 
-installed="$(cat "$state" 2>/dev/null || true)"
+installed=""
+if [[ -f "$state" ]]; then
+  installed="$(cat "$state")"
+fi
 if [[ -n "$installed" ]] && ! dpkg --compare-versions "$version" gt "$installed"; then
   echo "SWARM Server $installed is current (latest stable is $version)"
   exit 0
@@ -59,8 +65,10 @@ package="$(dpkg-deb -f "$work/swarm-server.deb" Package)"
 binary="$(dpkg -L "$package" | grep -E '^/usr/bin/[^/]+$' | head -n 1)"
 [[ -x "$binary" ]] || { echo "could not find the server program in package $package" >&2; exit 1; }
 printf '%s\n' "$binary" > /etc/swarm-demo/server-binary
-printf '%s\n' "$version" > "$state"
 
 systemctl enable swarm-demo-server.service
 systemctl restart swarm-demo-server.service
+# Publish the version atomically only after a successful service restart.
+printf '%s\n' "$version" > "$state.new"
+mv -f "$state.new" "$state"
 echo "SWARM Server $version is running"

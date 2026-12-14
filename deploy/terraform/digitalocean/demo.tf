@@ -53,6 +53,7 @@ variable "demo_rebuild_generation" {
 variable "demo_alert_email" {
   description = "Email address for the uptime alert. Empty creates the check without an alert."
   type        = string
+  sensitive   = true
   default     = ""
 }
 
@@ -65,6 +66,7 @@ variable "demo_admin_ssh_public_key" {
 variable "demo_ssh_allowed_cidrs" {
   description = "Addresses allowed to reach SSH (port 22). Empty keeps SSH closed."
   type        = list(string)
+  sensitive   = true
   default     = []
 }
 
@@ -129,7 +131,7 @@ resource "digitalocean_firewall" "demo" {
   }
 
   dynamic "inbound_rule" {
-    for_each = length(var.demo_ssh_allowed_cidrs) > 0 ? [1] : []
+    for_each = length(var.demo_ssh_allowed_cidrs) > 0 && trimspace(var.demo_admin_ssh_public_key) != "" ? [1] : []
     content {
       protocol         = "tcp"
       port_range       = "22"
@@ -166,7 +168,7 @@ resource "digitalocean_uptime_check" "demo" {
 }
 
 resource "digitalocean_uptime_alert" "demo_down" {
-  count    = var.demo_alert_email == "" ? 0 : 1
+  count    = nonsensitive(var.demo_alert_email != "") ? 1 : 0
   name     = "swarm-demo-down"
   check_id = digitalocean_uptime_check.demo.id
   type     = "down"

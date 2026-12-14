@@ -5,17 +5,20 @@
 set -euo pipefail
 
 home=/var/lib/swarm-demo
-data="$home/data/app.swarm.server"
-
 getent passwd swarm >/dev/null || useradd --system --home-dir "$home" --create-home --shell /usr/sbin/nologin swarm
-install -d -o swarm -g swarm -m 0750 "$home" "$home/library" "$home/sync-tmp" "$home/data" "$home/config" "$home/cache" "$data"
+install -d -o swarm -g swarm -m 0750 "$home"
 
-# Seed the server's settings once. The library is the synced demo folder, no
-# TMDb key is set (so no copyrighted artwork or metadata is fetched), and
-# updates apply automatically on the stable channel.
+# Drop privileges before touching anything inside the server's writable home,
+# including on a retry after the account has already run.
+runuser -u swarm -- /bin/bash -seu -- "$home" <<'SETUP'
+home=$1
+data="$home/data/app.swarm.server"
+install -d -m 0750 "$home/library" "$home/sync-tmp" "$home/data" "$home/config" "$home/cache" "$data"
+# Seed the synced library, automatic updates and no TMDb key only once.
 if [[ ! -e "$data/settings.json" ]]; then
-  install -o swarm -g swarm -m 0600 /etc/swarm-demo/settings.seed.json "$data/settings.json"
+  install -m 0600 /etc/swarm-demo/settings.seed.json "$data/settings.json"
 fi
+SETUP
 
 systemctl daemon-reload
 systemctl enable --now swarm-demo-health.service swarm-demo-content-sync.timer swarm-demo-update.timer

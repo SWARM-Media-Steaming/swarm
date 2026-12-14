@@ -126,7 +126,14 @@ operator supplies a key and an address for the one-time sign-in. The server
 runs as a `systemd` service that restarts on failure and starts at boot, with
 `SWARM_DEMO_MODE=1`, the stable update channel and no TMDb key. The droplet
 installs the latest stable release and checks its signature with the updater's
-public key. Security updates install themselves.
+public key. Only root can access the updater's version record. The update
+service cannot access the server account's home. Security updates install
+themselves.
+
+The deploy workflow passes the operator's SSH settings and alert email as
+masked inputs to the infrastructure job. Terraform treats the address list
+and email as sensitive and stores them in private state. Public deploy logs
+report changes by resource without showing these values.
 
 Its media comes from the existing `swarm-media` Spaces bucket, under the
 `demo-media/` prefix. `deploy/demo/content.yaml` lists the titles (source link,

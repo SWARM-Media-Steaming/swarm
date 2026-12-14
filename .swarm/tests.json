@@ -3488,7 +3488,8 @@
           "tests/adversarial/demo_mode_613/tests/common/mod.rs",
           "tests/adversarial/demo_mode_613/tests/demo_refusals.rs",
           "tests/adversarial/demo_mode_613/tests/demo_env_switch.rs",
-          "tests/adversarial/demo_mode_613/tests/demo_background_jobs.rs"
+          "tests/adversarial/demo_mode_613/tests/demo_background_jobs.rs",
+          "tests/adversarial/demo_mode_613/tests/demo_transcoding.rs"
         ],
         "mounts": [],
         "servers": []

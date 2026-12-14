@@ -3541,6 +3541,103 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-conversion-fits-tv-direct-play",
+      "name": "Adversarial: issue #614 converted demo video fits the TVs' direct-play frame and H.264 level",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py",
+          "deploy/demo/publish_content.py",
+          "crates/swarm-core/src/capability.rs",
+          "clients/tv-roku/src/source/Capability.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_installer_follows_stable_release.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-installer-follows-stable-release",
+      "name": "Adversarial: issue #614 demo droplet installer reads the real stable release manifest",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_installer_follows_stable_release.py",
+          "deploy/demo/droplet/install_server.sh",
+          "scripts/ci/prepare-media-server-release.mjs",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_cloud_init_real_render.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-cloud-init-real-render",
+      "name": "Adversarial: issue #614 demo droplet user data rendered by real Terraform is complete and keyless",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "terraform"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_cloud_init_real_render.py",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/demo/droplet/sync_content.py",
+          "deploy/demo/droplet/health.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/demo/droplet/run_server.sh",
+          "deploy/demo/droplet/bootstrap.sh",
+          "deploy/demo/droplet/settings.seed.json",
+          "deploy/demo/publish_content.py",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ],
   "version": 1

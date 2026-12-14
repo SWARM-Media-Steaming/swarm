@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, ai-main]
   workflow_dispatch:
 
 concurrency:
@@ -22,6 +22,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check CI branch triggers
+        run: ruby scripts/ci/test-ci-triggers.rb
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

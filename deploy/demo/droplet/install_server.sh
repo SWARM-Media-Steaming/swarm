@@ -15,9 +15,12 @@ pubkey=/etc/swarm-demo/updater.pub
 state_dir=/var/lib/swarm-demo-update
 state="$state_dir/installed-version"
 
-exec 9>/run/swarm-demo-install.lock
-flock -n 9 || { echo "another install is running"; exit 0; }
+# The lock lives in the root-only state folder. A lock in a folder the server's
+# account can search would let a compromised server hold it forever, so every
+# later run would skip newer stable releases and still exit successfully.
 install -d -m 0700 "$state_dir"
+exec 9>"$state_dir/install.lock"
+flock -n 9 || { echo "another install is running"; exit 0; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

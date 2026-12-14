@@ -41,6 +41,18 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   without them must keep working, with the demo off. Keep the chart lint in the
   workflow covering both cases. See the
   [platform architecture](../../../docs/reference/platform-architecture.md).
+- The public demo server is a single droplet in the same Terraform root
+  (`demo.tf`, `demo-cloud-init.yaml.tftpl`), not part of the cluster: TVs need
+  one stable public address for QUIC hole punching. Keep UDP 443 and the health
+  port open, SSH closed unless a key and address are set, and **no Spaces keys
+  on the droplet**. It syncs `demo-media/manifest.json` over public HTTPS. The
+  droplet's `user_data` is ignored after creation so a deploy never signs the
+  demo server out. Rebuild it by raising `SWARM_DEMO_REBUILD_GENERATION`. Titles
+  live in `deploy/demo/content.yaml` and are published by the manual
+  `publish-demo-content.yml` workflow, which writes only under `demo-media/`
+  and keeps the Terraform state private. It needs no DNS record. Follow the
+  [demo runbook](../../../deploy/demo/README.md). Keep the Python tests in
+  `deploy/demo/tests` passing, and update the platform architecture page too.
 - The deploy workflow copies the `SWARM_SMTP_*` and `SWARM_EMAIL_FROM` GitHub
   secrets into `swarm-stun-smtp` and restarts STUN only when the secret
   changes. Port 465 is implicit TLS, so `SWARM_SMTP_STARTTLS` stays `false`.

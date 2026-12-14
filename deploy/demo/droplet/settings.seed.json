@@ -1,0 +1,12 @@
+{
+  "media_roots": [
+    {
+      "label": "Demo library",
+      "path": "/var/lib/swarm-demo/library"
+    }
+  ],
+  "tmdb_api_key": null,
+  "auto_update": "auto",
+  "local_transcription_enabled": false,
+  "tour_seen": true
+}

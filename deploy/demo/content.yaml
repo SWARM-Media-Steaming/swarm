@@ -1,0 +1,83 @@
+# The public demo library. Every title here is public domain or openly
+# licensed, and each one is checked by a person when the pull request that adds
+# it is reviewed. See README.md before adding a title.
+#
+# Fields
+#   id          Short unique name for the title (letters, digits, dashes).
+#   media_type  movie | episode | music
+#   source_url  HTTPS download link on an approved host (see publish_content.py).
+#   sha256      SHA-256 of the file at source_url. A different download is refused.
+#   license     Short licence name, printed in CREDITS.txt.
+#   license_url Link to the licence text, printed in CREDITS.txt.
+#   credit      Attribution line, printed in CREDITS.txt (CC-BY needs it).
+#   path        Where the file goes in the library. Video becomes an H.264/AAC
+#               MP4 and must end in .mp4. Music is copied unchanged (.mp3/.m4a).
+#   subtitles   Optional list of .srt files stored next to the video. Each has
+#               source_url, sha256 and path. They inherit the title's licence
+#               and credit unless they set their own.
+#
+# Use no copyrighted artwork or metadata. This list never adds posters.
+version: 1
+entries:
+  - id: tears-of-steel-2012
+    media_type: movie
+    title: Tears of Steel (2012)
+    source_url: https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+    sha256: efa9062d9cdb7a338e40ad530dfdf234806743f29ae6a1a136b97ece4e588e8f
+    license: Creative Commons Attribution 3.0
+    license_url: https://creativecommons.org/licenses/by/3.0/
+    credit: (CC) Blender Foundation | mango.blender.org
+    path: Movies/Tears of Steel (2012)/Tears of Steel (2012).mp4
+    subtitles:
+      - source_url: https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt
+        sha256: ce9578f6fe098a5821045a38884b229160f9e7ba27890448a92f5be330c6e6fe
+        path: Movies/Tears of Steel (2012)/Tears of Steel (2012).en.srt
+      - source_url: https://download.blender.org/demo/movies/ToS/subtitles/TOS-es.srt
+        sha256: b1936989cf42eda28988ec9120a80b7303562ea6429e49441160ba688da39a5c
+        path: Movies/Tears of Steel (2012)/Tears of Steel (2012).es.srt
+      - source_url: https://download.blender.org/demo/movies/ToS/subtitles/TOS-fr-orig.srt
+        sha256: 94cc887d34c83ee909dfe141edaccc2afc1ae8c23c7929b60e2f73905968c708
+        path: Movies/Tears of Steel (2012)/Tears of Steel (2012).fr.srt
+
+  # archive.org labels this item "public domain" (Public Domain Mark). The
+  # label is not proof. The reviewer of the pull request that adds or keeps this
+  # episode confirms that the 1954 episode's copyright was not renewed.
+  - id: meet-corliss-archer-the-best-policy
+    media_type: episode
+    title: Meet Corliss Archer - The Best Policy
+    source_url: https://archive.org/download/Corliss_8/Corliss_8.mp4
+    sha256: 82d402c609b330f60290b4d9c56e7cf473b17276178ad9f21f702f6d08e707ed
+    license: Public domain
+    license_url: https://archive.org/details/Corliss_8
+    credit: "Meet Corliss Archer (1954), public domain, via the Internet Archive"
+    path: TV Shows/Meet Corliss Archer (1954)/Season 01/Meet Corliss Archer - S01E01 - The Best Policy.mp4
+
+  - id: kevin-macleod-sneaky-snitch
+    media_type: music
+    title: Sneaky Snitch
+    source_url: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3
+    sha256: db1710333d68a215277f77e4e17e1a64bf4ed38f87c70f8d0f56b16b6aa4f884
+    license: Creative Commons Attribution 4.0
+    license_url: https://creativecommons.org/licenses/by/4.0/
+    credit: 'Music: "Sneaky Snitch" by Kevin MacLeod (incompetech.com)'
+    path: Music/Kevin MacLeod/Demo Sampler/01 - Sneaky Snitch.mp3
+
+  - id: kevin-macleod-monkeys-spinning-monkeys
+    media_type: music
+    title: Monkeys Spinning Monkeys
+    source_url: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3
+    sha256: a5bb345c23849ad0786aa0bc5157a9f2d4039660fe00282e55754d475f36dc14
+    license: Creative Commons Attribution 4.0
+    license_url: https://creativecommons.org/licenses/by/4.0/
+    credit: 'Music: "Monkeys Spinning Monkeys" by Kevin MacLeod (incompetech.com)'
+    path: Music/Kevin MacLeod/Demo Sampler/02 - Monkeys Spinning Monkeys.mp3
+
+  - id: kevin-macleod-local-forecast-elevator
+    media_type: music
+    title: Local Forecast - Elevator
+    source_url: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Local%20Forecast%20-%20Elevator.mp3
+    sha256: 8c46b44e65324bc339fbbc3e770611d671f6c74a40f3ec8dd50332c082b25cc9
+    license: Creative Commons Attribution 4.0
+    license_url: https://creativecommons.org/licenses/by/4.0/
+    credit: 'Music: "Local Forecast - Elevator" by Kevin MacLeod (incompetech.com)'
+    path: Music/Kevin MacLeod/Demo Sampler/03 - Local Forecast - Elevator.mp3

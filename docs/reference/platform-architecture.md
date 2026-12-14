@@ -101,6 +101,53 @@ No central call sits on the media request path.
   the markers to offline snapshots. Import still reads older snapshots
   unchanged and defaults existing devices and memberships to private.
 
+### Demo server hosting
+
+The demo swarm's media server is one SWARM Server on its own DigitalOcean
+droplet, defined in `deploy/terraform/digitalocean/demo.tf` and applied by the
+existing deploy workflow. It is **not** in the DOKS cluster:
+
+- **UDP hole punching needs one stable public address.** TVs connect peer to
+  peer over QUIC. On a droplet the server sends and receives on its own public
+  IP. In Kubernetes, traffic arrives through a load balancer address and leaves
+  through the node's address with its source rewritten, which breaks hole
+  punching. The workarounds (`hostNetwork`, a pinned node with its own address)
+  amount to a droplet inside the cluster.
+- **SWARM Server is a desktop app.** It runs under `xvfb-run` with SQLite state
+  and a media library on local disk, which suits one VM with `systemd`.
+- **It is not cheaper in Kubernetes.** A UDP load balancer alone costs about as
+  much as the droplet, plus volume storage.
+- **Streaming stays off the shared cluster.** Spiky video traffic cannot slow
+  the landing page, STUN or Chomp.
+
+The droplet (2 GB, about $12 a month) has a firewall that opens UDP 443 (QUIC)
+and TCP 80 (a health answer for the uptime check). SSH is closed unless an
+operator supplies a key and an address for the one-time sign-in. The server
+runs as a `systemd` service that restarts on failure and starts at boot, with
+`SWARM_DEMO_MODE=1`, the stable update channel and no TMDb key. The droplet
+installs the latest stable release and checks its signature with the updater's
+public key. Security updates install themselves.
+
+Its media comes from the existing `swarm-media` Spaces bucket, under the
+`demo-media/` prefix. `deploy/demo/content.yaml` lists the titles (source link,
+SHA-256, licence, credit, library path). A manually run workflow
+(`publish-demo-content.yml`) downloads each file, refuses a checksum mismatch,
+converts video to H.264/AAC MP4 at 1080p or lower on the Actions runner,
+uploads with a public-read ACL and writes `demo-media/manifest.json` last. It
+only ever touches keys under `demo-media/`. The Terraform state and every other
+object stay private, and the run ends with an anonymous check of both. The
+droplet **holds no Spaces keys**: a timer reads the manifest over HTTPS at boot
+and hourly, downloads and verifies what is missing or changed and deletes what
+the manifest no longer lists. Spaces scopes keys per bucket, not per prefix, so
+even a read-only key would expose the state. No central call sits on the media
+request path: the service only places the TV in the demo swarm.
+
+A DigitalOcean uptime check watches the droplet's `/healthz`, which is healthy
+only while the server is serving and connected to the SWARM service. A server
+stopped by a rejected desktop sign-in or a crash makes it fail. See
+`deploy/demo/README.md` for adding titles, publishing, signing in and
+rebuilding.
+
 ## Security boundaries
 
 | Threat | Mitigation |
@@ -113,6 +160,7 @@ No central call sits on the media request path.
 | Spoofed metrics and resource exhaustion | Server authentication, strict typed payloads, timestamp limits, idempotency, server quotas, and bounded queues and pools. A compromised server can spoof its own event reports. |
 | Forged desktop sign-in | Release builds verify the desktop sign-in only against `https://stun.swarm-media.tv`; `SWARM_RENDEZVOUS_URL` overrides it in debug builds only. The account token is only sent to the origin that issued it. The sign-in is rechecked every 15 minutes; a 401 or 403 stops the server, an outage does not. |
 | Server takeover by another computer | Moving a server needs a short-lived code checked with SPAKE2 and, confirmed by the service for each computer separately, the same account on both. The service never relays the move, and neither computer sees the other's sign-in. |
+| Public demo content | Titles are public domain or openly licensed and reviewed in a pull request. Downloads must match a recorded SHA-256. The publisher writes, publishes and deletes only under `demo-media/`, and the droplet reads over HTTPS with no credentials and refuses manifest paths that leave its library. |
 | Anonymous demo joins | A demo membership grants one swarm only, with per-address budgets, a member cap, a seven-day expiry and no visibility of other demo TVs. A demo token cannot pair with another server, and a join cannot refresh a record that is anywhere but the demo swarm. |
 | Logging leaks | Suppress DB and SMTP payloads. Keep known route hints in memory and disable hosted access logs that include request data. |
 

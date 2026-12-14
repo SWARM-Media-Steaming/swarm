@@ -14,6 +14,9 @@ on:
       - apps/server/ui/badge.png
       - clients/tv-android/app/src/main/res/drawable/swarm_hero_portrait.png
       - deploy/terraform/digitalocean/**
+      - deploy/demo/**
+      - .github/workflows/publish-demo-content.yml
+      - apps/server/tauri.conf.json
       - Cargo.*
   push:
     branches: [main]
@@ -54,6 +57,9 @@ jobs:
         with:
           version: v3.17.3
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Validate Terraform and Helm
         run: |
           terraform -chdir=deploy/terraform/digitalocean fmt -check
@@ -68,6 +74,14 @@ jobs:
           node --check deploy/landing/site/app.js
           node --check apps/stun-server/static/app.js
           node --check apps/stun-server/static/admin.js
+      - name: Test the demo content publisher and the demo droplet scripts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install -r deploy/demo/requirements.txt
+          python -m unittest discover -s deploy/demo/tests
+          bash -n deploy/demo/publish-content.sh deploy/demo/droplet/install_server.sh deploy/demo/droplet/bootstrap.sh
+          sh -n deploy/demo/droplet/run_server.sh
       - name: Install system dependencies for keyring/dbus
         run: |
           sudo apt-get update
@@ -148,6 +162,11 @@ jobs:
       SWARM_DEMO_SWARM_ID: ${{ vars.SWARM_DEMO_SWARM_ID }}
       SWARM_DEMO_MAX_MEMBERS: ${{ vars.SWARM_DEMO_MAX_MEMBERS }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
+      # Optional settings for the public demo droplet (deploy/demo/README.md).
+      SWARM_DEMO_ALERT_EMAIL: ${{ vars.SWARM_DEMO_ALERT_EMAIL }}
+      SWARM_DEMO_SSH_PUBLIC_KEY: ${{ vars.SWARM_DEMO_SSH_PUBLIC_KEY }}
+      SWARM_DEMO_SSH_CIDRS: ${{ vars.SWARM_DEMO_SSH_CIDRS }}
+      SWARM_DEMO_REBUILD_GENERATION: ${{ vars.SWARM_DEMO_REBUILD_GENERATION }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       TF_VAR_digitalocean_token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
       SWARM_STUN_IMAGE: ${{ needs.publish.outputs.image }}
@@ -215,6 +234,25 @@ jobs:
         run: |
           printf 'bucket = "%s"\nendpoints = { s3 = "https://%s.digitaloceanspaces.com" }\n' \
             "$TF_STATE_BUCKET" "$TF_STATE_REGION" > "$RUNNER_TEMP/swarm-backend.hcl"
+          # The demo droplet reads its content from the bucket's public address.
+          # It is never given the Spaces keys.
+          export TF_VAR_demo_spaces_bucket="$TF_STATE_BUCKET" TF_VAR_demo_spaces_region="$TF_STATE_REGION"
+          if [[ -n "${SWARM_DEMO_ALERT_EMAIL:-}" ]]; then
+            [[ "$SWARM_DEMO_ALERT_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]
+            export TF_VAR_demo_alert_email="$SWARM_DEMO_ALERT_EMAIL"
+          fi
+          if [[ -n "${SWARM_DEMO_SSH_PUBLIC_KEY:-}" ]]; then
+            [[ "$SWARM_DEMO_SSH_PUBLIC_KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)\ [A-Za-z0-9+/=]+(\ [^[:cntrl:]]*)?$ ]]
+            export TF_VAR_demo_admin_ssh_public_key="$SWARM_DEMO_SSH_PUBLIC_KEY"
+          fi
+          if [[ -n "${SWARM_DEMO_SSH_CIDRS:-}" ]]; then
+            [[ "$SWARM_DEMO_SSH_CIDRS" =~ ^[0-9a-fA-F:./]+(,[0-9a-fA-F:./]+)*$ ]]
+            export TF_VAR_demo_ssh_allowed_cidrs="$(jq -cn --arg cidrs "$SWARM_DEMO_SSH_CIDRS" '$cidrs | split(",")')"
+          fi
+          if [[ -n "${SWARM_DEMO_REBUILD_GENERATION:-}" ]]; then
+            [[ "$SWARM_DEMO_REBUILD_GENERATION" =~ ^[0-9]+$ ]]
+            export TF_VAR_demo_rebuild_generation="$SWARM_DEMO_REBUILD_GENERATION"
+          fi
           terraform init -input=false -lockfile=readonly -backend-config="$RUNNER_TEMP/swarm-backend.hcl"
           terraform plan -input=false -lock-timeout=5m -out="$RUNNER_TEMP/swarm.tfplan"
           terraform apply -input=false -lock-timeout=5m "$RUNNER_TEMP/swarm.tfplan"
@@ -223,6 +261,8 @@ jobs:
           printf 'SWARM_STUN_IP=%s\nSWARM_LANDING_IP=%s\n' "$stun_ip" "$landing_ip" >> "$GITHUB_ENV"
           printf 'DNS A record | IPv4 address\n--- | ---\n`%s` | `%s`\n`%s` | `%s`\n' \
             "$SWARM_STUN_HOST" "$stun_ip" "$SWARM_LANDING_HOST" "$landing_ip" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nDemo server droplet (no DNS record needed): `%s`\n' \
+            "$(terraform output -raw demo_public_ip)" >> "$GITHUB_STEP_SUMMARY"
       - name: Sync STUN SMTP secret
         if: steps.settings.outputs.deploy == 'true'
         run: |

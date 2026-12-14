@@ -16,6 +16,7 @@ tests/*
 !tests/adversarial
 tests/adversarial/*
 !tests/adversarial/security
+!tests/adversarial/demo_mode_613
 tests/adversarial/security/*
 !tests/adversarial/security/issue_562_settings
 */**/tests

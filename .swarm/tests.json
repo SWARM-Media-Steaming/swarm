@@ -3702,6 +3702,39 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_614_demo/test_update_lock_outside_server_account.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-614-update-lock-outside-server-account",
+      "name": "Adversarial security: issue #614 the demo droplet's root updater must not be stopped by a lock the server's own account can hold",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_614_demo/test_update_lock_outside_server_account.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/terraform/digitalocean/demo.tf",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ],
   "version": 1

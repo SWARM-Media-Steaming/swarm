@@ -1,6 +1,8 @@
 package app.swarm.tv.app.data
 
 import app.swarm.tv.core.client.StunClientError
+import app.swarm.tv.core.rest.DeviceType
+import app.swarm.tv.core.rest.SwarmDevice
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
@@ -48,5 +50,24 @@ class DemoOnboardingTest {
         )
         assertEquals(DEMO_UNAVAILABLE, demoJoinError(StunClientError.Api(500, "error", "internal detail")))
         assertEquals(DEMO_UNAVAILABLE, demoJoinError(StunClientError.Network("internal detail")))
+    }
+
+    private fun device(id: String, type: DeviceType) =
+        SwarmDevice(id, id, type, "ab".repeat(32), online = true)
+
+    @Test
+    fun `only a media server that is not this TV is the demo server`() {
+        val me = "tv"
+        val server = device("server", DeviceType.SERVER)
+        val cases = mapOf(
+            "the demo's own server" to (listOf(device(me, DeviceType.CLIENT), server) to server),
+            "a second server is not trusted" to (listOf(server, device("other", DeviceType.BOTH)) to null),
+            "this TV claiming to be a server" to (listOf(device(me, DeviceType.BOTH)) to null),
+            "no server yet" to (listOf(device(me, DeviceType.CLIENT)) to null),
+            "an empty roster" to (emptyList<SwarmDevice>() to null),
+        )
+        cases.forEach { (name, case) ->
+            assertEquals(case.second, selectDemoServer(case.first, me), name)
+        }
     }
 }

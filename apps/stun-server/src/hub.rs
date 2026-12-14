@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 use swarm_core::signal::SignalMessage;
 use tokio::sync::mpsc;
 
+/// Most undelivered messages one device's session may hold. A session that
+/// does not drain (a stalled TV, or a peer flooding it) loses new messages
+/// instead of growing the server's memory without limit.
+pub const INBOX_CAPACITY: usize = 256;
+
 pub struct Hub {
     inner: Mutex<HashMap<String, Connected>>,
     route_hints: Mutex<HashMap<String, (String, Instant)>>,
@@ -16,7 +21,7 @@ pub struct Hub {
 
 struct Connected {
     session_id: String,
-    sender: mpsc::UnboundedSender<SignalMessage>,
+    sender: mpsc::Sender<SignalMessage>,
 }
 
 impl Default for Hub {
@@ -35,12 +40,8 @@ impl Hub {
 
     /// Register a device connection. A newer connection replaces an older one
     /// (the old receiver drops, ending its socket task).
-    pub fn connect(
-        &self,
-        device_id: &str,
-        session_id: &str,
-    ) -> mpsc::UnboundedReceiver<SignalMessage> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn connect(&self, device_id: &str, session_id: &str) -> mpsc::Receiver<SignalMessage> {
+        let (tx, rx) = mpsc::channel(INBOX_CAPACITY);
         self.inner.lock().unwrap().insert(
             device_id.to_string(),
             Connected {
@@ -97,12 +98,13 @@ impl Hub {
         }
     }
 
-    /// Push a message to a connected device. Returns false if it is offline
-    /// (or its channel already closed).
+    /// Push a message to a connected device. Returns false if it is offline,
+    /// its channel already closed, or its inbox is full (the message is
+    /// dropped rather than queued).
     pub fn send_to(&self, device_id: &str, message: SignalMessage) -> bool {
         let inner = self.inner.lock().unwrap();
         match inner.get(device_id) {
-            Some(connected) => connected.sender.send(message).is_ok(),
+            Some(connected) => connected.sender.try_send(message).is_ok(),
             None => false,
         }
     }
@@ -121,6 +123,19 @@ mod tests {
         assert!(hub.is_online("dev"));
         hub.disconnect("dev", "s2");
         assert!(!hub.is_online("dev"));
+    }
+
+    #[test]
+    fn a_flooded_inbox_drops_messages_instead_of_growing() {
+        let hub = Hub::new();
+        let mut rx = hub.connect("tv", "s1");
+        let accepted = (0..INBOX_CAPACITY * 4)
+            .filter(|seq| hub.send_to("tv", SignalMessage::Ping { seq: *seq as u64 }))
+            .count();
+        assert_eq!(accepted, INBOX_CAPACITY);
+        // The oldest messages are intact, and draining makes room again.
+        assert!(matches!(rx.try_recv(), Ok(SignalMessage::Ping { seq: 0 })));
+        assert!(hub.send_to("tv", SignalMessage::Ping { seq: 1 }));
     }
 
     #[test]

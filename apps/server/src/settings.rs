@@ -1373,6 +1373,27 @@ mod tests {
     }
 
     #[test]
+    fn demo_droplet_seed_settings_load_as_intended() {
+        // deploy/demo/droplet/settings.seed.json is what a new demo droplet
+        // starts with. It must keep parsing into exactly these values: one
+        // library folder, no TMDb key (so no copyrighted artwork or metadata
+        // is fetched) and automatic updates.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            settings_path(dir.path()),
+            include_str!("../../../deploy/demo/droplet/settings.seed.json"),
+        )
+        .unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.media_roots.len(), 1);
+        assert_eq!(loaded.media_roots[0].path, "/var/lib/swarm-demo/library");
+        assert_eq!(loaded.tmdb_api_key, None);
+        assert_eq!(loaded.auto_update, "auto");
+        assert!(!loaded.local_transcription_enabled);
+        assert_eq!(loaded.opensubtitles_api_key, None);
+    }
+
+    #[test]
     fn auto_update_off_migrates_to_notify_on_load() {
         let dir = std::env::temp_dir().join(format!(
             "swarm-auto-update-settings-test-{}",

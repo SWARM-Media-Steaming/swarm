@@ -6,6 +6,8 @@ and reflector service lives in `apps/stun-server`.
 
 - For the public site, STUN, DNS, or deployment pipeline, use the
   [DigitalOcean deployment skill](.claude/skills/swarm-digitalocean-deployment/SKILL.md).
+  The same skill covers the public demo server droplet and its content
+  pipeline in `deploy/demo` ([runbook](deploy/demo/README.md)).
 - For accounts, enrollment and telemetry, follow the
   [managed platform architecture](docs/reference/platform-architecture.md).
   Keep central service calls out of the media request path.

@@ -1,0 +1,69 @@
+name: Publish demo content
+
+# Downloads the free titles listed in deploy/demo/content.yaml, converts them
+# and uploads them to the swarm-media Spaces bucket under demo-media/. The demo
+# droplet fills its own library from that prefix. Encoding runs here, not on the
+# demo server. Uses the existing TF_STATE_* Spaces settings; no new secrets.
+# See deploy/demo/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prune:
+        description: Remove published files that are no longer in content.yaml
+        type: boolean
+        default: false
+      dry_run:
+        description: Show what would change without uploading anything
+        type: boolean
+        default: false
+      force:
+        description: Upload every file again, even if it is already published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swarm-demo-content
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    # Titles are licence-checked in the pull request that adds them, so only
+    # reviewed content on main is ever published.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg and the publisher's Python packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install -r deploy/demo/requirements.txt
+      - name: Test the publisher
+        run: python -m unittest discover -s deploy/demo/tests
+      - name: Publish to demo-media/
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
+          TF_STATE_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY_ID }}
+          TF_STATE_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_ACCESS_KEY }}
+          PRUNE: ${{ inputs.prune }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          args=()
+          [[ "$PRUNE" == "true" ]] && args+=(--prune)
+          [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
+          [[ "$FORCE" == "true" ]] && args+=(--force)
+          deploy/demo/publish-content.sh "${args[@]}"

@@ -235,6 +235,7 @@
   },
   "failureTriage": null,
   "reporting": null,
+  "version": 1,
   "suites": [
     {
       "command": [
@@ -537,7 +538,9 @@
       "requirements": {
         "credentials": [],
         "devices": [],
-        "executables": ["java"],
+        "executables": [
+          "java"
+        ],
         "files": [
           "clients/tv-android/gradlew",
           "tests/adversarial/issue-611/init.gradle",
@@ -2995,93 +2998,93 @@
       },
       "timeoutSeconds": 120
     },
-      {
-        "command": [
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=customer portal identifies",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-customer-current-devices",
+      "name": "Issue #583 customer portal shows connected TV devices",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=customer portal identifies",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-customer-current-devices",
-        "name": "Issue #583 customer portal shows connected TV devices",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
-      {
-        "command": [
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=operator dashboard includes the platform",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-device-platform",
+      "name": "Issue #583 operator dashboard shows TV device platform distribution",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=operator dashboard includes the platform",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-admin-device-platform",
-        "name": "Issue #583 operator dashboard shows TV device platform distribution",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
-      {
-        "command": [
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=operator dashboard reports peak connections",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-peak-connections",
+      "name": "Issue #583 operator dashboard shows peak concurrent connections",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=operator dashboard reports peak connections",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-admin-peak-connections",
-        "name": "Issue #583 operator dashboard shows peak concurrent connections",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
+      "timeoutSeconds": 1800
+    },
     {
       "command": [
         "node",
@@ -3521,7 +3524,310 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_publish_to_droplet_round_trip.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-publish-to-droplet-round-trip",
+      "name": "Adversarial: issue #614 publish workflow to demo droplet sync, public demo-media and private state",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_publish_to_droplet_round_trip.py",
+          "deploy/demo/publish_content.py",
+          "deploy/demo/droplet/sync_content.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-video-conversion-boundaries",
+      "name": "Adversarial: issue #614 publisher converts odd-sized video to H.264/AAC at 1080p or lower",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py",
+          "deploy/demo/publish_content.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_droplet_network_contract.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-droplet-network-contract",
+      "name": "Adversarial: issue #614 demo firewall, QUIC port and uptime check agree",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_droplet_network_contract.py",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/demo/droplet/health.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-conversion-fits-tv-direct-play",
+      "name": "Adversarial: issue #614 converted demo video fits the TVs' direct-play frame and H.264 level",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py",
+          "deploy/demo/publish_content.py",
+          "crates/swarm-core/src/capability.rs",
+          "clients/tv-roku/src/source/Capability.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_installer_follows_stable_release.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-installer-follows-stable-release",
+      "name": "Adversarial: issue #614 demo droplet installer reads the real stable release manifest",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_installer_follows_stable_release.py",
+          "deploy/demo/droplet/install_server.sh",
+          "scripts/ci/prepare-media-server-release.mjs",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_cloud_init_real_render.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-cloud-init-real-render",
+      "name": "Adversarial: issue #614 demo droplet user data rendered by real Terraform is complete and keyless",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "terraform"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_cloud_init_real_render.py",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/demo/droplet/sync_content.py",
+          "deploy/demo/droplet/health.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/demo/droplet/run_server.sh",
+          "deploy/demo/droplet/bootstrap.sh",
+          "deploy/demo/droplet/settings.seed.json",
+          "deploy/demo/publish_content.py",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-conversion-accepts-fitting-h264-source",
+      "name": "Adversarial: issue #614 publisher converts a 720p H.264/MP3 source near the TV bitrate limit instead of refusing it",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py",
+          "deploy/demo/publish_content.py",
+          "crates/swarm-core/src/capability.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_614_demo/test_installer_state_outside_server_account.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-614-installer-state-outside-server-account",
+      "name": "Adversarial security: issue #614 the demo droplet's root updater must not trust or write through a file the server's own account controls",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_614_demo/test_installer_state_outside_server_account.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/demo/droplet/bootstrap.sh",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/terraform/digitalocean/demo.tf",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_614_demo/test_update_lock_outside_server_account.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-614-update-lock-outside-server-account",
+      "name": "Adversarial security: issue #614 the demo droplet's root updater must not be stopped by a lock the server's own account can hold",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_614_demo/test_update_lock_outside_server_account.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/terraform/digitalocean/demo.tf",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_issue_622_syntax_check_all_scripts.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-622-syntax-check-all-demo-scripts",
+      "name": "Adversarial: issue #622 deploy workflow syntax-checks every demo shell script",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_issue_622_syntax_check_all_scripts.py",
+          ".github/workflows/deploy-digitalocean.yml"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
-  ],
-  "version": 1
+  ]
 }

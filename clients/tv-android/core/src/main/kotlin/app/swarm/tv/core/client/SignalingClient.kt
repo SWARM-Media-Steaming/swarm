@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
@@ -36,6 +37,17 @@ import okhttp3.WebSocketListener
 
 private const val PING_INTERVAL_MS = 30_000L
 private const val HELLO_ACK_TIMEOUT_MS = 10_000L
+
+/** Largest signaling frame the TV will decode. Real frames are a few hundred bytes. */
+internal const val MAX_SIGNAL_FRAME_CHARS = 64 * 1024
+
+/**
+ * Messages held for a receive loop that has fallen behind. The public demo
+ * shares one signaling service with strangers, so a peer that floods this TV
+ * must cost it a bounded amount of memory; the oldest messages are dropped
+ * and the newest kept, which is what hole-punch negotiation needs.
+ */
+internal const val INBOUND_QUEUE_CAPACITY = 256
 
 sealed class SignalingError(message: String) : Exception(message) {
     class InvalidBaseUrl(baseUrl: String) :
@@ -80,7 +92,7 @@ class SignalingClient private constructor(
             http: OkHttpClient = defaultClient,
         ): Pair<SignalingClient, ReceiveChannel<SignalMessage>> {
             val wsUrl = toWsUrl(baseUrl)
-            val inbound = Channel<SignalMessage>(Channel.UNLIMITED)
+            val inbound = Channel<SignalMessage>(INBOUND_QUEUE_CAPACITY, BufferOverflow.DROP_OLDEST)
             val handshake = CompletableDeferred<SignalMessage.HelloAck>()
 
             val listener = object : WebSocketListener() {
@@ -95,6 +107,7 @@ class SignalingClient private constructor(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.length > MAX_SIGNAL_FRAME_CHARS) return
                     val message = runCatching { SwarmJson.decodeFromString<SignalMessage>(text) }.getOrNull() ?: return
                     if (!handshake.isCompleted) {
                         when (message) {
@@ -111,6 +124,12 @@ class SignalingClient private constructor(
                             webSocket.send(SwarmJson.encodeToString<SignalMessage>(SignalMessage.Pong(message.seq)))
                         else -> inbound.trySend(message)
                     }
+                }
+
+                // Completes the close handshake so the receive loop ends promptly
+                // when the service hangs up, instead of waiting for the socket to drop.
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

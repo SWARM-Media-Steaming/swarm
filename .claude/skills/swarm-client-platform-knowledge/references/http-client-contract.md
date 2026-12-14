@@ -47,6 +47,13 @@ must treat this the same way — a stale/revoked token is not a retryable error.
 hole-punches. Skip this section entirely for such a platform; it is not a gap to fill in,
 it's out of scope by construction.
 
+The signaling service is shared with strangers on the public demo, so both ends bound it. The
+service caps a frame at 64 KiB, ignores then disconnects a session that sends more than 120
+frames per 10 s (disconnect at 3x), and holds at most 256 undelivered messages per session
+(extra messages are dropped, never queued without limit). A client must likewise bound its own
+receive queue (Fire TV keeps the newest 256 and ignores frames over 64 KiB) and, on the demo,
+treat only a media server that is not itself as the demo server (`selectDemoServer`).
+
 ## Media-server surface — identical path space on both transports
 
 Base examples: Fire TV's loopback proxy (`http://127.0.0.1:{port}/{serverId}{path}`) or

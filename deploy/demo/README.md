@@ -160,7 +160,8 @@ DigitalOcean**. The old droplet is destroyed and a new one comes up. Then:
   channel comes from the installed version). A daily timer
   (`swarm-demo-update`) also installs a newer stable release, after checking its
   signature with the app's updater key. The updater records successful installs
-  in `/var/lib/swarm-demo-update`, accessible only to root. It ignores any
+  in `/var/lib/swarm-demo-update`, accessible only to root, and keeps its own
+  lock there so the server's account cannot block updates. It ignores any
   version file in the server account's home. Rebuild any droplet created with
   the earlier updater to pick up this protection.
 - **Content sync.** `swarm-demo-content-sync.timer` runs at boot and hourly. The

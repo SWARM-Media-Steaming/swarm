@@ -9,6 +9,7 @@ COPY apps/ apps/
 COPY crates/ crates/
 COPY tests/docs/ tests/docs/
 COPY tests/adversarial/security/issue_562_settings/ tests/adversarial/security/issue_562_settings/
+COPY tests/adversarial/demo_mode_613/ tests/adversarial/demo_mode_613/
 
 # Cache Cargo downloads and compiled dependencies across BuildKit builds. The
 # finished binary is copied outside the cached target directory so the runtime

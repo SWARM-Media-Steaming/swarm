@@ -200,3 +200,18 @@ Test restart recovery from a committed checkpoint, foreign-key cascade cleanup,
 completed artifact negotiation/serving, Rust/Kotlin contract decoding, and the
 disabled-state progress UI. Do not download the full production model in a
 routine unit test.
+
+## Demo mode keeps queues off
+
+The hidden public demo server (`SWARM_DEMO_MODE=1` or `"demo_mode": true` in
+settings; `apps/server/src/demo_mode.rs`) must never start background work that
+competes with streaming. `ServerCore::is_demo_mode()` is the switch: a new
+worker's enable path must go through a `ServerCore` setter that ignores
+`enabled` in demo mode (as `set_local_transcription_enabled` and
+`set_local_credits_detection_enabled` do), and an automatic job in `gui.rs`
+must skip itself. Transcoding is off too (`TranscodeConfig::enabled` is
+forced false), so playback is direct play only. The library scan stays on. TVs may only browse and play in
+demo mode; `MediaService::set_demo_mode` refuses `/likes/toggle` and
+`/errors/report` with a 403 on both the QUIC and HTTP surfaces, so a new
+TV-writable route needs the same refusal. Watched state and resume points are
+held on each TV, not the server.

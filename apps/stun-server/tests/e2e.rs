@@ -119,6 +119,21 @@ async fn open_direct_db() -> (sqlx::PgPool, DirectCleanup) {
 }
 
 async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
+    spawn_with_demo(
+        db,
+        activation_ttl_secs,
+        Default::default(),
+        stun_server::security::AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
+    )
+    .await
+}
+
+async fn spawn_with_demo(
+    db: sqlx::PgPool,
+    activation_ttl_secs: i64,
+    demo: stun_server::config::DemoConfig,
+    demo_allocations: stun_server::security::AllocationLimiter,
+) -> String {
     let config = Config {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
@@ -129,6 +144,7 @@ async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
         activation_ttl_secs,
         managed_swarm_lease_secs: 2_592_000,
         managed_swarm_max_clients: 20,
+        demo,
         smtp: None,
         admin_emails: vec!["boss@example.com".into()],
         secret_key: Some([9u8; 32]),
@@ -138,6 +154,7 @@ async fn spawn_with_db(db: sqlx::PgPool, activation_ttl_secs: i64) -> String {
         hub: Hub::new(),
         config,
         blocker: BruteForceBlocker::new(),
+        demo_allocations,
         activation_allocations: stun_server::security::AllocationLimiter::new(
             20,
             std::time::Duration::from_secs(3600),
@@ -2205,5 +2222,369 @@ async fn a_server_cannot_replace_the_identity_another_server_approved() {
         .unwrap();
     let listed = roster.devices.iter().find(|d| d.device_id == tv).unwrap();
     assert_eq!(listed.cert_fingerprint, "22".repeat(32));
+    scratch.cleanup().await;
+}
+
+// ---- Public demo swarm ----
+
+const DEMO_BYTE: &str = "dd";
+
+fn demo_swarm_id() -> String {
+    DEMO_BYTE.repeat(32)
+}
+
+/// A server with the demo configured. `join_limit` is the per-address join
+/// budget (strict, so the loopback test client is limited too).
+async fn spawn_demo_server(
+    max_members: i64,
+    join_limit: usize,
+) -> (String, stun_server::db::ScratchDb, sqlx::PgPool) {
+    let (db, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "demo")
+        .await
+        .unwrap();
+    let demo = stun_server::config::DemoConfig {
+        swarm_id: Some(demo_swarm_id()),
+        max_members,
+    };
+    let base = spawn_with_demo(
+        db.clone(),
+        600,
+        demo,
+        stun_server::security::AllocationLimiter::strict(
+            join_limit,
+            std::time::Duration::from_secs(3600),
+        ),
+    )
+    .await;
+    (base, scratch, db)
+}
+
+async fn demo_join(base: &str, device: &DeviceRegistration) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/demo/join"))
+        .json(&serde_json::json!({ "device": device }))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn demo_join_ok(base: &str, device: &DeviceRegistration) -> RegisterDeviceResponse {
+    let response = demo_join(base, device).await;
+    assert_eq!(response.status(), 200);
+    response.json().await.unwrap()
+}
+
+async fn demo_available(base: &str) -> bool {
+    let response = reqwest::Client::new()
+        .get(format!("{base}/api/v1/demo"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "availability is always a 200");
+    let body: serde_json::Value = response.json().await.unwrap();
+    body["available"].as_bool().unwrap()
+}
+
+async fn error_code(response: reqwest::Response) -> (u16, String) {
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.json().await.unwrap();
+    (status, body["code"].as_str().unwrap().to_string())
+}
+
+fn demo_tv(machine: &str, fp_byte: &str) -> DeviceRegistration {
+    registration("Demo TV", DeviceType::Client, machine, fp_byte)
+}
+
+#[tokio::test]
+async fn demo_is_off_without_a_demo_swarm_id() {
+    let (base, scratch) = spawn_server().await;
+    assert!(!demo_available(&base).await);
+    let response = demo_join(&base, &demo_tv("tv-a", "31")).await;
+    assert_eq!(error_code(response).await, (404, "not_found".into()));
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_is_unavailable_until_the_demo_server_has_created_its_swarm() {
+    let (base, scratch, _) = spawn_demo_server(500, 100).await;
+    assert!(!demo_available(&base).await);
+    let response = demo_join(&base, &demo_tv("tv-a", "31")).await;
+    assert_eq!(error_code(response).await, (404, "not_found".into()));
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    assert!(demo_available(&base).await);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_join_gives_access_to_the_demo_swarm_only_and_rejoining_refreshes() {
+    let (base, scratch, pool) = spawn_demo_server(500, 100).await;
+    let demo_server = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let other_server = provision_server(&base, "ee", "Someone Else").await;
+    let (_, family_tv_token) = approve_tv(&base, &other_server, family_tv(), None).await;
+    assert!(demo_available(&base).await);
+
+    let joined = demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    assert_eq!(joined.swarm.id, demo_swarm_id());
+    assert_eq!(joined.swarm.name, "SWARM Demo");
+    assert_eq!(roster_status(&base, &demo_swarm_id(), &joined.access_token).await, 200);
+    // No access to any other swarm, including a real server's.
+    assert_eq!(roster_status(&base, &"ee".repeat(32), &joined.access_token).await, 403);
+    assert_eq!(roster_status(&base, &"ff".repeat(32), &joined.access_token).await, 403);
+    // The demo device is not the owner of anything, so the owner-only routes refuse it.
+    let lookup = reqwest::Client::new()
+        .post(format!("{base}/api/v1/activations/lookup"))
+        .bearer_auth(&joined.access_token)
+        .json(&serde_json::json!({"code": "12345678"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lookup.status(), 403);
+    // Nor can the demo token pair with another server. Activation answers 401,
+    // which makes the TV app ask again without the token (so the approving
+    // server gives it a separate record), and a join code is refused before
+    // it is checked.
+    let activation = reqwest::Client::new()
+        .post(format!("{base}/api/v1/activations"))
+        .bearer_auth(&joined.access_token)
+        .json(&serde_json::json!({ "device": demo_tv("tv-a", "31") }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(activation).await, (401, "unauthorized".into()));
+    let join = reqwest::Client::new()
+        .post(format!("{base}/api/v1/swarms/join"))
+        .bearer_auth(&joined.access_token)
+        .json(&serde_json::json!({"code": "12345678"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(join).await, (403, "forbidden".into()));
+    let memberships: Vec<(String, bool)> =
+        sqlx::query_as("SELECT swarm_id, is_demo FROM swarm_devices WHERE device_id = $1")
+            .bind(&joined.device_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(memberships, vec![(demo_swarm_id(), true)]);
+    let (devices_marked_demo,): (bool,) = sqlx::query_as("SELECT is_demo FROM devices WHERE id = $1")
+        .bind(&joined.device_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(devices_marked_demo);
+
+    // A second TV; the first one must not see it (or its address), but the
+    // demo server sees both.
+    let second = demo_join_ok(&base, &demo_tv("tv-b", "32")).await;
+    assert_ne!(second.device_id, joined.device_id);
+    let roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", demo_swarm_id()))
+        .bearer_auth(&joined.access_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut seen: Vec<_> = roster.devices.iter().map(|d| d.device_id.clone()).collect();
+    seen.sort();
+    let mut expected = vec![demo_server.device_id.clone(), joined.device_id.clone()];
+    expected.sort();
+    assert_eq!(seen, expected, "a demo TV sees the server and itself only");
+    let roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", demo_swarm_id()))
+        .bearer_auth(&demo_server.access_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(roster.devices.len(), 3);
+
+    // Joining again with the same machine_id refreshes: same device, new token.
+    let again = demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    assert_eq!(again.device_id, joined.device_id);
+    assert_ne!(again.access_token, joined.access_token);
+    assert_eq!(roster_status(&base, &demo_swarm_id(), &joined.access_token).await, 401);
+    assert_eq!(roster_status(&base, &demo_swarm_id(), &again.access_token).await, 200);
+    let (members,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM swarm_devices WHERE swarm_id = $1 AND is_demo",
+    )
+    .bind(demo_swarm_id())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(members, 2, "rejoining never creates a second membership");
+    let (records,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM devices WHERE machine_id = 'tv-a'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(records, 1);
+    // The real server's TV is unaffected.
+    assert_eq!(roster_status(&base, &"ee".repeat(32), &family_tv_token).await, 200);
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_signaling_and_leave_ignore_stale_private_memberships() {
+    let (base, scratch, pool) = spawn_demo_server(500, 100).await;
+    let demo = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let home = provision_server(&base, "ee", "Home").await;
+    let tv = demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    let (paired, _) = approve_tv(&base, &demo, family_tv(), None).await;
+    // Simulate an old database containing a private membership on a demo row.
+    sqlx::query("INSERT INTO swarm_devices (swarm_id, device_id, joined_at) VALUES ($1, $2, 0)")
+        .bind(&home.swarm.id)
+        .bind(&tv.device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        roster_status(&base, &home.swarm.id, &tv.access_token).await,
+        403
+    );
+    assert_eq!(
+        remove_from_swarm(&base, &home.swarm.id, &tv.device_id, &tv.access_token).await,
+        403
+    );
+    let private_roster: SwarmDevicesResponse = reqwest::Client::new()
+        .get(format!("{base}/api/v1/swarms/{}/devices", home.swarm.id))
+        .bearer_auth(&home.access_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(private_roster.devices.len(), 1);
+    assert_eq!(private_roster.devices[0].device_id, home.device_id);
+    let refresh = demo_join(&base, &demo_tv("tv-a", "32")).await;
+    assert_eq!(
+        error_code(refresh).await,
+        (400, "invalid_machine_id".into())
+    );
+    let mut server = ws_connect(&base, &demo.device_id, &demo.access_token).await;
+    let mut client = ws_connect(&base, &tv.device_id, &tv.access_token).await;
+    assert!(matches!(recv_signal(&mut server).await,
+        SignalMessage::Presence { device_id, swarm_ids, .. }
+        if device_id == tv.device_id && swarm_ids == [demo.swarm.id]));
+    for target in [home.device_id, paired, demo.device_id.clone()] {
+        let message = SignalMessage::Signal {
+            from: None,
+            to: target.clone(),
+            payload: SignalPayload::Punched {
+                punch_id: "test".into(),
+                ok: true,
+            },
+        };
+        client
+            .send(WsMessage::Text(serde_json::to_string(&message).unwrap()))
+            .await
+            .unwrap();
+        if target == demo.device_id {
+            assert!(matches!(recv_signal(&mut server).await,
+                SignalMessage::Signal { from: Some(from), .. } if from == tv.device_id));
+        } else {
+            // The server broadcasts presence asynchronously after hello_ack.
+            let mut reply = recv_signal(&mut client).await;
+            if let SignalMessage::Presence { device_id, .. } = &reply {
+                assert_eq!(device_id, &demo.device_id);
+                reply = recv_signal(&mut client).await;
+            }
+            assert!(
+                matches!(&reply, SignalMessage::Error { code, .. } if code == "not_swarm_mates"),
+                "unexpected response for {target}: {reply:?}"
+            );
+        }
+    }
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_demo_join_cannot_take_over_the_demo_servers_own_record() {
+    let (base, scratch, _) = spawn_demo_server(500, 100).await;
+    let demo_server = provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    // `provision_server` registers the server under its name as the machine id.
+    let response = demo_join(&base, &demo_tv("SWARM Demo", "31")).await;
+    assert_eq!(error_code(response).await, (400, "invalid_machine_id".into()));
+    assert_eq!(
+        roster_status(&base, &demo_swarm_id(), &demo_server.access_token).await,
+        200,
+        "the server's token still works"
+    );
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_join_validates_the_device() {
+    let (base, scratch, _) = spawn_demo_server(500, 100).await;
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let unknown_field = reqwest::Client::new()
+        .post(format!("{base}/api/v1/demo/join"))
+        .json(&serde_json::json!({ "device": demo_tv("tv-a", "31"), "swarm_id": "other" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(unknown_field).await, (400, "bad_request".into()));
+    let mut bad = demo_tv("tv-a", "31");
+    bad.cert_fingerprint = "nothex".into();
+    assert_eq!(error_code(demo_join(&base, &bad).await).await, (400, "invalid_fingerprint".into()));
+    let server = registration("Not a TV", DeviceType::Server, "srv", "33");
+    assert_eq!(error_code(demo_join(&base, &server).await).await, (400, "invalid_device_type".into()));
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_joins_are_rate_limited_per_address() {
+    let (base, scratch, _) = spawn_demo_server(500, 2).await;
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    demo_join_ok(&base, &demo_tv("tv-b", "32")).await;
+    let limited = demo_join(&base, &demo_tv("tv-c", "33")).await;
+    assert_eq!(error_code(limited).await, (429, "rate_limited".into()));
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn demo_stops_at_the_member_cap_but_still_refreshes_members() {
+    let (base, scratch, _) = spawn_demo_server(2, 100).await;
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    assert!(demo_available(&base).await);
+    demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    assert!(demo_available(&base).await);
+    demo_join_ok(&base, &demo_tv("tv-b", "32")).await;
+    assert!(!demo_available(&base).await, "full demo reports unavailable");
+    let full = demo_join(&base, &demo_tv("tv-c", "33")).await;
+    assert_eq!(error_code(full).await, (503, "demo_full".into()));
+    let refreshed = demo_join(&base, &demo_tv("tv-a", "31")).await;
+    assert_eq!(refreshed.status(), 200, "an existing member can refresh when full");
+    scratch.cleanup().await;
+}
+
+#[tokio::test]
+async fn admin_overview_counts_demo_devices_apart_from_real_ones() {
+    let (base, scratch, pool) = spawn_demo_server(500, 100).await;
+    provision_server(&base, DEMO_BYTE, "SWARM Demo").await;
+    let admin = seeded_account(&base, &pool, "boss@example.com", true).await;
+    let before: serde_json::Value = admin
+        .request(reqwest::Method::GET, "/api/v1/admin/overview")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    demo_join_ok(&base, &demo_tv("tv-a", "31")).await;
+    demo_join_ok(&base, &demo_tv("tv-b", "32")).await;
+    let after: serde_json::Value = admin
+        .request(reqwest::Method::GET, "/api/v1/admin/overview")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(before["demo_devices"], 0);
+    assert_eq!(after["demo_devices"], 2);
+    assert_eq!(after["devices"], before["devices"], "real device count is unchanged");
+    assert_eq!(after["clients"], before["clients"]);
+    let devices: serde_json::Value = admin
+        .request(reqwest::Method::GET, "/api/v1/admin/devices")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let flagged = devices["devices"].as_array().unwrap().iter().filter(|d| d["demo"] == true).count();
+    assert_eq!(flagged, 2);
     scratch.cleanup().await;
 }

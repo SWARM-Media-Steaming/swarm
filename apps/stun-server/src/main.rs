@@ -104,6 +104,7 @@ async fn main() {
         config,
         blocker: BruteForceBlocker::new(),
         activation_allocations: AllocationLimiter::new(20, std::time::Duration::from_secs(3600)),
+        demo_allocations: AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
         managed_swarm_allocations: AllocationLimiter::new(5, std::time::Duration::from_secs(3600)),
         desktop_auth_allocations: AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
         http: reqwest::Client::builder()

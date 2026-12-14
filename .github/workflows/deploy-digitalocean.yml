@@ -64,6 +64,7 @@ jobs:
           terraform -chdir=deploy/terraform/digitalocean/platform validate
           helm lint deploy/stun-server/chart deploy/landing/chart
           helm lint deploy/stun-server/chart --set platform.enabled=true
+          helm lint deploy/stun-server/chart --set demo.swarmId=demo-swarm --set demo.maxMembers=250
           node --check deploy/landing/site/app.js
           node --check apps/stun-server/static/app.js
           node --check apps/stun-server/static/admin.js
@@ -143,6 +144,9 @@ jobs:
       TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
       SWARM_STUN_HOST: ${{ vars.SWARM_STUN_HOST }}
       SWARM_POSTGRES_ENABLED: ${{ vars.SWARM_POSTGRES_ENABLED }}
+      # Optional. Unset leaves the public demo off.
+      SWARM_DEMO_SWARM_ID: ${{ vars.SWARM_DEMO_SWARM_ID }}
+      SWARM_DEMO_MAX_MEMBERS: ${{ vars.SWARM_DEMO_MAX_MEMBERS }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       TF_VAR_digitalocean_token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}

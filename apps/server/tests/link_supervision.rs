@@ -99,6 +99,7 @@ impl RunningService {
                     activation_ttl_secs: 600,
                     managed_swarm_lease_secs: 2_592_000,
                     managed_swarm_max_clients: 20,
+                    demo: Default::default(),
                     smtp: None,
                     admin_emails: Vec::new(),
                     secret_key: None,
@@ -108,6 +109,10 @@ impl RunningService {
                     hub: Hub::new(),
                     config,
                     blocker: BruteForceBlocker::new(),
+                    demo_allocations: stun_server::security::AllocationLimiter::new(
+                        30,
+                        std::time::Duration::from_secs(3600),
+                    ),
                     activation_allocations: stun_server::security::AllocationLimiter::new(
                         20,
                         Duration::from_secs(3600),

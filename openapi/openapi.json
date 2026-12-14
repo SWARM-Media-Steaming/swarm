@@ -405,6 +405,96 @@
         }
       }
     },
+    "/api/v1/demo": {
+      "get": {
+        "tags": [
+          "demo"
+        ],
+        "operationId": "demoAvailability",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoAvailabilityResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/join": {
+      "post": {
+        "tags": [
+          "demo"
+        ],
+        "operationId": "demoJoin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoJoinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterDeviceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/desktop-auth/logout": {
       "post": {
         "tags": [
@@ -1125,6 +1215,31 @@
         "properties": {
           "name": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DemoAvailabilityResponse": {
+        "type": "object",
+        "description": "`GET /api/v1/demo` — whether the public demo is accepting new members.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DemoJoinRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/demo/join` — join or refresh a demo membership.\nSuccess returns [RegisterDeviceResponse].",
+        "required": [
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceRegistration"
           }
         },
         "additionalProperties": false
@@ -1972,6 +2087,10 @@
     {
       "name": "activation",
       "description": "Short-lived TV activation approved by a media server"
+    },
+    {
+      "name": "demo",
+      "description": "Public demo swarm any TV can join without pairing"
     },
     {
       "name": "desktop sign-in",

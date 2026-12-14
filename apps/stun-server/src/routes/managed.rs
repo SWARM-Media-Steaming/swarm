@@ -75,6 +75,9 @@ fn validate_secret(value: &str, label: &'static str) -> Result<(), AppError> {
 
 async fn owner_swarm(state: &SharedState, headers: &HeaderMap) -> ApiResult<(String, String)> {
     let device = require_device(state, headers).await?;
+    if device.is_demo {
+        return Err(AppError::forbidden("a demo device cannot own a swarm"));
+    }
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT m.swarm_id, s.name FROM managed_swarm_owners m JOIN swarms s ON s.id = m.swarm_id \
          LEFT JOIN media_servers p ON p.swarm_id = m.swarm_id
@@ -351,7 +354,15 @@ pub async fn create_activation(
     let metadata_json = serde_json::to_string(&metadata)
         .map_err(|_| AppError::bad_request("invalid_metadata", "metadata could not be encoded"))?;
     let requesting_device_id = if headers.contains_key(axum::http::header::AUTHORIZATION) {
-        Some(require_device(&state, &headers).await?.device_id)
+        let device = require_device(&state, &headers).await?;
+        // A 401 makes the TV retry without the demo token. Approval
+        // then uses a separate record under the private server's owner.
+        if device.is_demo {
+            return Err(AppError::unauthorized(
+                "a demo token cannot be used to add a server; request the code without it",
+            ));
+        }
+        Some(device.device_id)
     } else {
         None
     };
@@ -482,7 +493,7 @@ pub async fn approve_activation(
     }
     let client_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM swarm_devices sd JOIN devices d ON d.id = sd.device_id \
-         WHERE sd.swarm_id = $1 AND d.device_type IN ('client','both') AND d.revoked_at IS NULL",
+         WHERE sd.swarm_id = $1 AND NOT sd.is_demo AND d.device_type IN ('client','both') AND d.revoked_at IS NULL",
     )
     .bind(&swarm_id)
     .fetch_one(&mut *tx)
@@ -495,8 +506,10 @@ pub async fn approve_activation(
         ));
     }
     let device_id = if let Some(requesting_device_id) = requesting_device_id {
+        // A demo record never joins another swarm. `create_activation`
+        // refuses demo tokens; this keeps an approval from doing it anyway.
         let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL",
+            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL AND NOT is_demo",
         )
         .bind(&requesting_device_id)
         .fetch_optional(&mut *tx)

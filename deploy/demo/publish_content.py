@@ -71,7 +71,7 @@ MAX_PATH_LENGTH = 240
 MAX_ENTRIES = 500
 
 # Bump when the ffmpeg settings below change so every video is encoded again.
-VIDEO_RECIPE = "mp4-h264-aac-1080p-v1"
+VIDEO_RECIPE = "mp4-h264-aac-1080p-v2"
 COPY_RECIPE = "copy-v1"
 MAX_HEIGHT = 1080
 
@@ -479,7 +479,9 @@ def plan_video_args(info: dict) -> List[str]:
         args += [
             "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
             "-profile:v", "high", "-level", "4.1",
-            "-vf", f"scale=-2:min({MAX_HEIGHT}\\,ih)",
+            # Even width and height (libx264 with yuv420p needs both), never
+            # taller than 1080 lines. Old archive.org TV often has odd sizes.
+            "-vf", f"scale=-2:2*trunc(min({MAX_HEIGHT}\\,ih)/2)",
         ]  # fmt: skip
     if audio is not None:
         if audio.get("codec_name") == "aac" and int(audio.get("channels", 2)) <= 2:

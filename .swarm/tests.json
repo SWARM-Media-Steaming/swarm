@@ -3638,6 +3638,36 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-conversion-accepts-fitting-h264-source",
+      "name": "Adversarial: issue #614 publisher converts a 720p H.264/MP3 source near the TV bitrate limit instead of refusing it",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py",
+          "deploy/demo/publish_content.py",
+          "crates/swarm-core/src/capability.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
     }
   ],
   "version": 1

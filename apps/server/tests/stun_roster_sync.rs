@@ -10,6 +10,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use stun_server::config::Config as StunConfig;
 use stun_server::email::Mailer;
 use stun_server::hub::Hub;
@@ -205,6 +206,14 @@ async fn spawn_media_server(tag: &str) -> Arc<ServerCore> {
 }
 
 async fn start_media_server(tag: &str, managed_rendezvous_url: Option<String>) -> Arc<ServerCore> {
+    start_media_server_with(tag, managed_rendezvous_url, false).await
+}
+
+async fn start_media_server_with(
+    tag: &str,
+    managed_rendezvous_url: Option<String>,
+    demo_mode: bool,
+) -> Arc<ServerCore> {
     let base = std::env::temp_dir().join(format!("swarm-roster-sync-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let media_root = base.join("media");
@@ -226,7 +235,9 @@ async fn start_media_server(tag: &str, managed_rendezvous_url: Option<String>) -
         token_store_mode: TokenStoreMode::FileOnly,
         managed_rendezvous_url,
     };
-    ServerCore::start(config).await.unwrap()
+    ServerCore::start_with_demo_mode(config, true, demo_mode)
+        .await
+        .unwrap()
 }
 
 /// A TV: its own certificate and, once something approved it, its one
@@ -378,6 +389,35 @@ async fn roster_sync_grants_and_revokes_quic_access() {
         !tv.can_use(&server).await,
         "a revoked device must be refused after resync"
     );
+}
+
+/// Demo mode syncs the roster every 5 s, so a TV that just joined the demo
+/// swarm connects on its own, with no manual resync, well inside 10 s.
+#[tokio::test]
+async fn demo_mode_connects_a_newly_joined_tv_without_a_manual_resync() {
+    let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
+    let stun_base = spawn_stun_server().await;
+    let browser = Browser::login_fresh_account(&stun_base, "demo-roster@example.com").await;
+    let swarm_id = browser.create_swarm("Demo").await;
+
+    let server = start_media_server_with("demo", None, true).await;
+    let mut tv = Tv::new("demo-tv");
+    let code = browser.create_code(&swarm_id).await;
+    server
+        .register_with_stun(&stun_base, &code, "Demo Server")
+        .await
+        .unwrap();
+
+    tv.join_with_code(&stun_base, &browser.create_code(&swarm_id).await)
+        .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !tv.can_use(&server).await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a demo server must pick up a newly joined TV within 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 #[tokio::test]

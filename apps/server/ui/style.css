@@ -447,6 +447,21 @@ td.mono {
   border-radius: 10px; background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text);
 }
 .library-scan-banner.d-none, .software-update-banner.d-none { display: none; }
+
+/* Shared note banner (ui-design-system `.banner`). `policy` is the informational
+   variant; `warning` uses the amber token. Hidden demo mode shows one. */
+.banner {
+  display: flex; align-items: center; gap: 10px; margin: -4px 0 18px;
+  padding: 8px 14px; border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-left: 4px solid var(--accent); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text); font-size: .82rem;
+}
+.banner.warning {
+  border-color: color-mix(in srgb, var(--amber) 35%, transparent); border-left-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 9%, transparent);
+}
+.banner.d-none { display: none; }
+.banner-icon { flex: 0 0 auto; color: var(--accent); }
 .software-update-banner { padding-block: 6px; flex-wrap: wrap; }
 .software-update-banner-icon { flex: 0 0 auto; color: var(--accent); font-size: 1.1rem; }
 #softwareUpdateBannerText { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .82rem; }

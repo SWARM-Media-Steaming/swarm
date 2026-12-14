@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The signaling service is shared with strangers on the public demo, so a
@@ -25,6 +27,9 @@ import org.junit.jupiter.api.Test
 class SignalingClientInboundTest {
     private lateinit var server: MockWebServer
     private var client: SignalingClient? = null
+
+    /** Counted down once the service saw the client finish the close handshake, i.e. after every frame was delivered. */
+    private val sessionOver = CountDownLatch(1)
 
     @BeforeEach
     fun setUp() {
@@ -52,6 +57,10 @@ class SignalingClientInboundTest {
                 }
 
                 override fun onOpen(webSocket: WebSocket, response: Response) = Unit
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = sessionOver.countDown()
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = sessionOver.countDown()
             }),
         )
     }
@@ -62,6 +71,9 @@ class SignalingClientInboundTest {
     private suspend fun connectAndDrain(): List<String> {
         val (signaling, inbound) = SignalingClient.connect(server.url("/").toString(), "token", "device")
         client = signaling
+        // Read only once everything has arrived. Reading while the flood is still
+        // landing lets the test keep pace with it and see more than the queue holds.
+        assertTrue(sessionOver.await(20, TimeUnit.SECONDS), "the service never finished sending")
         return withTimeout(20_000) { inbound.codes() }
     }
 

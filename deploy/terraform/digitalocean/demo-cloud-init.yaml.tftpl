@@ -1,0 +1,222 @@
+#cloud-config
+# First-boot setup for the SWARM demo droplet. Rendered by demo.tf.
+# It holds no secrets and no Spaces keys.
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - dbus
+  - ffmpeg
+  - minisign
+  - python3
+  - unattended-upgrades
+  - x11vnc
+  - xauth
+  - xvfb
+%{ if ssh_public_key != "" ~}
+
+users:
+  - default
+  - name: swarmadmin
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+%{ endif ~}
+
+write_files:
+  - path: /usr/local/lib/swarm-demo/sync_content.py
+    permissions: "0644"
+    encoding: b64
+    content: ${sync_script}
+  - path: /usr/local/lib/swarm-demo/health.py
+    permissions: "0644"
+    encoding: b64
+    content: ${health_script}
+  - path: /usr/local/sbin/swarm-demo-install
+    permissions: "0755"
+    encoding: b64
+    content: ${install_script}
+  - path: /usr/local/sbin/swarm-demo-run
+    permissions: "0755"
+    encoding: b64
+    content: ${run_script}
+  - path: /usr/local/sbin/swarm-demo-bootstrap
+    permissions: "0755"
+    encoding: b64
+    content: ${bootstrap_script}
+  - path: /etc/swarm-demo/settings.seed.json
+    permissions: "0644"
+    encoding: b64
+    content: ${settings_seed}
+  - path: /etc/swarm-demo/updater.pub
+    permissions: "0644"
+    encoding: b64
+    content: ${updater_pubkey_b64}
+
+  - path: /etc/systemd/system/swarm-demo-server.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=SWARM Server (public demo)
+      After=network-online.target
+      Wants=network-online.target
+      ConditionPathExists=/etc/swarm-demo/server-binary
+      StartLimitIntervalSec=0
+
+      [Service]
+      User=swarm
+      Group=swarm
+      Environment=HOME=/var/lib/swarm-demo
+      Environment=XDG_DATA_HOME=/var/lib/swarm-demo/data
+      Environment=XDG_CONFIG_HOME=/var/lib/swarm-demo/config
+      Environment=XDG_CACHE_HOME=/var/lib/swarm-demo/cache
+      # Browse and play only, background jobs off. Ignored by builds without demo mode.
+      Environment=SWARM_DEMO_MODE=1
+      # QUIC on UDP 443. The media-over-HTTP ports stay on this machine.
+      Environment=SWARM_PEER_BIND=0.0.0.0:443
+      Environment=SWARM_HTTP_MEDIA_BIND=127.0.0.1:8546
+      Environment=SWARM_HTTP_MEDIA_TLS_BIND=127.0.0.1:8547
+      ExecStart=/usr/local/sbin/swarm-demo-run
+      Restart=always
+      RestartSec=5
+      TimeoutStopSec=30
+      LimitNOFILE=65536
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      NoNewPrivileges=true
+      PrivateTmp=true
+      ProtectHome=true
+      ProtectSystem=full
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/swarm-demo-content-sync.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Sync the SWARM demo library from the public manifest
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      User=swarm
+      Group=swarm
+      Environment=SWARM_DEMO_CONTENT_URL=${content_url}
+      Environment=SWARM_DEMO_LIBRARY=/var/lib/swarm-demo/library
+      Environment=SWARM_DEMO_SYNC_TEMP=/var/lib/swarm-demo/sync-tmp
+      ExecStart=/usr/bin/python3 -I /usr/local/lib/swarm-demo/sync_content.py
+      TimeoutStartSec=2h
+      NoNewPrivileges=true
+      PrivateTmp=true
+      ProtectHome=true
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/swarm-demo
+
+  - path: /etc/systemd/system/swarm-demo-content-sync.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Sync the SWARM demo library at boot and then hourly
+
+      [Timer]
+      OnBootSec=30s
+      OnUnitActiveSec=1h
+      AccuracySec=1min
+
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/systemd/system/swarm-demo-health.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Health answer for the SWARM demo uptime check
+      After=network.target
+      StartLimitIntervalSec=0
+
+      [Service]
+      DynamicUser=yes
+      Environment=SWARM_DEMO_HEALTH_PORT=80
+      ExecStart=/usr/bin/python3 -I /usr/local/lib/swarm-demo/health.py
+      Restart=always
+      RestartSec=5
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+      NoNewPrivileges=true
+      PrivateTmp=true
+      ProtectHome=true
+      ProtectSystem=strict
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/swarm-demo-update.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Install the latest stable SWARM Server release
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      Environment=SWARM_DEMO_RELEASE_REPO=${release_repo}
+      InaccessiblePaths=/var/lib/swarm-demo
+      ExecStart=/usr/local/sbin/swarm-demo-install
+      TimeoutStartSec=1h
+
+  - path: /etc/systemd/system/swarm-demo-update.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check daily for a newer stable SWARM Server
+
+      [Timer]
+      OnCalendar=*-*-* 04:15:00 UTC
+      RandomizedDelaySec=30min
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+  # Not enabled. Started by hand over SSH for the one-time sign-in. It listens
+  # on this machine only, so it is reached through an SSH tunnel.
+  - path: /etc/systemd/system/swarm-demo-vnc.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Screen of the demo server, for the one-time sign-in (SSH tunnel only)
+      Requires=swarm-demo-server.service
+      After=swarm-demo-server.service
+      JoinsNamespaceOf=swarm-demo-server.service
+
+      [Service]
+      User=swarm
+      Group=swarm
+      PrivateTmp=true
+      ExecStart=/usr/bin/x11vnc -display :99 -auth /var/lib/swarm-demo/xauthority -localhost -nopw -forever -shared -rfbport 5900 -noxdamage
+
+  - path: /etc/ssh/sshd_config.d/10-swarm-demo.conf
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+
+  # Security updates install themselves. A kernel update reboots at a quiet hour.
+  - path: /etc/apt/apt.conf.d/52swarm-demo-unattended
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "05:30";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+runcmd:
+  - [/usr/local/sbin/swarm-demo-bootstrap]

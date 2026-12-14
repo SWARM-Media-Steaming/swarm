@@ -1,0 +1,4 @@
+# boto3 1.36 and later add default checksums that DigitalOcean Spaces rejects.
+# Stay on 1.35.
+pyyaml==6.0.2
+boto3==1.35.99

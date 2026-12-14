@@ -3458,6 +3458,89 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_publish_to_droplet_round_trip.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-publish-to-droplet-round-trip",
+      "name": "Adversarial: issue #614 publish workflow to demo droplet sync, public demo-media and private state",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_publish_to_droplet_round_trip.py",
+          "deploy/demo/publish_content.py",
+          "deploy/demo/droplet/sync_content.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-video-conversion-boundaries",
+      "name": "Adversarial: issue #614 publisher converts odd-sized video to H.264/AAC at 1080p or lower",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "ffmpeg",
+          "ffprobe"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py",
+          "deploy/demo/publish_content.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_droplet_network_contract.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-614-droplet-network-contract",
+      "name": "Adversarial: issue #614 demo firewall, QUIC port and uptime check agree",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_droplet_network_contract.py",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/demo/droplet/health.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ],
   "version": 1

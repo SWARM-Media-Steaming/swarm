@@ -209,7 +209,8 @@ competes with streaming. `ServerCore::is_demo_mode()` is the switch: a new
 worker's enable path must go through a `ServerCore` setter that ignores
 `enabled` in demo mode (as `set_local_transcription_enabled` and
 `set_local_credits_detection_enabled` do), and an automatic job in `gui.rs`
-must skip itself. The library scan stays on. TVs may only browse and play in
+must skip itself. Transcoding is off too (`TranscodeConfig::enabled` is
+forced false), so playback is direct play only. The library scan stays on. TVs may only browse and play in
 demo mode; `MediaService::set_demo_mode` refuses `/likes/toggle` and
 `/errors/report` with a 403 on both the QUIC and HTTP surfaces, so a new
 TV-writable route needs the same refusal. Watched state and resume points are

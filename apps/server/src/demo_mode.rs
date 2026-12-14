@@ -5,7 +5,7 @@
 //! refused (see `swarm_media::serve::MediaService::set_demo_mode`), the
 //! roster syncs faster so a newly joined TV connects within seconds, and the
 //! background queues that compete with streaming (Whisper subtitles, credits
-//! detection, AI tools, metadata scraping) never start. The library scan
+//! detection, AI tools, metadata scraping, FFmpeg transcoding) never start. The library scan
 //! stays on so new demo content still appears.
 //!
 //! It is switched on by `SWARM_DEMO_MODE=1` in the environment (the hosted

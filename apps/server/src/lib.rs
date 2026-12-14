@@ -582,6 +582,12 @@ impl ServerCore {
         if let Some(measured_bps) = state_db.latest_bandwidth_measurement().await? {
             transcode_config.max_upload_bps = measured_bps;
         }
+        // Transcoding competes with streaming on the small demo VM: demo
+        // content is published direct-playable, and anything else is refused
+        // (TranscodeError::Disabled) instead of starting FFmpeg.
+        if demo_mode {
+            transcode_config.enabled = false;
+        }
         let ffmpeg_path = transcode_config.ffmpeg_path.clone();
         let credits_ffmpeg = ffmpeg_path.clone();
         let service = Arc::new(MediaService::with_roots_and_artwork_cache(

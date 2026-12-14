@@ -81,7 +81,7 @@ jobs:
           sudo apt-get install -y ffmpeg
           python -m pip install -r deploy/demo/requirements.txt
           python -m unittest discover -s deploy/demo/tests
-          bash -n deploy/demo/publish-content.sh deploy/demo/droplet/install_server.sh deploy/demo/droplet/bootstrap.sh
+          for script in deploy/demo/publish-content.sh deploy/demo/droplet/install_server.sh deploy/demo/droplet/bootstrap.sh; do bash -n "$script"; done
           sh -n deploy/demo/droplet/run_server.sh
       - name: Install system dependencies for keyring/dbus
         run: |

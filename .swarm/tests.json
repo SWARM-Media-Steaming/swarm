@@ -537,7 +537,9 @@
       "requirements": {
         "credentials": [],
         "devices": [],
-        "executables": ["java"],
+        "executables": [
+          "java"
+        ],
         "files": [
           "clients/tv-android/gradlew",
           "tests/adversarial/issue-611/init.gradle",
@@ -2995,93 +2997,93 @@
       },
       "timeoutSeconds": 120
     },
-      {
-        "command": [
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=customer portal identifies",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-customer-current-devices",
+      "name": "Issue #583 customer portal shows connected TV devices",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=customer portal identifies",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-customer-current-devices",
-        "name": "Issue #583 customer portal shows connected TV devices",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
-      {
-        "command": [
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=operator dashboard includes the platform",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-device-platform",
+      "name": "Issue #583 operator dashboard shows TV device platform distribution",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=operator dashboard includes the platform",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-admin-device-platform",
-        "name": "Issue #583 operator dashboard shows TV device platform distribution",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
-      {
-        "command": [
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=operator dashboard reports peak connections",
+        "tests/adversarial/issue_583_portals.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-583-admin-peak-connections",
+      "name": "Issue #583 operator dashboard shows peak concurrent connections",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
           "node",
-          "--test",
-          "--test-name-pattern=operator dashboard reports peak connections",
-          "tests/adversarial/issue_583_portals.test.js"
+          "cargo"
         ],
-        "disruptive": false,
-        "enabled": true,
-        "id": "adversarial-583-admin-peak-connections",
-        "name": "Issue #583 operator dashboard shows peak concurrent connections",
-        "origin": "adversarial",
-        "requirements": {
-          "credentials": [],
-          "devices": [],
-          "executables": [
-            "node",
-            "cargo"
-          ],
-          "files": [
-            "tests/adversarial/issue_583_portals.test.js",
-            "apps/stun-server/Cargo.toml",
-            "apps/server/ui/test/node_modules/jsdom/package.json"
-          ],
-          "mounts": [],
-          "servers": []
-        },
-        "timeoutSeconds": 1800
+        "files": [
+          "tests/adversarial/issue_583_portals.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/node_modules/jsdom/package.json"
+        ],
+        "mounts": [],
+        "servers": []
       },
+      "timeoutSeconds": 1800
+    },
     {
       "command": [
         "node",
@@ -3730,6 +3732,33 @@
           "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
           "deploy/terraform/digitalocean/demo.tf",
           "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_614_demo/test_issue_622_syntax_check_all_scripts.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-622-syntax-check-all-demo-scripts",
+      "name": "Adversarial: issue #622 deploy workflow syntax-checks every demo shell script",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/issue_614_demo/test_issue_622_syntax_check_all_scripts.py",
+          ".github/workflows/deploy-digitalocean.yml"
         ],
         "mounts": [],
         "servers": []

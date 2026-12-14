@@ -87,6 +87,10 @@ No central call sits on the media request path.
   demo membership. A demo TV sees only itself and the managed server in the
   roster and can signal only that server. Other swarms reject the token even
   if an old membership row still exists.
+- **Lease.** The demo swarm's managed lease is never reclaimed, even when the
+  demo server has been offline past its lease. The swarm id is public, so
+  reclaiming it would let any caller register a server under the demo identity.
+  A different server cannot claim it without the original claim token.
 - **Private pairing.** A demo token receives `401` from `POST /api/v1/activations`.
   The TV retries without it and receives a separate device identity on approval.
   `POST /api/v1/swarms/join` returns `403` and leaves the code available for

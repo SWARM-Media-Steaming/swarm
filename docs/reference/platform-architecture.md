@@ -132,7 +132,8 @@ Its media comes from the existing `swarm-media` Spaces bucket, under the
 `demo-media/` prefix. `deploy/demo/content.yaml` lists the titles (source link,
 SHA-256, licence, credit, library path). A manually run workflow
 (`publish-demo-content.yml`) downloads each file, refuses a checksum mismatch,
-converts video to H.264/AAC MP4 at 1080p or lower on the Actions runner,
+converts video to H.264/AAC MP4 at 1080p or lower on the Actions runner
+(within the frame size, H.264 level and bitrate every TV plays directly),
 uploads with a public-read ACL and writes `demo-media/manifest.json` last. It
 only ever touches keys under `demo-media/`. The Terraform state and every other
 object stay private, and the run ends with an anonymous check of both. The

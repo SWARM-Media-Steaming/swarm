@@ -2,8 +2,9 @@
 """Publish the public SWARM demo library to the ``swarm-media`` Spaces bucket.
 
 For every title in ``content.yaml`` this downloads the source, refuses it unless
-the SHA-256 matches, converts video to H.264/AAC MP4 (1080p or lower) with
-ffmpeg, and uploads the result under ``demo-media/`` with a public-read ACL.
+the SHA-256 matches, converts video to H.264/AAC MP4 (1080p or lower, inside
+the limits every SWARM TV plays as it is) with ffmpeg, and uploads the result
+under ``demo-media/`` with a public-read ACL.
 Files that are already published unchanged are skipped, so running it again
 only adds new titles. ``demo-media/manifest.json`` is written last. With
 ``--prune``, objects that are no longer in the list are removed.
@@ -21,6 +22,7 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -29,8 +31,9 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 PREFIX = "demo-media/"
 MANIFEST_KEY = PREFIX + "manifest.json"
@@ -71,9 +74,27 @@ MAX_PATH_LENGTH = 240
 MAX_ENTRIES = 500
 
 # Bump when the ffmpeg settings below change so every video is encoded again.
-VIDEO_RECIPE = "mp4-h264-aac-1080p-v2"
+VIDEO_RECIPE = "mp4-h264-aac-1080p-v3"
 COPY_RECIPE = "copy-v1"
+
+# What every SWARM TV plays as it is. The server streams a file unchanged only
+# when it fits the TV's capability profile (fire_tv_baseline in
+# crates/swarm-core/src/capability.rs and the Roku client's Capability.bs) and
+# passes direct_compatible and direct_peak_bps in
+# crates/swarm-media/src/transcode.rs. Anything outside these limits would be
+# transcoded on the demo server, so the publisher converts it here instead.
+MAX_WIDTH = 1920
 MAX_HEIGHT = 1080
+MAX_H264_LEVEL = 42  # the TVs' "h264:high@4.2"
+H264_PROFILES = ("Baseline", "Constrained Baseline", "Main", "High")
+# Fire TV's limit, the lower of the two. The server weighs a file at 5/4 of its
+# average bitrate against it.
+TV_MAX_BITRATE = 12_000_000
+DIRECT_PLAY_HEADROOM = Fraction(5, 4)
+# Encoded video: High profile at level 4.1, capped well inside TV_MAX_BITRATE.
+ENCODE_LEVEL = "4.1"
+ENCODE_MAXRATE = "8M"
+ENCODE_BUFSIZE = "16M"
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -444,9 +465,12 @@ def _run(args: List[str], what: str) -> subprocess.CompletedProcess:
 
 def probe(path: Path, ffprobe: str = "ffprobe") -> dict:
     result = _run(
-        [ffprobe, "-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_streams", str(path)],
+        [
+            ffprobe, "-v", "error", "-protocol_whitelist", "file", "-print_format", "json",
+            "-show_streams", "-show_format", str(path),
+        ],
         "Install ffmpeg to publish video.",
-    )
+    )  # fmt: skip
     try:
         return json.loads(result.stdout)
     except ValueError as exc:
@@ -457,34 +481,99 @@ def _first(streams: List[dict], kind: str) -> Optional[dict]:
     return next((s for s in streams if s.get("codec_type") == kind), None)
 
 
+def _number(value: object) -> float:
+    """ffprobe reports numbers as numbers or strings, and sometimes "N/A"."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _sample_aspect(video: dict) -> Fraction:
+    """The source's pixel shape. Unknown or implausible values count as square."""
+    num, _, den = str(video.get("sample_aspect_ratio") or "").partition(":")
+    try:
+        ratio = Fraction(int(num), int(den))
+    except (ValueError, ZeroDivisionError):
+        return Fraction(1)
+    return ratio if Fraction(1, 4) <= ratio <= 4 else Fraction(1)
+
+
+def _level_text(level: float) -> str:
+    return f"{int(level) // 10}.{int(level) % 10}" if level > 0 else "unknown"
+
+
+def fitted_size(width: int, height: int, sample_aspect: Fraction = Fraction(1)) -> Tuple[int, int]:
+    """The frame size to encode: square pixels, inside MAX_WIDTH x MAX_HEIGHT
+    with the picture's shape kept, never enlarged, and both sides even
+    (libx264 needs that for yuv420p; old archive.org TV often has odd sizes).
+    """
+    if width <= 0 or height <= 0:
+        raise PublishError("the source video has no frame size")
+    display_width = width * sample_aspect
+    scale = min(Fraction(1), MAX_WIDTH / display_width, Fraction(MAX_HEIGHT, height))
+    return (
+        max(2, math.floor(display_width * scale) // 2 * 2),
+        max(2, math.floor(height * scale) // 2 * 2),
+    )
+
+
+def direct_play_bitrate(info: dict) -> Optional[int]:
+    """The bitrate the server weighs against a TV's limit before it streams a
+    file as it is (direct_peak_bps): the file's average or its streams' own
+    bitrates, whichever is higher, plus a quarter. None when it cannot tell.
+    """
+    file_format = info.get("format") or {}
+    size, duration = _number(file_format.get("size")), _number(file_format.get("duration"))
+    average = size * 8 / duration if size > 0 and duration > 0 else _number(file_format.get("bit_rate"))
+    streams = info.get("streams", [])
+    main_streams = (_first(streams, "video"), _first(streams, "audio"))
+    own = sum(_number(stream.get("bit_rate")) for stream in main_streams if stream)
+    highest = max(average, own)
+    return int(highest * DIRECT_PLAY_HEADROOM) if highest > 0 else None
+
+
+def plays_on_every_tv_as_is(video: dict, info: dict) -> bool:
+    """8-bit H.264 that fits every TV's frame, level and bitrate, so the server
+    would stream it unchanged and the stream can be copied."""
+    bitrate = direct_play_bitrate(info)
+    return (
+        video.get("codec_name") == "h264"
+        and video.get("pix_fmt") == "yuv420p"
+        and video.get("profile") in H264_PROFILES
+        and 0 < _number(video.get("width")) <= MAX_WIDTH
+        and 0 < _number(video.get("height")) <= MAX_HEIGHT
+        and 0 < _number(video.get("level")) <= MAX_H264_LEVEL
+        and bitrate is not None
+        and bitrate <= TV_MAX_BITRATE
+    )
+
+
 def plan_video_args(info: dict) -> List[str]:
-    """Copy streams that are already fine for every TV, encode the rest."""
+    """Copy streams that every TV already plays as they are, encode the rest."""
     streams = info.get("streams", [])
     video = _first(streams, "video")
     audio = _first(streams, "audio")
     if video is None:
         raise PublishError("the source has no video stream")
-    video_ok = (
-        video.get("codec_name") == "h264"
-        and video.get("pix_fmt") == "yuv420p"
-        and video.get("profile") in ("Baseline", "Constrained Baseline", "Main", "High")
-        and 0 < int(video.get("height", 0)) <= MAX_HEIGHT
-    )
     args = ["-map", "0:v:0"]
     if audio is not None:
         args += ["-map", "0:a:0"]
-    if video_ok:
+    if plays_on_every_tv_as_is(video, info):
         args += ["-c:v", "copy"]
     else:
+        width, height = fitted_size(
+            int(_number(video.get("width"))), int(_number(video.get("height"))), _sample_aspect(video)
+        )
         args += [
-            "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
-            "-profile:v", "high", "-level", "4.1",
-            # Even width and height (libx264 with yuv420p needs both), never
-            # taller than 1080 lines. Old archive.org TV often has odd sizes.
-            "-vf", f"scale=-2:2*trunc(min({MAX_HEIGHT}\\,ih)/2)",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "21",
+            "-maxrate:v", ENCODE_MAXRATE, "-bufsize:v", ENCODE_BUFSIZE,
+            "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", ENCODE_LEVEL,
+            "-vf", f"scale={width}:{height},setsar=1",
         ]  # fmt: skip
     if audio is not None:
-        if audio.get("codec_name") == "aac" and int(audio.get("channels", 2)) <= 2:
+        if audio.get("codec_name") == "aac" and int(_number(audio.get("channels") or 2)) <= 2:
             args += ["-c:a", "copy"]
         else:
             args += ["-c:a", "aac", "-b:a", "160k", "-ac", "2"]
@@ -492,12 +581,33 @@ def plan_video_args(info: dict) -> List[str]:
 
 
 def check_video_output(info: dict) -> None:
-    video = _first(info.get("streams", []), "video")
-    audio = _first(info.get("streams", []), "audio")
-    if video is None or video.get("codec_name") != "h264" or not 0 < int(video.get("height", 0)) <= MAX_HEIGHT:
-        raise PublishError("the converted video is not H.264 at 1080p or lower")
+    """The converted file must play as it is on every TV, or it is not published."""
+    streams = info.get("streams", [])
+    video = _first(streams, "video")
+    audio = _first(streams, "audio")
+    if video is None or video.get("codec_name") != "h264" or video.get("pix_fmt") != "yuv420p":
+        raise PublishError("the converted video is not 8-bit H.264")
+    width, height = int(_number(video.get("width"))), int(_number(video.get("height")))
+    if not (0 < width <= MAX_WIDTH and 0 < height <= MAX_HEIGHT):
+        raise PublishError(
+            f"the converted video is {width}x{height}, outside the {MAX_WIDTH}x{MAX_HEIGHT} every TV plays as it is"
+        )
+    level = _number(video.get("level"))
+    if not 0 < level <= MAX_H264_LEVEL:
+        raise PublishError(
+            f"the converted video's H.264 level is {_level_text(level)}, but every TV plays it as it is "
+            f"only up to level {_level_text(MAX_H264_LEVEL)}"
+        )
     if audio is not None and audio.get("codec_name") != "aac":
         raise PublishError("the converted audio is not AAC")
+    bitrate = direct_play_bitrate(info)
+    if bitrate is None:
+        raise PublishError("ffprobe could not measure the converted video's bitrate")
+    if bitrate > TV_MAX_BITRATE:
+        raise PublishError(
+            f"the converted video counts as {bitrate} bit/s on the server, "
+            f"more than the {TV_MAX_BITRATE} bit/s every TV plays as it is"
+        )
 
 
 def convert_video(source: Path, destination: Path, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> None:

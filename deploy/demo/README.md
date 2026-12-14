@@ -56,7 +56,11 @@ Titles are added by pull request, so a reviewer checks every licence.
    list's shape.
 
 Video is converted to H.264/AAC MP4 at 1080p or lower, so the demo server never
-has to transcode. Music and subtitles are copied unchanged.
+has to transcode. Every published video fits what all SWARM TVs play as it is:
+at most 1920x1080, H.264 level 4.2 or lower, and a bitrate the Fire TV accepts.
+A video that already fits is copied without re-encoding. Anything else is
+re-encoded at level 4.1 and at most 8 Mbit/s. The publisher checks each result
+and refuses one that does not fit. Music and subtitles are copied unchanged.
 
 ## Publish
 

@@ -371,21 +371,27 @@ class ContentListTests(unittest.TestCase):
 
 
 class ConversionTests(unittest.TestCase):
-    def stream_info(self, video=None, audio=None):
+    GOOD_VIDEO = {
+        "codec_name": "h264", "pix_fmt": "yuv420p", "profile": "High", "width": 1280, "height": 720, "level": 31,
+    }  # fmt: skip
+
+    def stream_info(self, video=None, audio=None, bit_rate=4_000_000):
         streams = []
         if video is not None:
             streams.append(dict({"codec_type": "video"}, **video))
         if audio is not None:
             streams.append(dict({"codec_type": "audio"}, **audio))
-        return {"streams": streams}
+        # ffprobe's -show_format: a ten-minute file at bit_rate bit/s.
+        file_format = {"duration": "600.000000", "size": str(bit_rate * 600 // 8), "bit_rate": str(bit_rate)}
+        return {"streams": streams, "format": file_format}
 
     def test_plan_copies_what_every_tv_already_plays_and_encodes_the_rest(self):
-        good_video = {"codec_name": "h264", "pix_fmt": "yuv420p", "profile": "High", "height": 720}
+        good_video = self.GOOD_VIDEO
         cases = [
             ("h264 and aac are copied", good_video, {"codec_name": "aac", "channels": 2}, ["copy"], ["copy"]),
             ("5.1 aac is downmixed", good_video, {"codec_name": "aac", "channels": 6}, ["copy"], ["aac", "-ac"]),
             ("mp3 audio becomes aac", good_video, {"codec_name": "mp3", "channels": 2}, ["copy"], ["aac"]),
-            ("4k video is scaled down", dict(good_video, height=2160), {"codec_name": "aac", "channels": 2}, ["libx264"], ["copy"]),
+            ("4k video is scaled down", dict(good_video, width=3840, height=2160), {"codec_name": "aac", "channels": 2}, ["libx264"], ["copy"]),
             ("mpeg4 video is encoded", dict(good_video, codec_name="mpeg4"), {"codec_name": "aac", "channels": 2}, ["libx264"], ["copy"]),
             ("10-bit h264 is encoded", dict(good_video, pix_fmt="yuv420p10le", profile="High 10"), None, ["libx264"], None),
         ]
@@ -405,13 +411,38 @@ class ConversionTests(unittest.TestCase):
         with self.assertRaises(pc.PublishError):
             pc.plan_video_args(self.stream_info(None, {"codec_name": "aac"}))
 
-    def test_converted_output_must_be_h264_aac_at_1080p_or_lower(self):
-        ok = self.stream_info({"codec_name": "h264", "height": 1080}, {"codec_name": "aac"})
-        pc.check_video_output(ok)
+    def test_a_file_too_heavy_for_the_tvs_is_encoded_with_a_bitrate_cap(self):
+        # The server weighs a file at 5/4 of its average bitrate against the
+        # Fire TV's 12 Mbit/s, so 10 Mbit/s would be transcoded there.
+        aac = {"codec_name": "aac", "channels": 2}
+        light = pc.plan_video_args(self.stream_info(self.GOOD_VIDEO, aac, bit_rate=9_000_000))
+        self.assertEqual(light[light.index("-c:v") + 1], "copy")
+        heavy = pc.plan_video_args(self.stream_info(self.GOOD_VIDEO, aac, bit_rate=10_000_000))
+        self.assertEqual(heavy[heavy.index("-c:v") + 1], "libx264")
+        self.assertEqual(heavy[heavy.index("-maxrate:v") + 1], "8M")
+        self.assertEqual(heavy[heavy.index("-bufsize:v") + 1], "16M")
+        self.assertEqual(heavy[heavy.index("-vf") + 1], "scale=1280:720,setsar=1")
+
+    def test_non_square_pixels_become_square_at_the_same_picture_shape(self):
+        # 720x480 DVD-style video stored with 32:27 pixels shows as 16:9.
+        widescreen = dict(self.GOOD_VIDEO, codec_name="mpeg2video", width=720, height=480, sample_aspect_ratio="32:27")
+        args = pc.plan_video_args(self.stream_info(widescreen, None))
+        self.assertEqual(args[args.index("-vf") + 1], "scale=852:480,setsar=1")
+        for unknown in ("0:1", "N/A", "100:1"):
+            with self.subTest(sample_aspect_ratio=unknown):
+                args = pc.plan_video_args(self.stream_info(dict(widescreen, sample_aspect_ratio=unknown), None))
+                self.assertEqual(args[args.index("-vf") + 1], "scale=720:480,setsar=1")
+
+    def test_converted_output_must_be_h264_aac_that_every_tv_plays_as_is(self):
+        video = {"codec_name": "h264", "pix_fmt": "yuv420p", "width": 1920, "height": 1080, "level": 41}
+        aac = {"codec_name": "aac"}
+        pc.check_video_output(self.stream_info(video, aac, bit_rate=8_000_000))
         for name, info in {
-            "too tall": self.stream_info({"codec_name": "h264", "height": 1440}, {"codec_name": "aac"}),
-            "wrong codec": self.stream_info({"codec_name": "hevc", "height": 720}, {"codec_name": "aac"}),
-            "wrong audio": self.stream_info({"codec_name": "h264", "height": 720}, {"codec_name": "mp3"}),
+            "too tall": self.stream_info(dict(video, height=1440), aac),
+            "wrong codec": self.stream_info(dict(video, codec_name="hevc"), aac),
+            "wrong audio": self.stream_info(video, {"codec_name": "mp3"}),
+            "too heavy": self.stream_info(video, aac, bit_rate=10_000_000),
+            "bitrate unknown": dict(self.stream_info(video, aac), format={}),
         }.items():
             with self.subTest(name), self.assertRaises(pc.PublishError):
                 pc.check_video_output(info)

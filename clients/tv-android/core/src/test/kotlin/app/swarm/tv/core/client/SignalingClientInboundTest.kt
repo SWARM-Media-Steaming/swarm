@@ -2,7 +2,10 @@ package app.swarm.tv.core.client
 
 import app.swarm.tv.core.rest.SwarmJson
 import app.swarm.tv.core.signal.SignalMessage
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -59,10 +62,20 @@ class SignalingClientInboundTest {
     private fun error(code: String, message: String = "m") =
         SwarmJson.encodeToString<SignalMessage>(SignalMessage.Error(code, message))
 
+    /**
+     * Connects, lets the service finish sending and hang up while nothing is
+     * receiving (a receive loop that has fallen behind), then drains what the
+     * TV kept. Draining while frames still arrive would keep pace with the
+     * sender and prove nothing about the bound.
+     */
+    @OptIn(DelicateCoroutinesApi::class)
     private suspend fun connectAndDrain(): List<String> {
         val (signaling, inbound) = SignalingClient.connect(server.url("/").toString(), "token", "device")
         client = signaling
-        return withTimeout(20_000) { inbound.codes() }
+        return withTimeout(20_000) {
+            while (!(inbound as SendChannel<*>).isClosedForSend) delay(10)
+            inbound.codes()
+        }
     }
 
     private suspend fun ReceiveChannel<SignalMessage>.codes(): List<String> {

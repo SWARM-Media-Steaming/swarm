@@ -3668,6 +3668,40 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_614_demo/test_installer_state_outside_server_account.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-614-installer-state-outside-server-account",
+      "name": "Adversarial security: issue #614 the demo droplet's root updater must not trust or write through a file the server's own account controls",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_614_demo/test_installer_state_outside_server_account.py",
+          "deploy/demo/droplet/install_server.sh",
+          "deploy/demo/droplet/bootstrap.sh",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/terraform/digitalocean/demo.tf",
+          "apps/server/tauri.conf.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ],
   "version": 1

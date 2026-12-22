@@ -35,10 +35,19 @@ A 250 KB window never sent enough at once to lose one.
 At 100 ms, a few proxied runs (3 of 20) measured about 23 Mbps instead of 74,
 both with and without the server change below. The cause is not known.
 
+## Field report
+
+On 2026-12-22, after the change above, the maintainer reported "no more
+stuttering" and asked to close the follow-up (issue #661). The report did not
+give the movie, the app and server versions, the network or any speed figures.
+It supports the window being the cause of the stutter, but does not measure it.
+
 ## Not yet measured on a TV
 
-The figures above show the window limit, not what a Fire TV can do. Two things
-are still open until the on-device benchmark has run on real hardware:
+The bench figures show the window limit, not what a Fire TV can do. No plain
+network baseline, on-device throughput, CPU or garbage collection figures have
+been taken. If stuttering returns, run the on-device benchmark below first. It
+answers two open questions:
 
 - Whether the TV reaches 40 Mbps on a wired network. The server prints each
   connection's round-trip time, which says how close the window is to mattering.

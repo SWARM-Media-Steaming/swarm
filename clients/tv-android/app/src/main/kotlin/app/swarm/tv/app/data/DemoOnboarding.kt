@@ -15,7 +15,7 @@ private const val DEMO_RETRY_DELAY_MS = 1_000L
 internal fun demoJoinError(error: StunClientError): String = when {
     error is StunClientError.Api && error.status == 503 && error.code == "demo_full" ->
         "The demo is busy right now. Try again later."
-    error is StunClientError.Api && error.status == 429 ->
+    error is StunClientError.Api && error.status == 429 && error.code == "rate_limited" ->
         "Too many tries. Wait a minute and try again."
     else -> DEMO_UNAVAILABLE
 }

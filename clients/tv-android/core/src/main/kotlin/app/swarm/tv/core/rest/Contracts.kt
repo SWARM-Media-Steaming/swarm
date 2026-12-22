@@ -9,8 +9,17 @@
  */
 package app.swarm.tv.core.rest
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 @Serializable
 enum class DeviceType {
@@ -51,7 +60,23 @@ data class RegisterDeviceResponse(
 )
 
 @Serializable
-data class DemoAvailabilityResponse(val available: Boolean)
+data class DemoAvailabilityResponse(
+    @Serializable(with = JsonBooleanSerializer::class) val available: Boolean,
+)
+
+/** Accepts only a JSON `true`/`false`. The default decoder also reads the
+ * string `"true"`, which must not switch on the demo offer (#611). */
+internal object JsonBooleanSerializer : KSerializer<Boolean> {
+    override val descriptor = PrimitiveSerialDescriptor("JsonBoolean", PrimitiveKind.BOOLEAN)
+
+    override fun deserialize(decoder: Decoder): Boolean {
+        val value = (decoder as JsonDecoder).decodeJsonElement() as? JsonPrimitive
+        return value?.takeUnless { it.isString }?.booleanOrNull
+            ?: throw SerializationException("expected a JSON boolean")
+    }
+
+    override fun serialize(encoder: Encoder, value: Boolean) = encoder.encodeBoolean(value)
+}
 
 @Serializable
 data class DemoJoinRequest(val device: DeviceRegistration)

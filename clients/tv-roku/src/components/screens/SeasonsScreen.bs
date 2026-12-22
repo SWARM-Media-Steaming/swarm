@@ -154,7 +154,7 @@ function findResumeEpisode() as dynamic
     best = invalid
     bestUpdated = -1
     for each e in m.show.episodes
-        saved = Swarm.Registry.GetWatchState(e.fingerprint)
+        saved = Swarm.Registry.GetWatchState(e.fingerprint, e.show_title, e.season, e.episode)
         if saved <> invalid and not saved.watched and saved.positionSecs > 0.0
             updated = -1
             if saved.updatedAt <> invalid
@@ -475,7 +475,7 @@ function episodeThumbUrl(entry as object) as dynamic
 end function
 
 function episodeProgress(entry as object) as float
-    saved = Swarm.Registry.GetWatchState(entry.fingerprint)
+    saved = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
     if saved = invalid
         return 0.0
     end if
@@ -722,7 +722,7 @@ end sub
 
 sub playEntry(entry as object)
     positionSecs = 0.0
-    saved = Swarm.Registry.GetWatchState(entry.fingerprint)
+    saved = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
     if saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0.0
         positionSecs = saved.positionSecs
     end if

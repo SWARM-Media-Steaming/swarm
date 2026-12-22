@@ -1789,6 +1789,9 @@
     },
     {
       "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/ffmpeg_tools/with_ffmpeg.py",
         "cargo",
         "test",
         "--manifest-path",
@@ -1810,14 +1813,16 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg",
-          "ffprobe"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/vfr_audio_video_sync_442/Cargo.toml",
           "tests/adversarial/vfr_audio_video_sync_442/tests/issue_442_vfr_audio_video_sync.rs",
           "crates/swarm-media/src/probe.rs",
-          "crates/swarm-media/src/transcode.rs"
+          "crates/swarm-media/src/transcode.rs",
+          "tests/adversarial/ffmpeg_tools/with_ffmpeg.py"
         ],
         "mounts": [],
         "servers": []
@@ -3356,6 +3361,9 @@
     },
     {
       "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/ffmpeg_tools/with_ffmpeg.py",
         "cargo",
         "test",
         "--manifest-path",
@@ -3375,14 +3383,17 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_593_inflight_transcode/Cargo.toml",
           "tests/adversarial/issue_593_inflight_transcode/tests/issue_593_inflight_transcode.rs",
           "apps/server/src/http_media.rs",
           "apps/server/src/lib.rs",
-          "crates/swarm-media/src/transcode.rs"
+          "crates/swarm-media/src/transcode.rs",
+          "tests/adversarial/ffmpeg_tools/with_ffmpeg.py"
         ],
         "mounts": [],
         "servers": []

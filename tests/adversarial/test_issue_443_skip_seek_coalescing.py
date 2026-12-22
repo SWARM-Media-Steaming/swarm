@@ -45,6 +45,7 @@ PLAYER_SCREEN = (
     ROOT
     / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
 )
+PLAYER_SCRUB = PLAYER_SCREEN.with_name("PlayerScrub.kt")
 DRIVER = Path(__file__).with_name("Issue443SeekCoalescingDriver.kt")
 
 
@@ -67,10 +68,10 @@ def assert_every_repeatable_skip_path_is_coalesced() -> None:
         fail("ACTION_DOWN dispatch no longer handles SEEK_FORWARD")
     if "RemotePlaybackAction.SEEK_BACK ->" not in action_down_block:
         fail("ACTION_DOWN dispatch no longer handles SEEK_BACK")
-    if "coalescedSeekTargetMs(" not in action_down_block:
+    if action_down_block.count("queueSeekBy(") < 2:
         fail(
             "ACTION_DOWN (D-pad-held) skip no longer routes through "
-            "coalescedSeekTargetMs — reissuing Player.seekTo per key-repeat "
+            "queueSeekBy — reissuing Player.seekTo per key-repeat "
             "tick is exactly what caused #443"
         )
     if "controllerPlayer.seekTo(" in action_down_block:
@@ -79,18 +80,27 @@ def assert_every_repeatable_skip_path_is_coalesced() -> None:
             "a held button will fire one real seek per repeat tick again"
         )
 
+    queue_start = source.find("fun queueSeekBy(deltaMs: Long) {")
+    if queue_start == -1:
+        fail("queueSeekBy is missing")
+    queue_block = source[queue_start : source.find("\n    }", queue_start)]
+    if "scrubSeek.queue(" not in queue_block or "coalescedSeekTargetMs(" not in queue_block:
+        fail("queueSeekBy no longer accumulates presses through coalescedSeekTargetMs")
+    if "controllerPlayer.seekTo(" in queue_block:
+        fail("queueSeekBy seeks the player directly instead of queueing one target")
+
     remote_key_up_start = source.find("RemotePlaybackAction.PLAY -> player.play()")
     if remote_key_up_start == -1:
         fail("could not find the key-up RemotePlaybackAction dispatch")
     remote_key_up_end = source.find("RemotePlaybackAction.SHOW_CONTROLS ->", remote_key_up_start)
     remote_key_up_block = source[remote_key_up_start:remote_key_up_end]
 
-    if "coalescedSeekTargetMs(" not in remote_key_up_block:
+    if remote_key_up_block.count("queueSeekBy(") < 2:
         fail(
             "key-up remote SEEK_FORWARD/SEEK_BACK no longer routes through "
-            "coalescedSeekTargetMs"
+            "queueSeekBy"
         )
-    if "controllerPlayer.seekForward()" in remote_key_up_block or (
+    if "controllerPlayer.seekTo(" in remote_key_up_block or "controllerPlayer.seekForward()" in remote_key_up_block or (
         "controllerPlayer.seekBack()" in remote_key_up_block
     ):
         fail(
@@ -104,47 +114,43 @@ def assert_every_repeatable_skip_path_is_coalesced() -> None:
 
 def assert_pending_state_is_session_scoped() -> None:
     source = PLAYER_SCREEN.read_text()
-    for declaration in (
-        "var pendingSeekTargetMs by remember(sessionId) { mutableStateOf<Long?>(null) }",
-        "var seekRequestGeneration by remember(sessionId) { mutableStateOf(0L) }",
-    ):
-        if declaration not in source:
-            fail(
-                f"missing session-scoped declaration: {declaration!r} — without "
-                "remember(sessionId), a coalesced target from the tail of one "
-                "episode could survive into the next episode's session and "
-                "fire a bogus seek on the new video"
-            )
+    if "val scrubSeek = remember(sessionId) { ScrubSeekState() }" not in source:
+        fail(
+            "pending seek state is not scoped by remember(sessionId) — a "
+            "coalesced target from the tail of one episode could survive into "
+            "the next episode's session and fire a bogus seek on the new video"
+        )
     print("ok pending seek state is scoped per playback session, not global")
 
 
 def assert_commit_effect_clears_before_seeking() -> None:
     source = PLAYER_SCREEN.read_text()
-    effect_start = source.find(
-        "LaunchedEffect(controllerPlayer, sessionId, seekRequestGeneration) {"
-    )
+    effect_start = source.find("LaunchedEffect(controllerPlayer, scrubSeek, pendingScrub) {")
     if effect_start == -1:
         fail(
-            "missing the commit LaunchedEffect keyed on "
-            "(controllerPlayer, sessionId, seekRequestGeneration) — without "
-            "the generation key in its recomposition scope, a new press "
-            "cannot cancel a not-yet-fired commit from an earlier press"
+            "missing the commit LaunchedEffect keyed on the pending target — "
+            "without it in the key, a new press cannot cancel a not-yet-fired "
+            "commit from an earlier press"
         )
-    effect_end = source.find("\n    }", effect_start)
-    effect_body = source[effect_start:effect_end]
+    effect_body = source[effect_start : source.find("\n    }", effect_start)]
+    take_at = effect_body.find("scrubSeek.takeTargetAfterQuiet(target)")
+    seek_at = effect_body.find("controllerPlayer.seekTo(positionMs)")
+    if take_at == -1 or seek_at == -1 or take_at > seek_at:
+        fail("commit effect no longer takes the quiet target before firing the real seekTo")
 
-    clear_at = effect_body.find("pendingSeekTargetMs = null")
-    seek_at = effect_body.find("controllerPlayer.seekTo(target)")
-    if clear_at == -1 or seek_at == -1:
-        fail("commit effect no longer clears pendingSeekTargetMs and fires the real seekTo")
-    if clear_at > seek_at:
+    scrub = PLAYER_SCRUB.read_text()
+    take_start = scrub.find("suspend fun takeTargetAfterQuiet(")
+    if take_start == -1:
+        fail("ScrubSeekState.takeTargetAfterQuiet is missing")
+    take = scrub[take_start : scrub.find("\n    }", take_start)]
+    wait_at = take.find("delay(SEEK_COALESCE_QUIET_MS)")
+    stale_at = take.find("if (pendingTarget !== target) return null")
+    clear_at = take.find("pendingTarget = null")
+    if not 0 <= wait_at < stale_at < clear_at:
         fail(
-            "commit effect fires the real seekTo before clearing "
-            "pendingSeekTargetMs — a recomposition racing the seek could "
-            "read back the just-committed target and double-fire it"
+            "takeTargetAfterQuiet must wait out the quiet window, drop a "
+            "superseded target, then clear it so it cannot double-fire"
         )
-    if "delay(SEEK_COALESCE_QUIET_MS)" not in effect_body:
-        fail("commit effect no longer waits out the quiet window before committing")
     print("ok commit effect clears the pending target before firing the single real seek")
 
 
@@ -180,10 +186,12 @@ def assert_quiet_window_is_sane() -> None:
 
 
 def jars_named(name: str) -> list[str]:
+    # Android tooling also publishes "annotations" jars; only JetBrains' has NotNull.
+    group = "org.jetbrains/" if name == "annotations" else ""
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     return [
         str(p)
-        for p in sorted(cache.glob(f"**/{name}-*.jar"))
+        for p in sorted(cache.glob(f"{group}**/{name}-*.jar"))
         if "sources" not in p.name and "javadoc" not in p.name
     ]
 

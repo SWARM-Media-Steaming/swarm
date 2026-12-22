@@ -12,6 +12,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # AGP needs 17, not whatever `ja
 ./gradlew :core:interopTest  # opt-in cross-process protocol tests (see note below)
 ./gradlew :app:assembleDebug # full APK (armeabi-v7a + arm64-v8a splits); needs $ANDROID_HOME
 ./gradlew :app:assembleUat   # optimized sideload APKs for real Fire TV hardware
+./gradlew :core:throughputBench  # transport speed; see docs/reference/tv-throughput.md
 ```
 
 Some legacy `:core:interopTest` fixtures still look for the removed

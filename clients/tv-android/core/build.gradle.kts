@@ -18,6 +18,10 @@ kotlin {
     jvmToolchain(17)
 }
 
+// The throughput benchmark is shared with :app's on-device harness, so it lives
+// outside both the shipped sources and either test tree.
+sourceSets.test { kotlin.srcDir("src/benchmark/kotlin") }
+
 dependencies {
     api(libs.okhttp) // StunApiClient's constructor exposes OkHttpClient to callers
     api(libs.kwik)    // PeerQuicClient's constructor exposes kwik types to callers
@@ -43,7 +47,26 @@ tasks.test {
     // default suite; see the dedicated `interopTest` task below.
     filter {
         excludeTestsMatching("*InteropTest")
+        excludeTestsMatching("*BenchmarkTest")
     }
+}
+
+tasks.register<Test>("throughputBench") {
+    description = "Measures TCP, QUIC and proxied QUIC throughput against the swarm-p2p throughput_server " +
+        "example (cargo build --release -p swarm-p2p --example throughput_server)."
+    group = "verification"
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    filter {
+        includeTestsMatching("*BenchmarkTest")
+    }
+    // As on Android (see interopTest below).
+    enableAssertions = false
+    testLogging { showStandardStreams = true }
+    // SWARM_BENCH_JFR=<file> records CPU and allocation samples of the client.
+    System.getenv("SWARM_BENCH_JFR")?.let { jvmArgs("-XX:StartFlightRecording=settings=profile,filename=$it") }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register<Test>("interopTest") {

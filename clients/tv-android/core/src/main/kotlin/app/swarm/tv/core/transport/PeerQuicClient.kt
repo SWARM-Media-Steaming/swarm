@@ -207,7 +207,7 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
          * immediately before this call — is the closest equivalent
          * available: it relies on the NAT mapping surviving that gap,
          * true for typical endpoint-independent-mapping NATs, not
-         * guaranteed for every NAT type. See [PunchedSocketFactory].
+         * guaranteed for every NAT type. See [PeerSocketFactory].
          */
         @Throws(IOException::class)
         fun connect(
@@ -220,6 +220,7 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
             logger: Logger = NullLogger(),
             localSocketPort: Int? = null,
             connectionWindowBytes: Long = CONNECTION_RECEIVE_WINDOW_BYTES,
+            streamWindowBytes: Long = STREAM_RECEIVE_WINDOW_BYTES,
         ): PeerQuicClient {
             configureKwikStreamReadTimeout()
             val builder = QuicClientConnection.newBuilder()
@@ -231,12 +232,14 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
                 .clientCertificateKey(clientKey)
                 .noServerCertificateCheck() // we verify by fingerprint below, not by CA chain
                 .logger(logger)
-            if (localSocketPort != null) {
-                builder.socketFactory(PunchedSocketFactory(localSocketPort))
-            }
+            builder.socketFactory(PeerSocketFactory(localSocketPort))
             // Defense in depth for the flow-control leak (see KwikFlowControl.kt):
             // a far larger connection window so residual leaks can't starve a session.
-            raiseKwikConnectionWindow(builder, connectionWindowBytes)
+            // The wide stream window needs that room, so a kwik that refuses
+            // it keeps both of its stock windows.
+            if (raiseKwikConnectionWindow(builder, connectionWindowBytes)) {
+                builder.defaultStreamReceiveBufferSize(streamWindowBytes)
+            }
             val connection = builder.build()
             connection.connect()
 
@@ -328,13 +331,22 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
 }
 
 /**
- * Binds a fresh [DatagramSocket] to [port] every time kwik asks for one —
- * see [PeerQuicClient.connect]'s doc comment for why "fresh socket, same
- * port" is the closest thing to quinn's real socket handoff that kwik's
- * `DatagramSocketFactory` hook allows.
+ * Creates the socket for every connection, with a kernel receive buffer large
+ * enough for a burst of one stream window: the default overflows while kwik's
+ * receiver thread waits for a core, and each dropped packet makes the server
+ * back off.
+ *
+ * A [port] is the hole-punch case: a fresh socket on that same port — see
+ * [PeerQuicClient.connect]'s doc comment for why that is the closest thing to
+ * quinn's real socket handoff that kwik's `DatagramSocketFactory` hook allows.
  */
-private class PunchedSocketFactory(private val port: Int) : DatagramSocketFactory {
-    override fun createSocket(destination: InetAddress): DatagramSocket = DatagramSocket(port)
+private class PeerSocketFactory(private val port: Int?) : DatagramSocketFactory {
+    override fun createSocket(destination: InetAddress): DatagramSocket {
+        val socket = if (port == null) DatagramSocket() else DatagramSocket(port)
+        // A request only: the kernel may clamp it, or refuse on some systems.
+        runCatching { socket.receiveBufferSize = STREAM_RECEIVE_WINDOW_BYTES.toInt() }
+        return socket
+    }
 }
 
 /** Reads at most `limit` bytes from `delegate`, then always reports EOF. */

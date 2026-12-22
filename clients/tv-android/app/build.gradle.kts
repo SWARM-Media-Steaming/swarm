@@ -125,6 +125,10 @@ android {
     // :app:installUatAndroidTest for the fast build instead.
     testBuildType = providers.gradleProperty("swarmTestBuildType").orElse("debug").get()
 
+    // The on-device throughput benchmark shares its measurements with the
+    // JVM one in :core.
+    sourceSets.getByName("androidTest").java.srcDir("../core/src/benchmark/kotlin")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

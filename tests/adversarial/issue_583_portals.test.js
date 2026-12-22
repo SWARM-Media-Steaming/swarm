@@ -6,10 +6,17 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHash, createHmac } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { CookieJar, JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
+// jsdom belongs to apps/server/ui/test, which a fresh checkout has not installed
+// yet. Install that locked dependency set on first use.
+const uiTests = require('node:path').resolve(__dirname, '../../apps/server/ui/test');
+const jsdomDir = require('node:path').join(uiTests, 'node_modules/jsdom');
+if (!require('node:fs').existsSync(require('node:path').join(jsdomDir, 'package.json'))) {
+  require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
+    { cwd: uiTests, stdio: 'inherit' });
+}
+const { CookieJar, JSDOM } = require(jsdomDir);
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');
@@ -22,6 +29,36 @@ const operatorKey = Buffer.alloc(32, 11);
 const credential = 'ab'.repeat(32);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const unixNow = () => Math.floor(Date.now() / 1000);
+
+// The hosted service stores its data in Postgres. Each test gets its own
+// throwaway local container, removed when the test ends.
+const docker = (...args) => execFileSync('docker', args, {
+  encoding: 'utf8', timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'],
+}).trim();
+
+async function startPostgres(t) {
+  const id = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres',
+    '-p', '127.0.0.1::5432', 'postgres:16-alpine');
+  t.after(() => docker('rm', '-f', id));
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    try {
+      // Over TCP: the image's temporary bootstrap server only has a socket.
+      docker('exec', id, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres');
+      break;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await delay(100);
+    }
+  }
+  const port = docker('port', id, '5432/tcp').split('\n')[0].split(':').at(-1);
+  return {
+    url: `postgres://postgres:postgres@127.0.0.1:${port}/postgres`,
+    // psql prints the command tag, for example "INSERT 0 1".
+    sql: statement => docker('exec', id, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
+      '-c', statement),
+  };
+}
 
 async function waitFor(check, message) {
   const deadline = Date.now() + 8000;
@@ -44,14 +81,13 @@ async function start(t) {
       ?.executable;
     assert.ok(binary, 'Cargo built the hosted application executable');
   }
-  const scratch = fs.mkdtempSync(path.join(root, 'ZzTemp583portal'));
-  const database = path.join(scratch, 'local.sqlite');
+  const database = await startPostgres(t);
   const server = spawn(binary, [], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
       RUST_LOG: 'info,sqlx=warn',
-      SWARM_DATABASE_PATH: database,
+      SWARM_DATABASE_URL: database.url,
       SWARM_HTTP_BIND: '127.0.0.1:0',
       SWARM_REFLECTOR_PORTS: '',
       SWARM_STATIC_DIR: staticDir,
@@ -67,7 +103,6 @@ async function start(t) {
   t.after(async () => {
     server.kill();
     await stopped;
-    fs.rmSync(scratch, { recursive: true });
   });
   const address = await waitFor(
     () => log.match(/bind=(127\.0\.0\.1:\d+)\b/)?.[1],
@@ -121,15 +156,10 @@ async function enrolledServer(t) {
   const credentials = { email: 'owner@example.test', password: 'fixture customer password' };
   await owner.json(account + '/auth/register', { method: 'POST', body: credentials });
   const verification = 'fixture verification link';
-  const db = new DatabaseSync(database);
-  try {
-    db.prepare(
-      "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
-      "SELECT ?, id, 'verify', ? FROM users WHERE email = ?",
-    ).run(hash(verification), unixNow() + 60, credentials.email);
-  } finally {
-    db.close();
-  }
+  assert.equal(database.sql(
+    "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
+    `SELECT '${hash(verification)}', id, 'verify', ${unixNow() + 60} FROM users WHERE email = '${credentials.email}'`,
+  ), 'INSERT 0 1');
   await owner.json(account + '/auth/verify', { method: 'POST', body: { token: verification } });
   await owner.json(account + '/auth/login', { method: 'POST', body: credentials });
 
@@ -214,7 +244,8 @@ test('customer portal identifies a currently connected paired TV', async t => {
   assert.equal(devices.find(row => row.device_id === livingRoom.device_id).online, true);
   assert.equal(devices.find(row => row.device_id === den.device_id).online, false);
 
-  const window = await owner.page(t, '/', 'app.js');
+  // Linked servers are listed on the account page since fa5071b.
+  const window = await owner.page(t, '/#/account', 'app.js');
   const card = await waitFor(
     () => window.document.querySelector('#platformServers details'),
     'Registered media server did not appear in the customer portal',

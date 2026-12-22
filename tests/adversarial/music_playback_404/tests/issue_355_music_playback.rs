@@ -142,6 +142,7 @@ fn service_with_roots(fx: &Fixture, roots: Vec<MediaRoot>) -> Arc<MediaService> 
 
 fn track_entry(entry_key: &str, relative_path: &str, size: u64) -> EntryRecord {
     EntryRecord {
+        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind: MediaKind::Track,
@@ -275,6 +276,13 @@ async fn ascii_plex_music_layout_prepares_playback_after_scan() {
         "a Music root with one audio file must catalog one track"
     );
     let entry_key = tracks[0].entry_key.clone();
+
+    // `scan_roots` alone does not probe media. Record what the server's probe
+    // would, or there is no bitrate to direct-play with (and this fixture has
+    // transcoding off).
+    let mut probed = tracks[0].clone();
+    probed.duration_secs = Some(180.0);
+    fx.library.upsert(&probed).await.unwrap();
 
     let service = service(&fx);
     let plan = assert_play_ok(&service, &entry_key).await;

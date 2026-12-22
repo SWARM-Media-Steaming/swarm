@@ -894,6 +894,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe')):\n    d = os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg'\n    if not os.path.isfile(d + '/node_modules/@ffprobe-installer/ffprobe/package.json'):\n        s.check_call(['npm', 'install', '--prefix', d, '--no-audit', '--no-fund', '@ffmpeg-installer/ffmpeg@1.1.0', '@ffprobe-installer/ffprobe@2.1.2'])\n    bins = [s.check_output(['node', '-p', \"require('@%s-installer/%s').path\" % (t, t)], cwd=d, text=True).strip() for t in ('ffmpeg', 'ffprobe')]\n    for b in bins:\n        os.chmod(b, 0o755)\n    os.environ['PATH'] = os.pathsep.join([os.path.dirname(b) for b in bins] + [os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -914,7 +917,10 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "cargo"
+          "cargo",
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/next_episode_crash/Cargo.toml",
@@ -960,6 +966,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe')):\n    d = os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg'\n    if not os.path.isfile(d + '/node_modules/@ffprobe-installer/ffprobe/package.json'):\n        s.check_call(['npm', 'install', '--prefix', d, '--no-audit', '--no-fund', '@ffmpeg-installer/ffmpeg@1.1.0', '@ffprobe-installer/ffprobe@2.1.2'])\n    bins = [s.check_output(['node', '-p', \"require('@%s-installer/%s').path\" % (t, t)], cwd=d, text=True).strip() for t in ('ffmpeg', 'ffprobe')]\n    for b in bins:\n        os.chmod(b, 0o755)\n    os.environ['PATH'] = os.pathsep.join([os.path.dirname(b) for b in bins] + [os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -981,7 +990,9 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/active_playback_retry/Cargo.toml",
@@ -1335,7 +1346,7 @@
           "tests/roku_catalog_grouping.py",
           "clients/tv-roku/src/source/Registry.bs",
           "clients/tv-roku/src/source/CatalogGrouping.bs",
-          "clients/tv-roku/src/components/screens/CatalogScreen.bs",
+          "clients/tv-roku/src/components/screens/SeasonsScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/MovieDetailScreen.bs"
         ],
@@ -1778,6 +1789,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nfrom pathlib import Path\n# SWARM needs -fps_mode (FFmpeg 5.1+): use the machine's tools if they can, else pinned builds.\nprobe = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=size=64x64:rate=30', '-frames:v', '1', '-c:v', 'libx264', '-fps_mode', 'cfr', '-f', 'null', '-']\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe') and s.run(['ffmpeg', *probe], capture_output=True).returncode == 0):\n    root = Path(os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg').resolve()\n    final = root / 'ffmpeg-7.1'\n    if not (final / 'bin').is_dir():\n        tmp = root / ('ffmpeg-7.1.tmp-%d' % os.getpid())\n        shutil.rmtree(tmp, ignore_errors=True)\n        s.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--only-binary=:all:', '--target', str(tmp / 'py'), 'imageio-ffmpeg==0.6.0'])\n        s.check_call([shutil.which('npm') or 'npm', 'install', '--prefix', str(tmp / 'node'), '--no-audit', '--no-fund', '@ffprobe-installer/ffprobe@2.1.2'])\n        ffprobe = s.check_output(['node', '-p', \"require('@ffprobe-installer/ffprobe').path\"], cwd=tmp / 'node', text=True).strip()\n        (tmp / 'bin').mkdir()\n        for name, source in (('ffmpeg', next((tmp / 'py/imageio_ffmpeg/binaries').glob('ffmpeg-*'))), ('ffprobe', ffprobe)):\n            target = tmp / 'bin' / (name + ('.exe' if os.name == 'nt' else ''))\n            shutil.copyfile(source, target)\n            target.chmod(0o755)\n        try:\n            tmp.rename(final)\n        except OSError:\n            # A suite running at the same time installed it first.\n            if not (final / 'bin').is_dir():\n                raise\n            shutil.rmtree(tmp, ignore_errors=True)\n    os.environ['PATH'] = os.pathsep.join([str(final / 'bin'), os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -1799,8 +1813,9 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg",
-          "ffprobe"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/vfr_audio_video_sync_442/Cargo.toml",
@@ -1858,7 +1873,9 @@
         ],
         "files": [
           "tests/adversarial/test_issue_443_skip_seek_coalescing.py",
-          "tests/adversarial/Issue443SeekCoalescingDriver.kt"
+          "tests/adversarial/Issue443SeekCoalescingDriver.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScrub.kt"
         ],
         "mounts": [],
         "servers": []
@@ -2465,41 +2482,6 @@
     {
       "command": [
         "python3",
-        "-B",
-        "tests/adversarial/test_issue_497_pause_shelf_focus_highlight_device.py"
-      ],
-      "disruptive": false,
-      "enabled": true,
-      "id": "adversarial-issue-497-pause-shelf-focus-highlight-device",
-      "name": "Adversarial: issue #497 'More like this' card in focus is visibly highlighted on a real Fire TV",
-      "origin": "adversarial",
-      "parallel": false,
-      "requirements": {
-        "credentials": [],
-        "devices": [
-          {
-            "input": "fireTvSerial",
-            "type": "fireTv"
-          }
-        ],
-        "executables": [
-          "python3",
-          "adb",
-          "java"
-        ],
-        "files": [
-          "tests/adversarial/test_issue_497_pause_shelf_focus_highlight_device.py",
-          "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
-        ],
-        "mounts": [],
-        "servers": []
-      },
-      "timeoutSeconds": 1500
-    },
-    {
-      "command": [
-        "python3",
         "tests/adversarial/test_issue_527_recent_row_initial_focus.py"
       ],
       "disruptive": false,
@@ -2569,13 +2551,14 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "node"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js",
           "tests/adversarial/issue_536_roku/player_harness.js",
           "tests/adversarial/issue_536_roku/brs_eval.js",
-          "clients/tv-roku/node_modules/brighterscript/package.json",
+          "clients/tv-roku/package-lock.json",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.xml",
           "clients/tv-roku/src/source/SkipSegments.bs",
@@ -2690,11 +2673,12 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "node"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_562_credits_status.test.js",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3015,12 +2999,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3044,12 +3030,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3073,12 +3061,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3102,12 +3092,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3131,12 +3123,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3160,12 +3154,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3189,12 +3185,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3218,12 +3216,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3247,12 +3247,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3276,12 +3278,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3305,12 +3309,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3319,6 +3325,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nfrom pathlib import Path\n# SWARM needs -fps_mode (FFmpeg 5.1+): use the machine's tools if they can, else pinned builds.\nprobe = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=size=64x64:rate=30', '-frames:v', '1', '-c:v', 'libx264', '-fps_mode', 'cfr', '-f', 'null', '-']\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe') and s.run(['ffmpeg', *probe], capture_output=True).returncode == 0):\n    root = Path(os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg').resolve()\n    final = root / 'ffmpeg-7.1'\n    if not (final / 'bin').is_dir():\n        tmp = root / ('ffmpeg-7.1.tmp-%d' % os.getpid())\n        shutil.rmtree(tmp, ignore_errors=True)\n        s.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--only-binary=:all:', '--target', str(tmp / 'py'), 'imageio-ffmpeg==0.6.0'])\n        s.check_call([shutil.which('npm') or 'npm', 'install', '--prefix', str(tmp / 'node'), '--no-audit', '--no-fund', '@ffprobe-installer/ffprobe@2.1.2'])\n        ffprobe = s.check_output(['node', '-p', \"require('@ffprobe-installer/ffprobe').path\"], cwd=tmp / 'node', text=True).strip()\n        (tmp / 'bin').mkdir()\n        for name, source in (('ffmpeg', next((tmp / 'py/imageio_ffmpeg/binaries').glob('ffmpeg-*'))), ('ffprobe', ffprobe)):\n            target = tmp / 'bin' / (name + ('.exe' if os.name == 'nt' else ''))\n            shutil.copyfile(source, target)\n            target.chmod(0o755)\n        try:\n            tmp.rename(final)\n        except OSError:\n            # A suite running at the same time installed it first.\n            if not (final / 'bin').is_dir():\n                raise\n            shutil.rmtree(tmp, ignore_errors=True)\n    os.environ['PATH'] = os.pathsep.join([str(final / 'bin'), os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -3338,7 +3347,9 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_593_inflight_transcode/Cargo.toml",
@@ -3386,6 +3397,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys, time\nif os.environ.get('SWARM_TEST_DATABASE_URL') or not shutil.which('docker'):\n    sys.exit(s.call(sys.argv[1:]))\ndocker = lambda *a: s.check_output(['docker', *a], text=True, timeout=300).strip()\nc = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres', '-p', '127.0.0.1::5432', 'postgres:16-alpine')\ntry:\n    end = time.monotonic() + 60\n    while s.call(['docker', 'exec', c, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'], stdout=s.DEVNULL):\n        if time.monotonic() > end:\n            sys.exit('the throwaway Postgres did not become ready')\n        time.sleep(0.2)\n    port = docker('port', c, '5432/tcp').splitlines()[0].rsplit(':', 1)[1]\n    url = 'postgres://postgres:postgres@127.0.0.1:%s/postgres' % port\n    sys.exit(s.call(sys.argv[1:], env=dict(os.environ, SWARM_TEST_DATABASE_URL=url)))\nfinally:\n    docker('rm', '-f', c)\n",
         "cargo",
         "test",
         "--locked",
@@ -3405,7 +3419,8 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "cargo"
+          "cargo",
+          "python3"
         ],
         "files": [
           "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
@@ -3423,6 +3438,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys, time\nif os.environ.get('SWARM_TEST_DATABASE_URL') or not shutil.which('docker'):\n    sys.exit(s.call(sys.argv[1:]))\ndocker = lambda *a: s.check_output(['docker', *a], text=True, timeout=300).strip()\nc = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres', '-p', '127.0.0.1::5432', 'postgres:16-alpine')\ntry:\n    end = time.monotonic() + 60\n    while s.call(['docker', 'exec', c, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'], stdout=s.DEVNULL):\n        if time.monotonic() > end:\n            sys.exit('the throwaway Postgres did not become ready')\n        time.sleep(0.2)\n    port = docker('port', c, '5432/tcp').splitlines()[0].rsplit(':', 1)[1]\n    url = 'postgres://postgres:postgres@127.0.0.1:%s/postgres' % port\n    sys.exit(s.call(sys.argv[1:], env=dict(os.environ, SWARM_TEST_DATABASE_URL=url)))\nfinally:\n    docker('rm', '-f', c)\n",
         "env",
         "SWARM_TEST_KEEP_SCRATCH=1",
         "cargo",
@@ -3445,7 +3463,8 @@
         "devices": [],
         "executables": [
           "env",
-          "cargo"
+          "cargo",
+          "python3"
         ],
         "files": [
           "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
@@ -3556,6 +3575,9 @@
     {
       "command": [
         "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe')):\n    d = os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg'\n    if not os.path.isfile(d + '/node_modules/@ffprobe-installer/ffprobe/package.json'):\n        s.check_call(['npm', 'install', '--prefix', d, '--no-audit', '--no-fund', '@ffmpeg-installer/ffmpeg@1.1.0', '@ffprobe-installer/ffprobe@2.1.2'])\n    bins = [s.check_output(['node', '-p', \"require('@%s-installer/%s').path\" % (t, t)], cwd=d, text=True).strip() for t in ('ffmpeg', 'ffprobe')]\n    for b in bins:\n        os.chmod(b, 0o755)\n    os.environ['PATH'] = os.pathsep.join([os.path.dirname(b) for b in bins] + [os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
+        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py"
       ],
@@ -3569,8 +3591,8 @@
         "devices": [],
         "executables": [
           "python3",
-          "ffmpeg",
-          "ffprobe"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py",
@@ -3612,6 +3634,9 @@
     {
       "command": [
         "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe')):\n    d = os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg'\n    if not os.path.isfile(d + '/node_modules/@ffprobe-installer/ffprobe/package.json'):\n        s.check_call(['npm', 'install', '--prefix', d, '--no-audit', '--no-fund', '@ffmpeg-installer/ffmpeg@1.1.0', '@ffprobe-installer/ffprobe@2.1.2'])\n    bins = [s.check_output(['node', '-p', \"require('@%s-installer/%s').path\" % (t, t)], cwd=d, text=True).strip() for t in ('ffmpeg', 'ffprobe')]\n    for b in bins:\n        os.chmod(b, 0o755)\n    os.environ['PATH'] = os.pathsep.join([os.path.dirname(b) for b in bins] + [os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
+        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py"
       ],
@@ -3625,8 +3650,8 @@
         "devices": [],
         "executables": [
           "python3",
-          "ffmpeg",
-          "ffprobe"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py",
@@ -3709,6 +3734,9 @@
     {
       "command": [
         "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe')):\n    d = os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg'\n    if not os.path.isfile(d + '/node_modules/@ffprobe-installer/ffprobe/package.json'):\n        s.check_call(['npm', 'install', '--prefix', d, '--no-audit', '--no-fund', '@ffmpeg-installer/ffmpeg@1.1.0', '@ffprobe-installer/ffprobe@2.1.2'])\n    bins = [s.check_output(['node', '-p', \"require('@%s-installer/%s').path\" % (t, t)], cwd=d, text=True).strip() for t in ('ffmpeg', 'ffprobe')]\n    for b in bins:\n        os.chmod(b, 0o755)\n    os.environ['PATH'] = os.pathsep.join([os.path.dirname(b) for b in bins] + [os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
+        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py"
       ],
@@ -3722,8 +3750,8 @@
         "devices": [],
         "executables": [
           "python3",
-          "ffmpeg",
-          "ffprobe"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py",

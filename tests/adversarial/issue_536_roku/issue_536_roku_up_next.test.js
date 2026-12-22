@@ -228,9 +228,10 @@ test('Roku Play now crosses a season boundary from the end-of-media prompt', () 
 test('Roku NextEpisode follows CatalogGrouping.nextEpisode ordering', () => {
   // "\"Play now\" advances to the next episode (same next-episode rules as
   // Android's `CatalogGrouping.nextEpisode`, including season boundaries)."
-  // Expected values follow CatalogGrouping.kt: seasons by number with
-  // unnumbered last; episodes by number with unnumbered last, then title;
-  // folders sharing a scraped-title majority are one show; else null.
+  // Expected values follow CatalogGrouping.kt: seasons then episodes by
+  // number; folders sharing a scraped-title majority are one show; else
+  // null. Since #541 specials (season 0) and unnumbered seasons or episodes
+  // are never part of the sequence.
   const e = (show, season, number, extra) => episode(show, season, number, extra);
 
   // Numeric, not lexicographic, episode order.
@@ -238,7 +239,7 @@ test('Roku NextEpisode follows CatalogGrouping.nextEpisode ordering', () => {
   assert.equal(runNextEpisode(s1[1], s1), s1[0].fingerprint, 'S1E9 -> S1E10');
   assert.equal(runNextEpisode(s1[3], s1), s1[2].fingerprint, 'S1E1 -> S1E2');
 
-  // Season boundary, season 0 first, unnumbered season last, end of show.
+  // Season boundary, end of show, and nothing outside the numbered sequence.
   const show = [
     e('Archer', null, 1),
     e('Archer', 2, 1),
@@ -247,20 +248,22 @@ test('Roku NextEpisode follows CatalogGrouping.nextEpisode ordering', () => {
     e('Archer', 1, 1),
   ];
   const [unnumberedSeason, s2e1, s1e2, s0e1, s1e1] = show;
-  assert.equal(runNextEpisode(s0e1, show), s1e1.fingerprint, 'specials season 0 -> S1E1');
+  assert.equal(runNextEpisode(s1e1, show), s1e2.fingerprint, 'specials never interrupt season 1');
   assert.equal(runNextEpisode(s1e2, show), s2e1.fingerprint, 'last of season 1 -> first of season 2');
-  assert.equal(runNextEpisode(s2e1, show), unnumberedSeason.fingerprint, 'unnumbered season sorts last');
-  assert.equal(runNextEpisode(unnumberedSeason, show), null, 'end of the show');
+  assert.equal(runNextEpisode(s2e1, show), null, 'an unnumbered season is never autoplayed');
+  assert.equal(runNextEpisode(s0e1, show), null, 'a special has no next episode');
+  assert.equal(runNextEpisode(unnumberedSeason, show), null, 'an unnumbered file has no next episode');
 
-  // Unnumbered episodes sort after numbered ones, then by title.
+  // Unnumbered episodes are not autoplayed either.
   const mixed = [
     e('Parks', 1, null, { title: 'b bonus', fingerprint: 'parks-b' }),
     e('Parks', 1, null, { title: 'A bonus', fingerprint: 'parks-a' }),
     e('Parks', 1, 2),
     e('Parks', 1, 1),
   ];
-  assert.equal(runNextEpisode(mixed[2], mixed), 'parks-a', 'S1E2 -> first unnumbered by title');
-  assert.equal(runNextEpisode(mixed[1], mixed), 'parks-b');
+  assert.equal(runNextEpisode(mixed[3], mixed), mixed[2].fingerprint, 'S1E1 -> S1E2');
+  assert.equal(runNextEpisode(mixed[2], mixed), null, 'S1E2 does not run on into unnumbered files');
+  assert.equal(runNextEpisode(mixed[1], mixed), null);
 
   // Two folders, one scraped-title majority: one show across the season boundary.
   const scraped = 'Law & Order: Special Victims Unit';

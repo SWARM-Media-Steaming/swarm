@@ -115,7 +115,7 @@ fun main() {
     val rockAlbum = track("rock-a", "Miles", "On the Corner", "Rock")
     val otherArtistJazz = track("coltrane", "Coltrane", "Giant Steps", "Jazz")
     val otherArtistRock = track("hendrix", "Hendrix", "Are You Experienced", "Rock")
-    val musicGenreTrack = track("named-music", "Miles", "Music Label", "Music")
+    val musicGenreTrack = track("named-music", "Miles", "Music Label", BROWSE_ALL_MUSIC_TITLE)
     val blankGenre = track("blank", "Miles", "Untitled", "")
     val noGenre = track("none", "Miles", "No Genre")
     val unicode = track("anime-op", "LiSA", "Gurenge", "アニメ")
@@ -209,7 +209,7 @@ fun main() {
     val friends = episode("friends-s1e1", "Friends", "Comedy")
     val crimeExtra = episode("wire-s0", "The Wire", "Crime", season = 0, episode = 1)
     val extrasOnly = episode("bts", "Behind the Scenes", "Crime", season = 0, episode = 1)
-    val showsNamedGenre = episode("in-shows", "Selected", "Shows")
+    val showsNamedGenre = episode("in-shows", "Selected", BROWSE_ALL_SHOWS_TITLE)
     val dramaOfSameShow = episode("wire-drama", "The Wire", "Drama", season = 4, episode = 1)
 
     val afterShowDelta = listOf(

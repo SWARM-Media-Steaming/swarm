@@ -1,6 +1,11 @@
 package app.swarm.tv.app.ui.screens
 
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource
 import app.swarm.tv.core.peer.PlaybackMode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -34,6 +39,30 @@ class PlayerBufferingQualityTest {
             ),
         )
         assertEquals(4_000L, STARTUP_BUFFERING_QUALITY_RECOVERY_MS)
+    }
+
+    @Test
+    fun `playback starts quickly but waits for five seconds after a rebuffer`() {
+        val loadControl = loopbackLoadControl().apply { onPrepared(PlayerId.UNSET) }
+        fun starts(bufferedMs: Long, rebuffering: Boolean) = loadControl.shouldStartPlayback(
+            LoadControl.Parameters(
+                PlayerId.UNSET,
+                Timeline.EMPTY,
+                MediaSource.MediaPeriodId(Any()),
+                /* playbackPositionUs = */ 0L,
+                /* bufferedDurationUs = */ bufferedMs * 1_000L,
+                /* playbackSpeed = */ 1f,
+                /* playWhenReady = */ true,
+                rebuffering,
+                /* targetLiveOffsetUs = */ C.TIME_UNSET,
+            ),
+        )
+
+        // Startup and seeks are not rebuffers.
+        assertFalse(starts(499, rebuffering = false))
+        assertTrue(starts(500, rebuffering = false))
+        assertFalse(starts(4_999, rebuffering = true))
+        assertTrue(starts(5_000, rebuffering = true))
     }
 
     @Test

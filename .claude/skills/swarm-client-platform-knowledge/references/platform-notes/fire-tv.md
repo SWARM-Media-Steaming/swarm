@@ -67,6 +67,10 @@ duplicate.
   the compositor, and the OS; a percentage-of-available default sized against desktop/phone
   assumptions is the wrong call on this class of hardware.
 
+- **Video buffering over the loopback proxy** starts (and resumes after a seek) with
+  500 ms buffered, but waits for 5 s after a rebuffer: the proxy is local, the network
+  path behind it is not, and resuming on a sliver stutters (#641).
+
 ## Notification/discovery specifics
 
 - mDNS via `NsdManager`, service type `_swarm-peer._udp.` A `WifiManager.MulticastLock` is

@@ -100,12 +100,10 @@ def require(condition: bool, message: str) -> None:
 
 
 def jars_named(name: str) -> list[str]:
-    # Android tooling also publishes "annotations" jars; only JetBrains' has NotNull.
-    group = "org.jetbrains/" if name == "annotations" else ""
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     return [
         str(path)
-        for path in sorted(cache.glob(f"{group}**/{name}-*.jar"))
+        for path in sorted(cache.glob(f"**/{name}-*.jar"))
         if "sources" not in path.name and "javadoc" not in path.name
     ]
 

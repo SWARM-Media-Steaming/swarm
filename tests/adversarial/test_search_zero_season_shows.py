@@ -120,10 +120,8 @@ def compile_classpath() -> str:
 
 
 def _jars_named(name: str) -> list[str]:
-    # Android tooling also publishes "annotations" jars; only JetBrains' has NotNull.
-    group = "org.jetbrains/" if name == "annotations" else ""
     cache = Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1"
-    found = sorted(cache.glob(f"{group}**/{name}-*.jar"))
+    found = sorted(cache.glob(f"**/{name}-*.jar"))
     return [str(p) for p in found if "sources" not in p.name and "javadoc" not in p.name]
 
 

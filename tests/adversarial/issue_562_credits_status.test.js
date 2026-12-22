@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { runInContext } = require('node:vm');
-const { JSDOM } = require('./ui_test_jsdom');
+const { JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
 
 const ui = path.resolve(__dirname, '../../apps/server/ui');
 const enabledStatus = { phase: 'analyzing', message: 'Finding end credits in Fixture Episode', analyzing: 1 };

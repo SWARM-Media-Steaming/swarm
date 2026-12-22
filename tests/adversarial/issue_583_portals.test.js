@@ -6,10 +6,10 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHash, createHmac } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { CookieJar, JSDOM } = require('./ui_test_jsdom');
-const { startPostgres } = require('./ui_test_postgres');
+const { CookieJar, JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');
@@ -44,13 +44,14 @@ async function start(t) {
       ?.executable;
     assert.ok(binary, 'Cargo built the hosted application executable');
   }
-  const database = await startPostgres(t);
+  const scratch = fs.mkdtempSync(path.join(root, 'ZzTemp583portal'));
+  const database = path.join(scratch, 'local.sqlite');
   const server = spawn(binary, [], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
       RUST_LOG: 'info,sqlx=warn',
-      SWARM_DATABASE_URL: database.url,
+      SWARM_DATABASE_PATH: database,
       SWARM_HTTP_BIND: '127.0.0.1:0',
       SWARM_REFLECTOR_PORTS: '',
       SWARM_STATIC_DIR: staticDir,
@@ -66,6 +67,7 @@ async function start(t) {
   t.after(async () => {
     server.kill();
     await stopped;
+    fs.rmSync(scratch, { recursive: true });
   });
   const address = await waitFor(
     () => log.match(/bind=(127\.0\.0\.1:\d+)\b/)?.[1],
@@ -119,10 +121,15 @@ async function enrolledServer(t) {
   const credentials = { email: 'owner@example.test', password: 'fixture customer password' };
   await owner.json(account + '/auth/register', { method: 'POST', body: credentials });
   const verification = 'fixture verification link';
-  assert.equal(database.sql(
-    "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
-    `SELECT '${hash(verification)}', id, 'verify', ${unixNow() + 60} FROM users WHERE email = '${credentials.email}'`,
-  ), 'INSERT 0 1');
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare(
+      "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
+      "SELECT ?, id, 'verify', ? FROM users WHERE email = ?",
+    ).run(hash(verification), unixNow() + 60, credentials.email);
+  } finally {
+    db.close();
+  }
   await owner.json(account + '/auth/verify', { method: 'POST', body: { token: verification } });
   await owner.json(account + '/auth/login', { method: 'POST', body: credentials });
 

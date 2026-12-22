@@ -175,12 +175,10 @@ def assert_empty_season_fallback_is_safe(source: str) -> None:
 
 
 def jars_named(name: str) -> list[str]:
-    # Android tooling also publishes "annotations" jars; only JetBrains' has NotNull.
-    group = "org.jetbrains/" if name == "annotations" else ""
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     return [
         str(p)
-        for p in sorted(cache.glob(f"{group}**/{name}-*.jar"))
+        for p in sorted(cache.glob(f"**/{name}-*.jar"))
         if "sources" not in p.name and "javadoc" not in p.name
     ]
 

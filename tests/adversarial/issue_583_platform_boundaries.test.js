@@ -6,10 +6,17 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHash, createHmac } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { CookieJar, JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
+// jsdom belongs to apps/server/ui/test, which a fresh checkout has not installed
+// yet. Install that locked dependency set on first use.
+const uiTests = require('node:path').resolve(__dirname, '../../apps/server/ui/test');
+const jsdomDir = require('node:path').join(uiTests, 'node_modules/jsdom');
+if (!require('node:fs').existsSync(require('node:path').join(jsdomDir, 'package.json'))) {
+  require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
+    { cwd: uiTests, stdio: 'inherit' });
+}
+const { CookieJar, JSDOM } = require(jsdomDir);
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');
@@ -23,6 +30,36 @@ const serverCredential = '03'.repeat(32);
 const serverName = 'Home fixture';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const now = () => Math.floor(Date.now() / 1000);
+
+// The hosted service stores its data in Postgres. Each test gets its own
+// throwaway local container, removed when the test ends.
+const docker = (...args) => execFileSync('docker', args, {
+  encoding: 'utf8', timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'],
+}).trim();
+
+async function startPostgres(t) {
+  const id = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres',
+    '-p', '127.0.0.1::5432', 'postgres:16-alpine');
+  t.after(() => docker('rm', '-f', id));
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    try {
+      // Over TCP: the image's temporary bootstrap server only has a socket.
+      docker('exec', id, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres');
+      break;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await delay(100);
+    }
+  }
+  const port = docker('port', id, '5432/tcp').split('\n')[0].split(':').at(-1);
+  return {
+    url: `postgres://postgres:postgres@127.0.0.1:${port}/postgres`,
+    // psql prints the command tag, for example "INSERT 0 1".
+    sql: statement => docker('exec', id, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
+      '-c', statement),
+  };
+}
 
 async function waitFor(check, message) {
   const deadline = Date.now() + 8000;
@@ -45,14 +82,13 @@ async function start(t) {
       ?.executable;
     assert.ok(binary, 'Cargo built the hosted application');
   }
-  const scratch = fs.mkdtempSync(path.join(root, 'ZzTemp583boundary'));
-  const database = path.join(scratch, 'local.sqlite');
+  const database = await startPostgres(t);
   const server = spawn(binary, [], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
       RUST_LOG: 'info,sqlx=warn',
-      SWARM_DATABASE_PATH: database,
+      SWARM_DATABASE_URL: database.url,
       SWARM_HTTP_BIND: '127.0.0.1:0',
       SWARM_REFLECTOR_PORTS: '',
       SWARM_STATIC_DIR: staticDir,
@@ -68,7 +104,6 @@ async function start(t) {
   t.after(async () => {
     server.kill();
     await stopped;
-    fs.rmSync(scratch, { recursive: true });
   });
   const address = await waitFor(
     () => log.match(/bind=(127\.0\.0\.1:\d+)\b/)?.[1],
@@ -120,15 +155,10 @@ async function enrollableServer(t) {
   const desktop = browser(base);
   await owner.json(account + '/auth/register', 'POST', ownerCredentials);
   const verification = 'fixture verification link';
-  const db = new DatabaseSync(database);
-  try {
-    assert.equal(db.prepare(
-      "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
-      "SELECT ?, id, 'verify', ? FROM users WHERE email = ?",
-    ).run(hash(verification), now() + 60, ownerCredentials.email).changes, 1);
-  } finally {
-    db.close();
-  }
+  assert.equal(database.sql(
+    "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
+    `SELECT '${hash(verification)}', id, 'verify', ${now() + 60} FROM users WHERE email = '${ownerCredentials.email}'`,
+  ), 'INSERT 0 1');
   await owner.json(account + '/auth/verify', 'POST', { token: verification });
   const swarm = '01'.repeat(32);
   const claim = '02'.repeat(32);
@@ -169,18 +199,27 @@ async function dashboard(t, base) {
 }
 
 // "Automatically register the media server following successful authentication."
+// Superseded by fa5071b: linking always takes a click, so a link someone else
+// sent cannot register a server to this account.
 test('initial enrollment completes following successful account authentication', async t => {
   const { owner, link } = await enrollableServer(t);
   const window = await owner.page(t, '/#enroll=' + link.token, 'app.js');
   const document = window.document;
-  await waitFor(() => !document.getElementById('authView').classList.contains('d-none'),
-    'The enrollment link did not show account sign-in');
-  document.getElementById('authEmail').value = ownerCredentials.email;
-  document.getElementById('authPassword').value = ownerCredentials.password;
-  document.getElementById('authForm').dispatchEvent(new window.Event('submit', { cancelable: true }));
-  await waitFor(() => document.getElementById('navEmail').textContent === ownerCredentials.email,
+  const element = id => document.getElementById(id);
+  await waitFor(() => !element('view-auth').hidden, 'The enrollment link did not show account sign-in');
+  element('auth-email').value = ownerCredentials.email;
+  element('auth-password').value = ownerCredentials.password;
+  element('auth-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  await waitFor(() => element('nav-email').textContent === ownerCredentials.email,
     'Account authentication did not finish');
-  await waitFor(() => document.getElementById('platformServers').textContent.includes(serverName),
+  await waitFor(() => !element('enroll-banner').hidden && !element('enroll-confirm').hidden,
+    'Signing in through the server link did not offer to link the server');
+  assert.deepEqual(await owner.json(platform + '/servers'), [],
+    'Signing in alone must not register the server');
+  element('enroll-confirm').click();
+  await waitFor(() => element('enroll-banner').hidden, 'Confirming did not finish linking');
+  window.location.hash = '#/account';
+  await waitFor(() => element('platformServers').textContent.includes(serverName),
     'The verified account signed in through the server link, but the server did not register');
 });
 

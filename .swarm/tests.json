@@ -2690,11 +2690,12 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "node"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_562_credits_status.test.js",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3015,12 +3016,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3044,12 +3047,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3073,12 +3078,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_portals.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3102,12 +3109,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3131,12 +3140,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3160,12 +3171,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3189,12 +3202,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3218,12 +3233,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3247,12 +3264,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3276,12 +3295,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []
@@ -3305,12 +3326,14 @@
         "devices": [],
         "executables": [
           "node",
-          "cargo"
+          "cargo",
+          "npm",
+          "docker"
         ],
         "files": [
           "tests/adversarial/issue_583_platform_boundaries.test.js",
           "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/node_modules/jsdom/package.json"
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []

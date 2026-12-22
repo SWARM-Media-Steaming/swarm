@@ -3,7 +3,7 @@
     "claude",
     "codex"
   ],
-  "config_hash": "2ad6c07425ddb2dd",
+  "config_hash": "9987a707a8196561",
   "files": [
     {
       "agents": [
@@ -44,10 +44,11 @@
       ],
       "path": ".claude/rules/chomp/testing.md",
       "policies": [
+        "lean-tests",
         "no-desktop-apps",
         "serialized-validation"
       ],
-      "sha256": "a7a5c149b3dd6b3eba79274cfb2478ecb75a0413058e14c214369c3a82b4f279"
+      "sha256": "601c211b73d05fff5e1224812727c21dbb6329134decd0df3ca650485dd9dd70"
     },
     {
       "agents": [
@@ -61,11 +62,12 @@
         "no-credential-access",
         "no-remote-access",
         "no-privilege-escalation",
+        "lean-tests",
         "no-desktop-apps",
         "serialized-validation"
       ],
       "section": "chomp:policy",
-      "sha256": "c5cfca31bf106c3895dc5ada066353d951779e645f975baacef479680640d8d0"
+      "sha256": "a6649e7a15bcdcf99c1452b679961b595dc9bc1f0543e40b3855c3d24d3dd7c1"
     }
   ],
   "generator": "chomp-policy-engine",
@@ -127,6 +129,16 @@
         "codex"
       ],
       "delivery": "always",
+      "id": "lean-tests",
+      "rule": "testing",
+      "version": "f7ee2bd48adeb6e7"
+    },
+    {
+      "agents": [
+        "claude",
+        "codex"
+      ],
+      "delivery": "always",
       "id": "no-desktop-apps",
       "rule": "testing",
       "version": "00d2103f7e0aa867"
@@ -149,7 +161,7 @@
       "delivery": "always",
       "id": "serialized-validation",
       "rule": "testing",
-      "version": "e109d49bd258c038"
+      "version": "d97f5d3754589bdc"
     }
   ],
   "schema_version": 1

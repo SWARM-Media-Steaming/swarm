@@ -489,6 +489,10 @@ Top to bottom, in one screen without scrolling:
   thick `SwarmAccent` focused border, accent glow, 1.12x lift, unfocused
   posters dimmed, and `LazyRow` content padding so the lift is not clipped.
   A scale change alone is not visible enough.
+  `app/src/testDebug/.../PauseShelfFocusHighlightTest.kt` checks this without
+  a TV: it draws the real pause screen with Robolectric and drives it with
+  D-pad keys. It finds the private `PauseOverlay` by name and passes its
+  arguments in order, so update that list when the signature changes.
 
 - While paused, block focus on both the Compose video surface and the
   native Media3 view and its descendants. Keep Down on the bottom shelf.

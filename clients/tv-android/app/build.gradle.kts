@@ -58,6 +58,9 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // Robolectric renders real screens in JVM unit tests (app/src/testDebug).
+    testOptions { unitTests.isIncludeAndroidResources = true }
+
     // Release signing. CI decodes SWARM_ANDROID_KEYSTORE_BASE64 to
     // app/upload.keystore and provides the passwords; without them (local
     // release builds) Gradle falls back to the debug signing config so
@@ -234,6 +237,10 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Debug only: the test activity comes from compose.ui.test.manifest below.
+    testDebugImplementation(libs.robolectric)
+    testDebugImplementation(libs.compose.ui.test.junit4)
+    testDebugRuntimeOnly(libs.junit.vintage.engine)
 
     // Instrumented UAT suite (androidTest only) — see
     // clients/tv-android/app/src/androidTest/kotlin/app/swarm/tv/app/uat/

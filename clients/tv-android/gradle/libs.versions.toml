@@ -14,6 +14,7 @@ ksp = "2.0.21-1.0.28"
 security-crypto = "1.1.0-alpha06"
 junit = "5.11.3"
 mockwebserver = "4.12.0"
+robolectric = "4.14.1"
 coreKtx = "1.15.0"
 profileinstaller = "1.4.1"
 kwik = "0.10.3"
@@ -55,6 +56,8 @@ room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 security-crypto = { module = "androidx.security:security-crypto", version.ref = "security-crypto" }
 
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+junit-vintage-engine = { module = "org.junit.vintage:junit-vintage-engine", version.ref = "junit" }
 kwik = { module = "tech.kwik:kwik", version.ref = "kwik" }
 bouncycastle-pkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
 bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }

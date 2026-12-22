@@ -1,0 +1,9 @@
+{
+  "name": "swarm-adversarial-ffmpeg-tools",
+  "private": true,
+  "description": "ffmpeg and ffprobe for test machines that have neither on PATH",
+  "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
+    "@ffprobe-installer/ffprobe": "2.1.2"
+  }
+}

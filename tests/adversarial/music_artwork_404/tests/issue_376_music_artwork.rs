@@ -148,6 +148,7 @@ fn service_with_roots(fx: &Fixture, roots: Vec<MediaRoot>) -> Arc<MediaService> 
 
 fn track_entry(entry_key: &str, relative_path: &str) -> EntryRecord {
     EntryRecord {
+        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind: MediaKind::Track,

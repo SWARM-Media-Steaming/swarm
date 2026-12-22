@@ -49,6 +49,8 @@ class DemoOnboardingTest {
             demoJoinError(StunClientError.Api(429, "rate_limited", "internal detail")),
         )
         assertEquals(DEMO_UNAVAILABLE, demoJoinError(StunClientError.Api(500, "error", "internal detail")))
+        // A 429 without the service's own code (a proxy, say) is just "unavailable".
+        assertEquals(DEMO_UNAVAILABLE, demoJoinError(StunClientError.Api(429, "unknown", "internal detail")))
         assertEquals(DEMO_UNAVAILABLE, demoJoinError(StunClientError.Network("internal detail")))
     }
 

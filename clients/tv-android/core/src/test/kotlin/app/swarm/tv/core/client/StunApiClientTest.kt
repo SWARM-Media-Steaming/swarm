@@ -73,6 +73,9 @@ class StunApiClientTest {
         assertFalse(client.demoAvailability().available)
         assertEquals(404, assertThrows<StunClientError.Api> { client.demoAvailability() }.status)
         assertEquals(500, assertThrows<StunClientError.Api> { client.demoAvailability() }.status)
+        // Only a JSON boolean counts; a string must not switch on the offer.
+        server.enqueue(MockResponse().setBody("""{"available":"true"}"""))
+        assertThrows<StunClientError.Decode> { client.demoAvailability() }
     }
 
     @Test

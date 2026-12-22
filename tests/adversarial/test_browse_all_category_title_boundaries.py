@@ -67,15 +67,11 @@ def assert_top_level_is_not_inferred_from_heading() -> None:
     """Clicking Browse All on Movies must not filter to a genre named Movies."""
     catalog = CATALOG.read_text()
     constants = BROWSE_ALL.read_text()
-    for const, literal in (
-        ("BROWSE_ALL_MOVIES_TITLE", "Movies"),
-        ("BROWSE_ALL_SHOWS_TITLE", "Shows"),
-        ("BROWSE_ALL_MUSIC_TITLE", "Music"),
-    ):
-        if f'internal const val {const} = "{literal}"' not in constants:
-            fail(f"{const} drifted from the catalog's {literal!r} row label")
-        if f'"{literal}"' not in catalog:
-            fail(f"CatalogScreen no longer labels the top-level row {literal!r}")
+    for const in ("BROWSE_ALL_MOVIES_TITLE", "BROWSE_ALL_SHOWS_TITLE", "BROWSE_ALL_MUSIC_TITLE"):
+        if f'internal const val {const} = "Top Rated"' not in constants:
+            fail(f"{const} drifted from the catalog's 'Top Rated' row label")
+    if catalog.count('"Top Rated",') < 3:
+        fail("CatalogScreen no longer labels all three top-level rows 'Top Rated'")
 
     # Top-level rows pass scopedToGenre=false; genre sub-shelves pass true.
     # Heading text is not the discriminator — a user genre can be "Movies".
@@ -188,10 +184,12 @@ def assert_shelf_membership_matches_refresh() -> None:
 
 
 def jars_named(name: str) -> list[str]:
+    # Android tooling also publishes "annotations" jars; only JetBrains' has NotNull.
+    group = "org.jetbrains/" if name == "annotations" else ""
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     return [
         str(p)
-        for p in sorted(cache.glob(f"**/{name}-*.jar"))
+        for p in sorted(cache.glob(f"{group}**/{name}-*.jar"))
         if "sources" not in p.name and "javadoc" not in p.name
     ]
 

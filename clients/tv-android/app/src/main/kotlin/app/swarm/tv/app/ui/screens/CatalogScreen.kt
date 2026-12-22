@@ -704,8 +704,11 @@ internal fun CatalogScreen(
                             val firstSection = when {
                                 continueWatching.isNotEmpty() -> "continue"
                                 watchlist.isNotEmpty() -> "watchlist"
+                                recentMovies.isNotEmpty() -> "recent-movies"
                                 movies.isNotEmpty() -> "movies"
+                                recentShows.isNotEmpty() -> "recent-shows"
                                 shows.isNotEmpty() -> "shows"
+                                recentArtists.isNotEmpty() -> "recent-music"
                                 artists.isNotEmpty() -> "music"
                                 else -> null
                             }
@@ -884,7 +887,11 @@ internal fun CatalogScreen(
                                                 onOpenShelf = { title, rowMovies -> onOpenMovieShelf(title, rowMovies, false) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = null,
-                                                isDefaultFocusRow = false,
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "recent-movies",
+                                                defaultFocusRequester = initialCatalogFocusRequester.takeIf {
+                                                    !restoringSelection && firstSection == "recent-movies"
+                                                },
+                                                firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-movies" },
                                                 isLiked = isLiked,
                                                 requestInitialFocus = automaticInitialFocusEnabled,
                                                 preview = preview,
@@ -942,7 +949,11 @@ internal fun CatalogScreen(
                                                 onOpenShow = { onOpenShow(it, null) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = null,
-                                                isDefaultFocusRow = false,
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "recent-shows",
+                                                defaultFocusRequester = initialCatalogFocusRequester.takeIf {
+                                                    !restoringSelection && firstSection == "recent-shows"
+                                                },
+                                                firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-shows" },
                                                 requestInitialFocus = automaticInitialFocusEnabled,
                                                 preview = preview,
                                                 expandedPreviewEntryKey = expandedPreviewEntryKey,
@@ -998,7 +1009,11 @@ internal fun CatalogScreen(
                                                 onOpenArtist = { onOpenArtist(it, null) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = null,
-                                                isDefaultFocusRow = false,
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "recent-music",
+                                                defaultFocusRequester = initialCatalogFocusRequester.takeIf {
+                                                    !restoringSelection && firstSection == "recent-music"
+                                                },
+                                                firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-music" },
                                                 requestInitialFocus = automaticInitialFocusEnabled,
                                                 preview = preview,
                                                 expandedPreviewEntryKey = expandedPreviewEntryKey,

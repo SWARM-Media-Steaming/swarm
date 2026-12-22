@@ -12,6 +12,8 @@ const { Interpreter, AA, Node, fromJson, ROKU } = require('./brs_eval');
 const PLAYER_FILES = [
   'source/SkipSegments.bs',
   'source/CatalogGrouping.bs',
+  'source/Artwork.bs',
+  'source/CatalogCards.bs',
   'components/screens/PlayerScreen.bs',
 ];
 
@@ -81,6 +83,8 @@ class PlayerHarness {
       const saved = this.watchState[fingerprint];
       return saved ? fromJson(saved) : null;
     });
+    // Rounded corners are a cosmetic platform effect.
+    interp.defineNative('Swarm.Theme.ShapeEffect', () => null);
     for (const file of PLAYER_FILES) interp.loadFile(file);
 
     this.appState = interp.nodeFactory('AppState');
@@ -90,15 +94,19 @@ class PlayerHarness {
 
     this.top = new Node(interp, 'PlayerScreen');
     this.buildChildren(this.top);
-    this.top.fields.set('appState', this.appState);
     const screenData = new AA();
     screenData.set('entry', fromJson(this.entryJson));
     if (this.resumePositionSecs !== undefined) screenData.set('resumePositionSecs', this.resumePositionSecs);
-    this.top.fields.set('screenData', screenData);
 
+    // Same order as a real Roku: init() runs first, then the screen's fields
+    // are assigned and their XML onChange handlers fire.
     this.m = new AA();
     this.m.set('top', this.top);
     interp.callByName('init', [], this.m);
+    this.top.fields.set('appState', this.appState);
+    interp.callByName('onAppStateSet', [], this.m);
+    this.top.fields.set('screenData', screenData);
+    interp.callByName('onScreenDataSet', [], this.m);
     this.video = this.node('video');
     return this;
   }
@@ -151,7 +159,7 @@ class PlayerHarness {
   completeNegotiation(result) {
     const tasks = this.negotiateTasks();
     if (!tasks.length) throw new Error('no negotiate task is running');
-    tasks[tasks.length - 1].platformSet('negotiateResult', fromJson({ ok: true, errorMessage: '', ...result }));
+    tasks[tasks.length - 1].platformSet('negotiateResult', fromJson({ ok: true, errorMessage: '', subtitles: [], ...result }));
     return this;
   }
 

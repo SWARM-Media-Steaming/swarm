@@ -195,8 +195,8 @@ fun main() {
         names(
             showsForBrowseAll(
                 listOf(
-                    episode("in", "Selected", "Shows"),
-                    episode("extra", "Bonus", "Shows", season = 0, episode = 1),
+                    episode("in", "Selected", BROWSE_ALL_SHOWS_TITLE),
+                    episode("extra", "Bonus", BROWSE_ALL_SHOWS_TITLE, season = 0, episode = 1),
                     episode("out", "Other", "Drama"),
                 ),
                 BROWSE_ALL_SHOWS_TITLE,

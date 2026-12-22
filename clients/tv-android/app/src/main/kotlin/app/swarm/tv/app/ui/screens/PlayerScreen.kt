@@ -666,9 +666,26 @@ internal fun playbackErrorContext(error: PlaybackException, player: Player): Str
 
 // Media3's own defaults (DEFAULT_BUFFER_FOR_PLAYBACK_MS = 2_500,
 // DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000) size these for a
-// real internet path; see the loopback-source comment on createPlayer().
+// real internet path. Our source is a same-device loopback proxy, so the two
+// cases are sized differently:
+// - Startup and seeks use a tiny buffer so the picture appears quickly.
+// - A rebuffer means the network path behind the proxy is not keeping up.
+//   Resuming on a sliver of video would stall again at once, so wait for more
+//   and trade rapid stop-start playback for fewer, longer pauses (#641).
 private const val LOOPBACK_BUFFER_FOR_PLAYBACK_MS = 500
-private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_000
+private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000
+
+/** The video player's buffering policy. Min/max stay at Media3's defaults
+ * since those bound steady-state memory use. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun loopbackLoadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
+    .setBufferDurationsMs(
+        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+        LOOPBACK_BUFFER_FOR_PLAYBACK_MS,
+        LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+    )
+    .build()
 
 // Media3's own default (AdaptiveTrackSelection.DEFAULT_MIN_DURATION_FOR_QUALITY_INCREASE_MS
 // = 10_000) let quality bounce back up after only ten seconds of recovered
@@ -774,24 +791,10 @@ private class VideoPlayerPool(context: Context) {
                 AdaptiveTrackSelection.DEFAULT_BANDWIDTH_FRACTION,
             ),
         )
-        // Same reasoning as the bandwidth estimate above: Media3's default
-        // LoadControl targets a 2.5s buffer-for-playback because it assumes
-        // an internet-latency source. Against a same-device loopback proxy
-        // that's pure added time-to-first-frame, so start playback almost as
-        // soon as the first segment lands; min/max buffer stay at Media3's
-        // defaults since those bound steady-state memory use, not startup.
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-                LOOPBACK_BUFFER_FOR_PLAYBACK_MS,
-                LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-            )
-            .build()
         return ExoPlayer.Builder(appContext)
             .setBandwidthMeter(bandwidthMeter)
             .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl)
+            .setLoadControl(loopbackLoadControl())
             .setMediaSourceFactory(serverOfflineMediaSourceFactory(appContext))
             // The native controller's rewind/fast-forward buttons use the
             // same 15-second step as the remote (#498).

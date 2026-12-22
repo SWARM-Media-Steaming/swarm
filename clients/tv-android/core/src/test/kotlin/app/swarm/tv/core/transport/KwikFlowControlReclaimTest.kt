@@ -6,6 +6,8 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.DatagramSocket
 import java.security.KeyStore
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.AfterEach
@@ -33,6 +35,7 @@ import tech.kwik.core.server.ServerConnector
 class KwikFlowControlReclaimTest {
     private var connector: ServerConnector? = null
     private var serverFingerprint: String = ""
+    private val bodyWritten = CountDownLatch(1)
 
     @BeforeEach
     fun setUp() {
@@ -96,6 +99,7 @@ class KwikFlowControlReclaimTest {
                     left -= n
                 }
             }
+            if (!tiny) bodyWritten.countDown()
         }
     }
 
@@ -107,6 +111,30 @@ class KwikFlowControlReclaimTest {
             buffer.write(b)
         }
         return buffer.toString(Charsets.UTF_8.name())
+    }
+
+    /**
+     * Issue #642: the server may only have one stream window in flight, so
+     * with kwik's 250 KB a transfer crawled at 250 KB per round trip. Nothing
+     * is read here, so the server finishes writing only if the window holds
+     * the whole body.
+     */
+    @Test
+    @Timeout(60)
+    fun `a response can arrive well ahead of the player reading it`() {
+        val port = startServer(bodyBytes = 1536 * 1024)
+        val client = TestIdentity.generate("client")
+        PeerQuicClient.connect(
+            host = "127.0.0.1",
+            port = port,
+            clientCertificate = client.certificate,
+            clientKey = client.privateKey,
+            expectedServerFingerprint = serverFingerprint,
+        ).use { peer ->
+            val response = peer.request("/segment/0")
+            assertTrue(bodyWritten.await(20, TimeUnit.SECONDS), "the server stalled on the stream window")
+            assertEquals(1536 * 1024, response.body.readBytes().size)
+        }
     }
 
     @Test

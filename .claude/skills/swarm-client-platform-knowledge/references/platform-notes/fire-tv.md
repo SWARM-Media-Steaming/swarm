@@ -87,14 +87,19 @@ kwik (the pure-JVM QUIC stack) has no public hook for these, so
 
 - **Read timeout:** kwik waits `Long.MAX_VALUE` for the next stream frame; the client
   sets `waitForNextFrameTimeout` to `STREAM_READ_TIMEOUT_MS`.
+- **Stream receive window (issue #642):** kwik's 250 KB per-stream default caps each
+  response at 250 KB per round trip (17 Mbps at 100 ms). The client asks for
+  `STREAM_RECEIVE_WINDOW_BYTES` (2 MiB) and a matching socket receive buffer. Measure
+  before changing either: `docs/reference/tv-throughput.md`.
 - **Flow-control leak on aborted streams (issue #556):** closing a response body before
   reading it to the end (every HLS seek drops segment streams) makes kwik discard the
   buffered bytes *without* returning their credit to the 2.5 MB connection window, and
   it removes the stream from its table so the server's in-flight bytes / RESET_STREAM
   are never accounted either. ~10 dropped streams starve the whole connection until the
   30s read timeout forces a reconnect ("server has gone offline"). `KwikFlowControlReclaimer`
-  credits the unread bytes at close and re-registers the stream so a later final size is
-  credited too; the connection window is also raised to 64 MB. Upgrading kwik alone does
+  credits the unread bytes at close and keeps the stream in the table (never removed
+  even briefly) so a later final size is credited too; the connection window is also
+  raised to 64 MB. Upgrading kwik alone does
   not fix it (0.12.4 has the same `abortReading`). Roku is unaffected: it speaks
   HTTP(S) over TCP, where closing a response releases its window with the socket.
   Regression test: `KwikFlowControlReclaimTest` (runs against kwik's own server in the

@@ -2280,10 +2280,31 @@ pub async fn handle_stream(
         Arc::clone(service.transcode_manager()),
         negotiated_session_id,
     );
-    write_response_header(&mut send, &resolved.header).await?;
-    let mut body = std::pin::pin!(stream_body(resolved, service));
-    while let Some(chunk) = futures_util::StreamExt::next(&mut body).await {
-        send.write_all(&chunk?).await?;
+    // Watch for the peer dropping the response while writing it, too. While
+    // the connection's send window is full a write only reports "blocked", not
+    // that the stream was stopped, and quinn may never wake it again. That
+    // would hold the stream's request slot and the peer's window until the
+    // connection ends (issue #642).
+    {
+        let send_response = async {
+            write_response_header(&mut send, &resolved.header).await?;
+            let mut body = std::pin::pin!(stream_body(resolved, service));
+            while let Some(chunk) = futures_util::StreamExt::next(&mut body).await {
+                send.write_all(&chunk?).await?;
+            }
+            Ok::<(), P2pError>(())
+        };
+        tokio::select! {
+            biased;
+            sent = send_response => sent?,
+            // Reported as the write error it cuts short. Returning drops
+            // `send`, which resets the stream.
+            stop = &mut stopped => return Err(match stop {
+                Ok(Some(code)) => quinn::WriteError::Stopped(code),
+                _ => quinn::WriteError::ClosedStream,
+            }
+            .into()),
+        }
     }
     send.finish().ok();
     if matches!(send.stopped().await, Ok(None)) {

@@ -3857,6 +3857,39 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_642_stream_window/Cargo.toml",
+        "--test",
+        "dropped_streams_release",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-642-dropped-streams-release",
+      "name": "Issue #642: the server lets go of every large response the TV drops",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_642_stream_window/Cargo.toml",
+          "tests/adversarial/security/issue_642_stream_window/Cargo.lock",
+          "tests/adversarial/security/issue_642_stream_window/tests/dropped_streams_release.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -10,10 +10,10 @@
  * removed from the stream table at that moment (our request side already
  * finished), so the bytes the server had in flight, and the RESET_STREAM that
  * reveals the final size, are ignored too. Each seek that drops an HLS segment
- * therefore burns up to a full stream window (250 KB) of the 2.5 MB
- * connection window for good; after ~10 of them the server cannot send a
- * single byte on any stream and every request stalls until the 30s read
- * timeout.
+ * therefore burns up to a full stream window (kwik's 250 KB) of its 2.5 MB
+ * connection window for good (more with the larger stream window below);
+ * after a few dozen of them the server cannot send a single byte on any stream
+ * and every request stalls until the 30s read timeout.
  *
  * Fix, by reflection (kwik exposes none of this), following the
  * [configureKwikStreamReadTimeout] pattern — every step is non-fatal, an
@@ -22,12 +22,16 @@
  *  1. [closeAndReclaim] snapshots `largestOffsetReceived`/`readOffset` under
  *     the stream's own receive lock, closes the stream, and credits the
  *     received-but-unread bytes to `StreamManager.updateConnectionFlowControl`.
- *  2. If the peer's final size is not yet known, the stream is put back in
- *     kwik's stream table so a late FIN / RESET_STREAM still reaches it
- *     (kwik records `finalSize` on a closed stream without counting the data).
- *     A periodic sweep then credits `finalSize - largestOffsetAtAbort`, which
- *     is exactly what the peer spent of its connection window on the stream,
- *     and drops the stream from the table again.
+ *  2. The close must not drop the stream from kwik's table, not even for a
+ *     moment: kwik's receiver thread acknowledges and discards frames for an
+ *     unknown stream, so a FIN or RESET_STREAM landing in that gap is never
+ *     sent again and its credit is lost. kwik only drops a bidirectional
+ *     stream once both sides are closed, so `outputClosed` is cleared first.
+ *  3. If the peer's final size is not yet known, the stream stays in the table
+ *     so a late FIN / RESET_STREAM still reaches it (kwik records `finalSize`
+ *     on a closed stream without counting the data). A periodic sweep then
+ *     credits `finalSize - largestOffsetAtAbort`, which is exactly what the
+ *     peer spent of its connection window on the stream, and drops it.
  *
  * The connection window is also raised ([raiseKwikConnectionWindow]) so that
  * any residual leak cannot starve a viewing session.
@@ -42,6 +46,16 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import tech.kwik.core.QuicStream
+
+/**
+ * Receive window for each response stream (issue #642). The server can have
+ * at most this much unacknowledged-by-reading data in flight on one stream, so
+ * a transfer tops out at this many bytes per round trip. kwik's default of
+ * 250 KB capped an HLS segment near 17 Mbps at a 100 ms round trip; 2 MiB
+ * keeps 40 Mbps up to about 400 ms. It is also the most kwik will buffer for
+ * one response the player has stopped reading.
+ */
+internal const val STREAM_RECEIVE_WINDOW_BYTES: Long = 2L * 1024 * 1024
 
 /**
  * Receive window requested for the whole connection. kwik's default is
@@ -109,7 +123,6 @@ internal class KwikFlowControlReclaimer {
     private class Pending(
         val stream: QuicStream,
         val input: Any,
-        val streamManager: Any,
         val streams: MutableMap<Any?, Any?>,
         val largestAtAbort: Long,
         val deadlineNanos: Long,
@@ -136,6 +149,11 @@ internal class KwikFlowControlReclaimer {
         var credit = 0L
         var largestAtAbort = -1L
         var finalSizeKnown = false
+        val table = runCatching { reflected.streamTable(reflected.streamManager(stream)) }.getOrNull()
+        if (table == null) {
+            input.close()
+            return
+        }
         val closeFailure: Throwable? = try {
             // addMonitor guards addDataFrom/read; holding it freezes
             // largestOffsetReceived and readOffset across the abort.
@@ -149,6 +167,8 @@ internal class KwikFlowControlReclaimer {
                 val alreadyClosed = reflected.closed.getBoolean(input) ||
                     reflected.reset.getBoolean(input) ||
                     reflected.aborted.getBoolean(input)
+                // Keeps the stream in the table across close(); see the header.
+                reflected.outputClosed.setBoolean(stream, false)
                 input.close()
                 if (!alreadyClosed) {
                     largestAtAbort = largest
@@ -167,25 +187,27 @@ internal class KwikFlowControlReclaimer {
         if (closeFailure != null) {
             // Reflection broke mid-way: make sure the stream is still closed.
             runCatching { input.close() }
+            table.remove(stream.streamId, stream)
             return
         }
+        // A stream that was already closed (largestAtAbort < 0) is either
+        // gone or still waiting on the sweep from its first close.
+        if (finalSizeKnown) table.remove(stream.streamId, stream)
         runCatching {
             if (credit > 0) reflected.credit(stream, credit)
-            if (largestAtAbort >= 0 && !finalSizeKnown) track(stream, reflected, largestAtAbort)
+            if (largestAtAbort >= 0 && !finalSizeKnown) track(stream, reflected, table, largestAtAbort)
         }
     }
 
-    private fun track(stream: QuicStream, reflected: Reflected, largestAtAbort: Long) {
-        val manager = reflected.streamManager(stream)
-        val streams = reflected.streamTable(manager)
-        // abortReading() removed the stream from the table; put it back so the
-        // server's late FIN / RESET_STREAM still reaches it and records its
-        // final size. A stream someone else already re-registered stays as is.
-        streams.putIfAbsent(stream.streamId, stream)
+    private fun track(
+        stream: QuicStream,
+        reflected: Reflected,
+        streams: MutableMap<Any?, Any?>,
+        largestAtAbort: Long,
+    ) {
         pending += Pending(
             stream = stream,
             input = stream.inputStream,
-            streamManager = manager,
             streams = streams,
             largestAtAbort = largestAtAbort,
             deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FLOW_CONTROL_RECLAIM_GIVE_UP_MS),
@@ -231,6 +253,7 @@ internal class KwikFlowControlReclaimer {
         val closed: Field,
         val reset: Field,
         val aborted: Field,
+        val outputClosed: Field,
         private val addMonitorField: Field,
         private val receiveBufferField: Field,
         private val readOffsetMethod: Method,
@@ -272,6 +295,7 @@ internal class KwikFlowControlReclaimer {
                     closed = findField(inputClass, "closed"),
                     reset = findField(inputClass, "reset"),
                     aborted = findField(inputClass, "aborted"),
+                    outputClosed = findField(streamClass, "outputClosed"),
                     addMonitorField = findField(inputClass, "addMonitor"),
                     receiveBufferField = receiveBufferField,
                     readOffsetMethod = findMethod(receiveBufferType, "readOffset"),

@@ -1,4 +1,6 @@
 use futures_util::StreamExt;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use swarm_core::capability::CapabilityProfile;
@@ -6,9 +8,13 @@ use swarm_core::peer::{
     AudioStreamInfo, ByteRange, MediaKind, PeerRequest, PlaybackMode, PlaybackPlan,
     PlaybackPreferences, VideoStreamInfo,
 };
-use swarm_media::serve::{stream_body, Body, MediaService};
+use swarm_media::serve::{accept_loop, stream_body, Body, MediaService};
 use swarm_media::store::{ArtworkKind, EntryRecord, Library, SubtitleRecord};
 use swarm_media::transcode::TranscodeConfig;
+use swarm_p2p::endpoint::{connect, listen, send_request};
+use swarm_p2p::identity::ensure_identity;
+use swarm_p2p::pin::AllowedPeers;
+use tokio::net::UdpSocket;
 
 fn request(path: String) -> PeerRequest {
     PeerRequest {
@@ -595,6 +601,141 @@ async fn stop_releases_the_reservation_so_a_retry_no_longer_needs_the_idle_timeo
 
     drop(service);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Issue #642: a TV that seeks drops responses while others are still being
+/// sent. While the connection's send window is full, a write blocked on a
+/// dropped stream is not told it was dropped and may never be woken, so the
+/// server has to watch for the drop itself. A relay that stops delivering to
+/// the TV holds that window full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_response_is_released_while_the_send_window_is_full() {
+    let root = std::env::temp_dir().join(format!("swarm-playback-dropped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let media_root = root.join("media");
+    std::fs::create_dir_all(&media_root).unwrap();
+    std::fs::write(media_root.join("segment.mkv"), vec![0u8; 2_500_000]).unwrap();
+    let library = Library::open(root.join("library.sqlite").to_str().unwrap())
+        .await
+        .unwrap();
+    let entry = EntryRecord {
+        entry_key: "0123456789abcdef01234567".into(),
+        relative_path: "segment.mkv".into(),
+        kind: MediaKind::Movie,
+        title: "Segment".into(),
+        size: 2_500_000,
+        modified_time: 0,
+        fingerprint: "fingerprint".into(),
+        artist: None,
+        album: None,
+        track_number: None,
+        show_title: None,
+        season: None,
+        episode: None,
+        year: None,
+        duration_secs: None,
+        video: None,
+        audio: None,
+        scraped_title: None,
+        episode_title: None,
+        genres: vec![],
+        artwork_version: 0,
+        cast: vec![],
+        overview: None,
+        rating: None,
+        community_rating: None,
+        community_rating_votes: None,
+        parent_entry_key: None,
+        extra_type: None,
+        extra_title: None,
+        extra_relative_path: None,
+        extra_category_path: None,
+        added_at_ms: None,
+    };
+    library.upsert(&entry).await.unwrap();
+    let service = Arc::new(MediaService::new(Arc::new(library), media_root));
+
+    let server = ensure_identity(&root.join("server")).unwrap();
+    let tv = ensure_identity(&root.join("tv")).unwrap();
+    let allowed = AllowedPeers::new();
+    allowed.insert(&tv.fingerprint);
+    let endpoint = listen("127.0.0.1:0".parse().unwrap(), &server, allowed).unwrap();
+    let (address, deliver) = relay(endpoint.local_addr().unwrap()).await;
+    tokio::spawn(accept_loop(endpoint, service));
+    let connection = connect(address, &tv, &server.fingerprint).await.unwrap();
+    let get = request(format!("/media/{}", entry.entry_key));
+
+    // Six unread responses, each sent as far as its own stream window allows.
+    let mut unread = Vec::new();
+    for _ in 0..6 {
+        unread.push(send_request(&connection, &get).await.unwrap().1);
+    }
+    let mut received = 0;
+    while connection.stats().udp_rx.bytes > received {
+        received = connection.stats().udp_rx.bytes;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Nothing more reaches the TV, so further responses fill the send window.
+    deliver.store(false, Ordering::SeqCst);
+    let mut more = Vec::new();
+    for _ in 0..16 {
+        let (mut send, recv) = connection.open_bi().await.unwrap();
+        let mut line = serde_json::to_vec(&get).unwrap();
+        line.push(b'\n');
+        send.write_all(&line).await.unwrap();
+        send.finish().unwrap();
+        more.push(recv);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for body in &mut unread {
+        body.stop(0u32.into()).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    deliver.store(true, Ordering::SeqCst);
+
+    let released = || connection.stats().frame_rx.reset_stream;
+    let waited = std::time::Instant::now();
+    while released() < 6 && waited.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        released() >= 6,
+        "the server let go of only {} of 6 dropped responses",
+        released()
+    );
+
+    connection.close(0u32.into(), b"done");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Forwards datagrams between one client and `server`. Clearing the returned
+/// flag loses everything the server sends.
+async fn relay(server: SocketAddr) -> (SocketAddr, Arc<AtomicBool>) {
+    let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    back.connect(server).await.unwrap();
+    let address = front.local_addr().unwrap();
+    let deliver = Arc::new(AtomicBool::new(true));
+    let delivering = Arc::clone(&deliver);
+    tokio::spawn(async move {
+        let (mut up, mut down) = (vec![0u8; 65_535], vec![0u8; 65_535]);
+        let mut client = None;
+        loop {
+            tokio::select! {
+                Ok((len, from)) = front.recv_from(&mut up) => {
+                    client = Some(from);
+                    let _ = back.send(&up[..len]).await;
+                }
+                Ok(len) = back.recv(&mut down) => {
+                    if let (Some(client), true) = (client, delivering.load(Ordering::SeqCst)) {
+                        let _ = front.send_to(&down[..len], client).await;
+                    }
+                }
+            }
+        }
+    });
+    (address, deliver)
 }
 
 /// `stream_body` exists specifically so an HTTP transport (unlike QUIC's

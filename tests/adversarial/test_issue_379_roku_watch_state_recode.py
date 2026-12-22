@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adversarial boundary tests for #379: Roku watch state show/season/episode
-fallback (Registry.bs GetWatchState/SetWatchState, SeasonsScreen.bs
-and PlayerScreen.bs resume lookups).
+fallback (Registry.bs GetWatchState/SetWatchState, CatalogScreen.bs
+resumePositionSecsFor).
 
 Issue #379 (an adversarial finding against #356) requires Roku watch state
 to survive a recode that changes a show's episode file fingerprint, the same
@@ -22,7 +22,7 @@ must resolve to the most recently updated one, pre-#379 legacy records
 (missing the identity keys entirely, not just null) must not spuriously
 match or crash, movies must never engage the fallback, and -- the
 cross-file invariant tying this delivery to #360/#363 -- CatalogGrouping's
-FirstEpisode() must never hand the resume lookups a
+FirstEpisode() must never hand CatalogScreen's resumePositionSecsFor() a
 season/episode pair that is invalid for a show that survived the Shows()
 preview-season filter, since GetWatchState's fallback path is only reachable
 through that call.
@@ -37,7 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "clients/tv-roku/src/source/Registry.bs"
-SEASONS_SCREEN = ROOT / "clients/tv-roku/src/components/screens/SeasonsScreen.bs"
+CATALOG_SCREEN = ROOT / "clients/tv-roku/src/components/screens/CatalogScreen.bs"
 PLAYER_SCREEN = ROOT / "clients/tv-roku/src/components/screens/PlayerScreen.bs"
 MOVIE_DETAIL_SCREEN = ROOT / "clients/tv-roku/src/components/screens/MovieDetailScreen.bs"
 
@@ -97,32 +97,16 @@ def assert_source_contract() -> None:
     if "showTitle <> invalid and season <> invalid and episode <> invalid" not in set_state:
         fail("SetWatchState must only persist the identity when all three fields are supplied")
 
-    seasons = SEASONS_SCREEN.read_text()
-    for kind, name, variable in (
-        ("function", "findResumeEpisode", "e"),
-        ("function", "episodeProgress", "entry"),
-        ("sub", "playEntry", "entry"),
-    ):
-        block = extract_block(seasons, kind, name, f"end {kind}")
-        lookup = (
-            f"GetWatchState({variable}.fingerprint, {variable}.show_title, "
-            f"{variable}.season, {variable}.episode)"
-        )
-        if lookup not in block:
-            fail(f"SeasonsScreen {name} must query GetWatchState with the episode's identity")
-        if name != "episodeProgress":
-            if "not saved.watched" not in block:
-                fail(f"SeasonsScreen {name} must not resume a watched episode via the identity fallback")
-            if "saved.positionSecs > 0.0" not in block:
-                fail(f"SeasonsScreen {name} must not resume a zero/negative saved position")
+    catalog = CATALOG_SCREEN.read_text()
+    if "GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)" not in catalog:
+        fail("CatalogScreen must query GetWatchState with the show's fingerprint and identity")
+    resume_fn = extract_block(catalog, "function", "resumePositionSecsFor", "end function")
+    if "not saved.watched" not in resume_fn:
+        fail("resumePositionSecsFor must not resume a watched episode via the identity fallback")
+    if "saved.positionSecs > 0.0" not in resume_fn:
+        fail("resumePositionSecsFor must not resume a zero/negative saved position")
 
     player = PLAYER_SCREEN.read_text()
-    resume_fn = extract_block(player, "function", "resumePositionSecsFor", "end function")
-    if "GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)" not in resume_fn:
-        fail("PlayerScreen must resume the next episode by fingerprint and identity")
-    if "not saved.watched" not in resume_fn or "saved.positionSecs > 0.0" not in resume_fn:
-        fail("PlayerScreen must not resume a watched or zero-position episode")
-
     if "SetWatchState(m.entry.fingerprint, absolutePosition, durationSecs, m.entry.show_title, m.entry.season, m.entry.episode)" not in player:
         fail("PlayerScreen must snapshot show_title/season/episode alongside every saved position")
 
@@ -198,7 +182,7 @@ def run_recode_fallback_cases() -> None:
     check("recode-fallback-finds-progress", resumed["positionSecs"], 600.0)
 
     # A watched episode must not silently "resume" a completed episode
-    # after a recode -- the screens' own watched/position>0 gate applies.
+    # after a recode -- CatalogScreen's own watched/position>0 gate applies.
     store2: dict = {}
     set_watch_state(store2, "fp-old", 1780.0, 1800.0, 1000, "Finished Show", 1, 1)
     entry = {"fingerprint": "fp-new", "show_title": "Finished Show", "season": 1, "episode": 1}
@@ -252,7 +236,7 @@ def run_first_episode_identity_invariant() -> None:
     """Cross-file invariant: any show group that survives CatalogGrouping's
     Shows() preview-season filter (#360/#363) must have FirstEpisode()
     return an episode with a real, non-invalid season/episode -- because
-    that pair is exactly what the screens' resume lookups feed
+    that pair is exactly what CatalogScreen.resumePositionSecsFor() feeds
     into GetWatchState's identity fallback. If either file regresses this
     independently, the fallback would silently degrade to fingerprint-only
     again (GetWatchState's own invalid-guard swallows it without error).

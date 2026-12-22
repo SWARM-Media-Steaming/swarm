@@ -83,7 +83,6 @@ fn write_file(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
 /// Peak for these fixtures is 1_000_000 bps (size*8/duration * 5/4).
 fn episode_entry(entry_key: &str, relative_path: &str, title: &str) -> EntryRecord {
     EntryRecord {
-        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind: MediaKind::Episode,
@@ -131,7 +130,6 @@ fn episode_entry(entry_key: &str, relative_path: &str, title: &str) -> EntryReco
 
 fn track_entry(entry_key: &str, relative_path: &str, title: &str) -> EntryRecord {
     EntryRecord {
-        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind: MediaKind::Track,

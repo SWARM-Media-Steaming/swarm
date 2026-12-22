@@ -104,15 +104,6 @@ def assert_catalog_search_establishes_overlay_focus_trap() -> None:
     print("ok CatalogScreen still disables canFocus on content under search")
 
 
-# Either form traps D-pad while the picker is open and restores it after. The
-# pause overlay must use the second (#497): forcing `canFocus = true` while
-# closed cascades onto row containers and steals focus from their cards.
-GATE = re.compile(
-    r"focusProperties\s*\{\s*(?:canFocus\s*=\s*!showProblemPicker"
-    r"|if\s*\(showProblemPicker\)\s*canFocus\s*=\s*false)\s*\}"
-)
-
-
 def _gated_column(host: str, host_name: str) -> tuple[str, str]:
     picker_idx = host.find("ProblemReportPicker(")
     if picker_idx == -1:
@@ -126,7 +117,11 @@ def _gated_column(host: str, host_name: str) -> tuple[str, str]:
     if "canFocus" in compose_call(host, picker_idx)[:400]:
         fail(f"{host_name} ProblemReportPicker itself disables canFocus")
 
-    gate = GATE.search(host)
+    gate = re.search(
+        r"focusProperties\s*\{[^}]*canFocus\s*=\s*!showProblemPicker[^}]*\}",
+        host,
+        re.DOTALL,
+    )
     if not gate:
         fail(
             f"{host_name} does not set focusProperties {{ canFocus = !showProblemPicker }} "
@@ -192,11 +187,11 @@ def assert_closed_picker_restores_host_focus() -> None:
     movie = function_body(read(MOVIE_DETAIL), "fun MovieDetailScreen(")
     pause = function_body(read(PLAYER), "private fun PauseOverlay(")
     for name, host in (("MovieDetailScreen", movie), ("PauseOverlay", pause)):
-        if not GATE.search(host):
+        if "canFocus = !showProblemPicker" not in host:
             fail(f"{name} does not restore canFocus when showProblemPicker is false")
         # A one-way canFocus = false with no restoration would strand the
         # detail/pause remote after dismiss.
-        if re.search(r"canFocus\s*=\s*false", GATE.sub("", host)):
+        if re.search(r"canFocus\s*=\s*false\s*(?!\s*\))", host) and "canFocus = !showProblemPicker" not in host:
             fail(f"{name} permanently disables canFocus instead of tying it to the picker")
     print("ok hosts restore D-pad on covered controls after the picker closes")
 

@@ -21,11 +21,6 @@ const ROKU = path.join(ROOT, 'clients', 'tv-roku');
 
 function loadBrighterscript() {
   const modPath = path.join(ROKU, 'node_modules', 'brighterscript');
-  // A fresh checkout has not installed the Roku project's locked dependencies.
-  if (!require('node:fs').existsSync(path.join(modPath, 'package.json'))) {
-    require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-      { cwd: ROKU, stdio: 'inherit' });
-  }
   try {
     return require(modPath);
   } catch (error) {
@@ -106,7 +101,7 @@ const GROUP_FIELDS = {
   scale: 'array',
 };
 const NODE_FIELDS = {
-  Group: { ...GROUP_FIELDS, clippingRect: 'array' },
+  Group: { ...GROUP_FIELDS },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
   Label: {
     ...GROUP_FIELDS,
@@ -119,7 +114,6 @@ const NODE_FIELDS = {
     wrap: 'boolean',
     numLines: 'integer',
     maxLines: 'integer',
-    font: 'any',
   },
   Video: {
     ...GROUP_FIELDS,
@@ -144,11 +138,9 @@ const NODE_FIELDS = {
     isPressed: 'boolean',
     isEnabled: 'boolean',
   },
-  Poster: { ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
   ContentNode: null, // ContentNode accepts arbitrary content meta-data.
   PlaybackTask: {
     id: 'string',
-    cancelRequested: 'boolean',
     control: 'string',
     state: 'string',
     functionName: 'string',
@@ -821,14 +813,6 @@ class Interpreter {
       switch (lower) {
         case 'findnode':
           return target.findNode(args[0]);
-        case 'appendchild':
-          target.children.push(args[0]);
-          return true;
-        case 'getchildcount':
-          return target.children.length;
-        case 'removechildrenindex':
-          target.children.splice(args[1], args[0]);
-          return true;
         case 'observefield': {
           const key = String(args[0]).toLowerCase();
           if (target.fieldType(args[0]) === undefined) {

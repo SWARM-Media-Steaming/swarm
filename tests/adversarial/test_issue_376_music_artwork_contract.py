@@ -72,27 +72,28 @@ def require(condition: bool, message: str) -> None:
 
 def assert_tv_clients_request_music_cover() -> None:
     source = read(VIEW_MODEL)
-    def declaration(signature: str) -> str:
-        start = source.find(signature)
-        require(start != -1, f"missing `{signature}`")
-        return " ".join(source[start : source.find("\n\n", start)].split())
-
-    art_url = " ".join(function_body(source, "private fun artUrl(").split())
+    artwork_url = function_body(source, "fun artworkUrl(")
     require(
-        '"/art/${copy.entryKey}/$kind?v=${copy.artworkEtag}$size"' in art_url,
+        'MediaKind.TRACK)"cover"' in artwork_url.replace(" ", ""),
+        "Fire TV catalog cards must request kind=cover for tracks",
+    )
+    require(
+        "/art/${entry.entry.entryKey}/$kind" in artwork_url,
         "Fire TV catalog cards must hit /art/{entry_key}/{kind}",
     )
-    require('"&w=$it"' in art_url, "a requested width must be sent as the w query parameter")
-
-    cover = 'if (entry.entry.kind == MediaKind.TRACK) "cover" else "poster"'
     require(
-        f"artUrl(entry, {cover}, 320)" in declaration("fun artworkUrl("),
-        "Fire TV catalog cards must request kind=cover for tracks at shelf width w=320; "
-        "that query must still go through the same art() resolver",
+        "w=320" in artwork_url,
+        "Fire TV catalog cards request shelf covers with w=320; that query must still go through the same art() resolver",
+    )
+
+    full = function_body(source, "fun fullArtworkUrl(")
+    require(
+        'MediaKind.TRACK)"cover"' in full.replace(" ", ""),
+        "now-playing/detail artwork must request kind=cover for tracks",
     )
     require(
-        declaration("fun fullArtworkUrl(").endswith(f"artUrl(entry, {cover})"),
-        "now-playing/detail artwork must request the no-thumbnail kind=cover form for tracks",
+        "w=320" not in full,
+        "full cover URL is the no-thumbnail /art/{key}/cover form used on now-playing",
     )
 
     roku = read(ROKU_ARTWORK)

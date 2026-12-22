@@ -27,7 +27,6 @@ fn cryptkeeper_spinoff_season_six_titles_are_not_rewritten() {
 fn record(show: Option<&str>, season: u32, episode: u32, stored: &str) -> EntryRecord {
     let label = show.unwrap_or("untitled");
     EntryRecord {
-        added_at_ms: None,
         entry_key: format!("{label}-{season}-{episode}"),
         relative_path: format!("{label}/Season {season:02}/{label} S{season:02}E{episode:02}.mkv"),
         kind: MediaKind::Episode,

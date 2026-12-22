@@ -49,7 +49,6 @@ const OLD_TMDB_S06: [&str; 13] = [
 
 fn record(show: &str, season: u32, episode: u32, stored: &str) -> EntryRecord {
     EntryRecord {
-        added_at_ms: None,
         entry_key: format!("{show}-{season}-{episode}"),
         relative_path: format!("{show}/Season {season:02}/{show} S{season:02}E{episode:02}.mkv"),
         kind: MediaKind::Episode,

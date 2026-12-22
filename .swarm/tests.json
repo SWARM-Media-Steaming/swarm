@@ -894,8 +894,6 @@
     },
     {
       "command": [
-        "python3",
-        "tests/adversarial/with_ffmpeg.py",
         "cargo",
         "test",
         "--manifest-path",
@@ -916,18 +914,13 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "cargo",
-          "python3",
-          "node",
-          "npm"
+          "cargo"
         ],
         "files": [
           "tests/adversarial/next_episode_crash/Cargo.toml",
           "tests/adversarial/next_episode_crash/tests/issue_358_next_episode_crash.rs",
           "crates/swarm-media/src/transcode.rs",
-          "crates/swarm-media/src/serve.rs",
-          "tests/adversarial/with_ffmpeg.py",
-          "tests/adversarial/ffmpeg_tools/package-lock.json"
+          "crates/swarm-media/src/serve.rs"
         ],
         "mounts": [],
         "servers": []
@@ -967,8 +960,6 @@
     },
     {
       "command": [
-        "python3",
-        "tests/adversarial/with_ffmpeg.py",
         "cargo",
         "test",
         "--manifest-path",
@@ -990,18 +981,14 @@
         "devices": [],
         "executables": [
           "cargo",
-          "python3",
-          "node",
-          "npm"
+          "ffmpeg"
         ],
         "files": [
           "tests/adversarial/active_playback_retry/Cargo.toml",
           "tests/adversarial/active_playback_retry/tests/issue_389_active_playback_retry.rs",
           "crates/swarm-media/src/transcode.rs",
           "crates/swarm-media/src/serve.rs",
-          "crates/swarm-media/tests/playback.rs",
-          "tests/adversarial/with_ffmpeg.py",
-          "tests/adversarial/ffmpeg_tools/package-lock.json"
+          "crates/swarm-media/tests/playback.rs"
         ],
         "mounts": [],
         "servers": []
@@ -1348,7 +1335,7 @@
           "tests/roku_catalog_grouping.py",
           "clients/tv-roku/src/source/Registry.bs",
           "clients/tv-roku/src/source/CatalogGrouping.bs",
-          "clients/tv-roku/src/components/screens/SeasonsScreen.bs",
+          "clients/tv-roku/src/components/screens/CatalogScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/MovieDetailScreen.bs"
         ],
@@ -1871,9 +1858,7 @@
         ],
         "files": [
           "tests/adversarial/test_issue_443_skip_seek_coalescing.py",
-          "tests/adversarial/Issue443SeekCoalescingDriver.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScrub.kt"
+          "tests/adversarial/Issue443SeekCoalescingDriver.kt"
         ],
         "mounts": [],
         "servers": []
@@ -2584,14 +2569,13 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "node",
-          "npm"
+          "node"
         ],
         "files": [
           "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js",
           "tests/adversarial/issue_536_roku/player_harness.js",
           "tests/adversarial/issue_536_roku/brs_eval.js",
-          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/node_modules/brighterscript/package.json",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.xml",
           "clients/tv-roku/src/source/SkipSegments.bs",
@@ -3425,8 +3409,6 @@
     },
     {
       "command": [
-        "python3",
-        "tests/adversarial/with_postgres.py",
         "cargo",
         "test",
         "--locked",
@@ -3446,9 +3428,7 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "cargo",
-          "python3",
-          "docker"
+          "cargo"
         ],
         "files": [
           "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
@@ -3457,8 +3437,7 @@
           "apps/stun-server/src/routes/demo.rs",
           "apps/stun-server/src/routes/managed.rs",
           "apps/stun-server/src/routes/devices.rs",
-          "apps/stun-server/src/routes/swarms.rs",
-          "tests/adversarial/with_postgres.py"
+          "apps/stun-server/src/routes/swarms.rs"
         ],
         "mounts": [],
         "servers": []
@@ -3467,8 +3446,6 @@
     },
     {
       "command": [
-        "python3",
-        "tests/adversarial/with_postgres.py",
         "env",
         "SWARM_TEST_KEEP_SCRATCH=1",
         "cargo",
@@ -3491,9 +3468,7 @@
         "devices": [],
         "executables": [
           "env",
-          "cargo",
-          "python3",
-          "docker"
+          "cargo"
         ],
         "files": [
           "tests/adversarial/security/issue_612_demo_isolation/Cargo.toml",
@@ -3503,8 +3478,7 @@
           "apps/stun-server/src/config.rs",
           "apps/stun-server/src/routes/demo.rs",
           "apps/stun-server/src/routes/managed.rs",
-          "apps/stun-server/src/routes/swarms.rs",
-          "tests/adversarial/with_postgres.py"
+          "apps/stun-server/src/routes/swarms.rs"
         ],
         "mounts": [],
         "servers": []
@@ -3605,8 +3579,6 @@
     {
       "command": [
         "python3",
-        "tests/adversarial/with_ffmpeg.py",
-        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py"
       ],
@@ -3620,14 +3592,12 @@
         "devices": [],
         "executables": [
           "python3",
-          "node",
-          "npm"
+          "ffmpeg",
+          "ffprobe"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_video_conversion_boundaries.py",
-          "deploy/demo/publish_content.py",
-          "tests/adversarial/with_ffmpeg.py",
-          "tests/adversarial/ffmpeg_tools/package-lock.json"
+          "deploy/demo/publish_content.py"
         ],
         "mounts": [],
         "servers": []
@@ -3665,8 +3635,6 @@
     {
       "command": [
         "python3",
-        "tests/adversarial/with_ffmpeg.py",
-        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py"
       ],
@@ -3680,16 +3648,14 @@
         "devices": [],
         "executables": [
           "python3",
-          "node",
-          "npm"
+          "ffmpeg",
+          "ffprobe"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_conversion_fits_tv_direct_play.py",
           "deploy/demo/publish_content.py",
           "crates/swarm-core/src/capability.rs",
-          "clients/tv-roku/src/source/Capability.bs",
-          "tests/adversarial/with_ffmpeg.py",
-          "tests/adversarial/ffmpeg_tools/package-lock.json"
+          "clients/tv-roku/src/source/Capability.bs"
         ],
         "mounts": [],
         "servers": []
@@ -3766,8 +3732,6 @@
     {
       "command": [
         "python3",
-        "tests/adversarial/with_ffmpeg.py",
-        "python3",
         "-B",
         "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py"
       ],
@@ -3781,16 +3745,14 @@
         "devices": [],
         "executables": [
           "python3",
-          "node",
-          "npm"
+          "ffmpeg",
+          "ffprobe"
         ],
         "files": [
           "tests/adversarial/issue_614_demo/test_conversion_accepts_a_fitting_h264_source.py",
           "deploy/demo/publish_content.py",
           "crates/swarm-core/src/capability.rs",
-          "crates/swarm-media/src/transcode.rs",
-          "tests/adversarial/with_ffmpeg.py",
-          "tests/adversarial/ffmpeg_tools/package-lock.json"
+          "crates/swarm-media/src/transcode.rs"
         ],
         "mounts": [],
         "servers": []

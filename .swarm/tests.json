@@ -1789,6 +1789,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nfrom pathlib import Path\n# SWARM needs -fps_mode (FFmpeg 5.1+): use the machine's tools if they can, else pinned builds.\nprobe = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=size=64x64:rate=30', '-frames:v', '1', '-c:v', 'libx264', '-fps_mode', 'cfr', '-f', 'null', '-']\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe') and s.run(['ffmpeg', *probe], capture_output=True).returncode == 0):\n    root = Path(os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg').resolve()\n    final = root / 'ffmpeg-7.1'\n    if not (final / 'bin').is_dir():\n        tmp = root / ('ffmpeg-7.1.tmp-%d' % os.getpid())\n        shutil.rmtree(tmp, ignore_errors=True)\n        s.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--only-binary=:all:', '--target', str(tmp / 'py'), 'imageio-ffmpeg==0.6.0'])\n        s.check_call([shutil.which('npm') or 'npm', 'install', '--prefix', str(tmp / 'node'), '--no-audit', '--no-fund', '@ffprobe-installer/ffprobe@2.1.2'])\n        ffprobe = s.check_output(['node', '-p', \"require('@ffprobe-installer/ffprobe').path\"], cwd=tmp / 'node', text=True).strip()\n        (tmp / 'bin').mkdir()\n        for name, source in (('ffmpeg', next((tmp / 'py/imageio_ffmpeg/binaries').glob('ffmpeg-*'))), ('ffprobe', ffprobe)):\n            target = tmp / 'bin' / (name + ('.exe' if os.name == 'nt' else ''))\n            shutil.copyfile(source, target)\n            target.chmod(0o755)\n        try:\n            tmp.rename(final)\n        except OSError:\n            # A suite running at the same time installed it first.\n            if not (final / 'bin').is_dir():\n                raise\n            shutil.rmtree(tmp, ignore_errors=True)\n    os.environ['PATH'] = os.pathsep.join([str(final / 'bin'), os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -1810,8 +1813,9 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg",
-          "ffprobe"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/vfr_audio_video_sync_442/Cargo.toml",
@@ -3356,6 +3360,9 @@
     },
     {
       "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys\nfrom pathlib import Path\n# SWARM needs -fps_mode (FFmpeg 5.1+): use the machine's tools if they can, else pinned builds.\nprobe = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=size=64x64:rate=30', '-frames:v', '1', '-c:v', 'libx264', '-fps_mode', 'cfr', '-f', 'null', '-']\nif not (shutil.which('ffmpeg') and shutil.which('ffprobe') and s.run(['ffmpeg', *probe], capture_output=True).returncode == 0):\n    root = Path(os.environ.get('SWARM_TEST_TOOLS_DIR') or 'target/adversarial-ffmpeg').resolve()\n    final = root / 'ffmpeg-7.1'\n    if not (final / 'bin').is_dir():\n        tmp = root / ('ffmpeg-7.1.tmp-%d' % os.getpid())\n        shutil.rmtree(tmp, ignore_errors=True)\n        s.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--only-binary=:all:', '--target', str(tmp / 'py'), 'imageio-ffmpeg==0.6.0'])\n        s.check_call([shutil.which('npm') or 'npm', 'install', '--prefix', str(tmp / 'node'), '--no-audit', '--no-fund', '@ffprobe-installer/ffprobe@2.1.2'])\n        ffprobe = s.check_output(['node', '-p', \"require('@ffprobe-installer/ffprobe').path\"], cwd=tmp / 'node', text=True).strip()\n        (tmp / 'bin').mkdir()\n        for name, source in (('ffmpeg', next((tmp / 'py/imageio_ffmpeg/binaries').glob('ffmpeg-*'))), ('ffprobe', ffprobe)):\n            target = tmp / 'bin' / (name + ('.exe' if os.name == 'nt' else ''))\n            shutil.copyfile(source, target)\n            target.chmod(0o755)\n        try:\n            tmp.rename(final)\n        except OSError:\n            # A suite running at the same time installed it first.\n            if not (final / 'bin').is_dir():\n                raise\n            shutil.rmtree(tmp, ignore_errors=True)\n    os.environ['PATH'] = os.pathsep.join([str(final / 'bin'), os.environ.get('PATH', '')])\nsys.exit(s.call(sys.argv[1:]))\n",
         "cargo",
         "test",
         "--manifest-path",
@@ -3375,7 +3382,9 @@
         "devices": [],
         "executables": [
           "cargo",
-          "ffmpeg"
+          "python3",
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/issue_593_inflight_transcode/Cargo.toml",

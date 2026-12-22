@@ -115,6 +115,7 @@ fn video_entry(
     season: Option<u32>,
 ) -> EntryRecord {
     EntryRecord {
+        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind,
@@ -162,6 +163,7 @@ fn video_entry(
 
 fn track_entry(entry_key: &str, relative_path: &str, title: &str) -> EntryRecord {
     EntryRecord {
+        added_at_ms: None,
         entry_key: entry_key.into(),
         relative_path: relative_path.into(),
         kind: MediaKind::Track,

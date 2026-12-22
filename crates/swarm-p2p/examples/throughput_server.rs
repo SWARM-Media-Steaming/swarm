@@ -122,12 +122,23 @@ async fn serve_stream(
         content_range: None,
         etag: None,
     };
-    write_response_header(&mut send, &header).await?;
-    let mut left = header.len;
-    while left > 0 {
-        let take = left.min(CHUNK.len() as u64) as usize;
-        send.write_all(&CHUNK[..take]).await?;
-        left -= take as u64;
+    // Like the media server, give up as soon as the client drops the
+    // response: a blocked write is not always told.
+    let stopped = send.stopped();
+    let send_response = async {
+        write_response_header(&mut send, &header).await?;
+        let mut left = header.len;
+        while left > 0 {
+            let take = left.min(CHUNK.len() as u64) as usize;
+            send.write_all(&CHUNK[..take]).await?;
+            left -= take as u64;
+        }
+        Ok::<(), Failure>(())
+    };
+    tokio::select! {
+        biased;
+        sent = send_response => sent?,
+        _ = stopped => return Ok(()),
     }
     send.finish()?;
     let _ = send.stopped().await;

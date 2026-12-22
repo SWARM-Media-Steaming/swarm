@@ -12,6 +12,12 @@ trip: about 17 Mbps at 100 ms. The app now asks for 2 MiB per stream and a
 socket receive buffer to match. Encryption, peer pinning and the server's QUIC
 settings are unchanged, and an older app keeps its old limit.
 
+The wider window lets a few responses fill the server's send window, where a
+blocked write is not told that the app dropped its response. The server now
+watches for that itself. A server without this change can leave dropped
+responses stuck, until the app reconnects, when five or more large ones run at
+once.
+
 ## Bench measurements
 
 One computer, loopback, a Java runtime instead of a TV, 20 responses of 2.5 MB
@@ -25,6 +31,9 @@ through the loopback proxy, with the round-trip time added by a relay:
 
 The low 20 ms results come from a single lost packet making the server back off.
 A 250 KB window never sent enough at once to lose one.
+
+At 100 ms, a few proxied runs (3 of 20) measured about 23 Mbps instead of 74,
+both with and without the server change below. The cause is not known.
 
 ## Not yet measured on a TV
 

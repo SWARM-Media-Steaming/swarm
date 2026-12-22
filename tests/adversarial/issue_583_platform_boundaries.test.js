@@ -6,10 +6,10 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHash, createHmac } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { CookieJar, JSDOM } = require('../../apps/server/ui/test/node_modules/jsdom');
+const { CookieJar, JSDOM } = require('./ui_test_jsdom');
+const { startPostgres } = require('./ui_test_postgres');
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');
@@ -45,14 +45,13 @@ async function start(t) {
       ?.executable;
     assert.ok(binary, 'Cargo built the hosted application');
   }
-  const scratch = fs.mkdtempSync(path.join(root, 'ZzTemp583boundary'));
-  const database = path.join(scratch, 'local.sqlite');
+  const database = await startPostgres(t);
   const server = spawn(binary, [], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
       RUST_LOG: 'info,sqlx=warn',
-      SWARM_DATABASE_PATH: database,
+      SWARM_DATABASE_URL: database.url,
       SWARM_HTTP_BIND: '127.0.0.1:0',
       SWARM_REFLECTOR_PORTS: '',
       SWARM_STATIC_DIR: staticDir,
@@ -68,7 +67,6 @@ async function start(t) {
   t.after(async () => {
     server.kill();
     await stopped;
-    fs.rmSync(scratch, { recursive: true });
   });
   const address = await waitFor(
     () => log.match(/bind=(127\.0\.0\.1:\d+)\b/)?.[1],
@@ -120,15 +118,10 @@ async function enrollableServer(t) {
   const desktop = browser(base);
   await owner.json(account + '/auth/register', 'POST', ownerCredentials);
   const verification = 'fixture verification link';
-  const db = new DatabaseSync(database);
-  try {
-    assert.equal(db.prepare(
-      "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
-      "SELECT ?, id, 'verify', ? FROM users WHERE email = ?",
-    ).run(hash(verification), now() + 60, ownerCredentials.email).changes, 1);
-  } finally {
-    db.close();
-  }
+  assert.equal(database.sql(
+    "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) " +
+    `SELECT '${hash(verification)}', id, 'verify', ${now() + 60} FROM users WHERE email = '${ownerCredentials.email}'`,
+  ), 'INSERT 0 1');
   await owner.json(account + '/auth/verify', 'POST', { token: verification });
   const swarm = '01'.repeat(32);
   const claim = '02'.repeat(32);

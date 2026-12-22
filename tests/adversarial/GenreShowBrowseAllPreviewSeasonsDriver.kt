@@ -1,4 +1,3 @@
-import app.swarm.tv.app.data.BROWSE_ALL_SHOWS_TITLE
 import app.swarm.tv.app.data.showsForBrowseAll
 import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.catalog.MergedEntry
@@ -199,7 +198,7 @@ fun main() {
                     episode("extra", "Bonus", "Shows", season = 0, episode = 1),
                     episode("out", "Other", "Drama"),
                 ),
-                BROWSE_ALL_SHOWS_TITLE,
+                "Shows",
             ),
         ),
         listOf("Selected"),

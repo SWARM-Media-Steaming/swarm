@@ -1,5 +1,3 @@
-import app.swarm.tv.app.data.BROWSE_ALL_MUSIC_TITLE
-import app.swarm.tv.app.data.BROWSE_ALL_SHOWS_TITLE
 import app.swarm.tv.app.data.artistsForBrowseAll
 import app.swarm.tv.app.data.showsForBrowseAll
 import app.swarm.tv.core.catalog.ArtistGroup
@@ -164,7 +162,7 @@ fun main() {
     // A user genre spelled "Music" is still that genre, not the Music row.
     check(
         "genre-named-Music-does-not-widen-to-the-whole-kind",
-        albumsOf(nestedArtists(afterArtistDelta, BROWSE_ALL_MUSIC_TITLE), "Miles"),
+        albumsOf(nestedArtists(afterArtistDelta, "Music"), "Miles"),
         listOf("Music Label"),
     )
 
@@ -238,7 +236,7 @@ fun main() {
     )
     check(
         "genre-named-Shows-does-not-widen-to-the-whole-kind",
-        showsNamed(nestedShows(afterShowDelta, BROWSE_ALL_SHOWS_TITLE)),
+        showsNamed(nestedShows(afterShowDelta, "Shows")),
         listOf("Selected"),
     )
 

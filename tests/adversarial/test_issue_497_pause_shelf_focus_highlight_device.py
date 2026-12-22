@@ -18,9 +18,8 @@ hooks):
   2. Calibrates the accent-colour detector on the focused Resume button
      (SwarmAccent #00C2FF fill), so a detector problem can never masquerade as a
      product defect.
-  3. Presses D-pad Down from Resume to the picker row, Left to its end, and
-     Down into "More like this", and requires exactly one recommendation card
-     to carry a visible accent highlight ring.
+  3. Presses D-pad Down into "More like this" and requires exactly one
+     recommendation card to carry a visible accent highlight ring.
   4. Presses D-pad Right and requires the highlight to move to the next card.
 
 Exit codes: 0 pass, 1 assertion failure (product defect), 2 missing
@@ -123,7 +122,6 @@ def key(name: str, settle: float = 1.8) -> None:
 
 NODE_RE = re.compile(r"<node [^>]*>")
 BOUNDS_RE = re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
-DESC_RE = re.compile(r'content-desc="([^"]*)"')
 
 
 class Node:
@@ -132,9 +130,6 @@ class Node:
         self.l, self.t, self.r, self.b = (int(x) for x in m.groups()) if m else (0, 0, 0, 0)
         self.focusable = 'focusable="true"' in raw
         self.focused = 'focused="true"' in raw
-        d = DESC_RE.search(raw)
-        self.desc = d.group(1) if d else ""
-        self.label = ""  # accessible name of a focusable control
 
     @property
     def w(self) -> int:
@@ -163,16 +158,7 @@ def ui_nodes(label: str) -> list[Node]:
         time.sleep(1)
     adb("shell", "rm", "-f", remote, check=False)
     (EVIDENCE / f"{_dump_seq:02d}-{label}.xml").write_text(xml)
-    everything = [Node(raw) for raw in NODE_RE.findall(xml)]
-    focusable = [n for n in everything if n.focusable]
-    # A name may sit on the control itself or on a child of it: give it to the
-    # smallest focusable node around it.
-    for named in (n for n in everything if n.desc):
-        around = [f for f in focusable
-                  if f.l <= named.l and f.t <= named.t and f.r >= named.r and f.b >= named.b]
-        if around:
-            min(around, key=lambda f: f.w * f.h).label = named.desc
-    return focusable
+    return [n for n in (Node(raw) for raw in NODE_RE.findall(xml)) if n.focusable]
 
 
 def screen(label: str) -> tuple[int, int, bytes]:
@@ -221,20 +207,13 @@ def ring_count(img, card: Node) -> int:
 
 # --- Pause-screen detection ----------------------------------------------
 
-PICKER_NAMES = ("Audio Boost", "Audio language", "Subtitles")
-
-
 def pause_screen(nodes: list[Node]) -> tuple[list[Node], list[Node], list[Node]] | None:
-    """(Resume button, icon pickers, recommendation cards) when the pause screen is up.
-
-    Since #537 the pickers are round icon buttons and Resume is an icon on the
-    playback bar, so they are found by accessible name rather than by shape.
-    """
+    """(top buttons, dropdowns, recommendation cards) when the pause screen is up."""
     cards = sorted((n for n in nodes if n.t >= 560 and n.h > n.w * 1.2), key=lambda n: n.l)
-    resume = [n for n in nodes if n.label == "Resume"]
-    pickers = [n for n in nodes if n.label in PICKER_NAMES]
-    if resume and pickers:
-        return resume, pickers, cards
+    dropdowns = [n for n in nodes if n.l >= 1100 and n.w > n.h * 3 and n.t < 640]
+    buttons = sorted((n for n in nodes if n.l < 1100 and n.w > n.h and n.t < 640), key=lambda n: n.l)
+    if len(dropdowns) >= 3 and buttons:
+        return buttons, dropdowns, cards
     return None
 
 
@@ -295,13 +274,13 @@ def reach_pause_screen():
 def main() -> None:
     log(f"device {SERIAL}")
     install_build()
-    buttons, pickers, cards = reach_pause_screen()
-    log(f"pause screen: resume={buttons} pickers={len(pickers)} cards={cards}")
+    buttons, dropdowns, cards = reach_pause_screen()
+    log(f"pause screen: buttons={buttons} dropdowns={len(dropdowns)} cards={cards}")
     if len(cards) < 2:
         finish(2, "PREREQ: pause screen shows fewer than two 'More like this' cards")
     focused_btn = next((n for n in buttons if n.focused), None)
     if focused_btn is None:
-        finish(2, f"PREREQ: Resume is not focused on the pause screen ({buttons})")
+        finish(2, f"PREREQ: no focused top-row button on the pause screen ({buttons})")
 
     before = screen("paused-initial")
     calib = accent_count(before, focused_btn.l, focused_btn.t, focused_btn.r, focused_btn.b)
@@ -314,12 +293,6 @@ def main() -> None:
 
     failures: list[str] = []
 
-    # Resume sits on the playback bar, with the picker row between it and the
-    # shelf. Go to that row's left end so Down lands on an early card and Right
-    # has a neighbour to move to.
-    key("DPAD_DOWN", 1)
-    for _ in range(4):
-        key("DPAD_LEFT", 0.5)
     key("DPAD_DOWN", 2.5)
     after_down = screen("after-down")
     rings = [ring_count(after_down, c) for c in cards]

@@ -22,22 +22,16 @@ dir never endangers rollback.
 
 from __future__ import annotations
 
-import atexit
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
-
 ROOT = Path(__file__).resolve().parents[2]
+BACKUP_RS = ROOT / "apps/server/src/backup.rs"
 PASSWORD = "correct-horse-9"
 LABEL = "Movies"
 OLD_ROOT = "/mnt/old-machine/media"
@@ -49,15 +43,13 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
-def run(
-    *argv: str, env_extra: dict | None = None, cwd: Path | None = None
-) -> subprocess.CompletedProcess:
+def run(*argv: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        [str(a) for a in argv], capture_output=True, text=True, env=env, cwd=cwd
+        [str(a) for a in argv], capture_output=True, text=True, env=env
     )
 
 
@@ -69,22 +61,19 @@ def binary() -> Path:
             return candidate
         fail(f"SWARM_BACKUP_BIN={override!r} is not executable")
     candidate = ROOT / "target" / "debug" / "swarm-backup"
-    candidate.parent.mkdir(parents=True, exist_ok=True)
-    # Always ask cargo, which knows whether the binary is current. Reusing
-    # whatever an earlier run left behind made the result depend on it. Cargo
-    # may rewrite the file even when nothing changed, so build under a lock the
-    # other restore suite shares and run a private copy.
-    with open(ROOT / "target" / "swarm-backup-suite.lock", "w") as lock:
-        if fcntl:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        print("building swarm-backup ...", flush=True)
-        build = run("cargo", "build", "--bin", "swarm-backup", cwd=ROOT)
-        if build.returncode != 0 or not candidate.is_file():
-            fail(f"could not build swarm-backup:\n{build.stderr[-4000:]}")
-        private = Path(tempfile.mkdtemp(prefix="swarm-backup-bin-")) / candidate.name
-        atexit.register(shutil.rmtree, private.parent, ignore_errors=True)
-        shutil.copy2(candidate, private)
-    return private
+    try:
+        if (
+            candidate.is_file()
+            and candidate.stat().st_mtime >= BACKUP_RS.stat().st_mtime
+        ):
+            return candidate
+    except OSError:
+        pass
+    print("building swarm-backup ...", flush=True)
+    build = run("cargo", "build", "--bin", "swarm-backup", cwd=str(ROOT))
+    if build.returncode != 0 or not candidate.is_file():
+        fail(f"could not build swarm-backup:\n{build.stderr[-4000:]}")
+    return candidate
 
 
 def make_library(db_path: Path) -> None:

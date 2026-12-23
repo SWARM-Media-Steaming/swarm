@@ -16,6 +16,9 @@ and reflector service lives in `apps/stun-server`.
 - For slow streaming to a TV, measure with the
   [TV transport throughput reference](docs/reference/tv-throughput.md) before
   changing QUIC settings.
+- Record advertisement ideas in
+  [docs/ideas/advertising.md](docs/ideas/advertising.md). They are ideas only,
+  not approval to build ads.
 - Follow the [public site conventions](.claude/rules/swarm-public-site.md) for
   download links, articles about Plex compatibility, and ChompWorks branding.
 - [Desktop UI conventions](.claude/rules/ui-design-system.md) and

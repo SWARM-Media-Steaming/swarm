@@ -38,6 +38,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 PREFIX = "demo-media/"
 MANIFEST_KEY = PREFIX + "manifest.json"
 CREDITS_PATH = "CREDITS.txt"
+ARTWORK_DIR = Path(__file__).with_name("artwork")
 # The Terraform state lives in this same bucket. It must never be readable.
 PRIVATE_PROBE_KEYS = ("swarm/production.tfstate",)
 
@@ -57,24 +58,28 @@ ALLOWED_SOURCE_HOSTS = (
 
 MEDIA_TYPES = ("movie", "episode", "music")
 VIDEO_EXTENSIONS = (".mp4",)
-AUDIO_EXTENSIONS = (".mp3", ".m4a")
+# TVs play songs without conversion only from an MP4 container, not from .mp3.
+AUDIO_EXTENSIONS = (".m4a",)
 SUBTITLE_EXTENSIONS = (".srt",)
+ARTWORK_EXTENSIONS = (".jpg",)
 CONTENT_TYPES = {
     ".mp4": "video/mp4",
-    ".mp3": "audio/mpeg",
     ".m4a": "audio/mp4",
     ".srt": "application/x-subrip",
+    ".jpg": "image/jpeg",
     ".txt": "text/plain; charset=utf-8",
     ".json": "application/json",
 }
 
 MAX_DOWNLOAD_BYTES = 4 * 1024**3
 MAX_SUBTITLE_BYTES = 2 * 1024**2
+MAX_ARTWORK_BYTES = 2 * 1024**2
 MAX_PATH_LENGTH = 240
 MAX_ENTRIES = 500
 
 # Bump when the ffmpeg settings below change so every video is encoded again.
 VIDEO_RECIPE = "mp4-h264-aac-1080p-v3"
+AUDIO_RECIPE = "m4a-aac-192k-v1"
 COPY_RECIPE = "copy-v1"
 
 # What every SWARM TV plays as it is. The server streams a file unchanged only
@@ -98,6 +103,7 @@ ENCODE_BUFSIZE = "16M"
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+ARTWORK_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.jpg$")
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 REGION_RE = re.compile(r"^[a-z]{3}[0-9]+$")
 
@@ -122,6 +128,12 @@ class Subtitle:
 
 
 @dataclasses.dataclass(frozen=True)
+class Artwork:
+    file: str  # a picture in deploy/demo/artwork/
+    path: str
+
+
+@dataclasses.dataclass(frozen=True)
 class Entry:
     id: str
     media_type: str
@@ -133,6 +145,7 @@ class Entry:
     credit: str
     path: str
     subtitles: tuple = ()
+    artwork: tuple = ()
 
 
 def validate_library_path(path: object, extensions: Iterable[str], what: str) -> str:
@@ -154,6 +167,33 @@ def validate_library_path(path: object, extensions: Iterable[str], what: str) ->
     if len(parts) < 2:
         raise PublishError(f"{what}: {path!r} must sit inside a library folder such as Movies/")
     return path
+
+
+def _artwork_names(media_type: str, path: str) -> Dict[str, str]:
+    """Where the server looks for a title's pictures: an images/ folder next to
+    the file, with the names its own scraper uses (scrape/artwork.rs)."""
+    folder, _, name = path.rpartition("/")
+    if media_type == "music":
+        return {"cover": f"{folder}/images/album-cover.jpg", "artist": f"{folder}/images/artist-photo.jpg"}
+    stem = "".join(ch if ch.isalnum() or ch in " -_()" else "_" for ch in PurePosixPath(name).stem).strip()
+    names = {kind: f"{folder}/images/{stem}-tmdb-{kind}.jpg" for kind in ("poster", "backdrop")}
+    if media_type == "episode":
+        names["season-poster"] = f"{folder}/images/{stem}-tmdb-season-poster.jpg"
+    return names
+
+
+def parse_artwork(raw: object, media_type: str, path: str, what: str) -> tuple:
+    if raw is None:
+        return ()
+    names = _artwork_names(media_type, path)
+    if not isinstance(raw, dict) or not set(raw) <= set(names):
+        raise PublishError(f"{what}: artwork may only set {', '.join(sorted(names))}")
+    artwork = []
+    for kind, file in sorted(raw.items()):
+        if not isinstance(file, str) or not ARTWORK_FILE_RE.match(file):
+            raise PublishError(f"{what}: artwork {kind} must name a .jpg in deploy/demo/artwork/")
+        artwork.append(Artwork(file=file, path=validate_library_path(names[kind], ARTWORK_EXTENSIONS, what)))
+    return tuple(artwork)
 
 
 def validate_source_url(url: object, what: str) -> str:
@@ -241,7 +281,8 @@ def parse_content(document: object) -> List[Entry]:
             path=validate_library_path(raw.get("path"), extensions, what),
             subtitles=tuple(parsed_subs),
         )
-        for path in [entry.path] + [sub.path for sub in entry.subtitles]:
+        entry = dataclasses.replace(entry, artwork=parse_artwork(raw.get("artwork"), media_type, entry.path, what))
+        for path in [entry.path] + [item.path for item in entry.subtitles + entry.artwork]:
             folded = path.lower()
             if folded in paths:
                 raise PublishError(f"{what}: library path {path!r} is used twice")
@@ -272,8 +313,9 @@ def build_credits(entries: List[Entry]) -> str:
         "SWARM demo library: credits and licences",
         "",
         "Everything here is public domain or openly licensed. Video was converted",
-        "to H.264/AAC MP4 (1080p or lower) so the demo server never has to",
-        "transcode. No other changes were made. Subtitle files are unchanged.",
+        "to H.264/AAC MP4 (1080p or lower) and music to AAC, so the demo server",
+        "never has to transcode. No other changes were made. Subtitle files are",
+        "unchanged.",
         "",
     ]
     for entry in sorted(entries, key=lambda e: e.path.lower()):
@@ -286,6 +328,9 @@ def build_credits(entries: List[Entry]) -> str:
         ]
         for sub in entry.subtitles:
             lines.append(f"  Subtitles: {sub.path} (same credit and licence)")
+        for art in entry.artwork:
+            made = "made for this demo" if entry.media_type == "music" else "cropped from a frame of this title; title text added to posters"
+            lines.append(f"  Artwork: {art.path} ({made})")
         lines.append("")
     return "\n".join(lines)
 
@@ -620,6 +665,20 @@ def convert_video(source: Path, destination: Path, ffmpeg: str = "ffmpeg", ffpro
     check_video_output(probe(destination, ffprobe))
 
 
+def convert_audio(source: Path, destination: Path, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> None:
+    """Songs become AAC in an MP4 container. The demo server never transcodes,
+    and TVs do not play .mp3 files as they are. Embedded pictures are dropped."""
+    command = [
+        ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
+        "-i", str(source), "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+        "-movflags", "+faststart", "-f", "mp4", str(destination),
+    ]  # fmt: skip
+    _run(command, "Install ffmpeg to publish music.")
+    streams = probe(destination, ffprobe).get("streams", [])
+    if [stream.get("codec_name") for stream in streams] != ["aac"]:
+        raise PublishError("the converted song is not a single AAC track")
+
+
 # --------------------------------------------------------------------------
 # Publishing
 
@@ -654,13 +713,15 @@ def publish(
     force: bool = False,
     fetch: Callable[[str, Path, str, int], int] = download,
     convert: Callable[[Path, Path], None] = convert_video,
+    convert_music: Callable[[Path, Path], None] = convert_audio,
+    artwork_dir: Path = ARTWORK_DIR,
     log: Callable[[str], None] = print,
 ) -> Result:
     result = Result()
 
     def publish_file(path: str, url: str, sha256: str, kind: str, limit: int) -> None:
         key = PREFIX + path
-        recipe = VIDEO_RECIPE if kind == "video" else COPY_RECIPE
+        recipe = {"video": VIDEO_RECIPE, "audio": AUDIO_RECIPE}.get(kind, COPY_RECIPE)
         remote = storage.head(key)
         if (
             remote is not None
@@ -682,10 +743,10 @@ def publish(
         log(f"downloading  {url}")
         fetch(url, raw, sha256, limit)
         output = raw
-        if kind == "video":
+        if kind in ("video", "audio"):
             output = slot / "converted.mp4"
             log(f"converting  {path}")
-            convert(raw, output)
+            (convert if kind == "video" else convert_music)(raw, output)
         size = output.stat().st_size
         output_sha = _sha256_file(output)
         log(f"uploading  {path} ({size} bytes)")
@@ -701,10 +762,34 @@ def publish(
             leftover.unlink()
         slot.rmdir()
 
+    def publish_artwork(art: Artwork) -> None:
+        source = Path(artwork_dir) / art.file
+        try:
+            data = source.read_bytes()
+        except OSError as exc:
+            raise PublishError(f"Cannot read artwork {art.file}: {exc}") from exc
+        if not data.startswith(b"\xff\xd8\xff") or len(data) > MAX_ARTWORK_BYTES:
+            raise PublishError(f"artwork {art.file} must be a JPEG of at most {MAX_ARTWORK_BYTES} bytes")
+        digest = hashlib.sha256(data).hexdigest()
+        remote = storage.head(PREFIX + art.path)
+        result.files[art.path] = {"size": len(data), "sha256": digest}
+        if remote is not None and not force and remote.metadata.get("sha256") == digest:
+            log(f"unchanged  {art.path}")
+            result.skipped.append(art.path)
+            return
+        log(f"{'would upload' if dry_run else 'uploading'}  {art.path}")
+        if not dry_run:
+            storage.put_bytes(
+                PREFIX + art.path, data, {"sha256": digest, "recipe": COPY_RECIPE}, _content_type(art.path)
+            )
+        result.uploaded.append(art.path)
+
     for entry in entries:
         kind = "audio" if entry.media_type == "music" else "video"
         limit = MAX_DOWNLOAD_BYTES
         publish_file(entry.path, entry.source_url, entry.sha256, kind, limit)
+        for art in entry.artwork:
+            publish_artwork(art)
         for sub in entry.subtitles:
             publish_file(sub.path, sub.source_url, sub.sha256, "subtitle", MAX_SUBTITLE_BYTES)
 
@@ -830,6 +915,7 @@ def main(
     base_url: Optional[str] = None,
     fetch: Callable[[str, Path, str, int], int] = download,
     convert: Callable[[Path, Path], None] = convert_video,
+    convert_music: Callable[[Path, Path], None] = convert_audio,
     anonymous=_anonymous,
 ) -> int:
     parser = argparse.ArgumentParser(description="Publish the SWARM demo library to Spaces.")
@@ -854,6 +940,7 @@ def main(
                 force=args.force,
                 fetch=fetch,
                 convert=convert,
+                convert_music=convert_music,
             )
         print(
             f"Done: {len(result.uploaded)} uploaded, {len(result.skipped)} unchanged, {len(result.deleted)} removed."

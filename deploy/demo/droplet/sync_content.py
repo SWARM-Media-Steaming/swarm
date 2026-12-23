@@ -25,7 +25,7 @@ import urllib.request
 MAX_MANIFEST_BYTES = 5 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FILE_BYTES = 8 * 1024**3
-ALLOWED_EXTENSIONS = (".mp4", ".mp3", ".m4a", ".srt", ".txt")
+ALLOWED_EXTENSIONS = (".mp4", ".mp3", ".m4a", ".srt", ".jpg", ".txt")
 MIN_FREE_BYTES = 1024**3
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 

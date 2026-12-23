@@ -92,8 +92,8 @@ def entry_document(**overrides):
             ],
         ),
         media("episode", "episode", "https://archive.org/download/ep/ep.mp4", "TV Shows/Show (1954)/Season 01/Show - S01E01.mp4"),
-        media("track-a", "music", "https://incompetech.com/a.mp3", "Music/Artist/Album/01 - A.mp3"),
-        media("track-b", "music", "https://incompetech.com/b.mp3", "Music/Artist/Album/02 - B.mp3"),
+        media("track-a", "music", "https://incompetech.com/a.mp3", "Music/Artist/Album/01 - A.m4a"),
+        media("track-b", "music", "https://incompetech.com/b.mp3", "Music/Artist/Album/02 - B.m4a"),
     ]
     document = {"version": 1, "entries": entries}
     document.update(overrides)
@@ -117,6 +117,10 @@ def fake_convert(source, destination):
     Path(destination).write_bytes(b"MP4:" + Path(source).read_bytes())
 
 
+def fake_convert_music(source, destination):
+    Path(destination).write_bytes(b"M4A:" + Path(source).read_bytes())
+
+
 class Publisher:
     """Runs publish() against a FakeBucket the way the workflow does."""
 
@@ -133,6 +137,7 @@ class Publisher:
                 Path(workdir),
                 fetch=options.pop("fetch", fake_fetch(SOURCES, self.fetched)),
                 convert=options.pop("convert", fake_convert),
+                convert_music=options.pop("convert_music", fake_convert_music),
                 log=lambda _line: None,
                 **options,
             )
@@ -151,17 +156,17 @@ class PublishTests(unittest.TestCase):
                     "CREDITS.txt",
                     "Movies/Movie (2010)/Movie (2010).en.srt",
                     "Movies/Movie (2010)/Movie (2010).mp4",
-                    "Music/Artist/Album/01 - A.mp3",
-                    "Music/Artist/Album/02 - B.mp3",
+                    "Music/Artist/Album/01 - A.m4a",
+                    "Music/Artist/Album/02 - B.m4a",
                     "TV Shows/Show (1954)/Season 01/Show - S01E01.mp4",
                     "manifest.json",
                 ]
             ),
         )
         self.assertTrue(all(key.startswith("demo-media/") for key in publisher.bucket.writes))
-        # Video is converted; music and subtitles are copied unchanged.
+        # Video and music are converted; subtitles are copied unchanged.
         self.assertEqual(objects["demo-media/Movies/Movie (2010)/Movie (2010).mp4"][0], b"MP4:movie-source-bytes")
-        self.assertEqual(objects["demo-media/Music/Artist/Album/01 - A.mp3"][0], b"track-a")
+        self.assertEqual(objects["demo-media/Music/Artist/Album/01 - A.m4a"][0], b"M4A:track-a")
         # The manifest is written last and describes what was uploaded.
         self.assertEqual(publisher.bucket.writes[-1], pc.MANIFEST_KEY)
         import json
@@ -198,7 +203,7 @@ class PublishTests(unittest.TestCase):
 
         self.assertEqual(
             sorted(publisher.bucket.writes),
-            sorted(["demo-media/Music/Artist/Album/02 - B.mp3", "demo-media/CREDITS.txt", pc.MANIFEST_KEY]),
+            sorted(["demo-media/Music/Artist/Album/02 - B.m4a", "demo-media/CREDITS.txt", pc.MANIFEST_KEY]),
         )
 
     def test_a_download_with_the_wrong_checksum_is_refused_and_nothing_is_published(self):
@@ -266,7 +271,7 @@ class PublishTests(unittest.TestCase):
         publisher = Publisher()
         result = publisher.run(dry_run=True)
         self.assertEqual(publisher.bucket.writes, [])
-        self.assertIn("Music/Artist/Album/01 - A.mp3", result.uploaded)
+        self.assertIn("Music/Artist/Album/01 - A.m4a", result.uploaded)
         self.assertEqual(publisher.fetched, [])
 
     def test_credits_carry_the_attribution_each_licence_requires(self):
@@ -281,6 +286,57 @@ class PublishTests(unittest.TestCase):
             "converted",
         ):
             self.assertIn(needle, credits)
+
+
+class ArtworkTests(unittest.TestCase):
+    JPEG = b"\xff\xd8\xff picture"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        for name in ("poster.jpg", "cover.jpg"):
+            (self.folder / name).write_bytes(self.JPEG + name.encode())
+
+    def document(self, index, artwork):
+        document = entry_document()
+        document["entries"][index]["artwork"] = artwork
+        return document
+
+    def test_pictures_get_the_names_the_server_looks_for_and_upload_once(self):
+        cases = {
+            (0, "poster", "poster.jpg"): "Movies/Movie (2010)/images/Movie (2010)-tmdb-poster.jpg",
+            (1, "season-poster", "poster.jpg"): "TV Shows/Show (1954)/Season 01/images/Show - S01E01-tmdb-season-poster.jpg",
+            (2, "cover", "cover.jpg"): "Music/Artist/Album/images/album-cover.jpg",
+            (2, "artist", "cover.jpg"): "Music/Artist/Album/images/artist-photo.jpg",
+        }
+        for (index, kind, file), path in cases.items():
+            with self.subTest(kind):
+                publisher = Publisher()
+                document = self.document(index, {kind: file})
+                first = publisher.run(document, artwork_dir=self.folder)
+                data = (self.folder / file).read_bytes()
+                self.assertEqual(publisher.bucket.objects[pc.PREFIX + path][0], data)
+                self.assertEqual(first.files[path], {"size": len(data), "sha256": sha(data)})
+                self.assertIn(path, publisher.bucket.objects["demo-media/CREDITS.txt"][0].decode())
+                self.assertEqual(publisher.run(document, artwork_dir=self.folder).uploaded, [])
+
+    def test_bad_artwork_is_refused(self):
+        for artwork in ({"cover": "cover.jpg"}, {"poster": "../poster.jpg"}, {"poster": "poster.png"}, ["poster.jpg"]):
+            with self.subTest(artwork), self.assertRaises(pc.PublishError):
+                pc.parse_content(self.document(0, artwork))
+        (self.folder / "fake.jpg").write_bytes(b"not a picture")
+        for file in ("fake.jpg", "missing.jpg"):
+            with self.subTest(file), self.assertRaises(pc.PublishError):
+                Publisher().run(self.document(0, {"poster": file}), artwork_dir=self.folder)
+
+    def test_every_shipped_title_has_artwork_that_exists(self):
+        entries = pc.load_content(HERE.parent / "content.yaml")
+        folders = {art.path.rsplit("/", 1)[0] for entry in entries for art in entry.artwork}
+        for entry in entries:
+            self.assertIn(entry.path.rsplit("/", 1)[0] + "/images", folders, entry.id)
+            for art in entry.artwork:
+                self.assertTrue((pc.ARTWORK_DIR / art.file).read_bytes().startswith(b"\xff\xd8\xff"), art.file)
 
 
 class GuardTests(unittest.TestCase):
@@ -343,6 +399,7 @@ class ContentListTests(unittest.TestCase):
             "dot segment": lambda e: e.update(path="Movies/./x.mp4"),
             "empty segment": lambda e: e.update(path="Movies//x.mp4"),
             "wrong extension for video": lambda e: e.update(path="Movies/x/x.mkv"),
+            "music as mp3": lambda e: e.update(media_type="music", subtitles=[], path="Music/A/B/01 - C.mp3"),
             "reserved name": lambda e: e.update(path="CREDITS.txt"),
             "no folder": lambda e: e.update(path="x.mp4"),
             "plain http source": lambda e: e.update(source_url="http://download.blender.org/x.mov"),
@@ -474,6 +531,17 @@ class RealFfmpegTests(unittest.TestCase):
             self.assertEqual(streams["audio"]["codec_name"], "aac")
             self.assertEqual(streams["video"]["height"], 1080)
 
+    def test_mp3_song_becomes_one_aac_track(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "song.mp3"
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", str(source)],
+                check=True,
+            )
+            output = Path(directory) / "song.m4a"
+            pc.convert_audio(source, output)
+            self.assertEqual([s["codec_name"] for s in pc.probe(output)["streams"]], ["aac"])
+
     def test_h264_aac_source_is_remuxed_without_re_encoding(self):
         with tempfile.TemporaryDirectory() as directory:
             source = self.make_source(directory, "640x360", "libx264", "aac")
@@ -488,13 +556,13 @@ class AnonymousAccessTests(unittest.TestCase):
     BASE = "https://bucket.nyc3.digitaloceanspaces.com"
 
     def setUp(self):
-        self.files = {"Music/a.mp3": {"size": 3, "sha256": sha(b"abc")}}
+        self.files = {"Music/a.m4a": {"size": 3, "sha256": sha(b"abc")}}
         self.manifest = pc.build_manifest(self.files)
 
     def requester(self, overrides=None):
         answers = {
             f"{self.BASE}/demo-media/manifest.json": (200, self.manifest),
-            f"{self.BASE}/demo-media/Music/a.mp3": (200, b""),
+            f"{self.BASE}/demo-media/Music/a.m4a": (200, b""),
             f"{self.BASE}/swarm/production.tfstate": (403, b""),
             f"{self.BASE}/": (403, b""),
         }
@@ -508,7 +576,7 @@ class AnonymousAccessTests(unittest.TestCase):
         cases = {
             "state is public": {f"{self.BASE}/swarm/production.tfstate": (200, b"")},
             "bucket listing is public": {f"{self.BASE}/": (200, b"<ListBucketResult>")},
-            "a demo file is private": {f"{self.BASE}/demo-media/Music/a.mp3": (403, b"")},
+            "a demo file is private": {f"{self.BASE}/demo-media/Music/a.m4a": (403, b"")},
             "manifest is private": {f"{self.BASE}/demo-media/manifest.json": (403, b"")},
             "manifest is stale": {f"{self.BASE}/demo-media/manifest.json": (200, b"{}")},
         }

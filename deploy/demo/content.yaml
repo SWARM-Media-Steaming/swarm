@@ -11,12 +11,17 @@
 #   license_url Link to the licence text, printed in CREDITS.txt.
 #   credit      Attribution line, printed in CREDITS.txt (CC-BY needs it).
 #   path        Where the file goes in the library. Video becomes an H.264/AAC
-#               MP4 and must end in .mp4. Music is copied unchanged (.mp3/.m4a).
+#               MP4 and must end in .mp4. Music becomes AAC and must end in .m4a.
 #   subtitles   Optional list of .srt files stored next to the video. Each has
 #               source_url, sha256 and path. They inherit the title's licence
 #               and credit unless they set their own.
 #
-# Use no copyrighted artwork or metadata. This list never adds posters.
+#   artwork     Optional pictures from deploy/demo/artwork/. Movies take poster and
+#               backdrop, episodes also season-poster, music cover and artist (an
+#               album shares them, so set them on its first track only).
+#
+# Use no copyrighted artwork or metadata. Pictures are frames of the title
+# itself, or made for this demo. Never add an official poster or album cover.
 version: 1
 entries:
   - id: tears-of-steel-2012
@@ -28,6 +33,9 @@ entries:
     license_url: https://creativecommons.org/licenses/by/3.0/
     credit: (CC) Blender Foundation | mango.blender.org
     path: Movies/Tears of Steel (2012)/Tears of Steel (2012).mp4
+    artwork:
+      poster: tears-of-steel-poster.jpg
+      backdrop: tears-of-steel-backdrop.jpg
     subtitles:
       - source_url: https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt
         sha256: ce9578f6fe098a5821045a38884b229160f9e7ba27890448a92f5be330c6e6fe
@@ -51,6 +59,10 @@ entries:
     license_url: https://archive.org/details/Corliss_8
     credit: "Meet Corliss Archer (1954), public domain, via the Internet Archive"
     path: TV Shows/Meet Corliss Archer (1954)/Season 01/Meet Corliss Archer - S01E01 - The Best Policy.mp4
+    artwork:
+      poster: meet-corliss-archer-poster.jpg
+      season-poster: meet-corliss-archer-poster.jpg
+      backdrop: meet-corliss-archer-backdrop.jpg
 
   - id: kevin-macleod-sneaky-snitch
     media_type: music
@@ -60,7 +72,10 @@ entries:
     license: Creative Commons Attribution 4.0
     license_url: https://creativecommons.org/licenses/by/4.0/
     credit: 'Music: "Sneaky Snitch" by Kevin MacLeod (incompetech.com)'
-    path: Music/Kevin MacLeod/Demo Sampler/01 - Sneaky Snitch.mp3
+    path: Music/Kevin MacLeod/Demo Sampler/01 - Sneaky Snitch.m4a
+    artwork:
+      cover: demo-sampler-cover.jpg
+      artist: kevin-macleod-artist.jpg
 
   - id: kevin-macleod-monkeys-spinning-monkeys
     media_type: music
@@ -70,7 +85,7 @@ entries:
     license: Creative Commons Attribution 4.0
     license_url: https://creativecommons.org/licenses/by/4.0/
     credit: 'Music: "Monkeys Spinning Monkeys" by Kevin MacLeod (incompetech.com)'
-    path: Music/Kevin MacLeod/Demo Sampler/02 - Monkeys Spinning Monkeys.mp3
+    path: Music/Kevin MacLeod/Demo Sampler/02 - Monkeys Spinning Monkeys.m4a
 
   - id: kevin-macleod-local-forecast-elevator
     media_type: music
@@ -80,4 +95,4 @@ entries:
     license: Creative Commons Attribution 4.0
     license_url: https://creativecommons.org/licenses/by/4.0/
     credit: 'Music: "Local Forecast - Elevator" by Kevin MacLeod (incompetech.com)'
-    path: Music/Kevin MacLeod/Demo Sampler/03 - Local Forecast - Elevator.mp3
+    path: Music/Kevin MacLeod/Demo Sampler/03 - Local Forecast - Elevator.m4a

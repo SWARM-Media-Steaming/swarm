@@ -65,7 +65,8 @@ minisign -V -p "$pubkey" -x "$work/swarm-server.deb.minisig" -m "$work/swarm-ser
 
 DEBIAN_FRONTEND=noninteractive apt-get install -y "$work/swarm-server.deb"
 package="$(dpkg-deb -f "$work/swarm-server.deb" Package)"
-binary="$(dpkg -L "$package" | grep -E '^/usr/bin/[^/]+$' | head -n 1)"
+# The package also ships command-line tools, so ask for the server by name.
+binary="$(dpkg -L "$package" | grep -Fx /usr/bin/swarm-server-app || true)"
 [[ -x "$binary" ]] || { echo "could not find the server program in package $package" >&2; exit 1; }
 printf '%s\n' "$binary" > /etc/swarm-demo/server-binary
 

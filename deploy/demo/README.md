@@ -33,8 +33,8 @@ Titles are added by pull request, so a reviewer checks every licence.
 1. **Find a source that is allowed.** Only public-domain or openly licensed
    content: Blender open films (CC-BY), public-domain TV from archive.org, and
    CC0 or CC-BY music (Free Music Archive, Musopen, Kevin MacLeod). Use no
-   copyrighted artwork or metadata. The list never adds posters, and the demo
-   server has no TMDb key.
+   copyrighted artwork or metadata, so no official posters or album covers. The
+   demo server has no TMDb key.
 2. **Check the licence yourself.** Read the item's own page and its licence
    text. archive.org labels are not always right, so look for why the work is in
    the public domain (for example, a copyright that was not renewed) and write
@@ -47,8 +47,11 @@ Titles are added by pull request, so a reviewer checks every licence.
    folder layout for `path`:
    - Movies: `Movies/Title (Year)/Title (Year).mp4`
    - Shows: `TV Shows/Show (Year)/Season 01/Show - S01E01 - Name.mp4`
-   - Music: `Music/Artist/Album/01 - Track.mp3`
+   - Music: `Music/Artist/Album/01 - Track.m4a`
    - Subtitles go next to the video: `Title (Year).en.srt`
+   - Artwork: save a frame of the title, or a picture made for the demo, as a
+     `.jpg` in `deploy/demo/artwork/` and name it under `artwork`. The publisher
+     puts it where the server looks for it.
 
    Source links must be https and on an approved host (listed in
    `publish_content.py`). Adding a host is a code change that gets reviewed.
@@ -60,7 +63,8 @@ has to transcode. Every published video fits what all SWARM TVs play as it is:
 at most 1920x1080, H.264 level 4.2 or lower, and a bitrate the Fire TV accepts.
 A video that already fits is copied without re-encoding. Anything else is
 re-encoded at level 4.1 and at most 8 Mbit/s. The publisher checks each result
-and refuses one that does not fit. Music and subtitles are copied unchanged.
+and refuses one that does not fit. Music becomes AAC in an .m4a file, because
+TVs do not play .mp3 files without conversion. Subtitles are copied unchanged.
 
 ## Publish
 
@@ -119,9 +123,11 @@ open on your own computer.
 3. On the droplet, start the screen share: `sudo systemctl start swarm-demo-vnc`.
    Open a VNC viewer on `localhost:5900`. It is the server's window on a virtual
    screen.
-4. Choose **Link this server** and sign in. The window shows a code and a web
-   address. Open the address on your own computer, sign in to the demo account
-   and enter the code.
+4. Choose **Sign in with browser**. The window shows a code. The droplet has no
+   browser, so read the sign-in link with
+   `sudo cat /var/lib/swarm-demo/last-link`. Open it on your own computer in a
+   private window, sign in to the demo account, check that the code matches and
+   approve it. The link expires after 10 minutes.
 5. Stop the screen share (`sudo systemctl stop swarm-demo-vnc`), then clear
    `SWARM_DEMO_SSH_CIDRS` and rerun the deploy to close SSH again.
 

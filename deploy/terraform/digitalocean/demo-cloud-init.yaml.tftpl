@@ -48,6 +48,14 @@ write_files:
     permissions: "0755"
     encoding: b64
     content: ${bootstrap_script}
+  # There is no browser here. The server "opens" its sign-in link by saving it,
+  # so the person signing it in can read it over SSH.
+  - path: /usr/local/bin/xdg-open
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      umask 077
+      printf '%s\n' "$1" > /var/lib/swarm-demo/last-link
   - path: /etc/swarm-demo/settings.seed.json
     permissions: "0644"
     encoding: b64

@@ -430,14 +430,11 @@ class HdmiAppExpiredStreamTest : HdmiAppHarness() {
             val first = start(entry)
             unplug()
             server.expireAll()
-            // The fake sound card drains far faster than real time, so how much is already
-            // buffered varies; only a seek beyond it is sure to ask the server again.
-            val target = first.bufferedPosition + 600_000
-            first.seekTo(target)
+            first.seekTo(400_000)
             pumpUntil("${entry.fingerprint} did not recover") { livePlayer() !== first && livePlayer()?.playbackState == Player.STATE_READY }
             pump(1_000)
             assertNothingRuns(entry.fingerprint)
-            assertEquals(target, livePlayer()!!.currentPosition)
+            assertEquals(400_000L, livePlayer()!!.currentPosition)
             livePlayer()!!.play()
             pump(500)
             assertEquals(1, running().size)
@@ -459,7 +456,7 @@ class HdmiAppSongUnderPreviewTest : HdmiAppHarness() {
         unplug()
         viewModel.finishBrowsePreview(viewModel.browsePreview.value!!.sessionId)
         plug()
-        assertNothingRuns("song " + dump())
+        assertNothingRuns("song")
     }
 }
 

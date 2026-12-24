@@ -4009,6 +4009,73 @@
         "servers": []
       },
       "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_677_demo_dns/test_demo_dns_zone_stays_claimed.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-677-demo-dns-zone-stays-claimed",
+      "name": "Adversarial security: issue #677 turning off the demo name must not leave its delegated DNS zone for anyone to claim",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "env",
+          "python3",
+          "terraform"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_677_demo_dns/test_demo_dns_zone_stays_claimed.py",
+          "deploy/terraform/digitalocean/demo.tf",
+          "deploy/terraform/digitalocean/main.tf",
+          "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl",
+          "deploy/terraform/digitalocean/.terraform.lock.hcl"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_677_demo_https/Cargo.toml",
+        "--test",
+        "ended_membership_stops_playback",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-677-ended-membership-stops-playback",
+      "name": "Adversarial security: issue #677 a Roku download in progress ends when its demo membership ends",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_677_demo_https/Cargo.toml",
+          "tests/adversarial/security/issue_677_demo_https/Cargo.lock",
+          "tests/adversarial/security/issue_677_demo_https/tests/ended_membership_stops_playback.rs",
+          "apps/server/src/http_media.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

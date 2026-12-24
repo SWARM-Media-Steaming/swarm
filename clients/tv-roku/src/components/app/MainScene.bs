@@ -26,6 +26,7 @@ sub init()
     m.musicPlayer.observeField("miniFocused", "onMusicExpanded")
     m.appState.observeField("musicDockRequested", "onMusicDockRequested")
 
+    m.appState.observeField("stopMediaRequested", "onStopMediaRequested")
     m.appState.observeField("currentScreen", "onScreenChanged")
     mountScreen(m.appState.currentScreen, {})
 
@@ -40,6 +41,11 @@ sub onScreenChanged()
         m.musicPlayer.callFunc("closeMusic")
     end if
     mountScreen(m.appState.currentScreen, m.appState.screenData)
+end sub
+
+sub onStopMediaRequested()
+    m.appState.browsePreviewRequest = invalid
+    m.musicPlayer.callFunc("closeMusic")
 end sub
 
 sub onBrowsePreviewPresentation()

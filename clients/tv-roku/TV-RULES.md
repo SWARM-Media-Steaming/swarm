@@ -113,6 +113,12 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     screens apply O(n) view filters; remounts reuse the AppState
     session bundle instead of refetching.
 
+24. **Back with no history closes the app, in `AppState.popScreen`.** A
+    saved connection opens the library as the first screen, and a screen that
+    reports Back as handled keeps Roku from closing the app. `popScreen` sets
+    `exitRequested` and `Main` closes the channel; don't handle this per
+    screen. Forget a server only through `AppState.forgetServer` (#687).
+
 ## Test rig (no hands on the remote needed for these)
 
 20. **Screenshots:** submit the Screenshot action to the developer

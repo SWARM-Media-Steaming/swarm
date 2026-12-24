@@ -187,7 +187,7 @@ sub activateFocusedButton()
     else if action.action = "settings"
         m.appState.callFunc("pushScreen", { screen: "settings", data: {} })
     else if action.action = "forget"
-        forgetServer()
+        m.appState.callFunc("forgetServer", invalid)
     else if action.action = "rescan"
         startDiscovery()
     else if action.action = "pair"
@@ -195,19 +195,6 @@ sub activateFocusedButton()
     else if action.action = "demo"
         startDemo()
     end if
-end sub
-
-sub forgetServer()
-    Swarm.Registry.ClearConnection()
-    Swarm.Registry.ClearAuthToken()
-    m.appState.serverBaseUrl = ""
-    m.appState.serverFingerprint = ""
-    m.appState.serverName = ""
-    m.appState.authToken = ""
-    m.appState.catalogCache = invalid
-    m.appState.callFunc("notify", { message: "Forgot this server.", kind: "warning" })
-    refreshConnectedState()
-    checkDemoAvailability()
 end sub
 
 sub checkDemoAvailability()

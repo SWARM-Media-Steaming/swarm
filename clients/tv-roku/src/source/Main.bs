@@ -8,6 +8,7 @@ sub Main(args as Dynamic)
 
     scene = screen.CreateScene("MainScene")
     screen.Show()
+    scene.observeField("exitRequested", port)
 
     while true
         msg = wait(0, port)
@@ -16,6 +17,8 @@ sub Main(args as Dynamic)
             if msg.IsScreenClosed()
                 return
             end if
+        else if msgType = "roSGNodeEvent"
+            if msg.GetField() = "exitRequested" then screen.Close()
         end if
     end while
 end sub

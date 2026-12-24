@@ -1,0 +1,92 @@
+// Runs the shared navigation code headlessly (Back and forgetting the server)
+// from the transpiled build. `npm test` builds first.
+const assert = require("node:assert");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const staging = path.join(__dirname, "..", "out", ".roku-deploy-staging");
+const brs = path.join(path.dirname(require.resolve("@rokucommunity/brs/package.json")), "bin", "cli.js");
+
+// `body` is BrightScript that fills `result`; `m.top` stands in for AppState.
+function run(body) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
+    try {
+        const main = path.join(directory, "main.brs");
+        fs.writeFileSync(main, `sub Main()
+    m.top = { currentScreen: "loading", screenData: {}, exitRequested: false }
+    m.navigationHistory = []
+    m.saved = { connection: "https://demo.example", token: "token" }
+    result = {}
+${body}
+    print "RESULT " + FormatJson(result)
+end sub
+`);
+        // The headless runner has no roRegistrySection, so stand in for the
+        // two registry calls forgetting makes.
+        const registry = path.join(directory, "registry.brs");
+        fs.writeFileSync(registry, `sub Swarm_Registry_ClearConnection()
+    m.saved.Delete("connection")
+end sub
+sub Swarm_Registry_ClearAuthToken()
+    m.saved.Delete("token")
+end sub
+`);
+        const output = execFileSync(process.execPath, [brs,
+            registry,
+            path.join(staging, "components", "app", "AppState.brs"),
+            main], { encoding: "utf8" });
+        const line = output.split("\n").find((text) => text.startsWith("RESULT "));
+        assert.ok(line, `BrightScript printed no result:\n${output}`);
+        return JSON.parse(line.slice("RESULT ".length));
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+}
+
+test("Back returns to the previous screen, or exits when there is none", () => {
+    const cases = [
+        { label: "library opened at startup", screens: ["catalog"], shows: "catalog", exits: true },
+        { label: "first screen at startup", screens: ["dashboard"], shows: "dashboard", exits: true },
+        { label: "settings over the library", screens: ["catalog", "settings"], shows: "catalog", exits: false },
+    ];
+    for (const { label, screens, shows, exits } of cases) {
+        const pushes = screens.map((screen) => `    pushScreen({ screen: "${screen}" })`).join("\n");
+        const result = run(`${pushes}
+    popScreen()
+    result = { screen: m.top.currentScreen, exits: m.top.exitRequested }`);
+        assert.deepStrictEqual(result, { screen: shows, exits }, label);
+    }
+});
+
+test("forgetting the server clears it and leaves only the first screen", () => {
+    const result = run(`    pushScreen({ screen: "catalog" })
+    pushScreen({ screen: "settings" })
+    m.top.serverBaseUrl = "https://demo.example"
+    m.top.serverFingerprint = "fingerprint"
+    m.top.serverName = "SWARM Demo"
+    m.top.authToken = "token"
+    m.top.httpCaPem = "pem"
+    m.top.catalogCache = { entries: [1] }
+    m.top.catalogEntries = [1]
+    forgetServer()
+    result.saved = m.saved.Keys()
+    result.memory = [m.top.serverBaseUrl, m.top.serverFingerprint, m.top.serverName, m.top.authToken, m.top.httpCaPem]
+    result.cache = [m.top.catalogCache, m.top.catalogEntries.Count()]
+    result.stopsmedia = m.top.stopMediaRequested
+    result.screen = m.top.currentScreen
+    result.message = m.top.notification.message
+    popScreen()
+    result.afterback = { screen: m.top.currentScreen, exits: m.top.exitRequested }`);
+    assert.deepStrictEqual(result, {
+        saved: [],
+        memory: ["", "", "", "", ""],
+        cache: [null, 0],
+        stopsmedia: true,
+        screen: "dashboard",
+        message: "Forgot this server.",
+        afterback: { screen: "dashboard", exits: true },
+    });
+});

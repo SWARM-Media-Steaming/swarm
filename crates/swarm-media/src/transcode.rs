@@ -4121,6 +4121,7 @@ mod tests {
 
         // Two title-tagged audio tracks whose formal language is `und`, like
         // the Daria files from #278. `english_first` controls container order.
+        // Older FFmpeg releases drop an MP4 track's title but keep its handler name.
         let build_source = |name: &str, english_first: bool| {
             let path = root.join(name);
             let (title0, title1) = if english_first {
@@ -4163,8 +4164,12 @@ mod tests {
                     "language=und",
                     "-metadata:s:a:0",
                     &format!("title={title0}"),
+                    "-metadata:s:a:0",
+                    &format!("handler_name={title0}"),
                     "-metadata:s:a:1",
                     &format!("title={title1}"),
+                    "-metadata:s:a:1",
+                    &format!("handler_name={title1}"),
                     "-shortest",
                     "-y",
                 ])

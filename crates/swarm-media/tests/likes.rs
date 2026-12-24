@@ -61,14 +61,9 @@ fn write(root: &Path, relative: &str, content: &[u8]) {
 
 // Same uniqueness reasoning as `client_errors.rs`'s `rand_suffix` — parallel
 // `#[tokio::test]`s must not collide on the same temp dir/SQLite file.
-fn rand_suffix() -> u128 {
+fn rand_suffix() -> u64 {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    now + n as u128
+    COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 struct Fixture {

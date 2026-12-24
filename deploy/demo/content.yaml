@@ -47,22 +47,78 @@ entries:
         sha256: 94cc887d34c83ee909dfe141edaccc2afc1ae8c23c7929b60e2f73905968c708
         path: Movies/Tears of Steel (2012)/Tears of Steel (2012).fr.srt
 
-  # archive.org labels this item "public domain" (Public Domain Mark). The
-  # label is not proof. The reviewer of the pull request that adds or keeps this
-  # episode confirms that the 1954 episode's copyright was not renewed.
-  - id: meet-corliss-archer-the-best-policy
-    media_type: episode
-    title: Meet Corliss Archer - The Best Policy
-    source_url: https://archive.org/download/Corliss_8/Corliss_8.mp4
-    sha256: 82d402c609b330f60290b4d9c56e7cf473b17276178ad9f21f702f6d08e707ed
-    license: Public domain
-    license_url: https://archive.org/details/Corliss_8
-    credit: "Meet Corliss Archer (1954), public domain, via the Internet Archive"
-    path: TV Shows/Meet Corliss Archer (1954)/Season 01/Meet Corliss Archer - S01E01 - The Best Policy.mp4
+  # The end credits state the licence: Creative Commons Attribution 3.0. This is
+  # the 2013 60 fps version of the film, which keeps the original credits.
+  - id: big-buck-bunny-2008
+    media_type: movie
+    title: Big Buck Bunny (2008)
+    source_url: https://archive.org/download/BigBuckBunnyFULLHD60FPS/Big%20Buck%20Bunny%20-%20FULL%20HD%2060FPS.mp4
+    sha256: 658cb0019af04f7016b9686a6329e9120f97cb7d0cb67ab5fa0af6dd4f519e40
+    license: Creative Commons Attribution 3.0
+    license_url: https://creativecommons.org/licenses/by/3.0/
+    credit: (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org
+    path: Movies/Big Buck Bunny (2008)/Big Buck Bunny (2008).mp4
     artwork:
-      poster: meet-corliss-archer-poster.jpg
-      season-poster: meet-corliss-archer-poster.jpg
-      backdrop: meet-corliss-archer-backdrop.jpg
+      poster: big-buck-bunny-poster.jpg
+      backdrop: big-buck-bunny-backdrop.jpg
+
+  # The end credits state the licence: Creative Commons Attribution 4.0.
+  - id: spring-2019
+    media_type: movie
+    title: Spring (2019)
+    source_url: https://archive.org/download/springopenmovie/springopenmovie.mp4
+    sha256: c4965c017428ce5ac5c0d51e52692505842f4cb3c0b582c8bbb7cc4e056a5931
+    license: Creative Commons Attribution 4.0
+    license_url: https://creativecommons.org/licenses/by/4.0/
+    credit: (CC) Blender Foundation | cloud.blender.org/spring
+    path: Movies/Spring (2019)/Spring (2019).mp4
+    artwork:
+      poster: spring-poster.jpg
+      backdrop: spring-backdrop.jpg
+
+  # Each Caminandes episode states its licence at the end of the film: Creative
+  # Commons Attribution 3.0 for episodes 1 and 2, and 4.0 for episode 3.
+  - id: caminandes-llama-drama
+    media_type: episode
+    title: Caminandes - Llama Drama
+    source_url: https://archive.org/download/Caminandes1LlamaDrama/01_llama_drama_1080p.mp4
+    sha256: 90cbebdd3ce684a7f8716d45dee1f52d2b1608fd22966637b4d26af1a6db0ebf
+    license: Creative Commons Attribution 3.0
+    license_url: https://creativecommons.org/licenses/by/3.0/
+    credit: (CC) Caminandes | www.caminandes.com
+    path: TV Shows/Caminandes (2013)/Season 01/Caminandes - S01E01 - Llama Drama.mp4
+    artwork:
+      poster: caminandes-poster.jpg
+      season-poster: caminandes-poster.jpg
+      backdrop: caminandes-llama-drama-backdrop.jpg
+
+  - id: caminandes-gran-dillama
+    media_type: episode
+    title: Caminandes - Gran Dillama
+    source_url: https://archive.org/download/Caminandes2GranDillama/02_gran_dillama_1080p.mp4
+    sha256: 468e6743c674689a728726bbe4bb4b2a65bd8702a89f021af26a8bb4d450eebd
+    license: Creative Commons Attribution 3.0
+    license_url: https://creativecommons.org/licenses/by/3.0/
+    credit: (CC) Blender Foundation | www.caminandes.org
+    path: TV Shows/Caminandes (2013)/Season 01/Caminandes - S01E02 - Gran Dillama.mp4
+    artwork:
+      poster: caminandes-poster.jpg
+      season-poster: caminandes-poster.jpg
+      backdrop: caminandes-gran-dillama-backdrop.jpg
+
+  - id: caminandes-llamigos
+    media_type: episode
+    title: Caminandes - Llamigos
+    source_url: https://archive.org/download/CaminandesLlamigos/Caminandes_%20Llamigos-1080p.mp4
+    sha256: 826513349ecf02d83b22f414514704e3bba10ff28fb45408a6cdf6cc57bacc06
+    license: Creative Commons Attribution 4.0
+    license_url: https://creativecommons.org/licenses/by/4.0/
+    credit: (CC) Blender Foundation | caminandes.com
+    path: TV Shows/Caminandes (2013)/Season 01/Caminandes - S01E03 - Llamigos.mp4
+    artwork:
+      poster: caminandes-poster.jpg
+      season-poster: caminandes-poster.jpg
+      backdrop: caminandes-llamigos-backdrop.jpg
 
   - id: kevin-macleod-sneaky-snitch
     media_type: music
@@ -96,3 +152,58 @@ entries:
     license_url: https://creativecommons.org/licenses/by/4.0/
     credit: 'Music: "Local Forecast - Elevator" by Kevin MacLeod (incompetech.com)'
     path: Music/Kevin MacLeod/Demo Sampler/03 - Local Forecast - Elevator.m4a
+
+  # Bach's music is public domain, and the artist released this recording under
+  # CC0. The files' own tags say so, and so does kimikoishizaka.bandcamp.com.
+  - id: open-goldberg-aria
+    media_type: music
+    title: Aria
+    source_url: https://archive.org/download/The_Open_Goldberg_Variations-11823/Kimiko_Ishizaka_-_01_-_Aria.mp3
+    sha256: 6412a52127ef4c16b6cf7e4abc134ba3fbdb7419e542690135d5def80c09cfb4
+    license: CC0 1.0 Universal
+    license_url: https://creativecommons.org/publicdomain/zero/1.0/
+    credit: 'J.S. Bach: Open Goldberg Variations, BWV 988. Kimiko Ishizaka, piano (opengoldbergvariations.org)'
+    path: Music/Kimiko Ishizaka/Open Goldberg Variations/01 - Aria.m4a
+    artwork:
+      cover: open-goldberg-cover.jpg
+      artist: kimiko-ishizaka-artist.jpg
+
+  - id: open-goldberg-variation-1
+    media_type: music
+    title: Variation 1
+    source_url: https://archive.org/download/The_Open_Goldberg_Variations-11823/Kimiko_Ishizaka_-_02_-_Variatio_1_a_1_Clav.mp3
+    sha256: 3dacdccbb2f40e82a60131b487f7da1e0fda20ef6791871e051e22dea4aa9e99
+    license: CC0 1.0 Universal
+    license_url: https://creativecommons.org/publicdomain/zero/1.0/
+    credit: 'J.S. Bach: Open Goldberg Variations, BWV 988. Kimiko Ishizaka, piano (opengoldbergvariations.org)'
+    path: Music/Kimiko Ishizaka/Open Goldberg Variations/02 - Variation 1.m4a
+
+  - id: open-goldberg-variation-2
+    media_type: music
+    title: Variation 2
+    source_url: https://archive.org/download/The_Open_Goldberg_Variations-11823/Kimiko_Ishizaka_-_03_-_Variatio_2_a_1_Clav.mp3
+    sha256: 09cb268bf3683a938f1646d92235fedb7db9dad96a15cb0cc5416d3122bbba03
+    license: CC0 1.0 Universal
+    license_url: https://creativecommons.org/publicdomain/zero/1.0/
+    credit: 'J.S. Bach: Open Goldberg Variations, BWV 988. Kimiko Ishizaka, piano (opengoldbergvariations.org)'
+    path: Music/Kimiko Ishizaka/Open Goldberg Variations/03 - Variation 2.m4a
+
+  - id: open-goldberg-variation-3
+    media_type: music
+    title: Variation 3
+    source_url: https://archive.org/download/The_Open_Goldberg_Variations-11823/Kimiko_Ishizaka_-_04_-_Variatio_3_a_1_Clav_Canone_allUnisuono.mp3
+    sha256: cd407d7b006769d0aa6e10abddc93c05a253f94a2ce1b8d8046e88b390eef7db
+    license: CC0 1.0 Universal
+    license_url: https://creativecommons.org/publicdomain/zero/1.0/
+    credit: 'J.S. Bach: Open Goldberg Variations, BWV 988. Kimiko Ishizaka, piano (opengoldbergvariations.org)'
+    path: Music/Kimiko Ishizaka/Open Goldberg Variations/04 - Variation 3.m4a
+
+  - id: open-goldberg-variation-4
+    media_type: music
+    title: Variation 4
+    source_url: https://archive.org/download/The_Open_Goldberg_Variations-11823/Kimiko_Ishizaka_-_05_-_Variatio_4_a_1_Clav.mp3
+    sha256: 61d7df8675c77d84cb67df62e7284dd466d1865d0ca0b1dfeb91b175c0da7379
+    license: CC0 1.0 Universal
+    license_url: https://creativecommons.org/publicdomain/zero/1.0/
+    credit: 'J.S. Bach: Open Goldberg Variations, BWV 988. Kimiko Ishizaka, piano (opengoldbergvariations.org)'
+    path: Music/Kimiko Ishizaka/Open Goldberg Variations/05 - Variation 4.m4a

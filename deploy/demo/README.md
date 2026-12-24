@@ -38,8 +38,11 @@ Titles are added by pull request, so a reviewer checks every licence.
 2. **Check the licence yourself.** Read the item's own page and its licence
    text. archive.org labels are not always right, so look for why the work is in
    the public domain (for example, a copyright that was not renewed) and write
-   the reason in a comment above the entry. CC-BY needs the credit line printed
-   exactly as the author asks.
+   the reason in a comment above the entry. Check what the work is based on too:
+   an old TV show can be public domain while the play, book or theme song behind
+   it is not. Open films usually state their licence in the end credits. CC-BY
+   needs the credit line printed exactly as the author asks. Reviewers of the app
+   see these titles, so keep them suitable for a general audience.
 3. **Record the checksum.** Download the file once, and compute its SHA-256
    (`shasum -a 256 file`). Put it in `content.yaml`. The publisher refuses any
    download that does not match, so a changed or swapped file cannot slip in.

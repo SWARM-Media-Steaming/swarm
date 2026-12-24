@@ -301,9 +301,11 @@ Build every player with `buildWithAudioFocus(contentType)`
 Media3 handles focus; the helper also releases it on pause and keeps streams
 with no sound from taking it. Don't write another focus manager. A preview
 starts only after its tracks are known, and minimized music resumes after a
-preview only through `MusicPreviewHandoff`. A closing preview must check
-`staysForMusicOnHold()` before it stops or releases its player: if another app
-has only borrowed the sound, that player alone hears when it is free again.
+preview only through `MusicPreviewHandoff`. Android tells SWARM that another app
+took the sound only while a SWARM player holds focus, so while music is on hold
+one always must: the paused music until a preview with sound starts, then that
+preview until the music resumes, even after it closed. A closing preview must
+therefore check `staysForMusicOnHold()` before it stops or releases its player.
 Anything that starts playback without the viewer asking must hold while
 playback is paused or another app has the sound (`Player.mayBeHeard`): the Up
 next countdown does, an expired stream reopens only through `reopenIfExpired`,

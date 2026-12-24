@@ -5,7 +5,6 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import app.swarm.tv.app.ui.screens.playbackErrorContext
 import app.swarm.tv.app.ui.screens.playbackHttpResponseCode
@@ -32,29 +31,41 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {
-                if (!silent) musicOnHold?.onSoundTakenBySwarm()
+                if (!player.hasNoSound) musicOnHold?.onSoundTaken(player)
                 return
             }
-            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) musicOnHold?.cancel()
-            if (!silent) {
-                // Media3 has no "abandon" call: switching its handling off
-                // releases focus, and switching it back on while paused
-                // requests nothing.
-                player.setAudioAttributes(attributes, false)
-                player.setAudioAttributes(attributes, true)
-            }
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) musicOnHold?.onSoundLost(player)
+            if (musicOnHold?.keepsSound(player) != true) player.giveUpSound()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            musicOnHold?.resumeIfFree()
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            val nowSilent = !tracks.isEmpty && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
             // Only on a change: setting the attributes again asks for focus
             // again, which would cut short another app's brief hold on it.
-            if (nowSilent == silent) return
-            silent = nowSilent
+            if (player.hasNoSound == silent) return
+            silent = player.hasNoSound
             player.setAudioAttributes(attributes, !silent)
         }
     })
     return player
+}
+
+private val Player.hasNoSound: Boolean
+    get() = !currentTracks.isEmpty && !currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+
+/**
+ * Releases the focus of a paused player. Media3 has no "abandon" call:
+ * switching its handling off releases focus, and switching it back on while
+ * paused requests nothing.
+ */
+private fun ExoPlayer.giveUpSound() {
+    if (hasNoSound) return
+    val attributes = audioAttributes
+    setAudioAttributes(attributes, false)
+    setAudioAttributes(attributes, true)
 }
 
 /**
@@ -117,46 +128,34 @@ internal fun Player.reopenIfExpired(
 }
 
 /**
- * Whether a closing preview must stay for the music it interrupted, because
- * another app has only borrowed the sound. [MusicPreviewHandoff] then releases
- * it; otherwise the caller does.
+ * Whether a closing preview must stay for the music it interrupted, because it
+ * is the player that hears if another app takes the sound.
+ * [MusicPreviewHandoff] then releases it; otherwise the caller does.
  */
 internal fun ExoPlayer.staysForMusicOnHold(): Boolean {
-    if (musicOnHold?.waitWith(this) != true) return false
-    // Not stop(): that would give up its place in line for the sound.
+    if (musicOnHold?.keepClosed(this) != true) return false
+    // Not stop(): that would release focus.
     clearMediaItems()
     return true
 }
 
 /**
  * Pauses minimized music while a preview is up and resumes it afterwards,
- * unless another app took the sound in the meantime.
+ * unless another app took the sound in the meantime. If another app only
+ * borrowed it, the music waits until it is free.
  *
- * If another app only borrowed the sound, the music waits until it is free.
- * Android tells that only to the player that lost the sound, and asking again
- * would take it back early, so that player is kept until then ([waiting]).
+ * Android tells this only to a player that holds focus. So as long as the music
+ * is on hold, one player always does ([keeper]), even if it is paused or
+ * closed: the music itself at first, because a preview may still be loading or
+ * have no sound, and then the last preview that started with sound.
  */
 internal class MusicPreviewHandoff {
     private var music: ExoPlayer? = null
     private var previewActive = false
+    private var keeper: ExoPlayer? = null
 
-    /** The silenced player that hears when the sound is free again: a closed
-     * preview, or the music itself if it was silenced before the preview. */
-    private var waiting: ExoPlayer? = null
-
-    private val soundBack = object : Player.Listener {
-        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-            val waited = waiting ?: return
-            // Paused meanwhile, by the viewer or by leaving the app.
-            if (!waited.playWhenReady) return cancel()
-            val isMusic = waited === music
-            waiting = null
-            if (isMusic && previewActive) waited.pause()
-            // The music asks for the sound before the preview lets go of it.
-            resumeIfFree()
-            if (isMusic) waited.removeListener(this) else waited.release()
-        }
-    }
+    /** Whether [keeper] is a preview that closed, which is released here. */
+    private var keeperClosed = false
 
     fun update(music: ExoPlayer, previewActive: Boolean) {
         this.previewActive = previewActive
@@ -165,50 +164,55 @@ internal class MusicPreviewHandoff {
         if (previewActive && music.playWhenReady && music.playbackState != Player.STATE_ENDED) {
             this.music = music
             musicOnHold = this
-            if (!waitWith(music)) music.pause()
+            changeKeeper(music)
+            music.pause()
         }
         resumeIfFree()
     }
 
     /** Forgets the music on hold: it no longer resumes by itself. */
     fun cancel() {
-        stopWaiting()
-        music = null
         if (musicOnHold === this) musicOnHold = null
+        music = null
+        changeKeeper(null)
     }
 
-    /** Keeps [player] until the sound is free, if another app borrowed it. */
-    @androidx.annotation.OptIn(UnstableApi::class)
-    fun waitWith(player: ExoPlayer): Boolean {
-        if (waiting === player) return true
-        if (player.isReleased ||
-            player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
-        ) {
-            return false
-        }
-        waiting = player
-        player.addListener(soundBack)
+    fun resumeIfFree() {
+        if (previewActive) return
+        if (keeper?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) return
+        // The music asks for the sound before the preview lets go of it.
+        music?.play()
+        cancel()
+    }
+
+    fun keepsSound(player: ExoPlayer): Boolean = keeper === player
+
+    fun keepClosed(preview: ExoPlayer): Boolean {
+        if (keeper !== preview) return false
+        keeperClosed = true
         return true
     }
 
-    /** Another preview, or the viewer pressing play, ends the wait. */
-    fun onSoundTakenBySwarm() {
-        if (!previewActive) return cancel()
-        val musicWaited = waiting != null && waiting === music
-        stopWaiting()
-        if (musicWaited) music?.pause()
+    /** [player] started: a preview, or something the viewer chose to play. */
+    fun onSoundTaken(player: ExoPlayer) {
+        if (player === music || !previewActive) return cancel()
+        if (player !== keeper) changeKeeper(player)
     }
 
-    private fun stopWaiting() {
-        val waited = waiting ?: return
-        waiting = null
-        if (waited === music) waited.removeListener(soundBack) else waited.release()
+    /** Losing it to SWARM's own next [keeper] does not count. */
+    fun onSoundLost(player: ExoPlayer) {
+        if (player === keeper) cancel()
     }
 
-    private fun resumeIfFree() {
-        if (previewActive || waiting != null) return
-        val held = music ?: return
-        cancel()
-        held.play()
+    private fun changeKeeper(player: ExoPlayer?) {
+        val previous = keeper
+        val previousClosed = keeperClosed
+        keeper = player
+        keeperClosed = false
+        when {
+            previous == null || previous === player -> Unit
+            previousClosed -> previous.release()
+            !previous.playWhenReady -> previous.giveUpSound()
+        }
     }
 }

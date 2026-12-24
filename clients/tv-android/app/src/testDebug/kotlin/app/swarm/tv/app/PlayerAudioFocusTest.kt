@@ -551,7 +551,7 @@ class PlayerAudioFocusTest {
     }
 
     @Test
-    fun `a stream with no sound does not hold focus`() {
+    fun `a stream with no sound neither takes focus nor makes music on hold give it up`() {
         val picture = File(context.cacheDir, "still.png")
         picture.outputStream().use { Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
         val player = ExoPlayer.Builder(context).buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MOVIE).also { players += it }
@@ -564,6 +564,20 @@ class PlayerAudioFocusTest {
 
         assertTrue(player.playWhenReady)
         assertNull(audio.lastAudioFocusRequest)
+
+        player.pause()
+        val music = song()
+        val request = lastRequest()
+        val handoff = MusicPreviewHandoff()
+        handoff.update(music, previewActive = true)
+        player.play()
+        idle()
+        assertTrue("asked for focus", lastRequest() === request)
+        assertNull("gave up focus", abandoned())
+
+        send(AudioManager.AUDIOFOCUS_LOSS, request)
+        handoff.update(music, previewActive = false)
+        assertFalse("took the sound back", music.playWhenReady)
     }
 
     @Test
@@ -571,19 +585,21 @@ class PlayerAudioFocusTest {
         val gain = AudioManager.AUDIOFOCUS_GAIN
         val lost = AudioManager.AUDIOFOCUS_LOSS
         val brief = AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        val leavesApp = 0 // Not a focus change: the viewer leaves SWARM.
         data class Case(
             val label: String,
             /** Reaches the music before the preview opens. */
             val before: Int? = null,
-            /** Whether the preview gets to play, and so takes the sound. */
+            /** Whether the preview gets to play, and so takes the sound. If not, it is still loading. */
             val previewPlays: Boolean = true,
-            /** Reaches the preview while it is open. */
+            /** The preview gives way to another one, which is still loading. */
+            val thenNext: Boolean = false,
+            /** Happens while a preview is open. */
             val during: Int? = null,
             /** The preview's time runs out while its card stays focused. */
             val timesOut: Boolean = false,
-            /** Happens after the preview closed: a focus change, or the viewer leaves the app. */
+            /** Happens after the preview closed. */
             val after: Int? = null,
-            val leavesApp: Boolean = false,
             val waits: Boolean = false,
             val resumes: Boolean,
         )
@@ -599,7 +615,7 @@ class PlayerAudioFocusTest {
             preview?.let { open ->
                 BrowsePreviewPlayer(
                     open,
-                    shouldPlay = case.previewPlays,
+                    shouldPlay = case.previewPlays && open.sessionId == case.label,
                     onFinished = { preview = open.copy(released = true) },
                     // Waiting for a picture that never comes is what times out.
                     hasVideo = case.timesOut,
@@ -611,6 +627,13 @@ class PlayerAudioFocusTest {
             idle()
             compose.waitForIdle()
         }
+        fun happens(event: Int) {
+            val request = lastRequest()
+            // Android tells an app nothing once it has given up the sound.
+            assertFalse("${case.label}: SWARM cannot hear of it", request.audioFocusRequest == abandoned())
+            if (event == leavesApp) handoff.cancel() else send(event, request)
+            settle()
+        }
         val sound = endlessSound()
 
         listOf(
@@ -619,7 +642,13 @@ class PlayerAudioFocusTest {
             Case("brief loss, then free", during = brief, after = gain, waits = true, resumes = true),
             Case("brief loss outlasts the preview", during = brief, timesOut = true, after = gain, waits = true, resumes = true),
             Case("brief loss, then lost for good", during = brief, after = lost, waits = true, resumes = false),
-            Case("brief loss, then SWARM is left", during = brief, leavesApp = true, after = gain, waits = true, resumes = false),
+            Case("brief loss, then SWARM is left", during = brief, after = leavesApp, waits = true, resumes = false),
+            Case("lost for good while loading", previewPlays = false, during = lost, resumes = false),
+            Case("brief loss while loading", previewPlays = false, during = brief, after = gain, waits = true, resumes = true),
+            Case("SWARM is left while loading", previewPlays = false, during = leavesApp, resumes = false),
+            Case("left alone, next preview loading", thenNext = true, resumes = true),
+            Case("lost for good, next preview loading", thenNext = true, during = lost, resumes = false),
+            Case("brief loss, next preview loading", thenNext = true, during = brief, after = gain, waits = true, resumes = true),
             Case("brief loss over before closing", before = brief, previewPlays = false, during = gain, resumes = true),
             Case("brief loss before the preview", before = brief, previewPlays = false, after = gain, waits = true, resumes = true),
             Case("brief loss, but the preview played", before = brief, resumes = true),
@@ -630,15 +659,18 @@ class PlayerAudioFocusTest {
             handoff = MusicPreviewHandoff()
             music = player
             settle()
-            case.before?.let { send(it, musicRequest) }
+            case.before?.let(::happens)
 
             preview = BrowsePreview(case.label, sound, 1_000_000L, 0L, "server", case.label)
             settle()
             if (case.previewPlays) waitFor { lastRequest() !== musicRequest }
+            if (case.thenNext) {
+                preview = BrowsePreview("next", sound, 1_000_000L, 0L, "server", "next")
+                settle()
+            }
             assertFalse("${case.label}: music under the preview", player.isPlaying)
             val request = lastRequest()
-            case.during?.let { send(it, request) }
-            settle()
+            case.during?.let(::happens)
             if (case.timesOut) {
                 compose.mainClock.advanceTimeBy(21_000)
                 settle()
@@ -652,13 +684,12 @@ class PlayerAudioFocusTest {
                 assertFalse("${case.label}: music over the other app", player.isPlaying)
                 assertTrue("${case.label}: took the sound back early", lastRequest() === request)
             }
-            if (case.leavesApp) handoff.cancel()
-            case.after?.let { send(it, request) }
-            settle()
+            case.after?.let(::happens)
 
             val hasSound = player.playWhenReady &&
                 player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             assertEquals(case.label, case.resumes, hasSound)
+            assertEquals("${case.label}: gave up the sound", !case.resumes, lastRequest().audioFocusRequest == abandoned())
             music = null
             player.release()
             settle()

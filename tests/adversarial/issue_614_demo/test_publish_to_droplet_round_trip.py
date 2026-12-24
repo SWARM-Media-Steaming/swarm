@@ -196,9 +196,9 @@ EPISODE = entry(
     "episode", "episode", "https://archive.org/download/ep/ep.mp4",
     "TV Shows/Show (1954)/Season 01/Show - S01E01 - Pilot?.mp4",
 )  # fmt: skip
-TRACK_A = entry("track-a", "music", "https://incompetech.com/music/a.mp3", "Music/AC+DC Tribute/Album/01 - A.mp3")
-TRACK_B = entry("track-b", "music", "https://incompetech.com/music/b.mp3", "Music/AC+DC Tribute/Album/02 - B.mp3")
-TRACK_C = entry("track-c", "music", "https://incompetech.com/music/c.mp3", "Music/AC+DC Tribute/Album/03 - C.mp3")
+TRACK_A = entry("track-a", "music", "https://incompetech.com/music/a.mp3", "Music/AC+DC Tribute/Album/01 - A.m4a")
+TRACK_B = entry("track-b", "music", "https://incompetech.com/music/b.mp3", "Music/AC+DC Tribute/Album/02 - B.m4a")
+TRACK_C = entry("track-c", "music", "https://incompetech.com/music/c.mp3", "Music/AC+DC Tribute/Album/03 - C.m4a")
 
 
 def fetch(url, destination, expected_sha256, limit):
@@ -211,6 +211,10 @@ def fetch(url, destination, expected_sha256, limit):
 
 def convert(source, destination):
     Path(destination).write_bytes(b"H264-AAC-MP4:" + Path(source).read_bytes())
+
+
+def convert_music(source, destination):
+    Path(destination).write_bytes(b"AAC-M4A:" + Path(source).read_bytes())
 
 
 class Pipeline(unittest.TestCase):
@@ -244,7 +248,7 @@ class Pipeline(unittest.TestCase):
         content.write_text(json.dumps({"version": 1, "entries": list(entries)}))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = pc.main(["--content", str(content), *flags], fetch=fetch, convert=convert, anonymous=self.spaces.anonymous)
+            code = pc.main(["--content", str(content), *flags], fetch=fetch, convert=convert, convert_music=convert_music, anonymous=self.spaces.anonymous)
         return code, out.getvalue() + err.getvalue()
 
     def droplet_sync(self):
@@ -285,9 +289,10 @@ class Pipeline(unittest.TestCase):
             *(sub["path"] for sub in MOVIE["subtitles"]), "CREDITS.txt", "manifest.json",
         }  # fmt: skip
         self.assertEqual(set(objects), expected)
-        # Video was converted, subtitles and music copied.
+        # Video and music were converted, subtitles copied.
         self.assertEqual(objects[MOVIE["path"]]["body"], b"H264-AAC-MP4:movie-source")
         self.assertEqual(objects[MOVIE["subtitles"][0]["path"]]["body"], SOURCES[MOVIE["subtitles"][0]["source_url"]])
+        self.assertEqual(objects[TRACK_A["path"]]["body"], b"AAC-M4A:track-a")
         # Every demo object is public-read; the manifest was the last upload.
         self.assertEqual({k for k, o in objects.items() if o["acl"] != "public-read"}, set())
         self.assertEqual(self.spaces.writes()[-1][2], "demo-media/manifest.json")
@@ -325,7 +330,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.publish([MOVIE, EPISODE, TRACK_A, TRACK_B])[0], 0)
         downloaded, removed = self.droplet_sync()
         self.assertEqual(sorted(downloaded), sorted([TRACK_B["path"], "CREDITS.txt"]))
-        self.assertEqual(self.library_tree()[TRACK_B["path"]], b"track-b")
+        self.assertEqual(self.library_tree()[TRACK_B["path"]], b"AAC-M4A:track-b")
 
         # A title is removed with --prune: gone from the bucket and the manifest,
         # and the droplet deletes its copy at the next sync.

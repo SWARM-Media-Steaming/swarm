@@ -52,11 +52,10 @@ echo "Updated apps/server/tauri.conf.json (plugins.updater.pubkey) — commit th
 
 # ---- 2. Android upload keystore -----------------------------------------
 KS_PASS="$(openssl rand -hex 24)"
-KEY_PASS="$(openssl rand -hex 24)"
 KEY_ALIAS="swarm-tv"
 keytool -genkeypair -v -keystore "$WORK/upload.keystore" -alias "$KEY_ALIAS" \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+    -storepass "$KS_PASS" \
     -dname "CN=SWARM Fire TV, O=SWARM, C=US" >/dev/null 2>&1
 KS_B64="$(base64 < "$WORK/upload.keystore" | tr -d '\n')"
 
@@ -79,5 +78,4 @@ printf '%s' "$UPD_PASS" | gh secret set SERVER_TAURI_SIGNING_PRIVATE_KEY_PASSWOR
 printf '%s' "$KS_B64" | gh secret set SWARM_ANDROID_KEYSTORE_BASE64 --repo "$REPO"
 printf '%s' "$KS_PASS" | gh secret set SWARM_ANDROID_KEYSTORE_PASSWORD --repo "$REPO"
 printf '%s' "$KEY_ALIAS" | gh secret set SWARM_ANDROID_KEY_ALIAS --repo "$REPO"
-printf '%s' "$KEY_PASS" | gh secret set SWARM_ANDROID_KEY_PASSWORD --repo "$REPO"
 echo "Secrets set. The next push to main will publish an updatable release."

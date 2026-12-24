@@ -73,7 +73,8 @@ android {
                 storeFile = keystoreFile
                 storePassword = (providers.environmentVariable("SWARM_ANDROID_KEYSTORE_PASSWORD").orNull ?: "")
                 keyAlias = (providers.environmentVariable("SWARM_ANDROID_KEY_ALIAS").orNull ?: "")
-                keyPassword = (providers.environmentVariable("SWARM_ANDROID_KEY_PASSWORD").orNull ?: "")
+                // keytool makes PKCS12 stores, whose keys share the store's password.
+                keyPassword = storePassword
             }
         }
     }

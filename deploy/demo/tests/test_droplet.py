@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -70,6 +71,7 @@ class SyncTests(unittest.TestCase):
             {
                 "Movies/Movie (2010)/Movie (2010).mp4": b"movie",
                 "Music/Artist/Album/01 - A.mp3": b"track",
+                "Music/Artist/Album/images/album-cover.jpg": b"cover",
                 "CREDITS.txt": b"credits",
             }
         )
@@ -91,7 +93,7 @@ class SyncTests(unittest.TestCase):
     def test_fills_an_empty_library_then_does_nothing_when_nothing_changed(self):
         downloaded, removed = self.sync()
         self.assertEqual(self.tree(), self.bucket.files)
-        self.assertEqual((len(downloaded), removed), (3, []))
+        self.assertEqual((len(downloaded), removed), (4, []))
 
         self.bucket.requests.clear()
         downloaded, removed = self.sync()
@@ -111,12 +113,13 @@ class SyncTests(unittest.TestCase):
     def test_files_the_manifest_no_longer_lists_are_deleted_with_their_empty_folders(self):
         self.sync()
         del self.bucket.files["Music/Artist/Album/01 - A.mp3"]
+        del self.bucket.files["Music/Artist/Album/images/album-cover.jpg"]
         stray = Path(self.library, "Movies", "stray.mkv")
         stray.write_bytes(b"left over")
 
         _, removed = self.sync()
 
-        self.assertEqual(sorted(removed), ["Movies/stray.mkv", "Music/Artist/Album/01 - A.mp3"])
+        self.assertEqual(sorted(removed), ["Movies/stray.mkv", "Music/Artist/Album/01 - A.mp3", "Music/Artist/Album/images/album-cover.jpg"])
         self.assertEqual(self.tree(), self.bucket.files)
         self.assertFalse(Path(self.library, "Music").exists())
 
@@ -328,6 +331,30 @@ class CloudInitTests(unittest.TestCase):
         admin = [user for user in with_key["users"] if isinstance(user, dict)][0]
         self.assertEqual(admin["ssh_authorized_keys"], [key])
         self.assertTrue(admin["lock_passwd"])
+
+    def test_the_sign_in_link_is_saved_because_the_droplet_has_no_browser(self):
+        opener = self.files["/usr/local/bin/xdg-open"]
+        self.assertEqual(opener["permissions"], "0755")
+        self.assertIn("/var/lib/swarm-demo/last-link", opener["content"])
+
+
+class ServerSetupTests(unittest.TestCase):
+    def test_the_installer_starts_the_server_not_another_tool_in_the_package(self):
+        script = (HERE.parent / "droplet/install_server.sh").read_text()
+        pick = re.search(r'^binary="\$\(dpkg -L "\$package" \| (.+)\)"$', script, flags=re.M).group(1)
+        listing = "/usr\n/usr/bin\n/usr/bin/swarm-backup\n/usr/bin/fix-movies-layout\n/usr/bin/swarm-server-app\n"
+        picked = subprocess.run(["bash", "-c", pick], input=listing, capture_output=True, text=True, check=True)
+        self.assertEqual(picked.stdout.strip(), "/usr/bin/swarm-server-app")
+        cargo = (REPO / "apps/server/Cargo.toml").read_text()
+        self.assertRegex(cargo, r'name = "swarm-server-app"\npath = "src/gui.rs"')
+
+    def test_demo_music_is_scanned(self):
+        seed = json.loads((HERE.parent / "droplet/settings.seed.json").read_text())
+        self.assertIs(seed["scan_music_tracks"], True)
+        # Without this key the server applies its home-upload limiter, which
+        # paces every stream and made playback stall.
+        self.assertIs(seed["streaming_upload_budget_enabled"], False)
+
 
 
 if __name__ == "__main__":

@@ -8,5 +8,7 @@
   "tmdb_api_key": null,
   "auto_update": "auto",
   "local_transcription_enabled": false,
+  "scan_music_tracks": true,
+  "streaming_upload_budget_enabled": false,
   "tour_seen": true
 }

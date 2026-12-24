@@ -2,6 +2,7 @@ package app.swarm.tv.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -39,5 +40,30 @@ internal fun PausePlayerWhenAppBackgrounded(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+}
+
+/**
+ * Inline previews include audio, so music in the minimized bar pauses while
+ * one plays and resumes afterwards; two soundtracks are never mixed. The
+ * caller holds [pausedForPreview] so it can withdraw the resume (HDMI removed).
+ */
+@Composable
+internal fun PauseMusicForPreview(
+    player: Player?,
+    previewSessionId: String?,
+    pausedForPreview: Boolean,
+    onPausedForPreviewChange: (Boolean) -> Unit,
+) {
+    LaunchedEffect(player, previewSessionId) {
+        // playWhenReady, not isPlaying: a song that is buffering right now
+        // would otherwise carry on over the preview once it has data.
+        if (previewSessionId != null && player?.playWhenReady == true) {
+            onPausedForPreviewChange(true)
+            player.pause()
+        } else if (previewSessionId == null && pausedForPreview) {
+            onPausedForPreviewChange(false)
+            player?.play()
+        }
     }
 }

@@ -60,7 +60,10 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   `publish-demo-content.yml` workflow, which writes only under `demo-media/`
   and keeps the Terraform state private. Fire TV needs no DNS record. Roku
   needs HTTPS: `SWARM_DEMO_HOSTNAME` (a subdomain delegated once to
-  DigitalOcean's nameservers) adds the zone, record, TCP 443 and Caddy. Caddy
+  DigitalOcean's nameservers) adds the record, TCP 443 and Caddy. Its DNS zone
+  is created by hand before the delegation and only looked up by Terraform. Never
+  make it a managed resource: deleting the zone while the name is delegated lets
+  another DigitalOcean account claim it. Caddy
   must only forward to the demo listener on `127.0.0.1:8548`, never to the LAN
   media port, which has pairing and treats loopback as local. Follow the
   [demo runbook](../../../deploy/demo/README.md). Keep the Python tests in

@@ -51,7 +51,7 @@ variable "demo_rebuild_generation" {
 }
 
 variable "demo_hostname" {
-  description = "DNS name of the demo server's HTTPS front end for Roku, such as demo.swarm-media.tv (the repository variable SWARM_DEMO_HOSTNAME). Empty leaves HTTPS off."
+  description = "DNS name of the demo server's HTTPS front end for Roku, such as demo.swarm-media.tv (the repository variable SWARM_DEMO_HOSTNAME). Its DNS zone must already exist in this DigitalOcean account. Empty leaves HTTPS off."
   type        = string
   default     = ""
 
@@ -181,16 +181,19 @@ resource "digitalocean_firewall" "demo" {
 }
 
 # The demo name is its own DigitalOcean DNS zone, so a rebuilt droplet's new
-# address is published without touching the parent domain. Delegate the name to
-# DigitalOcean's nameservers once (see the demo runbook).
-resource "digitalocean_domain" "demo" {
+# address is published without touching the parent domain. The zone is made by
+# hand and only looked up here, never managed: DigitalOcean's nameservers are
+# shared by all its customers, so deleting the zone while the parent domain still
+# delegates to them would let another account claim the name. Looking it up also
+# stops the deploy when this account does not hold the zone (see the demo runbook).
+data "digitalocean_domain" "demo" {
   count = var.demo_hostname != "" ? 1 : 0
   name  = var.demo_hostname
 }
 
 resource "digitalocean_record" "demo" {
   count  = var.demo_hostname != "" ? 1 : 0
-  domain = digitalocean_domain.demo[0].id
+  domain = data.digitalocean_domain.demo[0].name
   type   = "A"
   name   = "@"
   value  = digitalocean_droplet.demo.ipv4_address

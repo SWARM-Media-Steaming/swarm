@@ -274,6 +274,8 @@ that layer.
 `ServerCore::start_demo_https_backend` serves `playback_routes()` on a loopback
 port for the demo server's TLS front end. It authenticates with
 `require_demo_member` (secret hash on the synced remote roster, never
-`http_media_device`) and treats callers as remote. Add a route to
+`http_media_device`) and treats callers as remote. That layer also cuts off a
+response still streaming once the member leaves the roster (`stop_with_membership`),
+so keep every route inside it. Add a route to
 `playback_routes()` only if a demo TV needs it to browse or play; anything added
 there is reachable from the internet.

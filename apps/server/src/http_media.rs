@@ -569,26 +569,54 @@ fn stop_with_server(
     body: axum::body::Body,
     mut serving: tokio::sync::watch::Receiver<bool>,
 ) -> axum::body::Body {
-    axum::body::Body::new(StopWithServer {
+    stop_when(body, "media server stopped", async move {
+        if serving.wait_for(|serving| !*serving).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
+}
+
+/// Cuts off a response still streaming to a demo TV once its membership is
+/// removed or expires, as closing the QUIC connection does for a Fire TV.
+fn stop_with_membership(
+    body: axum::body::Body,
+    roster: AllowedPeers,
+    member: String,
+) -> axum::body::Body {
+    stop_when(body, "demo membership ended", async move {
+        while roster.contains_remote(&member) {
+            tokio::time::sleep(MEMBERSHIP_RECHECK).await;
+        }
+    })
+}
+
+/// How often an open demo response checks the synced roster. Reading the
+/// roster itself also catches expiry, which nothing announces.
+const MEMBERSHIP_RECHECK: Duration = Duration::from_secs(1);
+
+fn stop_when(
+    body: axum::body::Body,
+    reason: &'static str,
+    stopped: impl std::future::Future<Output = ()> + Send + 'static,
+) -> axum::body::Body {
+    axum::body::Body::new(StoppableBody {
         inner: body,
-        stopped: Box::pin(async move {
-            if serving.wait_for(|serving| !*serving).await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }),
+        reason,
+        stopped: Box::pin(stopped),
         ended: false,
     })
 }
 
-/// A response body that fails as soon as the media server stops serving.
+/// A response body that fails with `reason` as soon as `stopped` resolves.
 /// Keeps the inner body's size hint, so `Content-Length` is unchanged.
-struct StopWithServer {
+struct StoppableBody {
     inner: axum::body::Body,
+    reason: &'static str,
     stopped: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
     ended: bool,
 }
 
-impl http_body::Body for StopWithServer {
+impl http_body::Body for StoppableBody {
     type Data = bytes::Bytes;
     type Error = axum::Error;
 
@@ -603,7 +631,7 @@ impl http_body::Body for StopWithServer {
         if std::future::Future::poll(this.stopped.as_mut(), cx).is_ready() {
             this.ended = true;
             return std::task::Poll::Ready(Some(Err(axum::Error::new(std::io::Error::other(
-                "media server stopped",
+                this.reason,
             )))));
         }
         http_body::Body::poll_frame(std::pin::Pin::new(&mut this.inner), cx)
@@ -701,10 +729,11 @@ async fn require_demo_member(
         .unwrap_or_else(|| "Demo TV".into());
     request.extensions_mut().insert(AuthenticatedDevice {
         name,
-        owner: hash,
+        owner: hash.clone(),
         remote: true,
     });
-    Ok(next.run(request).await)
+    let (parts, body) = next.run(request).await.into_parts();
+    Ok(Response::from_parts(parts, stop_with_membership(body, roster, hash)))
 }
 
 /// Best-effort device kind from a User-Agent, for the SWARM admin view.
@@ -1054,24 +1083,44 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_streaming_body_fails_as_soon_as_the_server_stops() {
+    async fn a_streaming_body_fails_as_soon_as_its_reason_to_continue_ends() {
         use futures_util::StreamExt;
-        let (serving_tx, serving_rx) = tokio::sync::watch::channel(true);
-        let endless = futures_util::stream::unfold((), |()| async {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"chunk")), ()))
-        });
-        let body = stop_with_server(axum::body::Body::from_stream(endless), serving_rx);
-        let mut data = body.into_data_stream();
-        for _ in 0..3 {
-            assert!(data.next().await.expect("a chunk").is_ok());
+        for case in ["server stops", "demo membership removed", "demo membership expires"] {
+            let (serving_tx, serving_rx) = tokio::sync::watch::channel(true);
+            let roster = AllowedPeers::new();
+            let member = |valid_for| [("tv".to_string(), Instant::now() + valid_for)];
+            roster.replace_remote(member(Duration::from_secs(3600)));
+            let endless = futures_util::stream::unfold((), |()| async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"chunk")), ()))
+            });
+            let body = axum::body::Body::from_stream(endless);
+            let body = stop_with_membership(body, roster.clone(), "tv".into());
+            let mut data = stop_with_server(body, serving_rx).into_data_stream();
+            for _ in 0..3 {
+                assert!(data.next().await.expect("a chunk").is_ok(), "{case}");
+            }
+            match case {
+                "server stops" => {
+                    serving_tx.send_replace(false);
+                }
+                "demo membership removed" => roster.replace_remote([]),
+                _ => roster.replace_remote(member(Duration::from_millis(50))),
+            }
+            let failed = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(chunk) = data.next().await {
+                    if chunk.is_err() {
+                        return true;
+                    }
+                }
+                false
+            });
+            assert!(
+                failed.await.unwrap_or_else(|_| panic!("{case}: still streaming")),
+                "{case}: the stream must fail, not finish cleanly"
+            );
+            assert!(data.next().await.is_none(), "{case}");
         }
-        serving_tx.send_replace(false);
-        let next = tokio::time::timeout(Duration::from_secs(5), data.next())
-            .await
-            .expect("the body must end promptly once the server stops");
-        assert!(matches!(next, Some(Err(_))), "the stream must fail, not finish cleanly");
-        assert!(data.next().await.is_none());
     }
 
     #[test]

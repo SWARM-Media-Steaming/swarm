@@ -113,17 +113,31 @@ the server is signed in again, so **do not do this during an Amazon review**.
 
 1. Release the server change to the stable channel first (the droplet installs
    only stable releases).
-2. In the parent domain's DNS (Namecheap), add three **NS records** for the host
-   `demo`: `ns1.digitalocean.com`, `ns2.digitalocean.com`,
+2. In SWARM's DigitalOcean account, open **Networking > Domains** and add the
+   demo name (such as `demo.swarm-media.tv`) as its own domain. Check that it is
+   listed there. If DigitalOcean says the domain already exists, stop: another
+   account holds it, and step 3 would hand that account the name.
+3. Only then, in the parent domain's DNS (Namecheap), add three **NS records**
+   for the host `demo`: `ns1.digitalocean.com`, `ns2.digitalocean.com`,
    `ns3.digitalocean.com`. The DigitalOcean API token also needs domain scopes.
-3. Set the repository variable `SWARM_DEMO_HOSTNAME` (such as
+4. Set the repository variable `SWARM_DEMO_HOSTNAME` (such as
    `demo.swarm-media.tv`) and raise `SWARM_DEMO_REBUILD_GENERATION` in the same
-   change, then rerun the deploy. Terraform creates the zone, the `A` record and
-   the TCP 443 rule, and the new droplet installs Caddy.
-4. Sign the server in (below). If the demo swarm's ID changed, update
+   change, then rerun the deploy. Terraform creates the `A` record and the TCP
+   443 rule, and the new droplet installs Caddy. The deploy stops without changing
+   anything if the domain from step 2 is missing.
+5. Sign the server in (below). If the demo swarm's ID changed, update
    `SWARM_DEMO_SWARM_ID` and rerun the deploy.
-5. Confirm the Fire TV demo still works, then test Roku on a real device on a
+6. Confirm the Fire TV demo still works, then test Roku on a real device on a
    different network.
+
+**Never delete the demo domain from DigitalOcean while the NS records exist.**
+Those nameservers serve every DigitalOcean customer, so another account could
+then claim the name and get a trusted certificate for it. Clearing
+`SWARM_DEMO_HOSTNAME` is safe: it removes the `A` record and closes TCP 443 but
+leaves the domain in place. To give the name up or change it, clear or change the
+variable and deploy, remove the old NS records at Namecheap, wait for them to
+expire (their TTL, up to 48 hours), and only then delete the old domain. Set up a
+new name from step 2.
 
 Caddy renews the certificate itself. Check it with
 `journalctl -u swarm-demo-https`. From outside, this must answer `401` (HTTPS

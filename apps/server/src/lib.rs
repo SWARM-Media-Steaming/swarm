@@ -1364,8 +1364,6 @@ impl ServerCore {
         self.service.artwork_cache_snapshot().await
     }
 
-    /// Enables or pauses the durable local subtitle worker. Pausing is
-    /// cooperative and preserves every completed ten-minute segment.
     /// Starts the listener behind the public demo server's HTTPS front end,
     /// for TVs that cannot use QUIC (Roku). It only browses and plays, treats
     /// every caller as remote, and accepts a bearer token only while the
@@ -1404,6 +1402,8 @@ impl ServerCore {
         self.demo_mode
     }
 
+    /// Enables or pauses the durable local subtitle worker. Pausing is
+    /// cooperative and preserves every completed ten-minute segment.
     pub fn set_local_transcription_enabled(&self, enabled: bool) {
         self.transcription.set_enabled(enabled && !self.demo_mode);
     }

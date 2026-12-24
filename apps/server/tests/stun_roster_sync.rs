@@ -765,7 +765,8 @@ async fn server_self_reports_a_dialable_peer_addr() {
 
 /// The public demo's HTTPS backend (Roku). The TV's bearer secret is accepted
 /// only while its SHA-256 is a client on the synced roster, only the browse and
-/// play routes exist, and the roster says where the front end is.
+/// play routes exist, and the roster says where the front end is. A film still
+/// being sent when the membership ends is cut off.
 #[tokio::test]
 async fn demo_https_backend_admits_only_roster_members_to_browse_and_play() {
     use sha2::{Digest, Sha256};
@@ -845,7 +846,26 @@ async fn demo_https_backend_admits_only_roster_members_to_browse_and_play() {
         .and_then(|d| d.metadata.get("http_url"));
     assert_eq!(published.map(String::as_str), Some("https://demo.example"));
 
+    // Far too long to finish at the remote upload limit.
+    let film = server.media_roots.roots()[0].path.join("movies/film.mp4");
+    std::fs::create_dir_all(film.parent().unwrap()).unwrap();
+    std::fs::File::create(&film).unwrap().set_len(256 * 1024 * 1024).unwrap();
+    server.rescan(None).await.unwrap();
+    let key = server.library.list().await.unwrap().remove(0).entry_key;
+    let mut download = http
+        .get(format!("{base}/media/{key}"))
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), 200);
+    download.chunk().await.unwrap().expect("a first chunk");
+
     browser.revoke_device(roku.device_id.as_deref().unwrap()).await;
     server.resync().await.unwrap();
     assert_eq!(status(http.get(&thumbprint).bearer_auth(&secret)).await, 401, "membership ended");
+    let cut_off = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Ok(Some(_)) = download.chunk().await {}
+    });
+    assert!(cut_off.await.is_ok(), "the film kept streaming after the membership ended");
 }

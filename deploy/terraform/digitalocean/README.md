@@ -53,7 +53,7 @@ to `main` creates it and starts the cost (about $12 a month). See
 
 | Variable | Meaning |
 | --- | --- |
-| `SWARM_DEMO_HOSTNAME` | DNS name for Roku's HTTPS, delegated to DigitalOcean. Empty leaves it off. |
+| `SWARM_DEMO_HOSTNAME` | DNS name for Roku's HTTPS. Create its domain in DigitalOcean by hand **before** delegating it, and never delete that domain while it is delegated. Empty leaves HTTPS off. |
 | `SWARM_DEMO_ALERT_EMAIL` | Address for the uptime alert. Empty creates the check without an alert. |
 | `SWARM_DEMO_SSH_PUBLIC_KEY` | Public key for the one-time sign-in. Set before the first deploy, or rebuild. |
 | `SWARM_DEMO_SSH_CIDRS` | Comma-separated addresses allowed to reach SSH. Empty keeps SSH closed. |

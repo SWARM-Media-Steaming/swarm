@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "adversarial-security-issue-677-demo-https"
+description = "Adversarial security test for issue #677: the demo server's HTTPS listener stops serving a Roku whose membership ended."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = "0.10"
+hex = "0.4"
+swarm-media = { path = "../../../../crates/swarm-media" }
+swarm-server = { path = "../../../../apps/server", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

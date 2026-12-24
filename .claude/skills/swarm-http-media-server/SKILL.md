@@ -268,3 +268,14 @@ a response already streaming fails mid-body (`stop_with_server`, which
 keeps the body's size hint so `Content-Length` is unchanged). Any new
 route is covered automatically; never add a listener or route outside
 that layer.
+
+## Public demo listener (#677)
+
+`ServerCore::start_demo_https_backend` serves `playback_routes()` on a loopback
+port for the demo server's TLS front end. It authenticates with
+`require_demo_member` (secret hash on the synced remote roster, never
+`http_media_device`) and treats callers as remote. That layer also cuts off a
+response still streaming once the member leaves the roster (`stop_with_membership`),
+so keep every route inside it. Add a route to
+`playback_routes()` only if a demo TV needs it to browse or play; anything added
+there is reachable from the internet.

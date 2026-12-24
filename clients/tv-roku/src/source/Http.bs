@@ -14,26 +14,29 @@
 namespace Swarm.Http
 
     const RequestTimeoutMs = 15000
+    const PublicCertificates = "common:/certs/ca-bundle.crt"
 
-    function Get(url as string, authToken = "" as string) as object
+    function Get(url as string, authToken = "" as string, timeoutMs = 15000 as integer) as object
         xfer = newTransfer(url, authToken)
         port = newPort()
         xfer.SetMessagePort(port)
         if not xfer.AsyncGetToString()
             return { status: 0, ok: false, body: invalid, json: invalid }
         end if
-        return responseFrom(awaitEvent(port))
+        return responseFrom(awaitEvent(port, timeoutMs))
     end function
 
-    function PostJson(url as string, payload as object, authToken = "" as string) as object
+    ' keepErrorBody reads the JSON body of a 4xx/5xx answer too.
+    function PostJson(url as string, payload as object, authToken = "" as string, timeoutMs = 15000 as integer, keepErrorBody = false as boolean) as object
         xfer = newTransfer(url, authToken)
+        if keepErrorBody then xfer.RetainBodyOnError(true)
         xfer.AddHeader("Content-Type", "application/json")
         port = newPort()
         xfer.SetMessagePort(port)
         if not xfer.AsyncPostFromString(FormatJson(payload))
             return { status: 0, ok: false, body: invalid, json: invalid }
         end if
-        return responseFrom(awaitEvent(port))
+        return responseFrom(awaitEvent(port, timeoutMs))
     end function
 
     ' Range-fetches bytes into a local file -- used by ArtworkTask, never
@@ -47,7 +50,7 @@ namespace Swarm.Http
         if not xfer.AsyncGetToFile(localPath)
             return false
         end if
-        result = awaitEvent(port)
+        result = awaitEvent(port, RequestTimeoutMs)
         return result.status >= 200 and result.status < 300
     end function
 
@@ -65,7 +68,7 @@ namespace Swarm.Http
         if not xfer.AsyncGetToString()
             return { status: 0, ok: false, body: invalid, json: invalid }
         end if
-        return responseFrom(awaitEvent(port))
+        return responseFrom(awaitEvent(port, RequestTimeoutMs))
     end function
 
     function PostJsonPinned(url as string, payload as object, authToken as string, caFilePath as string) as object
@@ -77,12 +80,17 @@ namespace Swarm.Http
         if not xfer.AsyncPostFromString(FormatJson(payload))
             return { status: 0, ok: false, body: invalid, json: invalid }
         end if
-        return responseFrom(awaitEvent(port))
+        return responseFrom(awaitEvent(port, RequestTimeoutMs))
     end function
 
     function newTransfer(url as string, authToken as string) as object
         xfer = CreateObject("roUrlTransfer")
         xfer.SetUrl(url)
+        ' The demo server and the SWARM service use publicly trusted HTTPS.
+        if isHttps(url)
+            xfer.SetCertificatesFile(PublicCertificates)
+            xfer.InitClientCertificates()
+        end if
         if authToken <> invalid and authToken <> ""
             xfer.AddHeader("Authorization", "Bearer " + authToken)
         end if
@@ -91,10 +99,10 @@ namespace Swarm.Http
 
     ' Waits for the transfer's roUrlEvent. status 0 means timeout or
     ' transport failure -- never a real HTTP status, which is >= 100.
-    function awaitEvent(port as object) as object
-        event = wait(RequestTimeoutMs, port)
+    function awaitEvent(port as object, timeoutMs as integer) as object
+        event = wait(timeoutMs, port)
         if event = invalid
-            print "Swarm.Http: transfer timed out after "; RequestTimeoutMs; "ms"
+            print "Swarm.Http: transfer timed out after "; timeoutMs; "ms"
             return { status: 0, body: invalid }
         end if
         if type(event) <> "roUrlEvent"
@@ -103,6 +111,19 @@ namespace Swarm.Http
         end if
         return { status: event.GetResponseCode(), body: event.GetString() }
     end function
+
+    function isHttps(url as string) as boolean
+        return LCase(Left(url, 8)) = "https://"
+    end function
+
+    ' Gives a Video or Audio node and its content the public certificates, so
+    ' the stream and its subtitles load over HTTPS. LAN HTTP is untouched.
+    sub SecureMedia(player as object, content as object)
+        if not isHttps(content.url) then return
+        content.HttpCertificatesFile = PublicCertificates
+        player.SetCertificatesFile(PublicCertificates)
+        player.InitClientCertificates()
+    end sub
 
     function newPort() as object
         return CreateObject("roMessagePort")

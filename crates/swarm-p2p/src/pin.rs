@@ -52,6 +52,17 @@ impl AllowedPeers {
         self.inner.write().unwrap().remote = peers.into_iter().collect();
     }
 
+    /// Whether the last synced remote roster holds `fingerprint` and has not
+    /// expired. Saved pairings and test grants do not count.
+    pub fn contains_remote(&self, fingerprint: &str) -> bool {
+        self.inner
+            .read()
+            .unwrap()
+            .remote
+            .get(fingerprint)
+            .is_some_and(|deadline| *deadline > std::time::Instant::now())
+    }
+
     pub fn insert(&self, fingerprint: &str) {
         self.inner
             .write()

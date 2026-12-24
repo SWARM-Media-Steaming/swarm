@@ -24,6 +24,17 @@ systemctl daemon-reload
 systemctl enable --now swarm-demo-health.service swarm-demo-content-sync.timer swarm-demo-update.timer
 systemctl start swarm-demo-content-sync.service || echo "first content sync failed; the timer will retry"
 
+# HTTPS for Roku, only when the droplet was given a name. The package's own
+# service would take port 80 from the health answer, so it never runs.
+if grep -q reverse_proxy /etc/swarm-demo/Caddyfile; then
+  systemctl mask caddy.service
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y caddy; then
+    systemctl enable --now swarm-demo-https.service
+  else
+    echo "HTTPS front end is not installed; Roku cannot reach this server" >&2
+  fi
+fi
+
 for attempt in 1 2 3 4 5; do
   # The unit supplies the release repository setting and waits for the install.
   if systemctl start swarm-demo-update.service; then

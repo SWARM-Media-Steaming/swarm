@@ -762,3 +762,110 @@ async fn server_self_reports_a_dialable_peer_addr() {
         Some(&reported.to_string())
     );
 }
+
+/// The public demo's HTTPS backend (Roku). The TV's bearer secret is accepted
+/// only while its SHA-256 is a client on the synced roster, only the browse and
+/// play routes exist, and the roster says where the front end is. A film still
+/// being sent when the membership ends is cut off.
+#[tokio::test]
+async fn demo_https_backend_admits_only_roster_members_to_browse_and_play() {
+    use sha2::{Digest, Sha256};
+    let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
+    let stun_base = spawn_stun_server().await;
+    let browser = Browser::login_fresh_account(&stun_base, "demo-https@example.com").await;
+    let swarm_id = browser.create_swarm("Demo").await;
+
+    let normal = spawn_media_server("demo-https-normal").await;
+    let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    assert!(
+        normal.start_demo_https_backend(loopback, "https://demo.example").await.is_err(),
+        "a normal server never opens the demo backend"
+    );
+
+    let server = start_media_server_with("demo-https", None, true).await;
+    // The HTTPS front end needs TCP on the peer port, which LAN activation
+    // otherwise shares.
+    std::net::TcpListener::bind(("0.0.0.0", server.listen_addr.port()))
+        .expect("a demo server leaves TCP on its peer port free");
+    for (bind, url) in [("0.0.0.0:0", "https://demo.example"), ("127.0.0.1:0", "http://demo.example")] {
+        assert!(server.start_demo_https_backend(bind.parse().unwrap(), url).await.is_err());
+    }
+    let backend = server
+        .start_demo_https_backend(loopback, "https://demo.example/")
+        .await
+        .unwrap();
+    let code = browser.create_code(&swarm_id).await;
+    server
+        .register_with_stun(&stun_base, &code, "Demo Server")
+        .await
+        .unwrap();
+
+    let secret = "5".repeat(64);
+    let mut roku = Tv::new("demo-roku");
+    roku.identity.fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
+    roku.join_with_code(&stun_base, &browser.create_code(&swarm_id).await)
+        .await;
+    server.resync().await.unwrap();
+
+    let http = reqwest::Client::new();
+    let base = format!("http://{backend}");
+    let thumbprint = format!("{base}/catalog/thumbprint");
+    let status = |request: reqwest::RequestBuilder| async move { request.send().await.unwrap().status().as_u16() };
+
+    assert_eq!(status(http.get(&thumbprint).bearer_auth(&secret)).await, 200);
+    assert_eq!(status(http.get(&thumbprint)).await, 401, "no token");
+    for wrong in ["6".repeat(64), "A".repeat(64), "5".repeat(63), roku.identity.fingerprint.clone()] {
+        assert_eq!(status(http.get(&thumbprint).bearer_auth(&wrong)).await, 401);
+    }
+    // Not merely refused: these do not exist here, so a proxy on the same
+    // machine cannot make internet callers look local to them.
+    for path in ["/pair/begin", "/pair/poll", "/errors/1/resolve", "/errors/report", "/likes/toggle"] {
+        let request = http
+            .post(format!("{base}{path}"))
+            .bearer_auth(&secret)
+            .json(&serde_json::json!({ "name": "stranger" }));
+        assert_eq!(status(request).await, 404, "{path}");
+    }
+    assert_eq!(status(http.get(format!("{base}/health")).bearer_auth(&secret)).await, 404);
+    // The LAN surface is unchanged and does not take demo secrets.
+    let lan = format!("http://{}/catalog/thumbprint", server.http_media_addr);
+    assert_eq!(status(http.get(&lan).bearer_auth(&secret)).await, 401);
+
+    let roster: swarm_core::rest::SwarmDevicesResponse = browser
+        .request(reqwest::Method::GET, &format!("/api/v1/swarms/{swarm_id}/devices"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let published = roster
+        .devices
+        .iter()
+        .find(|d| d.cert_fingerprint == server.identity.fingerprint)
+        .and_then(|d| d.metadata.get("http_url"));
+    assert_eq!(published.map(String::as_str), Some("https://demo.example"));
+
+    // Far too long to finish at the remote upload limit.
+    let film = server.media_roots.roots()[0].path.join("movies/film.mp4");
+    std::fs::create_dir_all(film.parent().unwrap()).unwrap();
+    std::fs::File::create(&film).unwrap().set_len(256 * 1024 * 1024).unwrap();
+    server.rescan(None).await.unwrap();
+    let key = server.library.list().await.unwrap().remove(0).entry_key;
+    let mut download = http
+        .get(format!("{base}/media/{key}"))
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), 200);
+    download.chunk().await.unwrap().expect("a first chunk");
+
+    browser.revoke_device(roku.device_id.as_deref().unwrap()).await;
+    server.resync().await.unwrap();
+    assert_eq!(status(http.get(&thumbprint).bearer_auth(&secret)).await, 401, "membership ended");
+    let cut_off = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Ok(Some(_)) = download.chunk().await {}
+    });
+    assert!(cut_off.await.is_ok(), "the film kept streaming after the membership ended");
+}

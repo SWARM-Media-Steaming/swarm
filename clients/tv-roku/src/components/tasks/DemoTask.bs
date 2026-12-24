@@ -1,0 +1,89 @@
+import "pkg:/source/Http.bs"
+import "pkg:/source/Demo.bs"
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    serviceBase = Swarm.Demo.ServiceUrl()
+    if m.top.operation = "availability"
+        response = Swarm.Http.Get(serviceBase + "/api/v1/demo", "", Swarm.Demo.RequestLimitMs)
+        available = response.ok and response.json <> invalid and response.json.available = true
+        m.top.demoResult = { available: available }
+    else
+        m.top.demoResult = connectDemo(serviceBase)
+    end if
+end sub
+
+function connectDemo(serviceBase as string) as object
+    secret = Swarm.Demo.NewSecret()
+    name = m.top.deviceName.Trim()
+    nameBytes = CreateObject("roByteArray")
+    nameBytes.FromAsciiString(name)
+    ' The service allows 64 bytes.
+    if name = "" or nameBytes.Count() > 64 then name = "Roku"
+
+    response = Swarm.Http.PostJson(serviceBase + "/api/v1/demo/join", {
+        device: {
+            name: name
+            device_type: "client"
+            machine_id: m.top.deviceId
+            cert_fingerprint: Swarm.Demo.Sha256Hex(secret)
+            platform: "roku"
+            app_version: CreateObject("roAppInfo").GetVersion()
+            metadata: {}
+        }
+    }, "", Swarm.Demo.RequestLimitMs, true)
+    joined = response.json
+    if not response.ok or joined = invalid or joined.access_token = invalid or joined.swarm = invalid
+        return { ok: false, errorMessage: Swarm.Demo.JoinError(response.status, joined) }
+    end if
+
+    ' The roster and the demo server's trust in this TV both lag the join.
+    serverFound = false
+    probeStatus = 0
+    elapsed = CreateObject("roTimespan")
+    while not m.top.cancelRequested
+        remaining = Swarm.Demo.ConnectTimeoutMs - elapsed.TotalMilliseconds()
+        if remaining <= 0 then exit while
+        roster = Swarm.Demo.Roster(serviceBase, joined.swarm.id, joined.access_token, limitFor(remaining))
+        if roster.ok
+            server = Swarm.Demo.SelectServer(roster.json, joined.device_id)
+            address = Swarm.Demo.ServerUrl(server)
+            remaining = Swarm.Demo.ConnectTimeoutMs - elapsed.TotalMilliseconds()
+            if address <> "" and remaining > 0
+                serverFound = true
+                probe = Swarm.Http.Get(address + "/catalog/thumbprint", secret, limitFor(remaining))
+                probeStatus = probe.status
+                if probe.ok
+                    return {
+                        ok: true
+                        token: secret
+                        connection: {
+                            demo: true
+                            baseUrl: address
+                            serverName: Swarm.Demo.ServerName
+                            serverFingerprint: server.cert_fingerprint
+                            httpCaPem: ""
+                            serviceUrl: serviceBase
+                            swarmId: joined.swarm.id
+                            accessToken: joined.access_token
+                            deviceId: joined.device_id
+                        }
+                    }
+                end if
+            end if
+        end if
+        sleep(1000)
+    end while
+
+    ' A status of 0 or less means no HTTP answer at all.
+    if serverFound and probeStatus <= 0 then return { ok: false, errorMessage: Swarm.Demo.BlockedMessage }
+    return { ok: false, errorMessage: Swarm.Demo.UnavailableMessage }
+end function
+
+function limitFor(remaining as integer) as integer
+    if remaining < Swarm.Demo.RequestLimitMs then return remaining
+    return Swarm.Demo.RequestLimitMs
+end function

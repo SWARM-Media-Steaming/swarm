@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -240,15 +241,88 @@ class HealthTests(unittest.TestCase):
 def render_cloud_init(**values):
     """Renders demo-cloud-init.yaml.tftpl for the few constructs it uses."""
     text = (REPO / "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl").read_text()
-    show_ssh = values.get("ssh_public_key", "") != ""
     text = re.sub(
-        r'%\{ if ssh_public_key != "" ~\}\n(.*?)%\{ endif ~\}\n',
-        lambda match: match.group(1) if show_ssh else "",
+        r'%\{ if (\w+) (!=|==) "" ~\}\n(.*?)%\{ endif ~\}\n',
+        lambda match: match.group(3) if (values.get(match.group(1), "") != "") == (match.group(2) == "!=") else "",
         text,
         flags=re.S,
     )
     text = re.sub(r"\$\{jsonencode\((\w+)\)\}", lambda m: json.dumps(values[m.group(1)]), text)
     return re.sub(r"\$\{(\w+)\}", lambda m: values[m.group(1)], text)
+
+
+@unittest.skipUnless(shutil.which("terraform"), "needs terraform")
+class DemoDnsZoneTests(unittest.TestCase):
+    """The demo name is delegated by hand to nameservers every DigitalOcean
+    customer shares, so a deploy that deletes its zone lets anyone claim it."""
+
+    SCENARIO = """
+mock_provider "kubernetes" {
+  mock_data "kubernetes_service_v1" {
+    defaults = { status = [{ load_balancer = [{ ingress = [{ ip = "203.0.113.8", hostname = "" }] }] }] }
+  }
+}
+mock_provider "digitalocean" {
+  mock_resource "digitalocean_droplet" {
+    defaults = { id = "4242", ipv4_address = "203.0.113.9" }
+  }
+}
+variables {
+  kubeconfig_path    = "/nonexistent"
+  digitalocean_token = "not-a-token"
+  demo_spaces_bucket = "swarm-media"
+  demo_spaces_region = "nyc3"
+  demo_hostname      = "demo.example.com"
+}
+run "named" {}
+run "cleared" {
+  command = plan
+  variables { demo_hostname = "" }
+}
+run "renamed" {
+  command = plan
+  variables { demo_hostname = "tv.example.com" }
+}
+"""
+
+    def test_clearing_or_changing_the_demo_name_leaves_the_delegated_zone_alone(self):
+        root = REPO / "deploy/terraform/digitalocean"
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp, "deploy/terraform/digitalocean")
+            module.mkdir(parents=True)
+            for source in (*root.glob("*.tf"), *root.glob("*.tftpl"), root / ".terraform.lock.hcl"):
+                shutil.copy(source, module)
+            for shared in ("deploy/demo", "apps"):
+                os.symlink(REPO / shared, Path(tmp, shared))
+            (module / "zone.tftest.hcl").write_text(self.SCENARIO)
+            # Providers open a socket in TMPDIR, whose path must be short.
+            env = dict(os.environ, CHECKPOINT_DISABLE="1", TMPDIR=".")
+
+            def terraform(*args):
+                return subprocess.run(["terraform", *args], cwd=module, env=env, capture_output=True, text=True)
+
+            init = ("init", "-backend=false", "-input=false", "-no-color")
+            # Reuse the providers an earlier init downloaded, if it is there.
+            if terraform(*init, f"-plugin-dir={root / '.terraform/providers'}").returncode:
+                result = terraform(*init)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            result = terraform("test", "-json", "-verbose")
+        # Not the exit code: the cleanup afterwards always fails, because the
+        # STUN volume in the same root refuses to be destroyed.
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        plans = {event["@testrun"]: event["test_plan"] for event in events if "test_plan" in event}
+        for change in ("cleared", "renamed"):
+            with self.subTest(change=change):
+                self.assertIn(change, plans, result.stderr or result.stdout[-4000:])
+                # Mocked providers report a forced replacement as an update, so
+                # any change to the zone counts.
+                changed = {
+                    item["type"]
+                    for item in plans[change]["resource_changes"]
+                    if item["change"]["actions"] not in (["no-op"], ["read"])
+                }
+                self.assertIn("digitalocean_record", changed)
+                self.assertNotIn("digitalocean_domain", changed)
 
 
 class CloudInitTests(unittest.TestCase):
@@ -263,6 +337,7 @@ class CloudInitTests(unittest.TestCase):
         "run_script": "eA==",
         "bootstrap_script": "eA==",
         "settings_seed": "eA==",
+        "demo_hostname": "",
     }
 
     def setUp(self):
@@ -297,6 +372,25 @@ class CloudInitTests(unittest.TestCase):
         self.assertEqual(unit["Service"]["User"], ["swarm"])
         # The program is started under xvfb-run by the run script.
         self.assertEqual(unit["Service"]["ExecStart"], ["/usr/local/sbin/swarm-demo-run"])
+
+    def test_https_for_roku_exists_only_with_a_name_and_forwards_only_to_the_demo_listener(self):
+        import yaml
+
+        self.assertNotIn("reverse_proxy", self.files["/etc/swarm-demo/Caddyfile"]["content"])
+        self.assertNotIn("SWARM_DEMO_PUBLIC_URL", self.text)
+
+        named = yaml.safe_load(render_cloud_init(**dict(self.VALUES, demo_hostname="demo.example.com")))
+        self.files = {item["path"]: item for item in named["write_files"]}
+        server = self.unit("swarm-demo-server.service")["Service"]["Environment"]
+        self.assertIn("SWARM_DEMO_PUBLIC_URL=https://demo.example.com", server)
+        # The LAN listeners, which have pairing, stay on this machine.
+        self.assertIn("SWARM_HTTP_MEDIA_BIND=127.0.0.1:8546", server)
+        proxy = self.files["/etc/swarm-demo/Caddyfile"]["content"]
+        self.assertEqual(re.findall(r"reverse_proxy (\S+)", proxy), ["127.0.0.1:8548"])
+        # UDP 443 is QUIC's, so no HTTP/3; port 80 is the health answer's.
+        for setting in ("demo.example.com {", "protocols h1 h2", "auto_https disable_redirects", "disable_http_challenge"):
+            self.assertIn(setting, proxy)
+        self.assertEqual(self.unit("swarm-demo-https.service")["Service"]["Restart"], ["always"])
 
     def test_content_sync_runs_at_boot_then_hourly_with_no_credentials(self):
         timer = self.unit("swarm-demo-content-sync.timer")

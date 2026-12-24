@@ -64,6 +64,7 @@ jobs:
       SWARM_DEMO_MAX_MEMBERS: ${{ vars.SWARM_DEMO_MAX_MEMBERS }}
       SWARM_LANDING_HOST: ${{ vars.SWARM_LANDING_HOST }}
       SWARM_DEMO_REBUILD_GENERATION: ${{ vars.SWARM_DEMO_REBUILD_GENERATION }}
+      SWARM_DEMO_HOSTNAME: ${{ vars.SWARM_DEMO_HOSTNAME }}
       GHCR_PULL_USERNAME: ${{ vars.GHCR_PULL_USERNAME }}
       TF_VAR_digitalocean_token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
       SWARM_STUN_IMAGE: ${{ inputs.stun_image }}
@@ -162,6 +163,10 @@ jobs:
           if [[ -n "${SWARM_DEMO_SSH_CIDRS:-}" ]]; then
             [[ "$SWARM_DEMO_SSH_CIDRS" =~ ^[0-9a-fA-F:./]+(,[0-9a-fA-F:./]+)*$ ]]
             export TF_VAR_demo_ssh_allowed_cidrs="$(jq -cn --arg cidrs "$SWARM_DEMO_SSH_CIDRS" '$cidrs | split(",")')"
+          fi
+          if [[ -n "${SWARM_DEMO_HOSTNAME:-}" ]]; then
+            [[ "$SWARM_DEMO_HOSTNAME" =~ ^[a-z0-9.-]+$ ]]
+            export TF_VAR_demo_hostname="$SWARM_DEMO_HOSTNAME"
           fi
           if [[ -n "${SWARM_DEMO_REBUILD_GENERATION:-}" ]]; then
             [[ "$SWARM_DEMO_REBUILD_GENERATION" =~ ^[0-9]+$ ]]

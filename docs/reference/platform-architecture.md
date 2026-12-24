@@ -126,6 +126,11 @@ No central call sits on the media request path.
 - **Expiry.** The maintenance sweep (every ten minutes) removes a demo
   membership seven days after its device was last seen, then deletes a demo
   device left with no swarm. Other memberships are never touched.
+- **Roku.** Roku has no client certificate, so it registers the SHA-256 of a
+  random secret as `cert_fingerprint` through the same join route. The demo
+  server accepts the secret as a bearer token only on its HTTPS listener, and
+  only while that hash is on its synced roster (see below). The cap, rate limit,
+  isolation and expiry apply unchanged.
 - **Counts.** The admin overview, operator dashboard and daily population
   report `demo_devices` separately. The device list flags each demo TV and
   `registered_remote_clients` excludes it. PostgreSQL serves live requests.
@@ -152,8 +157,25 @@ existing deploy workflow. It is **not** in the DOKS cluster:
 - **Streaming stays off the shared cluster.** Spiky video traffic cannot slow
   the landing page, STUN or Chomp.
 
+**HTTPS for Roku.** When `SWARM_DEMO_HOSTNAME` is set, Terraform adds an `A`
+record to that name's DNS zone, opens TCP 443, and the droplet runs Caddy,
+which gets and renews a public certificate (TLS-ALPN, so port 80 stays with the
+health answer). Caddy forwards to a separate server listener on
+`127.0.0.1:8548` that exists only in demo mode. That listener has the browse and
+play routes and nothing else, treats every caller as remote, and accepts only
+demo roster secrets, so internet traffic never looks local and `/pair/*` and
+`/errors/*` do not exist there whatever the proxy forwards. The server publishes
+the public address as `http_url` in its roster metadata. In demo mode LAN
+activation stays on loopback so TCP 443 is free. A response still being sent is
+cut off when its device leaves the roster, like a Fire TV's QUIC connection.
+
+The DNS zone is created by hand and Terraform only looks it up. The name is
+delegated to nameservers all DigitalOcean customers share, so a zone deleted by a
+settings change could be claimed by someone else.
+
 The droplet (2 GB, about $12 a month) has a firewall that opens UDP 443 (QUIC)
-and TCP 80 (a health answer for the uptime check). SSH is closed unless an
+and TCP 80 (a health answer for the uptime check), plus TCP 443 when the demo
+has a name. SSH is closed unless an
 operator supplies a key and an address for the one-time sign-in. The server
 runs as a `systemd` service that restarts on failure and starts at boot, with
 `SWARM_DEMO_MODE=1`, the stable update channel and no TMDb key. The droplet

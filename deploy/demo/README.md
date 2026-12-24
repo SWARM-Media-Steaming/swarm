@@ -20,7 +20,7 @@ content.yaml ──> publish workflow ──> swarm-media/demo-media/ (public re
 | Publisher (download, check, convert, upload, manifest) | `publish_content.py`, run through `publish-content.sh` |
 | Publish workflow | `.github/workflows/publish-demo-content.yml` |
 | Droplet scripts (install, content sync, health answer) | `droplet/` |
-| Droplet, firewall, uptime check | `deploy/terraform/digitalocean/demo.tf` and `demo-cloud-init.yaml.tftpl` |
+| Droplet, firewall, DNS name, uptime check | `deploy/terraform/digitalocean/demo.tf` and `demo-cloud-init.yaml.tftpl` |
 | Tests | `tests/` (`python -m unittest discover -s deploy/demo/tests`) |
 
 The demo is deployment only. The desktop app has no download-demo-content
@@ -103,6 +103,50 @@ The sync verifies every file against the manifest before it enters the library,
 and deletes local files the manifest no longer lists. If the manifest cannot be
 fetched or looks wrong, nothing is changed or deleted.
 
+## Roku HTTPS
+
+Fire TV reaches the demo over QUIC. Roku cannot, so it uses HTTPS at a DNS name.
+It is off until that name is set.
+
+One-time setup, in this order. A rebuild takes the Fire TV demo offline until
+the server is signed in again, so **do not do this during an Amazon review**.
+
+1. Release the server change to the stable channel first (the droplet installs
+   only stable releases).
+2. In SWARM's DigitalOcean account, open **Networking > Domains** and add the
+   demo name (such as `demo.swarm-media.tv`) as its own domain. Check that it is
+   listed there. If DigitalOcean says the domain already exists, stop: another
+   account holds it, and step 3 would hand that account the name.
+3. Only then, in the parent domain's DNS (Namecheap), add three **NS records**
+   for the host `demo`: `ns1.digitalocean.com`, `ns2.digitalocean.com`,
+   `ns3.digitalocean.com`. The DigitalOcean API token also needs domain scopes.
+4. Set the repository variable `SWARM_DEMO_HOSTNAME` (such as
+   `demo.swarm-media.tv`) and raise `SWARM_DEMO_REBUILD_GENERATION` in the same
+   change, then rerun the deploy. Terraform creates the `A` record and the TCP
+   443 rule, and the new droplet installs Caddy. The deploy stops without changing
+   anything if the domain from step 2 is missing.
+5. Sign the server in (below). If the demo swarm's ID changed, update
+   `SWARM_DEMO_SWARM_ID` and rerun the deploy.
+6. Confirm the Fire TV demo still works, then test Roku on a real device on a
+   different network.
+
+**Never delete the demo domain from DigitalOcean while the NS records exist.**
+Those nameservers serve every DigitalOcean customer, so another account could
+then claim the name and get a trusted certificate for it. Clearing
+`SWARM_DEMO_HOSTNAME` is safe: it removes the `A` record and closes TCP 443 but
+leaves the domain in place. To give the name up or change it, clear or change the
+variable and deploy, remove the old NS records at Namecheap, wait for them to
+expire (their TTL, up to 48 hours), and only then delete the old domain. Set up a
+new name from step 2.
+
+Caddy renews the certificate itself. Check it with
+`journalctl -u swarm-demo-https`. From outside, this must answer `401` (HTTPS
+works and a token is required), and pairing must not be reachable:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' https://demo.swarm-media.tv/catalog/thumbprint
+```
+
 ## Sign the demo server in (once)
 
 Hosting needs a person for one step: signing the server in to a dedicated demo
@@ -161,6 +205,9 @@ DigitalOcean**. The old droplet is destroyed and a new one comes up. Then:
   service under `xvfb-run`. It restarts on failure and starts at boot. It runs
   with `SWARM_DEMO_MODE=1` (browse and play only, background jobs off; ignored by
   a build without demo mode) and listens for QUIC on UDP 443.
+- **HTTPS for Roku** (only with `SWARM_DEMO_HOSTNAME`). `swarm-demo-https` runs
+  Caddy on TCP 443 and forwards to the server's demo-only listener on
+  `127.0.0.1:8548`. See [Roku HTTPS](#roku-https).
 - **Stable updates.** The server's own update setting is `auto`, and it follows
   the stable channel because the droplet installs the latest stable release (the
   channel comes from the installed version). A daily timer

@@ -1,3 +1,4 @@
+import "pkg:/source/Http.bs"
 import "pkg:/source/Theme.bs"
 
 sub init()
@@ -85,6 +86,7 @@ sub onPreviewNegotiated()
     content.streamFormat = "hls"
     content.HttpHeaders = ["Authorization: Bearer " + authToken]
     content.VideoDisableUI = true
+    Swarm.Http.SecureMedia(m.previewVideo, content)
     m.previewVideo.content = content
     m.previewVideo.control = "prebuffer"
     startExpandedPreview()

@@ -274,6 +274,7 @@ pub struct Claim {
 }
 
 impl LanService {
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         claim: Claim,
         peer_addr: SocketAddr,
@@ -282,10 +283,18 @@ impl LanService {
         http_media_port: u16,
         http_media_tls_port: Option<u16>,
         serving: tokio::sync::watch::Receiver<bool>,
+        share_peer_port: bool,
     ) -> std::io::Result<Self> {
         // TCP and QUIC/UDP can share the same numeric port. Keeping activation
         // on the peer port avoids an unpredictable firewall exception.
-        let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, peer_addr.port())).await {
+        // The public demo server leaves TCP on the peer port to its HTTPS
+        // front end and has no LAN to pair from.
+        let preferred = if share_peer_port {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, peer_addr.port())).await
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
+        };
+        let listener = match preferred {
             Ok(listener) => listener,
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                 TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?

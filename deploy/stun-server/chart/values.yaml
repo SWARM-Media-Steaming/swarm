@@ -1,6 +1,12 @@
 host: stun.example.com
 image: ghcr.io/swarm-media-steaming/swarm-stun-server:local
 
+# Passkeys belong to this domain, so they survive a move to another subdomain.
+# NEVER change it once people have passkeys: every one would stop working.
+# It must be the host or a parent domain of it. Any other value turns passkeys
+# off. Empty uses the host.
+passkeyRpId: swarm-media.tv
+
 # Gate the PostgreSQL cutover behind explicit operator authorization.
 platform:
   enabled: false

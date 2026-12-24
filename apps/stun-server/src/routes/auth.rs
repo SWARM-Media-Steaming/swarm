@@ -3,7 +3,10 @@
 //!
 //! Verification and password recovery use short-lived, single-use email links.
 
-use crate::accounts::{client_meta as record_meta, record_login, sync_bootstrap_admins};
+use crate::accounts::{
+    client_meta as record_meta, lock_sign_in_methods, record_login, sign_in_methods,
+    sync_bootstrap_admins,
+};
 use crate::authn::{require_csrf, require_session, session_user, CSRF_COOKIE, SESSION_COOKIE};
 use crate::db::now;
 use crate::error::{ApiResult, AppError};
@@ -58,6 +61,8 @@ pub struct SessionResponse {
 pub struct ProvidersResponse {
     /// Providers an administrator has enabled, in display order.
     pub providers: Vec<String>,
+    /// Whether this service offers passkey sign-in.
+    pub passkeys: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -437,9 +442,13 @@ pub async fn verify_email(
 
 #[utoipa::path(get, path = "/api/v1/auth/providers",
     responses((status = 200, body = ProvidersResponse)), tag = "auth")]
-pub async fn providers(State(state): State<SharedState>) -> ApiResult<Json<ProvidersResponse>> {
+pub async fn providers(
+    State(state): State<SharedState>,
+    axum::Extension(passkeys): axum::Extension<crate::passkeys::Passkeys>,
+) -> ApiResult<Json<ProvidersResponse>> {
     Ok(Json(ProvidersResponse {
         providers: crate::routes::oauth::enabled_providers(&state).await?,
+        passkeys: passkeys.enabled(),
     }))
 }
 
@@ -627,7 +636,8 @@ pub async fn resend_verification(
 }
 
 /// `DELETE /api/v1/me/providers/{provider}` — unlink a sign-in provider.
-/// Refused when it is the account's only way to sign in.
+/// Refused when it is the account's only way to sign in: no password, no
+/// other provider and no passkey would remain.
 pub async fn unlink_provider(
     State(state): State<SharedState>,
     jar: CookieJar,
@@ -636,24 +646,21 @@ pub async fn unlink_provider(
 ) -> ApiResult<Json<StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
-    let (has_password,): (bool,) = sqlx::query_as("SELECT has_password FROM users WHERE id = $1")
-        .bind(&user.user_id)
-        .fetch_one(&state.db)
-        .await?;
-    let linked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_identities WHERE user_id = $1")
-        .bind(&user.user_id)
-        .fetch_one(&state.db)
-        .await?;
-    if !has_password && linked <= 1 {
-        return Err(AppError::bad_request(
-            "last_sign_in_method",
-            "set a password or link another provider before removing this one",
-        ));
-    }
+    let mut tx = state.db.begin().await?;
+    lock_sign_in_methods(&mut tx, &user.user_id).await?;
     sqlx::query("DELETE FROM oauth_identities WHERE user_id = $1 AND provider = $2")
         .bind(&user.user_id)
         .bind(&provider)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    // A password, another provider, or a passkey must remain. Dropping the
+    // transaction undoes the removal.
+    if sign_in_methods(&mut tx, &user.user_id).await? == 0 {
+        return Err(AppError::bad_request(
+            "last_sign_in_method",
+            "set a password, link another provider, or create a passkey before removing this one",
+        ));
+    }
+    tx.commit().await?;
     Ok(ok())
 }

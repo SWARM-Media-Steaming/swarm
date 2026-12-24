@@ -35,9 +35,20 @@ reqwest = { workspace = true }
 aes-gcm = "0.10"
 base64 = "0.22"
 url = "2"
+# Passkey (WebAuthn) verification. Pure Rust: no OpenSSL enters the lockfile.
+# `conditional-ui` is the sign-in-without-an-email ceremony, state
+# serialisation keeps challenges in Postgres, and credential internals let
+# sign-in ignore a signature counter that fails to advance.
+webauthn-rs = { version = "0.6.3", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
+# Reads the passkey provider id (AAGUID) out of a verified registration.
+serde_cbor_2 = "0.13"
 
 [dev-dependencies]
 sha2 = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
+# Software authenticator for the passkey end-to-end tests.
+passkey = { version = "0.6", features = ["rust-crypto"] }
+async-trait = "0.1"
+public-suffix = "0.2"

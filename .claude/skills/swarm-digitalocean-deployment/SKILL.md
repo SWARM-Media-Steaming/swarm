@@ -57,6 +57,12 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   secrets into `swarm-stun-smtp` and restarts STUN only when the secret
   changes. Port 465 is implicit TLS, so `SWARM_SMTP_STARTTLS` stays `false`.
   Never commit mailbox credentials or log verification links.
+- `passkeyRpId` in the STUN chart (`SWARM_PASSKEY_RP_ID`) is `swarm-media.tv`
+  and must never change: every passkey people have created would stop working.
+- After changing the account site's sign-in or account pages, run its browser
+  tests in `apps/stun-server/tests/browser` (`npm ci`,
+  `npx playwright install chromium`, `npm test`, with
+  `SWARM_TEST_DATABASE_URL` set). The workflow runs them too.
 - The account site in `apps/stun-server/static` uses the landing page palette,
   the ChompWorks footer, and links to `swarm-media.tv`. The landing page links
   back to account sign-in. Keep those links in both directions.

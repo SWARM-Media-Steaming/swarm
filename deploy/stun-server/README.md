@@ -67,6 +67,24 @@ The container sets these stable internal paths and listeners:
 The Compose port mapping exposes internal UDP 9443 as public UDP 443. The
 fallback reflector uses UDP 3478 on both sides.
 
+### Passkeys
+
+People can sign in to the account site with a passkey. `SWARM_PASSKEY_RP_ID` is
+the domain those passkeys belong to. It is optional and defaults to the host of
+`SWARM_PUBLIC_URL`.
+
+- Set it to the parent domain (`example.com` for `swarm.example.com`) **before**
+  anyone creates a passkey if the service may move to another subdomain.
+  Changing it later makes every existing passkey stop working.
+- It must be the public host or a parent domain of it. Passkeys are only
+  accepted from the exact `SWARM_PUBLIC_URL` origin, never another subdomain.
+- Passkeys need HTTPS on a domain name. With an IP address, plain HTTP or an
+  unrelated domain the service still starts, logs a warning and hides passkeys.
+- For local testing, set `SWARM_PUBLIC_URL=http://localhost:8080` and open that
+  address. The default `http://127.0.0.1:8080` cannot support passkeys.
+
+The Helm chart sets it from `passkeyRpId`, which is `swarm-media.tv`.
+
 ## Data and operations
 
 - `pg-data` contains the Postgres data directory for the `db` service.

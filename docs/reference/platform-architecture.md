@@ -59,6 +59,34 @@ whether both sides signed in to the same account: `waiting`, `matched` or
 `mismatched`. Only a hash of the id is stored, for ten minutes. See
 [moving a server](server-move.md).
 
+## Passkeys
+
+People can sign in to the account site with a passkey instead of a password or
+provider. Desktop sign-in uses the system browser, so it gets them too.
+
+| Route | Authentication and purpose |
+| --- | --- |
+| `POST /api/v1/me/passkeys/start`, `/finish` | Session and CSRF. Create a passkey. Needs a confirmed email. |
+| `GET /api/v1/me/passkeys` | Session. List the account's passkeys. |
+| `DELETE /api/v1/me/passkeys/{id}` | Session and CSRF. Remove one of the account's passkeys. |
+| `POST /api/v1/auth/passkey/start`, `/finish` | No authentication. Sign in with a passkey, without an email. |
+
+- **Domain.** `SWARM_PASSKEY_RP_ID` (Helm `passkeyRpId`) is `swarm-media.tv` in
+  production. It **cannot change** without everyone re-creating their passkeys.
+  Only the exact `SWARM_PUBLIC_URL` origin is accepted. An unusable value turns
+  passkeys off and hides them; the service still starts.
+- **Challenges.** Kept in PostgreSQL for five minutes and deleted as they are
+  read. A creation challenge belongs to the signed-in user, a sign-in challenge
+  to the browser holding a short-lived HttpOnly cookie.
+- **Resets keep passkeys.** That is why creating one needs a confirmed email.
+- **Last sign-in method.** An account always keeps a password, a provider or a
+  passkey. Code that removes one must call `lock_sign_in_methods` first and
+  check `sign_in_methods` before committing.
+- **Counters.** A signature counter that does not advance is logged, never
+  refused: synced passkeys commonly report 0.
+
+Browser tests live in `apps/stun-server/tests/browser`.
+
 ## Public demo swarm
 
 A deployment can open one media-server-owned swarm to any TV, with no pairing
@@ -165,6 +193,7 @@ rebuilding.
 | Threat | Mitigation |
 | --- | --- |
 | Credential theft and replay | Verified TLS, password hashing, hash-only server/session credentials, expiring single-use links, credential rotation and short operator sessions. |
+| Passkey misuse | `webauthn-rs` verifies every ceremony with user verification required, one origin and one domain. Challenges are single-use, expire in five minutes and are tied to the user or browser. Refused sign-ins count toward the address block and appear in the sign-in history. Challenges and credential data are never logged. |
 | Unauthorized enrollment | IP budgets, verified email, owner confirmation and independent managed claim proof. |
 | Cross-account access | Scope database reads and writes to the authenticated owner. Use independent credentials for operators and customer sessions. |
 | Device impersonation and code guessing | Certificate-backed remote pairing, short-lived codes, allocation limits and individually revocable memberships. Bound offline certificate admission to the cached roster expiry. |

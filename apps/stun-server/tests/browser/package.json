@@ -1,0 +1,12 @@
+{
+  "name": "swarm-account-site-browser-tests",
+  "private": true,
+  "description": "Chromium tests for the account site's passkey sign-in, using a virtual authenticator. They start the real service (cargo example passkey_site) against SWARM_TEST_DATABASE_URL.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

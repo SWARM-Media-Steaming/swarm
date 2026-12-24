@@ -95,6 +95,17 @@ jobs:
         env:
           SWARM_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
         run: cargo test --locked -p stun-server
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Test the account site in a browser
+        working-directory: apps/stun-server/tests/browser
+        env:
+          SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium-headless-shell
+          npm test
       - name: Build containers without publishing
         if: github.event_name == 'pull_request'
         run: |

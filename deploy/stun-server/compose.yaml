@@ -55,6 +55,9 @@ services:
       - SWARM_PUBLIC_REFLECTOR_PORTS=443,3478
       - SWARM_STATIC_DIR=/opt/swarm/static
       - RUST_LOG=${RUST_LOG:-info,sqlx=warn}
+      # Domain passkeys belong to. Unset uses SWARM_DOMAIN. Changing it later
+      # makes every existing passkey stop working.
+      - SWARM_PASSKEY_RP_ID
       # Pass through optional SMTP settings only when .env or the shell
       # defines them. SWARM_SMTP_HOST being absent disables email delivery.
       - SWARM_SMTP_HOST

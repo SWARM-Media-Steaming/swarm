@@ -9,6 +9,8 @@ pub mod db;
 pub mod email;
 pub mod error;
 pub mod hub;
+pub mod logging;
+pub mod passkeys;
 pub mod postgres;
 pub mod reflector;
 pub mod routes;

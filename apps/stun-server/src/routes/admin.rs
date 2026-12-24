@@ -196,6 +196,7 @@ struct UserRow {
     device_count: i64,
     desktop_count: i64,
     providers: Option<String>,
+    passkey_count: i64,
     last_ip: Option<String>,
     failed_30d: i64,
 }
@@ -214,6 +215,8 @@ pub struct AdminUser {
     pub login_count: i64,
     pub has_password: bool,
     pub providers: Vec<String>,
+    /// How many passkeys the account can sign in with.
+    pub passkeys: i64,
     pub swarm_count: i64,
     pub device_count: i64,
     pub signed_in_desktops: i64,
@@ -229,6 +232,7 @@ const USER_SELECT: &str = "SELECT u.id, u.email, u.email_verified_at, u.is_admin
         WHERE s.account_user_id = u.id))) AS device_count, \
     (SELECT COUNT(*) FROM desktop_sessions ds WHERE ds.user_id = u.id) AS desktop_count, \
     (SELECT string_agg(oi.provider, ',' ORDER BY oi.provider) FROM oauth_identities oi WHERE oi.user_id = u.id) AS providers, \
+    (SELECT COUNT(*) FROM passkeys pk WHERE pk.user_id = u.id) AS passkey_count, \
     (SELECT le.ip FROM login_events le WHERE le.user_id = u.id AND le.success ORDER BY le.at DESC LIMIT 1) AS last_ip, \
     (SELECT COUNT(*) FROM login_events le WHERE le.user_id = u.id AND NOT le.success AND le.at >= $1) AS failed_30d \
     FROM users u WHERE NOT u.is_managed";
@@ -249,6 +253,7 @@ fn to_admin_user(state: &SharedState, row: UserRow) -> AdminUser {
             .providers
             .map(|p| p.split(',').map(str::to_string).collect())
             .unwrap_or_default(),
+        passkeys: row.passkey_count,
         swarm_count: row.swarm_count,
         device_count: row.device_count,
         signed_in_desktops: row.desktop_count,

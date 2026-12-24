@@ -33,6 +33,9 @@ const path = require("path");
 const UI_DIR = path.join(__dirname, "..");
 const invokeCalls = [];
 let testLibraryEntries = [];
+// Overrides for the two background-job statuses; an Error makes the read fail.
+let testTranscriptionStatus = {};
+let testCreditsStatus = {};
 let testRootHealth = [{ label: "test", path: "/tmp/swarm-boot-order-test", available: true, error: null }];
 let testMediaRoots = [];
 let testServerNotifications = [];
@@ -125,6 +128,7 @@ function invokeStub(command, args) {
     case "get_media_root_health":
       return testRootHealth;
     case "get_credits_detection_status":
+      if (testCreditsStatus instanceof Error) throw testCreditsStatus;
       return {
         phase: creditsEnabled ? "idle" : "disabled",
         message: creditsEnabled ? "Local credits detection is waiting for episodes." : "Disabled — progress preserved",
@@ -135,11 +139,13 @@ function invokeStub(command, args) {
         compared: 0,
         agreed: 0,
         current_title: null,
+        ...testCreditsStatus,
       };
     case "set_local_credits_detection_enabled":
       creditsEnabled = args.enabled;
       return;
     case "get_transcription_status":
+      if (testTranscriptionStatus instanceof Error) throw testTranscriptionStatus;
       return {
         enabled: false,
         phase: "disabled",
@@ -157,6 +163,7 @@ function invokeStub(command, args) {
         current_segment: 0,
         current_total_segments: 0,
         current_segment_progress: 0,
+        ...testTranscriptionStatus,
       };
     case "list_entries":
       return testLibraryEntries;
@@ -203,6 +210,79 @@ class FakeIntersectionObserver {
   observe() {}
   unobserve() {}
   disconnect() {}
+}
+
+// Issue #678: each Media progress panel shows only while its job is working or
+// needs attention, and Settings keeps the status and counts either way.
+async function checkJobPanels(window, failures) {
+  const { document } = window;
+  const hidden = (id) => document.getElementById(id).classList.contains("d-none");
+  const text = (id) => document.getElementById(id).textContent;
+  if (!hidden("transcriptionProgress") || !hidden("creditsDetectionProgress")) {
+    failures.push("Expected disabled subtitles and finished credits detection to leave no panels on Media.");
+  }
+
+  const jobs = [
+    { panel: "transcriptionProgress", refresh: "refreshTranscriptionProgress",
+      set: (status) => { testTranscriptionStatus = status; },
+      shown: ["downloading_model", "verifying_model", "preparing", "transcribing", "finalizing", "error", "waiting_for_media"] },
+    { panel: "creditsDetectionProgress", refresh: "refreshCreditsDetectionProgress",
+      set: (status) => { testCreditsStatus = status; },
+      shown: ["analyzing", "error", "waiting_for_media"] },
+  ];
+  const hiddenPhases = ["disabled", "waiting_for_scan", "waiting_for_streams", "idle"];
+  for (const job of jobs) {
+    const other = jobs.find((candidate) => candidate !== job).panel;
+    for (const phase of job.shown) {
+      // shown -> hidden -> shown again for every working/attention phase.
+      for (const next of [phase, ...hiddenPhases.flatMap((quiet) => [quiet, phase])]) {
+        job.set({ phase: next, failed: 1 });
+        await window[job.refresh]();
+        if (hidden(job.panel) === job.shown.includes(next)) {
+          failures.push(`Expected ${job.panel} to be ${job.shown.includes(next) ? "shown" : "hidden"} for ${next}.`);
+        }
+        if (!hidden(other)) failures.push(`Expected ${other} to stay hidden while ${job.panel} changes.`);
+      }
+    }
+    // A read that fails never reveals a hidden panel.
+    job.set({ phase: "idle" });
+    await window[job.refresh]();
+    job.set(new Error("not ready"));
+    await window[job.refresh]();
+    if (!hidden(job.panel)) failures.push(`Expected ${job.panel} to stay hidden when its status cannot be read.`);
+    job.set({});
+  }
+
+  // Work remaining never reads as 100%.
+  testTranscriptionStatus = { phase: "transcribing", total_segments: 1000, completed_segments: 999, current_segment_progress: 90 };
+  testCreditsStatus = { phase: "analyzing", completed: 999, analyzing: 1 };
+  await window.refreshTranscriptionProgress();
+  await window.refreshCreditsDetectionProgress();
+  for (const id of ["transcriptionProgressPercent", "creditsDetectionProgressPercent"]) {
+    if (text(id) !== "99%") failures.push(`Expected ${id} to read 99% with work remaining, got ${text(id)}.`);
+  }
+
+  testTranscriptionStatus = { phase: "idle", enabled: true, message: "All processed.", completed: 7, queued: 2, failed: 1 };
+  testCreditsStatus = { phase: "idle", completed: 5, queued: 3, failed: 4 };
+  await window.refreshTranscriptionProgress();
+  await window.refreshCreditsDetectionProgress();
+  for (const [id, expected] of [
+    ["localTranscriptionSettingStatus", "All processed."],
+    ["localTranscriptionSettingCounts", "7 completed · 2 queued · 1 failed"],
+    ["localCreditsDetectionSettingCounts", "5 completed · 3 queued · 4 failed"],
+  ]) {
+    if (text(id) !== expected) failures.push(`Expected Settings ${id} to read "${expected}", got "${text(id)}".`);
+  }
+
+  // Polling continues while a panel is hidden, so resumed work brings it back.
+  testTranscriptionStatus = { phase: "transcribing" };
+  testCreditsStatus = { phase: "analyzing" };
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  if (hidden("transcriptionProgress") || hidden("creditsDetectionProgress")) {
+    failures.push("Expected the background poll to reveal hidden panels when work resumes.");
+  }
+  testTranscriptionStatus = {};
+  testCreditsStatus = {};
 }
 
 async function main() {
@@ -334,18 +414,7 @@ async function main() {
   if (!document.getElementById("tabPanel-about").classList.contains("d-none")) {
     failures.push("Expected the About panel to be hidden when Media is the default.");
   }
-  if (document.getElementById("transcriptionProgress").classList.contains("d-none")) {
-    failures.push("Expected local subtitle progress to remain visible on the Media tab while disabled.");
-  }
-  if (!document.getElementById("transcriptionProgressText").textContent.includes("disabled")) {
-    failures.push("Expected the Media subtitle panel to render the current durable-worker status.");
-  }
-  if (document.getElementById("creditsDetectionProgress").classList.contains("d-none")) {
-    failures.push("Expected local credits detection progress to remain visible on the Media tab.");
-  }
-  if (!document.getElementById("creditsDetectionProgressText").textContent.includes("waiting for episodes")) {
-    failures.push("Expected the Media credits panel to render the current detection status.");
-  }
+  await checkJobPanels(dom.window, failures);
   document.getElementById("tabBtn-settings").click();
   await new Promise((resolve) => setTimeout(resolve, 25));
   document.querySelector('[data-settings-section-target="subtitles"]').click();

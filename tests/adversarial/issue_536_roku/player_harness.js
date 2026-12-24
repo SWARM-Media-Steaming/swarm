@@ -10,6 +10,7 @@ const path = require('path');
 const { Interpreter, AA, Node, fromJson, ROKU } = require('./brs_eval');
 
 const PLAYER_FILES = [
+  'source/Http.bs',
   'source/SkipSegments.bs',
   'source/CatalogGrouping.bs',
   'source/Artwork.bs',

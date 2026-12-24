@@ -1,0 +1,75 @@
+' The public demo server, the Roku counterpart of DemoOnboarding.kt. Roku has
+' no client certificate, so it registers the SHA-256 of a random secret as its
+' demo membership and sends that secret to the demo server as its bearer token.
+' The SWARM service's own access token never goes to the media server.
+' Callers run inside Task nodes.
+import "pkg:/source/Http.bs"
+import "pkg:/source/Registry.bs"
+
+namespace Swarm.Demo
+
+    const DefaultServiceUrl = "https://stun.swarm-media.tv"
+    const ServerName = "SWARM Demo"
+    const ConnectTimeoutMs = 35000
+    const RequestLimitMs = 8000
+    const UnavailableMessage = "The demo server isn't available right now."
+    const BlockedMessage = "This network blocks the connection SWARM needs. Try another network."
+
+    function ServiceUrl() as string
+        saved = Swarm.Registry.LoadSettings().stunUrl
+        if saved = invalid or saved = "" then return DefaultServiceUrl
+        return saved
+    end function
+
+    function Sha256Hex(text as string) as string
+        bytes = CreateObject("roByteArray")
+        bytes.FromAsciiString(text)
+        digest = CreateObject("roEVPDigest")
+        digest.Setup("sha256")
+        return digest.Process(bytes)
+    end function
+
+    ' 256 bits as hex, drawn from the OS's random UUIDs.
+    function NewSecret() as string
+        device = CreateObject("roDeviceInfo")
+        return Sha256Hex(device.GetRandomUUID() + device.GetRandomUUID())
+    end function
+
+    function JoinError(status as integer, body as dynamic) as string
+        code = ""
+        if body <> invalid and body.code <> invalid then code = body.code
+        if status = 503 and code = "demo_full" then return "The demo is busy right now. Try again later."
+        if status = 429 and code = "rate_limited" then return "Too many tries. Wait a minute and try again."
+        return UnavailableMessage
+    end function
+
+    function Roster(serviceBase as string, swarmId as string, accessToken as string, timeoutMs as integer) as object
+        return Swarm.Http.Get(serviceBase + "/api/v1/swarms/" + swarmId + "/devices", accessToken, timeoutMs)
+    end function
+
+    ' The one media server in the demo roster. Two would mean we cannot tell
+    ' which is the demo's, so neither is used.
+    function SelectServer(body as dynamic, ownDeviceId as string) as dynamic
+        if body = invalid or body.devices = invalid then return invalid
+        found = invalid
+        for each device in body.devices
+            if device.device_type = "server" and device.device_id <> ownDeviceId
+                if found <> invalid then return invalid
+                found = device
+            end if
+        end for
+        return found
+    end function
+
+    ' Its published HTTPS address, or "". Nothing but a bare https origin is
+    ' ever given the bearer secret.
+    function ServerUrl(server as dynamic) as string
+        if server = invalid or server.metadata = invalid then return ""
+        address = server.metadata.http_url
+        if address = invalid then return ""
+        origin = CreateObject("roRegex", "^https://[a-z0-9.-]+(:[0-9]{1,5})?$", "i")
+        if not origin.IsMatch(address) then return ""
+        return address
+    end function
+
+end namespace

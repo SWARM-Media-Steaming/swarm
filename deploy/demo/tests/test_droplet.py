@@ -240,10 +240,9 @@ class HealthTests(unittest.TestCase):
 def render_cloud_init(**values):
     """Renders demo-cloud-init.yaml.tftpl for the few constructs it uses."""
     text = (REPO / "deploy/terraform/digitalocean/demo-cloud-init.yaml.tftpl").read_text()
-    show_ssh = values.get("ssh_public_key", "") != ""
     text = re.sub(
-        r'%\{ if ssh_public_key != "" ~\}\n(.*?)%\{ endif ~\}\n',
-        lambda match: match.group(1) if show_ssh else "",
+        r'%\{ if (\w+) (!=|==) "" ~\}\n(.*?)%\{ endif ~\}\n',
+        lambda match: match.group(3) if (values.get(match.group(1), "") != "") == (match.group(2) == "!=") else "",
         text,
         flags=re.S,
     )
@@ -263,6 +262,7 @@ class CloudInitTests(unittest.TestCase):
         "run_script": "eA==",
         "bootstrap_script": "eA==",
         "settings_seed": "eA==",
+        "demo_hostname": "",
     }
 
     def setUp(self):
@@ -297,6 +297,25 @@ class CloudInitTests(unittest.TestCase):
         self.assertEqual(unit["Service"]["User"], ["swarm"])
         # The program is started under xvfb-run by the run script.
         self.assertEqual(unit["Service"]["ExecStart"], ["/usr/local/sbin/swarm-demo-run"])
+
+    def test_https_for_roku_exists_only_with_a_name_and_forwards_only_to_the_demo_listener(self):
+        import yaml
+
+        self.assertNotIn("reverse_proxy", self.files["/etc/swarm-demo/Caddyfile"]["content"])
+        self.assertNotIn("SWARM_DEMO_PUBLIC_URL", self.text)
+
+        named = yaml.safe_load(render_cloud_init(**dict(self.VALUES, demo_hostname="demo.example.com")))
+        self.files = {item["path"]: item for item in named["write_files"]}
+        server = self.unit("swarm-demo-server.service")["Service"]["Environment"]
+        self.assertIn("SWARM_DEMO_PUBLIC_URL=https://demo.example.com", server)
+        # The LAN listeners, which have pairing, stay on this machine.
+        self.assertIn("SWARM_HTTP_MEDIA_BIND=127.0.0.1:8546", server)
+        proxy = self.files["/etc/swarm-demo/Caddyfile"]["content"]
+        self.assertEqual(re.findall(r"reverse_proxy (\S+)", proxy), ["127.0.0.1:8548"])
+        # UDP 443 is QUIC's, so no HTTP/3; port 80 is the health answer's.
+        for setting in ("demo.example.com {", "protocols h1 h2", "auto_https disable_redirects", "disable_http_challenge"):
+            self.assertIn(setting, proxy)
+        self.assertEqual(self.unit("swarm-demo-https.service")["Service"]["Restart"], ["always"])
 
     def test_content_sync_runs_at_boot_then_hourly_with_no_credentials(self):
         timer = self.unit("swarm-demo-content-sync.timer")

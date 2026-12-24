@@ -114,6 +114,15 @@ certificate. Roku's "identity" is just that opaque token, persisted in the regis
 is no client keypair to manage at all. Do not try to port the Fire TV identity-cert
 machinery — it solves a problem (QUIC mTLS peer identity) Roku's transport doesn't have.
 
+**The public demo is the exception (#677).** There the "token" is a random secret the TV
+makes itself and registers as its demo fingerprint (see the HTTP contract). It comes from
+two `GetRandomUUID()` values hashed with `roEVPDigest`; never use `Rnd()` for it.
+
+**HTTPS needs certificates set explicitly.** `roUrlTransfer` needs `SetCertificatesFile`
+(`Swarm.Http` does this for `https://` URLs). `Video` and `Audio` need
+`Swarm.Http.SecureMedia(node, content)` before `content` is assigned, or HTTPS streams and
+subtitles fail.
+
 ### Video node capability constraints (validate on real hardware before building on top of them)
 
 - The server's HLS output is **fMP4/CMAF, not MPEG-TS**, with `hls_playlist_type: EVENT`

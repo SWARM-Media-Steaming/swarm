@@ -42,9 +42,10 @@ to the `swarm` namespace and keeps them out of Terraform state.
 
 The same root creates the public demo server: one droplet (`swarm-demo`,
 2 GB, NYC1), its firewall (UDP 443 for QUIC, TCP 80 for the uptime check, SSH
-only when configured) and a DigitalOcean uptime check, in `demo.tf` and
+only when configured, TCP 443 only with a demo name) and a DigitalOcean uptime check, in `demo.tf` and
 `demo-cloud-init.yaml.tftpl`. It is a droplet and not part of the cluster so TVs
-reach it from one stable public address. No DNS record is needed. The droplet
+reach it from one stable public address. Fire TV needs no DNS record. Roku needs
+`SWARM_DEMO_HOSTNAME` ([Roku HTTPS](../../demo/README.md#roku-https)). The droplet
 holds no Spaces keys. It reads `demo-media/` from the bucket's public address.
 The API token also needs droplet, firewall, monitoring and uptime scopes. Merging
 to `main` creates it and starts the cost (about $12 a month). See
@@ -52,6 +53,7 @@ to `main` creates it and starts the cost (about $12 a month). See
 
 | Variable | Meaning |
 | --- | --- |
+| `SWARM_DEMO_HOSTNAME` | DNS name for Roku's HTTPS, delegated to DigitalOcean. Empty leaves it off. |
 | `SWARM_DEMO_ALERT_EMAIL` | Address for the uptime alert. Empty creates the check without an alert. |
 | `SWARM_DEMO_SSH_PUBLIC_KEY` | Public key for the one-time sign-in. Set before the first deploy, or rebuild. |
 | `SWARM_DEMO_SSH_CIDRS` | Comma-separated addresses allowed to reach SSH. Empty keeps SSH closed. |

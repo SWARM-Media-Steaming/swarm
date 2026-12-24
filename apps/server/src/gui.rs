@@ -458,6 +458,17 @@ impl AppState {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+                // The hosted demo server only: serve Roku behind its HTTPS front end.
+                if let Ok(url) = std::env::var(swarm_server::demo_mode::PUBLIC_URL_ENV_VAR) {
+                    if core.is_demo_mode() && !url.trim().is_empty() {
+                        let bind = swarm_server::demo_mode::HTTPS_BACKEND_ADDR
+                            .parse()
+                            .expect("constant address");
+                        if let Err(error) = core.start_demo_https_backend(bind, &url).await {
+                            tracing::warn!(%error, "Roku cannot reach this demo server");
+                        }
+                    }
+                }
                 if let Some(account) = account {
                     core.set_account_token(account.credential().await);
                 }

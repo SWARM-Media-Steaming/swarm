@@ -194,6 +194,9 @@ pub struct ServerCore {
     /// Hidden hosted-demo mode: browse and play only, fast roster sync, no
     /// background jobs. See [`demo_mode`].
     demo_mode: bool,
+    /// The public HTTPS address of this demo server, published on its roster
+    /// record. Set by [`ServerCore::start_demo_https_backend`].
+    demo_public_url: std::sync::OnceLock<String>,
     pub identity: DeviceIdentity,
     pub library: Arc<Library>,
     pub media_roots: SharedRootResolver,
@@ -571,6 +574,7 @@ impl ServerCore {
                 .as_ref()
                 .and_then(|_| config.http_media_tls_bind.map(|addr| addr.port())),
             serving_rx.clone(),
+            !demo_mode,
         )
         .await?;
 
@@ -718,6 +722,7 @@ impl ServerCore {
             scan_music_tracks: AtomicBool::new(config.scan_options.scan_music_tracks),
             serving,
             demo_mode,
+            demo_public_url: std::sync::OnceLock::new(),
             approvals_changed,
             serving_hold: std::sync::Mutex::new(None),
         });
@@ -1361,6 +1366,39 @@ impl ServerCore {
 
     /// Enables or pauses the durable local subtitle worker. Pausing is
     /// cooperative and preserves every completed ten-minute segment.
+    /// Starts the listener behind the public demo server's HTTPS front end,
+    /// for TVs that cannot use QUIC (Roku). It only browses and plays, treats
+    /// every caller as remote, and accepts a bearer token only while the
+    /// token's SHA-256 is a client on the synced demo roster. `public_url` is
+    /// the front end's `https://` address, published so those TVs can find it.
+    ///
+    /// Demo mode only, and loopback only: the front end is what faces the
+    /// internet. Returns the bound address.
+    pub async fn start_demo_https_backend(
+        &self,
+        bind: SocketAddr,
+        public_url: &str,
+    ) -> Result<SocketAddr, String> {
+        if !self.demo_mode {
+            return Err("the public demo backend needs demo mode".into());
+        }
+        if !bind.ip().is_loopback() {
+            return Err("the public demo backend listens on loopback only".into());
+        }
+        let public_url = demo_mode::https_origin(public_url)
+            .ok_or("the public demo address must look like https://host.example")?;
+        if self.demo_public_url.get().is_some() {
+            return Err("the public demo backend is already running".into());
+        }
+        let local_addr = self
+            .http_media
+            .start_demo_backend(bind, self.allowed.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        let _ = self.demo_public_url.set(public_url);
+        Ok(local_addr)
+    }
+
     /// Whether this server is the hidden public demo (see [`demo_mode`]).
     pub fn is_demo_mode(&self) -> bool {
         self.demo_mode
@@ -1607,6 +1645,9 @@ impl ServerCore {
             "peer_addr".to_string(),
             swarm_p2p::local_addr::detect_local_addr(self.listen_addr.port()).to_string(),
         );
+        if let Some(url) = self.demo_public_url.get() {
+            metadata.insert(demo_mode::HTTP_URL_METADATA.to_string(), url.clone());
+        }
         DeviceRegistration {
             name: device_name.to_string(),
             device_type: DeviceType::Server,
@@ -2545,6 +2586,13 @@ impl ServerCore {
             "peer_addr".to_string(),
             swarm_p2p::local_addr::detect_local_addr(self.listen_addr.port()).to_string(),
         );
+        if self.demo_mode {
+            // An empty value removes an address this server no longer serves.
+            self_metadata.insert(
+                demo_mode::HTTP_URL_METADATA.to_string(),
+                self.demo_public_url.get().cloned().unwrap_or_default(),
+            );
+        }
         if let Err(err) = ctx
             .client
             .patch_metadata(&ctx.access_token, &ctx.link.device_id, self_metadata)

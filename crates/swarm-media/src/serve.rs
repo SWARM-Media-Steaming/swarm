@@ -750,7 +750,7 @@ impl MediaService {
         self.client_names.write().unwrap().insert(fingerprint, name);
     }
 
-    fn client_name(&self, fingerprint: &str) -> Option<String> {
+    pub fn client_name(&self, fingerprint: &str) -> Option<String> {
         self.client_names.read().unwrap().get(fingerprint).cloned()
     }
 

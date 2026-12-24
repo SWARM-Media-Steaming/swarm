@@ -316,6 +316,20 @@ Use this Amazon submission testing note once the hosted demo is available.
 
 > SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
 
+To submit the Roku app, first confirm the hosted demo serves Roku
+([demo runbook](deploy/demo/README.md#roku-https)) and test it on a real Roku on
+a different network. Then:
+
+1. Run `npm ci && npm run build` in `clients/tv-roku`.
+2. Sideload it with `./scripts/deploy_roku.sh <roku-ip>`, then package the
+   channel from the Roku developer installer (**Packager**) to get the signed
+   `.pkg`.
+3. In the Roku Developer Dashboard, upload the package to the SWARM channel,
+   complete the listing and submit it for certification with the same testing
+   note:
+
+> SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
+
 ## Roadmap
 
 Phases 0–6 with exit criteria are tracked in the project plan: contracts → STUN MVP → server library + LAN direct play → TV client MVP → cross-network hole punch → transcode/ABR → polish + Appstore submission. Direct/punched QUIC playback and upload-budgeted HLS negotiation are implemented; real-device throughput/decoder validation and product-level server bandwidth controls remain before Appstore submission.

@@ -10,6 +10,15 @@ sub init()
     m.pairingStatus = m.top.findNode("pairingStatus")
     m.pairingCancelButton = m.top.findNode("pairingCancelButton")
 
+    m.demoOverlay = m.top.findNode("demoOverlay")
+    m.demoSpinner = m.top.findNode("demoSpinner")
+    m.demoSpinner.poster.uri = "pkg:/images/music/loading.png"
+    m.demoSpinner.poster.width = 64
+    m.demoSpinner.poster.height = 64
+    m.demoError = m.top.findNode("demoError")
+    m.demoButton = m.top.findNode("demoButton")
+    m.demoAvailable = false
+
     m.mode = "list"
     m.buttons = []
     m.buttonActions = []
@@ -24,6 +33,7 @@ sub onAppStateSet()
     if m.appState = invalid then return
     refreshConnectedState()
     startDiscovery()
+    checkDemoAvailability()
 end sub
 
 sub onDashboardScreenData()
@@ -60,6 +70,10 @@ sub onDiscovered()
 end sub
 
 sub rebuildButtons()
+    ' Servers and the demo button arrive late; keep the highlight where it is.
+    focusedText = ""
+    if m.focusedIndex < m.buttons.Count() then focusedText = m.buttons[m.focusedIndex].text
+
     childCount = m.buttonList.getChildCount()
     if childCount > 0
         m.buttonList.removeChildrenIndex(childCount, 0)
@@ -95,9 +109,17 @@ sub rebuildButtons()
         end if
     end for
 
+    ' Only with no saved server, below every other option.
+    if not connected and m.demoAvailable
+        addButton("Try the demo server", { action: "demo" }, y)
+    end if
+
     if m.focusedIndex >= m.buttons.Count()
         m.focusedIndex = 0
     end if
+    for i = 0 to m.buttons.Count() - 1
+        if m.buttons[i].text = focusedText then m.focusedIndex = i
+    end for
     applyFocus()
 end sub
 
@@ -120,6 +142,12 @@ end sub
 function onKeyEvent(key as string, press as boolean) as boolean
     if not press
         return false
+    end if
+
+    if m.mode = "demo"
+        ' The one button is Cancel while connecting and Back after an error.
+        if key = "back" or key = "OK" then backFromDemo()
+        return true
     end if
 
     if m.mode = "pairing"
@@ -164,6 +192,8 @@ sub activateFocusedButton()
         startDiscovery()
     else if action.action = "pair"
         startPairing(action.server)
+    else if action.action = "demo"
+        startDemo()
     end if
 end sub
 
@@ -174,7 +204,88 @@ sub forgetServer()
     m.appState.serverFingerprint = ""
     m.appState.serverName = ""
     m.appState.authToken = ""
+    m.appState.catalogCache = invalid
     m.appState.callFunc("notify", { message: "Forgot this server.", kind: "warning" })
+    refreshConnectedState()
+    checkDemoAvailability()
+end sub
+
+sub checkDemoAvailability()
+    if m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "" then return
+    m.availabilityTask = CreateObject("roSGNode", "DemoTask")
+    m.availabilityTask.operation = "availability"
+    m.availabilityTask.observeField("demoResult", "onDemoAvailability")
+    m.availabilityTask.control = "RUN"
+end sub
+
+sub onDemoAvailability()
+    result = m.availabilityTask.demoResult
+    if result = invalid then return
+    m.demoAvailable = result.available
+    rebuildButtons()
+end sub
+
+sub startDemo()
+    m.mode = "demo"
+    m.demoError.text = ""
+    m.demoButton.text = "Cancel"
+    m.demoButton.isFocused = true
+    m.demoOverlay.visible = true
+    m.demoSpinner.visible = true
+    m.demoSpinner.control = "start"
+
+    m.demoTask = CreateObject("roSGNode", "DemoTask")
+    m.demoTask.operation = "connect"
+    m.demoTask.deviceName = m.appState.deviceName
+    m.demoTask.deviceId = m.appState.deviceId
+    m.demoTask.observeField("demoResult", "onDemoResult")
+    m.demoTask.control = "RUN"
+end sub
+
+sub stopDemoSpinner()
+    m.demoSpinner.control = "stop"
+    m.demoSpinner.visible = false
+end sub
+
+sub onDemoResult()
+    ' A cancelled attempt is no longer ours to act on.
+    if m.demoTask = invalid then return
+    result = m.demoTask.demoResult
+    if result = invalid then return
+    m.demoTask = invalid
+    stopDemoSpinner()
+    if not result.ok
+        m.demoError.text = result.errorMessage
+        m.demoButton.text = "Back"
+        return
+    end if
+
+    connection = result.connection
+    Swarm.Registry.SaveConnection(connection)
+    Swarm.Registry.SaveAuthToken(result.token)
+    m.appState.catalogCache = invalid
+    m.appState.authToken = result.token
+    m.appState.serverBaseUrl = connection.baseUrl
+    m.appState.serverFingerprint = connection.serverFingerprint
+    m.appState.serverName = connection.serverName
+    m.appState.httpCaPem = ""
+    closeDemoOverlay()
+    m.appState.callFunc("pushScreen", { screen: "catalog", data: {} })
+end sub
+
+sub backFromDemo()
+    if m.demoTask <> invalid
+        m.demoTask.unobserveField("demoResult")
+        m.demoTask.cancelRequested = true
+        m.demoTask = invalid
+    end if
+    stopDemoSpinner()
+    closeDemoOverlay()
+end sub
+
+sub closeDemoOverlay()
+    m.mode = "list"
+    m.demoOverlay.visible = false
     refreshConnectedState()
 end sub
 

@@ -58,6 +58,7 @@ use swarm_core::peer::{
     ByteRange, ClientErrorReport, LikeToggle, PeerRequest, PlaybackPreferences,
 };
 use swarm_media::serve::{is_lan_ip, stream_body, MediaService};
+use swarm_p2p::pin::AllowedPeers;
 use tokio::net::TcpListener;
 
 // ---------- local auth primitives ----------
@@ -271,6 +272,7 @@ pub struct HttpMediaService {
     /// `HttpMediaTlsConfig` wasn't supplied to `start()`. Same `:0`-in-tests
     /// reasoning as `local_addr`.
     pub tls_local_addr: Option<SocketAddr>,
+    app_state: AppState,
 }
 
 /// Configuration for the optional second, TLS-terminated listener. See the
@@ -303,6 +305,35 @@ impl HttpMediaService {
             .map_err(|_| "storage_error")?;
         Ok((name, token))
     }
+
+    /// The public demo server's listener, reached only through the TLS front
+    /// end on the same machine. A separate router, so pairing, health and the
+    /// debug hook do not exist on it whatever the front end forwards. See
+    /// `ServerCore::start_demo_https_backend`.
+    pub(crate) async fn start_demo_backend(
+        &self,
+        bind: SocketAddr,
+        roster: AllowedPeers,
+    ) -> std::io::Result<SocketAddr> {
+        let state = self.app_state.clone();
+        let app = playback_routes()
+            .layer(middleware::from_fn_with_state(
+                (state.clone(), roster),
+                require_demo_member,
+            ))
+            .layer(middleware::from_fn_with_state(state.clone(), require_serving))
+            .layer(TraceLayer::new_for_http())
+            .with_state(state);
+        let listener = TcpListener::bind(bind).await?;
+        let local_addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let make_service = app.into_make_service_with_connect_info::<SocketAddr>();
+            if let Err(err) = axum::serve(listener, make_service).await {
+                tracing::error!(%err, "public demo media server stopped");
+            }
+        });
+        Ok(local_addr)
+    }
 }
 
 // ---------- axum wiring ----------
@@ -326,16 +357,22 @@ struct AppState {
     serving: tokio::sync::watch::Receiver<bool>,
 }
 
-/// `.0` is the paired device's display name (dashboard/log label); `.1` is
-/// its `token_hash` — stable for the device's lifetime, unlike its name
-/// which an owner can rename in the dashboard, and unlike its address which
-/// can roam across an HTTP-only device's reconnects. Used as `playback_owner`
-/// so claimed-session reaping (`TranscodeManager::plan` ->
-/// `cancel_stale_claimed_for_owner`) runs on this transport exactly as it
-/// does for a QUIC peer's certificate fingerprint — see
+/// `name` is the device's display name (dashboard/log label); `owner` is its
+/// `token_hash` — stable for the device's lifetime, unlike its name which an
+/// owner can rename in the dashboard, and unlike its address which can roam
+/// across an HTTP-only device's reconnects. Used as `playback_owner` so
+/// claimed-session reaping (`TranscodeManager::plan` ->
+/// `cancel_stale_claimed_for_owner`) runs on this transport exactly as it does
+/// for a QUIC peer's certificate fingerprint — see
 /// `resolve_for_peer`/`resolve_for_transport` in `swarm-media`'s `serve.rs`.
 #[derive(Clone)]
-struct AuthenticatedDevice(String, String);
+struct AuthenticatedDevice {
+    name: String,
+    owner: String,
+    /// Came through the public demo front end, so the loopback source address
+    /// says nothing about where the caller is.
+    remote: bool,
+}
 
 /// Starts the listener as a detached background task (matching every other
 /// listener in this app — QUIC's `accept_loop`, `lan.rs`'s TCP accept loop —
@@ -378,30 +415,7 @@ pub async fn start(
         .layer(middleware::from_fn(reject_cross_site))
         .layer(middleware::from_fn(require_lan));
 
-    let media_routes = Router::new()
-        .route("/play/{entry_key}", post(play))
-        .route("/stream/{session_id}/media", get(media_get))
-        .route("/media/{entry_key}", get(media_get))
-        // `{*rest}` (axum's catch-all), not a fixed `{rendition}/{file}` two
-        // segments: swarm-media's safe_hls_path validates each `/`-separated
-        // segment individually with no depth limit, and the QUIC dispatch
-        // only ever splits `session_id` off the front (`rest.split_once('/')`)
-        // — a fixed-depth route here would silently 404 anything nested
-        // deeper than one level, a real mismatch this route pattern must not
-        // reintroduce.
-        .route("/hls/{session_id}/{*rest}", get(media_get))
-        .route("/catalog/thumbprint", get(media_get))
-        .route("/catalog/manifest", get(media_get))
-        .route("/catalog/manifest.gz", get(media_get))
-        .route("/catalog/changes", get(media_get))
-        .route("/catalog/changes.gz", get(media_get))
-        .route("/art/{entry_key}/{kind}", get(media_get))
-        // Same resolve_for_network dispatch as everything else above, so no
-        // new handler — /stop is a mutation (releases a session early), POST
-        // to match /play's convention, but media_get itself has no
-        // verb-specific logic.
-        .route("/stop/{session_id}", post(media_get))
-        .route("/subtitles/{entry_key}/{filename}", get(media_get))
+    let media_routes = playback_routes()
         .route("/errors/report", post(report_client_error))
         .route("/likes/toggle", post(toggle_like))
         .route("/notifications/{device_id}", get(media_get))
@@ -434,7 +448,7 @@ pub async fn start(
     let app = app
         .layer(middleware::from_fn_with_state(state.clone(), require_serving))
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .with_state(state.clone());
 
     let listener = TcpListener::bind(bind).await?;
     let local_addr = listener.local_addr()?;
@@ -458,7 +472,37 @@ pub async fn start(
         state_db,
         local_addr,
         tls_local_addr,
+        app_state: state,
     })
+}
+
+/// Everything a TV needs to browse and play, and nothing else. Each caller
+/// adds its own authentication.
+fn playback_routes() -> Router<AppState> {
+    Router::new()
+        .route("/play/{entry_key}", post(play))
+        .route("/stream/{session_id}/media", get(media_get))
+        .route("/media/{entry_key}", get(media_get))
+        // `{*rest}` (axum's catch-all), not a fixed `{rendition}/{file}` two
+        // segments: swarm-media's safe_hls_path validates each `/`-separated
+        // segment individually with no depth limit, and the QUIC dispatch
+        // only ever splits `session_id` off the front (`rest.split_once('/')`)
+        // — a fixed-depth route here would silently 404 anything nested
+        // deeper than one level, a real mismatch this route pattern must not
+        // reintroduce.
+        .route("/hls/{session_id}/{*rest}", get(media_get))
+        .route("/catalog/thumbprint", get(media_get))
+        .route("/catalog/manifest", get(media_get))
+        .route("/catalog/manifest.gz", get(media_get))
+        .route("/catalog/changes", get(media_get))
+        .route("/catalog/changes.gz", get(media_get))
+        .route("/art/{entry_key}/{kind}", get(media_get))
+        // Same resolve_for_network dispatch as everything else above, so no
+        // new handler — /stop is a mutation (releases a session early), POST
+        // to match /play's convention, but media_get itself has no
+        // verb-specific logic.
+        .route("/stop/{session_id}", post(media_get))
+        .route("/subtitles/{entry_key}/{filename}", get(media_get))
 }
 
 /// Issues a fresh leaf from `config.ca` and starts the second, TLS-wrapped
@@ -617,7 +661,7 @@ async fn require_bearer(
             note_http_device_seen(&state, &hash, &headers);
             request
                 .extensions_mut()
-                .insert(AuthenticatedDevice(name, hash));
+                .insert(AuthenticatedDevice { name, owner: hash, remote: false });
             Ok(next.run(request).await)
         }
         Ok(None) => Err(StatusCode::UNAUTHORIZED),
@@ -626,6 +670,41 @@ async fn require_bearer(
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+/// Authentication for the public demo listener. The TV made a random 256-bit
+/// secret and registered its SHA-256 as its demo membership's fingerprint, so
+/// the secret is accepted only while that hash is on the synced roster.
+async fn require_demo_member(
+    State((state, roster)): State<(AppState, AllowedPeers)>,
+    headers: HeaderMap,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        // Only the secret's own shape: never a certificate, whose hash is
+        // also on the roster.
+        .filter(|token| {
+            token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let hash = token_hash(token);
+    if !roster.contains_remote(&hash) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let name = state
+        .service
+        .client_name(&hash)
+        .unwrap_or_else(|| "Demo TV".into());
+    request.extensions_mut().insert(AuthenticatedDevice {
+        name,
+        owner: hash,
+        remote: true,
+    });
+    Ok(next.run(request).await)
 }
 
 /// Best-effort device kind from a User-Agent, for the SWARM admin view.
@@ -915,8 +994,8 @@ async fn resolve_and_respond(
     remote_ip: IpAddr,
     device: &AuthenticatedDevice,
 ) -> Response {
-    let AuthenticatedDevice(client, playback_owner) = device;
-    let is_lan = is_lan_ip(remote_ip);
+    let AuthenticatedDevice { name: client, owner: playback_owner, remote } = device;
+    let is_lan = !remote && is_lan_ip(remote_ip);
     tracing::info!(device = %client, path = %request.path, %remote_ip, is_lan, "http media request");
     let resolved = state
         .service

@@ -26,8 +26,9 @@ is needed.
 You need: SWARM Server, free from swarm-media.tv, running on a computer with your
 own media files.
 
-Screenshots include "Tears of Steel" (c) Blender Foundation, mango.blender.org,
-CC BY 3.0, and music by Kevin MacLeod, incompetech.com, licensed under CC BY.
+Screenshots include "Spring", "Big Buck Bunny", "Tears of Steel" and "Caminandes"
+(c) Blender Foundation, studio.blender.org, licensed under CC BY 3.0 and 4.0, and
+music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0.
 
 **Feature bullets:**
 

@@ -84,6 +84,11 @@ resource "kubernetes_service_v1" "stun_public" {
       "service.beta.kubernetes.io/do-loadbalancer-type"          = "REGIONAL_NETWORK"
       "service.beta.kubernetes.io/do-loadbalancer-network-stack" = "IPV4"
       "service.beta.kubernetes.io/do-loadbalancer-name"          = "swarm-stun"
+      # Follow the STUN pod to its new node within seconds during a rollout.
+      "service.beta.kubernetes.io/do-loadbalancer-healthcheck-check-interval-seconds"   = "3"
+      "service.beta.kubernetes.io/do-loadbalancer-healthcheck-response-timeout-seconds" = "3"
+      "service.beta.kubernetes.io/do-loadbalancer-healthcheck-healthy-threshold"        = "2"
+      "service.beta.kubernetes.io/do-loadbalancer-healthcheck-unhealthy-threshold"      = "2"
     }
   }
 

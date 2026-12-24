@@ -7,7 +7,8 @@ render Helm charts. Swarm state is stored at `swarm/production.tfstate` in a ded
 private bucket. Terraform manages the `swarm` namespace, the managed Postgres
 database (`swarm-postgres`: PostgreSQL 16, 1 GB RAM / 10 GiB disk, single node
 in NYC1, mirroring the Chomp database), the `swarm-db` connection secret, the
-retained 8 GiB volume claim (kept as a backup of the pre-Postgres SQLite file),
+retained 8 GiB volume claim (no longer mounted; kept as a backup of the
+pre-Postgres SQLite file),
 and the public load balancer Service. After the database is created, the
 `swarm` user needs one grant the provider cannot set: connect as the cluster
 admin once and run `GRANT CREATE ON SCHEMA public TO swarm;` (Postgres 15+
@@ -63,8 +64,8 @@ to `main` creates it and starts the cost (about $12 a month). See
 2. In Namecheap Advanced DNS, set an **A Record** with Host `@` to the shared
    ingress address and an **A Record** with Host `stun` to the STUN load balancer
    address. Replace any default apex parking redirect when adding the apex
-   A record. Cert-manager issues the landing certificate. Caddy issues the
-   STUN certificate. Each requires working DNS.
+   A record. Cert-manager issues both the landing and STUN certificates. Each
+   requires working DNS.
 3. Rerun the workflow from `main` if the connectivity check timed out before
    DNS or the certificate was ready. Subsequent pushes reuse the Service IP.
 
@@ -77,12 +78,43 @@ inside the pod so one public hostname and address serve both protocols.
 
 The workload uses one replica because the signaling hub is local to
 the pod. Account, device, and swarm data lives in the managed Postgres
-cluster; the retained volume holds Caddy's certificate data plus the old
-SQLite file as a backup. A rollout
-can briefly interrupt connections as the pod is replaced. The Postgres cutover
-starts from an empty database: any accounts created while the server ran on
-SQLite must be recreated, or their rows exported from the retained
-`/state/swarm.sqlite` backup.
+cluster. The Postgres cutover starts from an empty database: any accounts
+created while the server ran on SQLite must be recreated, or their rows
+exported from `swarm.sqlite` on the retained volume (mount it in a temporary
+pod to read it).
+
+## Deploys keep STUN online
+
+**Restart only when the image changes.** The inputs of the STUN image are what
+`deploy/stun-server/Dockerfile` copies. Each published image records a hash of
+them. When the fully rolled out deployment's image matches this revision, the
+workflow deploys that same digest, so the pod is not replaced. It compares with
+what is running, so a change left behind by a failed run still ships. If the
+running image cannot be read, it builds and deploys as usual. Terraform, the
+landing page, chart changes, demo settings and the SMTP secret deploy on every
+run. A kept image also keeps its base image packages: run the workflow by hand
+with `rebuild_stun` to pick up updates.
+
+**Overlap the pods.** A replacement is a rolling update: the new pod becomes
+ready, then the old pod keeps serving for a few seconds while the load balancer
+moves to the new one. After that the old server gets SIGTERM, closes its
+WebSocket sessions and exits, and clients reconnect to the new pod. For those
+seconds a TV and its server can be on different pods. Database migrations must
+work [while the old version runs](../../../apps/stun-server/migrations/README.md).
+
+**Certificate.** cert-manager issues and renews the `stun` certificate into the
+`swarm-stun-tls` Secret, using the cluster's `letsencrypt` ClusterIssuer with
+its HTTP-01 ingress solver. Port 80 on the STUN pod forwards the challenge to
+the shared ingress (`tls.acmeUpstream`), and Caddy reloads when the Secret
+changes. The first rolling deploy copies the existing certificate from the old
+volume into the Secret instead of requesting one. A new installation serves a
+self-signed certificate until the first one is issued.
+
+**Measured gap.** The workflow polls `/health` and `/api/v1/demo` over public
+HTTPS during the rollout, writes the longest gap to the run summary and fails
+when it is over 10 seconds. An address that gives no good answer for 10 seconds
+before the rollout starts, as on a new installation, is reported as not
+measured.
 
 For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
 Use that same URL for Fire TV Appstore builds using the build environment or
@@ -122,6 +154,7 @@ python3 deploy/stun-server/scripts/probe.py stun.swarm-media.tv
 curl --fail https://swarm-media.tv/healthz
 ```
 
-The probe checks the HTTPS health route, WebSocket protocol upgrade, and the
-reflector replies on both UDP ports. The workflow also checks that the
-deployed container matches the digest published by the run.
+The probe checks the certificate's remaining life, the HTTPS health route, WebSocket protocol upgrade, and the
+reflector replies on both UDP ports. The workflow also checks that Argo CD has
+applied this revision, that the deployed container matches the digest the run
+chose, and that the certificate is ready.

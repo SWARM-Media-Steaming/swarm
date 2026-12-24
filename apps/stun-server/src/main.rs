@@ -124,6 +124,7 @@ async fn main() {
         tracing::warn!(dir = %static_dir, "static UI directory not found; serving API only");
         None
     };
+    let hub_state = state.clone();
     routes::platform::spawn_maintenance(telemetry_db.clone());
     let passkeys = stun_server::config::PasskeyConfig::from_env(&state.config.public_url);
     let router = routes::build_router_with_passkeys(
@@ -142,6 +143,9 @@ async fn main() {
         router
     };
 
+    // Installed before the listener exists: as the container's main process,
+    // SIGTERM is ignored unless the server handles it.
+    let stop = stop_requested();
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .expect("failed to bind HTTP listener");
@@ -153,12 +157,51 @@ async fn main() {
         .local_addr()
         .expect("bound listener has a local address");
     tracing::info!(bind = %local_addr, "swarm-stun-server listening (docs at /api/docs)");
-    axum::serve(
+    let (stopped, deadline) = tokio::sync::oneshot::channel();
+    let shutdown_state = hub_state.clone();
+    let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .await
-    .expect("server error");
+    .with_graceful_shutdown(async move {
+        stop.await;
+        tracing::info!("stopping: closing connections");
+        shutdown_state.hub.begin_shutdown();
+        let _ = stopped.send(());
+    });
+    tokio::select! {
+        () = async {
+            server.await.expect("server error");
+            hub_state.hub.sessions_closed().await;
+        } => {}
+        () = async {
+            let _ = deadline.await;
+            tokio::time::sleep(SHUTDOWN_DEADLINE).await;
+        } => tracing::warn!("stopping with connections still open"),
+    }
+}
+
+/// Longest a stopping server waits for open requests and sessions.
+const SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Registers the signal handlers now and resolves on the first stop request.
+fn stop_requested() -> impl std::future::Future<Output = ()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut interrupt = signal(SignalKind::interrupt()).expect("SIGINT handler");
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    async {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn proxy_client_address(mut request: Request, next: Next) -> Response {

@@ -205,6 +205,99 @@ async fn spawn_app(
     format!("http://{addr}")
 }
 
+/// The real binary, as the container runs it: a deploy stops it with SIGTERM.
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_closes_websocket_sessions_and_exits_within_five_seconds() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let (pool, scratch) = stun_server::db::connect_scratch_db(&e2e_admin_url(), "sigterm")
+        .await
+        .unwrap();
+    pool.close().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_swarm-stun-server"))
+        .env_clear()
+        .env("SWARM_DATABASE_URL", scratch.url())
+        .env("SWARM_HTTP_BIND", format!("127.0.0.1:{port}"))
+        .env("SWARM_REFLECTOR_PORTS", "")
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let http = reqwest::Client::new();
+    let started = std::time::Instant::now();
+    while http.get(format!("{base}/health")).send().await.is_err() {
+        assert!(started.elapsed().as_secs() < 30, "server did not start");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let owner: ProvisionManagedSwarmResponse = http
+        .post(format!("{base}/api/v1/managed-swarms/provision"))
+        .json(&serde_json::json!({
+            "swarm_id": "aa".repeat(32),
+            "claim_token": "bb".repeat(32),
+            "swarm_name": "Test SWARM",
+            "device": registration("Test Server", DeviceType::Server, "server", "11"),
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let url = format!("ws://127.0.0.1:{port}/api/v1/ws");
+    let (mut signed_in, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let hello = SignalMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        access_token: owner.access_token.clone(),
+        device_id: owner.device_id.clone(),
+        capabilities: None,
+    };
+    signed_in
+        .send(WsMessage::Text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let ack = signed_in.next().await.unwrap().unwrap();
+    assert!(ack.to_text().unwrap().contains("hello_ack"), "{ack:?}");
+    // A socket still in its handshake must not hold the server up either.
+    let (mut greeting, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+    let stopped = std::time::Instant::now();
+    assert!(std::process::Command::new("kill")
+        .args(["-TERM", &server.id().unwrap().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    for socket in [&mut signed_in, &mut greeting] {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
+            .await
+            .expect("session was not closed")
+            .unwrap()
+            .unwrap();
+        let WsMessage::Close(Some(close)) = frame else {
+            panic!("expected a close frame, got {frame:?}");
+        };
+        assert_eq!(close.code, CloseCode::Restart);
+        // Reading on sends the close reply, as a real client does.
+        while let Some(Ok(_)) = socket.next().await {}
+    }
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), server.wait())
+        .await
+        .expect("server did not exit")
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert!(stopped.elapsed() < std::time::Duration::from_secs(5));
+    scratch.cleanup().await;
+}
+
 #[tokio::test]
 async fn expired_activation_cannot_be_approved_or_looked_up() {
     let (base, scratch) = spawn_server_with_activation_ttl(-1).await;

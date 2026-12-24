@@ -57,9 +57,15 @@ pub(crate) async fn connect_sqlite(database_path: &str) -> sqlx::Result<sqlx::Sq
 pub struct ScratchDb {
     admin_url: String,
     name: String,
+    url: String,
 }
 
 impl ScratchDb {
+    /// Connection URL, for a test that runs the real server binary.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub async fn cleanup(self) {
         // Local test environments can require non-destructive teardown.
         if std::env::var("SWARM_TEST_KEEP_SCRATCH").as_deref() == Ok("1") {
@@ -129,6 +135,7 @@ pub async fn connect_scratch_db(
     let scratch = ScratchDb {
         admin_url: admin_url.into(),
         name: db_name,
+        url,
     };
     Ok((pool, scratch))
 }

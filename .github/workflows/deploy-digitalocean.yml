@@ -22,6 +22,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      rebuild_stun:
+        description: Build a new STUN image even if its inputs are unchanged (picks up base image updates)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,6 +80,10 @@ jobs:
           node --check deploy/landing/site/app.js
           node --check apps/stun-server/static/app.js
           node --check apps/stun-server/static/admin.js
+      - name: Test the deploy scripts and the rendered STUN chart
+        run: |
+          python -m pip install "pyyaml==6.*"
+          python -m unittest discover -s deploy/scripts/tests
       - name: Test the demo content publisher and the demo droplet scripts
         run: |
           sudo apt-get update
@@ -112,15 +121,46 @@ jobs:
           docker build --file deploy/stun-server/Dockerfile .
           docker build --file deploy/landing/Dockerfile .
 
-  publish:
+  # Reads what is deployed now, apart from the job that can publish images.
+  # Every step may fail: an unknown running image just means "build".
+  running:
     if: github.ref == 'refs/heads/main'
     needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.running.outputs.image }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: digitalocean/action-doctl@v2
+        continue-on-error: true
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+      - uses: azure/setup-kubectl@v4
+        continue-on-error: true
+        with:
+          version: v1.37.0
+      - name: Read the running STUN image
+        id: running
+        continue-on-error: true
+        env:
+          DOKS_CLUSTER_NAME: ${{ vars.DOKS_CLUSTER_NAME }}
+          KUBECONFIG: ${{ runner.temp }}/swarm-kubeconfig
+        run: |
+          doctl kubernetes cluster kubeconfig save "$DOKS_CLUSTER_NAME" --expiry-seconds 600
+          echo "image=$(python3 deploy/scripts/stun-image.py running)" >> "$GITHUB_OUTPUT"
+      - name: Remove private deployment files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/swarm-kubeconfig"
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [checks, running]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     outputs:
-      image: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+      image: ${{ steps.reuse.outputs.image || format('{0}@{1}', steps.image.outputs.name, steps.build.outputs.digest) }}
       landing_image: ${{ steps.image.outputs.landing }}@${{ steps.build_landing.outputs.digest }}
     steps:
       - uses: actions/checkout@v6
@@ -135,15 +175,36 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep the running STUN image if its inputs are unchanged
+        id: reuse
+        env:
+          RUNNING_IMAGE: ${{ needs.running.outputs.image }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          REBUILD: ${{ inputs.rebuild_stun }}
+        run: |
+          echo "inputs=$(python3 deploy/scripts/stun-image.py hash)" >> "$GITHUB_OUTPUT"
+          kept=""
+          if [[ "$REBUILD" != "true" ]]; then
+            kept="$(python3 deploy/scripts/stun-image.py reuse --image-name "$IMAGE_NAME" --running "$RUNNING_IMAGE")"
+          fi
+          echo "image=$kept" >> "$GITHUB_OUTPUT"
+          if [[ -n "$kept" ]]; then
+            echo "STUN image inputs unchanged: keeping the running image." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Publishing a new STUN image." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: docker/build-push-action@v7
         id: build
+        if: steps.reuse.outputs.image == ''
         with:
           context: .
           file: deploy/stun-server/Dockerfile
           platforms: linux/amd64
           push: true
           tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            tv.swarm-media.stun.inputs=${{ steps.reuse.outputs.inputs }}
           cache-from: type=gha,scope=swarm-stun
           cache-to: type=gha,scope=swarm-stun,mode=max
       - uses: docker/build-push-action@v7

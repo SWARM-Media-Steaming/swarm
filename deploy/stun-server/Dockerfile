@@ -3,13 +3,30 @@
 FROM rust:1-bookworm AS builder
 
 WORKDIR /src
-# Cargo loads every workspace member manifest, even when building only STUN.
+# The COPY lines here are the image's inputs: a deploy publishes a new image,
+# and restarts the service, only when something they name changes
+# (deploy/scripts/stun-image.py). Keep them as narrow as the build allows.
 COPY Cargo.toml Cargo.lock ./
-COPY apps/ apps/
-COPY crates/ crates/
-COPY tests/docs/ tests/docs/
-COPY tests/adversarial/security/issue_562_settings/ tests/adversarial/security/issue_562_settings/
-COPY tests/adversarial/demo_mode_613/ tests/adversarial/demo_mode_613/
+COPY apps/stun-server/ apps/stun-server/
+COPY crates/swarm-core/ crates/swarm-core/
+# Cargo loads every workspace member manifest, even when building only STUN.
+# The other members get their manifest and empty target files.
+COPY apps/server/Cargo.toml apps/server/
+COPY crates/swarm-media/Cargo.toml crates/swarm-media/
+COPY crates/swarm-p2p/Cargo.toml crates/swarm-p2p/
+COPY crates/swarm-stun-client/Cargo.toml crates/swarm-stun-client/
+COPY tests/docs/Cargo.toml tests/docs/
+COPY tests/adversarial/security/issue_562_settings/Cargo.toml tests/adversarial/security/issue_562_settings/
+COPY tests/adversarial/demo_mode_613/Cargo.toml tests/adversarial/demo_mode_613/
+RUN set -e; \
+    for manifest in apps/server/Cargo.toml crates/swarm-media/Cargo.toml crates/swarm-p2p/Cargo.toml \
+        crates/swarm-stun-client/Cargo.toml tests/docs/Cargo.toml \
+        tests/adversarial/security/issue_562_settings/Cargo.toml tests/adversarial/demo_mode_613/Cargo.toml; do \
+      member="$(dirname "$manifest")"; \
+      for target in src/lib.rs $(sed -n 's/^path *= *"\(.*\.rs\)"/\1/p' "$manifest"); do \
+        mkdir -p "$(dirname "$member/$target")"; touch "$member/$target"; \
+      done; \
+    done
 
 # Cache Cargo downloads and compiled dependencies across BuildKit builds. The
 # finished binary is copied outside the cached target directory so the runtime

@@ -122,6 +122,20 @@ jobs:
       - name: Get short-lived cluster credentials
         if: steps.settings.outputs.deploy == 'true'
         run: doctl kubernetes cluster kubeconfig save "$DOKS_CLUSTER_NAME" --expiry-seconds 3600
+      - name: Watch public availability during the rollout
+        id: watch
+        if: steps.settings.outputs.deploy == 'true'
+        run: |
+          demo=()
+          [[ -z "$SWARM_DEMO_SWARM_ID" ]] || demo=(--demo)
+          state="$RUNNER_TEMP/swarm-availability"
+          nohup python3 deploy/scripts/watch-availability.py watch "$state" \
+            --base-url "https://$SWARM_STUN_HOST" ${demo[@]+"${demo[@]}"} >/dev/null 2>&1 &
+          # Do not change anything until the first answers are in.
+          for _ in $(seq 20); do
+            if [[ -e "$state/ready" || -e "$state/result.json" ]]; then break; fi
+            sleep 1
+          done
       - name: Apply Swarm infrastructure
         if: steps.settings.outputs.deploy == 'true'
         working-directory: deploy/terraform/digitalocean
@@ -219,6 +233,9 @@ jobs:
               kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
             fi
           fi
+      - name: Keep the current HTTPS certificate
+        if: steps.settings.outputs.deploy == 'true'
+        run: deploy/stun-server/scripts/keep-certificate.sh "$SWARM_STUN_HOST"
       - name: Register STUN and the landing page with Argo CD
         id: applications
         if: steps.settings.outputs.deploy == 'true'
@@ -232,12 +249,23 @@ jobs:
       - name: Verify deployed STUN revision and connectivity
         if: steps.settings.outputs.deploy == 'true'
         run: |
+          # A kept image already matches, so first wait for Argo CD to apply
+          # this revision's chart.
+          kubectl -n argocd wait --for="jsonpath={.status.sync.revision}=$GITHUB_SHA" application/swarm-stun --timeout=5m
+          kubectl -n argocd wait --for=jsonpath='{.status.sync.status}'=Synced application/swarm-stun --timeout=5m
           kubectl -n swarm wait --for=create deployment/swarm-stun --timeout=5m
           kubectl -n swarm wait --for="jsonpath={.spec.template.spec.containers[?(@.name=='stun')].image}=$SWARM_STUN_IMAGE" \
             deployment/swarm-stun --timeout=5m
           kubectl -n swarm rollout status deployment/swarm-stun --timeout=5m
           python3 deploy/stun-server/scripts/probe.py "$SWARM_STUN_HOST" --expected-ip "$SWARM_STUN_IP" --timeout 300
           curl --fail --silent --retry 3 --retry-all-errors --max-time 5 "https://$SWARM_STUN_HOST/ready"
+          kubectl -n swarm wait --for=condition=Ready certificate/swarm-stun-tls --timeout=5m
+      - name: Report the longest availability gap
+        if: ${{ always() && steps.watch.outcome == 'success' }}
+        run: |
+          # The old pod outlives the rollout status by its shutdown delay.
+          sleep 30
+          python3 deploy/scripts/watch-availability.py report "$RUNNER_TEMP/swarm-availability"
       - name: Verify landing page rollout and HTTPS
         if: ${{ !cancelled() && steps.applications.outcome == 'success' }}
         run: |

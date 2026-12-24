@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use swarm_core::signal::SignalMessage;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// Most undelivered messages one device's session may hold. A session that
 /// does not drain (a stalled TV, or a peer flooding it) loses new messages
@@ -17,6 +17,9 @@ pub const INBOX_CAPACITY: usize = 256;
 pub struct Hub {
     inner: Mutex<HashMap<String, Connected>>,
     route_hints: Mutex<HashMap<String, (String, Instant)>>,
+    /// Turns true once, when the process is asked to stop. Every WebSocket
+    /// session holds a receiver until it has closed.
+    shutdown: watch::Sender<bool>,
 }
 
 struct Connected {
@@ -35,7 +38,24 @@ impl Hub {
         Self {
             inner: Mutex::new(HashMap::new()),
             route_hints: Mutex::new(HashMap::new()),
+            shutdown: watch::Sender::new(false),
         }
+    }
+
+    /// A session's view of shutdown. Hold it for as long as the socket is
+    /// open: [`Hub::sessions_closed`] waits for every one to be dropped.
+    pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
+
+    /// Ask every WebSocket session, including ones opened later, to close.
+    pub fn begin_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    /// Resolves once no session holds a shutdown signal.
+    pub async fn sessions_closed(&self) {
+        self.shutdown.closed().await;
     }
 
     /// Register a device connection. A newer connection replaces an older one

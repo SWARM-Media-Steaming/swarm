@@ -8,12 +8,20 @@ import ipaddress
 import json
 import os
 import socket
+import ssl
 import time
+
+# Renewal is due well before this, so less means it is failing.
+MINIMUM_CERTIFICATE_DAYS = 10
 
 
 def verify_https(host):
     connection = http.client.HTTPSConnection(host, timeout=8)
     try:
+        connection.connect()
+        expires = ssl.cert_time_to_seconds(connection.sock.getpeercert()["notAfter"])
+        if expires - time.time() < MINIMUM_CERTIFICATE_DAYS * 86400:
+            raise ValueError("The HTTPS certificate is close to expiry: check cert-manager renewal")
         connection.request("GET", "/health")
         response = connection.getresponse()
         if response.status != 200 or response.read(32) != b"ok":

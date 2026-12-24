@@ -1,0 +1,32 @@
+// Compiles the issue #691 security regression that needs the whole app,
+// together with the issue #692 harness it uses: the real activity, view model
+// and players, and a fake media server.
+def here = initscript.sourceFile.parentFile
+def testSources = [new File(here, 'src'), new File(here, '../../../issue-692/src')]
+
+// A fresh checkout has no local.properties, and the shell may not set
+// ANDROID_HOME. Point the Android plugin at Android Studio's default SDK.
+def androidDir = new File(here, '../../../../../clients/tv-android')
+def defaultSdk = ['Library/Android/sdk', 'Android/Sdk']
+    .collect { new File(System.getProperty('user.home'), it) }
+    .find { it.directory }
+if (defaultSdk && !System.getenv('ANDROID_HOME') && !System.getenv('ANDROID_SDK_ROOT') &&
+        !new File(androidDir, 'local.properties').file) {
+    System.setProperty('android.home', defaultSdk.absolutePath)
+}
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            testSources.each { project.android.sourceSets.getByName('testDebug').java.srcDir(it) }
+        }
+        // As the harness needs: a process per class, and delay() on
+        // Robolectric's clock.
+        project.tasks.withType(Test).configureEach {
+            forkEvery = 1
+            maxParallelForks = 2
+            maxHeapSize = '1g'
+            systemProperty 'kotlinx.coroutines.main.delay', 'true'
+        }
+    }
+}

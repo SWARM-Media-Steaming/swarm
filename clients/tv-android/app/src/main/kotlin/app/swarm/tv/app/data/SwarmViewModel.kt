@@ -2692,7 +2692,7 @@ class SwarmViewModel(
     /** Whichever [UiState.Player] is actually live right now — the full screen's own state, or a session still playing in the background after [minimizePlayback]. At most one is ever non-null. */
     private fun activePlayerSession(): UiState.Player? = (_state.value as? UiState.Player) ?: _minimizedPlayer.value
 
-    /** ExoPlayer's own `STATE_ENDED` callback for a track (see the hoisted player in [app.swarm.tv.app.MainActivity]'s `SwarmApp`) — advances to [UiState.Player.nextEntry] if there is one, same as pressing "Play now" would on the episode Continue prompt, but immediate and with no prompt (an unbroken "keep playing" queue is the expected music-player behavior, not a per-track confirmation). Does nothing when there's no next track, same as this app's existing end-of-content behavior for episodes: the player just sits at the ended state until the user backs out. */
+    /** Called when a track ends (see the hoisted player in [app.swarm.tv.app.MainActivity]'s `SwarmApp`), but not while it is paused or another app has the sound, because the next track starts by itself (#691) — advances to [UiState.Player.nextEntry] if there is one, same as pressing "Play now" would on the episode Continue prompt, but immediate and with no prompt (an unbroken "keep playing" queue is the expected music-player behavior, not a per-track confirmation). Does nothing when there's no next track, same as this app's existing end-of-content behavior for episodes: the player just sits at the ended state until the user backs out. */
     fun onTrackPlaybackEnded() {
         val current = activePlayerSession() ?: return
         if (current.nextEntry != null) {
@@ -3321,6 +3321,10 @@ class SwarmViewModel(
      * silent for an ordinary idle-expiry 404; an actual outage/reconnect toast
      * is driven by the transport transition tracked above. The 404 is still
      * reported with Media3 context for diagnostics.
+     *
+     * The new session starts playing by itself, so call this only once
+     * playback is wanted, or follow it with [holdPendingPlayback] (see
+     * `reopenIfExpired`).
      */
     fun recoverExpiredPlaybackSession(sessionId: String, positionSecs: Double, context: String? = null) {
         val current = activePlayerSession()?.takeIf { it.sessionId == sessionId } ?: return
@@ -3821,9 +3825,10 @@ class SwarmViewModel(
         }
     }
 
-    /** The HDMI output was removed while something was still on its way: a
-     * stream being negotiated opens paused, a queued next episode no longer
-     * starts by itself, and a preview is dropped (#692). */
+    /** The HDMI output was removed (#692), or another app took the sound
+     * (#691), while something was still on its way: a stream being negotiated
+     * opens paused, a queued next episode no longer starts by itself, and a
+     * preview is dropped. */
     fun holdPendingPlayback() {
         continueAfterPreloadSessionId = null
         stopBrowsePreview()

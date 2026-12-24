@@ -81,6 +81,7 @@ differences from Fire TV.
 | Music minimize to mini-player (Back semantics) | Complete | Partial | Back minimizes and the dock can reopen or stop the same Audio node. Roku also accepts the remote Play button to reopen it; the dock receives directional focus from the end of catalog rows or the track list. |
 | Music track preload / gapless auto-advance | Complete | Not implemented | |
 | Client-error reporting on playback failure | Complete | Not implemented | `/errors/report` is documented in http-client-contract.md but no client call site exists yet |
+| Audio focus (never heard over another app) | Complete | Complete | Fire TV (#691): every player uses Media3 focus handling. Permanent loss or a refused request leaves playback paused; brief loss pauses or ducks and recovers; pause, stop and close release focus; silent previews take none. Roku needs no code: its OS runs one channel at a time and has no background audio from other apps, so the defect cannot occur. |
 
 ## Device preferences & state
 

@@ -296,6 +296,26 @@ screen does not accidentally create another ExoPlayer or leave an abandoned
 transcode alive. Every close, skip, cancellation, and runtime error path must
 release the previous player before negotiating another stream.
 
+Build every player with `buildWithAudioFocus(contentType)`
+(`PlaybackAudioFocus.kt`), never a bare `ExoPlayer.Builder.build()` (#691).
+Media3 handles focus; the helper also releases it on pause and keeps streams
+with no sound from taking it. Don't write another focus manager. A preview
+starts only after its tracks are known, and minimized music resumes after a
+preview only through `MusicPreviewHandoff`. Android tells SWARM that another app
+took the sound only while a SWARM player holds focus, so while music is on hold
+one always must: the paused music until a preview with sound starts, then that
+preview until the music resumes, even after it closed. A closing preview must
+therefore check `staysForMusicOnHold()` before it stops or releases its player.
+If another app takes or borrows the sound before a preview has started, the
+handoff's `onSoundLost` drops that preview, or it would take the sound back once
+loaded.
+Anything that starts playback without the viewer asking must hold while
+playback is paused or another app has the sound (`Player.mayBeHeard`): the Up
+next countdown does, an expired stream reopens only through `reopenIfExpired`,
+and an ended song moves on only through `onEndedWhenHeard`. Don't act on
+`STATE_ENDED` alone, because Media3 also ends a paused stream when the server
+has no more of it.
+
 ## Rewind/fast-forward scrubbing (#498)
 
 Every rewind/fast-forward input — D-pad left/right on the bare playing

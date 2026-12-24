@@ -418,7 +418,7 @@ class HdmiDisconnectPauseTest {
     @Test
     fun `a preview pauses a song that is still buffering, and it resumes afterwards`() {
         var preview by mutableStateOf<String?>(null)
-        var paused by mutableStateOf(false)
+        val handoff = MusicPreviewHandoff()
         lateinit var player: ExoPlayer
         compose.setContent {
             val context = LocalContext.current
@@ -426,7 +426,7 @@ class HdmiDisconnectPauseTest {
             player = androidx.compose.runtime.remember {
                 ExoPlayer.Builder(context).build().apply { playWhenReady = true }
             }
-            PauseMusicForPreview(player, preview, paused) { paused = it }
+            PauseMusicForPreview(player, preview, handoff)
         }
         compose.waitForIdle()
         assertFalse(player.isPlaying)

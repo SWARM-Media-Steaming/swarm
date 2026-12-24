@@ -157,6 +157,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
+import app.swarm.tv.app.buildWithAudioFocus
+import app.swarm.tv.app.mayBeHeard
+import app.swarm.tv.app.reopenIfExpired
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
 import app.swarm.tv.app.data.episodeNumberLabel
@@ -506,7 +509,7 @@ internal fun bufferingRecoveryVideoBitrateCap(
     return minOf(reducedBitrate, currentMaxVideoBitrate)
 }
 
-private data class PlaybackPlayerConfig(
+internal data class PlaybackPlayerConfig(
     val sessionId: String,
     val url: String,
     val title: String,
@@ -702,7 +705,7 @@ private const val QUALITY_INCREASE_HOLD_MS = 30_000
  * lets [activate] promote the exact preloaded ExoPlayer instead of throwing
  * away its buffer during the state handoff. */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class VideoPlayerPool(context: Context) {
+internal class VideoPlayerPool(context: Context) {
     private val appContext = context.applicationContext
     private var activeSessionId: String? = null
     private var activePlayer: ExoPlayer? = null
@@ -802,7 +805,7 @@ private class VideoPlayerPool(context: Context) {
             // same 15-second step as the remote (#498).
             .setSeekBackIncrementMs(PLAYBACK_SEEK_STEP_MS)
             .setSeekForwardIncrementMs(PLAYBACK_SEEK_STEP_MS)
-            .build()
+            .buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MOVIE)
             .apply {
             // Register before initial preparation because this player may be preloaded
             // and initialize its AudioTrack before PlayerScreen is composed.
@@ -913,7 +916,7 @@ fun PlayerScreen(
      * paused episode focused. Null hides the button (movies, unbrowsable). */
     onShowSeasons: (() -> Unit)? = null,
     /** Stops anything still on its way from starting by itself after the HDMI
-     * output was removed (#692). */
+     * output was removed (#692), or another app took the sound (#691). */
     onHoldPendingPlayback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -978,6 +981,9 @@ fun PlayerScreen(
         onDispose { scrubPreviewFrames?.close() }
     }
     var showPauseOverlay by remember(sessionId) { mutableStateOf(!player.playWhenReady) }
+    // Up next must not count down while the episode is paused or another app
+    // has the sound: starting the next one would take the sound back (#691).
+    var mayBeHeard by remember(sessionId) { mutableStateOf(player.mayBeHeard) }
     var consumeSurfaceSelectKeyUp by remember(sessionId) { mutableStateOf(false) }
     var offeredIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
     var dismissedIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
@@ -1558,6 +1564,30 @@ fun PlayerScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) pausedForHdmi = false
                 showPauseOverlay = !playWhenReady && player.playbackState != Player.STATE_ENDED
+                mayBeHeard = player.mayBeHeard
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    // Mid-credits the episode is now paused, so show the
+                    // ordinary paused screen. At the very end there is nothing
+                    // to resume: Up next stays, without its countdown.
+                    if (player.playbackState != Player.STATE_ENDED) showContinuePrompt = false
+                    holdQueuedNextEpisode()
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                mayBeHeard = player.mayBeHeard
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    holdQueuedNextEpisode()
+                }
+            }
+
+            /** The countdown may have run out and be waiting for the next
+             * episode's stream: take that back, so it cannot start over the
+             * other app. At the true end Up next returns, and counts down
+             * only once the sound is free. */
+            private fun holdQueuedNextEpisode() {
+                onHoldPendingPlayback?.invoke()
+                if (hasNext && player.playbackState == Player.STATE_ENDED) showContinuePrompt = true
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -1577,7 +1607,9 @@ fun PlayerScreen(
             // not caught by, the negotiation-failure path in SwarmViewModel.
             // Playback-triage-worthy either way, so it gets the same report.
             override fun onPlayerError(error: PlaybackException) {
-                val context = playbackErrorContext(error, player)
+                // Nothing is loading any more, so a paused screen must not
+                // look busy while it waits below.
+                isLoading = false
 
                 // Playback URLs name a server-side session that is removed
                 // after five idle minutes. A long pause therefore makes the
@@ -1586,19 +1618,18 @@ fun PlayerScreen(
                 // again can never heal it: negotiate a fresh session at the
                 // absolute playhead instead. Other 404s and all other player
                 // failures retain the normal reporting path below.
-                val responseCode = playbackHttpResponseCode(error)
-                if (shouldRecoverExpiredPlaybackSession(error.errorCode, responseCode)) {
+                val holdPaused = pausedForHdmi && !player.playWhenReady
+                val expired = player.reopenIfExpired(error, opensPaused = holdPaused) { context ->
                     isLoading = true
                     val positionSecs = positionOffsetSecs + player.currentPosition.coerceAtLeast(0L) / 1000.0
                     onPlaybackSessionExpired(positionSecs, context)
-                    if (pausedForHdmi && !player.playWhenReady) onHoldPendingPlayback?.invoke()
-                    return
+                    if (holdPaused) onHoldPendingPlayback?.invoke()
                 }
+                if (expired) return
 
-                isLoading = false
                 onPlaybackRuntimeError(
                     "${error.message ?: "Playback failed"} (${error.errorCodeName})",
-                    context,
+                    playbackErrorContext(error, player),
                 )
             }
         }
@@ -1736,9 +1767,9 @@ fun PlayerScreen(
 
         if (showContinuePrompt) {
             ContinueOverlay(
-                countdown = !continueCountdownHeld,
                 nextTitle = nextTitle,
                 nextArtworkUrl = nextArtworkUrl,
+                countdownHeld = continueCountdownHeld || !mayBeHeard,
                 onPlayNow = { showContinuePrompt = false; onContinue() },
                 onCancel = {
                     showContinuePrompt = false
@@ -3037,13 +3068,13 @@ private fun applySwarmPlaybackControlColors(root: ViewGroup) {
 private fun ContinueOverlay(
     nextTitle: String?,
     nextArtworkUrl: String?,
+    countdownHeld: Boolean,
     onPlayNow: () -> Unit,
     onCancel: () -> Unit,
-    countdown: Boolean = true,
 ) {
     var secondsLeft by remember { mutableStateOf(CONTINUE_COUNTDOWN_SECS) }
-    LaunchedEffect(countdown) {
-        if (!countdown) return@LaunchedEffect
+    LaunchedEffect(countdownHeld) {
+        if (countdownHeld) return@LaunchedEffect
         while (secondsLeft > 0) {
             delay(1000)
             secondsLeft -= 1
@@ -3078,7 +3109,12 @@ private fun ContinueOverlay(
                         .testTag(UatTestTags.CONTINUE_PLAY_NOW_BUTTON),
                     colors = swarmActionButtonColors(),
                 ) {
-                    Text(if (countdown) "Play now ($secondsLeft)" else "Play now", color = Color(0xFF04263A), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (countdownHeld) "Play now" else "Play now ($secondsLeft)",
+                        color = Color(0xFF04263A),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Button(
                     onClick = onCancel,

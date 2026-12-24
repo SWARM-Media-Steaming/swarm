@@ -1,6 +1,7 @@
 package app.swarm.tv.app
 
 import app.swarm.tv.BuildConfig
+import android.content.Context
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -42,6 +43,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -98,10 +100,7 @@ import app.swarm.tv.app.ui.screens.PlayerScreen
 import app.swarm.tv.app.ui.screens.PlaybackOutageTracker
 import app.swarm.tv.app.ui.screens.PreparingPlaybackScreen
 import app.swarm.tv.app.ui.screens.isServerOfflineLoadError
-import app.swarm.tv.app.ui.screens.playbackErrorContext
-import app.swarm.tv.app.ui.screens.playbackHttpResponseCode
 import app.swarm.tv.app.ui.screens.serverOfflineMediaSourceFactory
-import app.swarm.tv.app.ui.screens.shouldRecoverExpiredPlaybackSession
 import app.swarm.tv.app.ui.screens.SeasonScreen
 import app.swarm.tv.app.ui.screens.resumeEpisode
 import app.swarm.tv.app.ui.screens.ShowShelfScreen
@@ -619,9 +618,7 @@ private fun SwarmApp(
     val context = LocalContext.current
     val musicPlayer = remember(activeMusicSession?.musicQueueId ?: activeMusicSession?.sessionId) {
         activeMusicSession?.let { session ->
-            ExoPlayer.Builder(context)
-                .setMediaSourceFactory(serverOfflineMediaSourceFactory(context))
-                .build()
+            buildMusicPlayer(context, onSongEnded = onTrackPlaybackEnded)
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
                 if (session.resumePositionSecs > 0) seekTo(resumePositionMs(session.resumePositionSecs))
@@ -634,18 +631,23 @@ private fun SwarmApp(
     // queue-keyed, so they must read the *current* session rather than the
     // one captured when the player was built.
     val currentMusicSession = rememberUpdatedState(activeMusicSession)
-    PausePlayerWhenAppBackgrounded(musicPlayer)
-    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(activeMusicSession?.startPaused != true) }
+    // Another app has the sound: nothing still on its way may take it back.
+    val musicPreviewHandoff = remember(musicPlayer) {
+        MusicPreviewHandoff { forGood -> if (forGood) onHoldPendingPlayback() else onStopBrowsePreview() }
+    }
+    PausePlayerWhenAppBackgrounded(musicPlayer) { musicPreviewHandoff.cancel() }
+    // Starts false when the song opens paused, or another app's hold on audio
+    // focus refused playback.
+    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(musicPlayer?.playWhenReady != false) }
     var musicIsLoading by remember(musicPlayer) { mutableStateOf(true) }
     var musicPositionMs by remember(musicPlayer) { mutableLongStateOf(0L) }
-    var musicPausedForPreview by remember(musicPlayer) { mutableStateOf(false) }
     val musicPlaybackOutage = remember(musicPlayer) { PlaybackOutageTracker() }
     var musicPausedForHdmi by remember(musicPlayer) { mutableStateOf(false) }
-    // The shared call above pauses; a song also has to keep its place, and
-    // must not be restarted by a preview that ends afterwards.
+    // The shared call above pauses, and drops any preview handoff so a preview
+    // that ends afterwards cannot restart the song. A song also has to keep
+    // its place.
     OnHdmiOutputRemoved(enabled = musicPlayer != null) {
         musicPausedForHdmi = true
-        musicPausedForPreview = false
         val player = musicPlayer ?: return@OnHdmiOutputRemoved
         currentMusicSession.value?.let { session ->
             val positionSecs = session.positionOffsetSecs + player.currentPosition / 1000.0
@@ -680,6 +682,9 @@ private fun SwarmApp(
             index > player.currentMediaItemIndex -> {
                 player.seekToDefaultPosition(index)
                 player.playWhenReady = true
+                // Only does anything if the song before it had expired while
+                // paused, which leaves the player stopped.
+                player.prepare()
             }
         }
         while (player.mediaItemCount > 1 && player.currentMediaItemIndex > 0) {
@@ -731,8 +736,7 @@ private fun SwarmApp(
     PauseMusicForPreview(
         player = musicPlayer,
         previewSessionId = browsePreview?.takeIf { !it.released }?.sessionId,
-        pausedForPreview = musicPausedForPreview,
-        onPausedForPreviewChange = { musicPausedForPreview = it },
+        handoff = musicPreviewHandoff,
     )
 
     // Lyrics need a lightweight playhead clock, but only while the full
@@ -791,22 +795,15 @@ private fun SwarmApp(
                 musicIsPlaying = isPlaying
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (playWhenReady) musicPausedForHdmi = false
+                // A player that never got going reports no isPlaying change.
+                if (playWhenReady) musicPausedForHdmi = false else musicIsPlaying = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) musicIsLoading = false
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) musicIsLoading = false
                 musicPlaybackOutage.onPlaybackStateChanged(playbackState)?.let { context ->
                     currentMusicSession.value?.let { session -> onServerOffline(session.sessionId, context) }
                 }
                 if (playbackState == Player.STATE_BUFFERING && musicPlaybackOutage.isPending) musicIsLoading = true
-                // onTrackPlaybackEnded reads the *current* session fresh off
-                // the ViewModel's own state rather than anything captured
-                // here, so this stays correct even if nextEntry changed
-                // (shuffle toggled) since this listener was attached. Only
-                // reached when the next track was *not* already queued as a
-                // playlist item; a queued next crosses over via
-                // onMediaItemTransition below without ever hitting ENDED.
-                if (playbackState == Player.STATE_ENDED) onTrackPlaybackEnded()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -834,21 +831,22 @@ private fun SwarmApp(
             override fun onPlayerError(error: PlaybackException) {
                 val session = currentMusicSession.value ?: return
                 val activePlayer = player ?: return
-                val responseCode = playbackHttpResponseCode(error)
-                if (!shouldRecoverExpiredPlaybackSession(error.errorCode, responseCode)) return
+                musicIsLoading = false
 
                 // A restarted server accepts the proxy connection again but
                 // cannot restore its old in-memory playback session, so the
                 // first successful request is a 404. Music used to stop here
                 // because only PlayerScreen's video listener renegotiated.
-                musicIsLoading = true
-                val positionSecs = session.positionOffsetSecs + activePlayer.currentPosition.coerceAtLeast(0L) / 1000.0
-                onRecoverExpiredPlaybackSession(
-                    session.sessionId,
-                    positionSecs,
-                    playbackErrorContext(error, activePlayer),
-                )
-                if (musicPausedForHdmi && !activePlayer.playWhenReady) onHoldPendingPlayback()
+                val holdPaused = musicPausedForHdmi && !activePlayer.playWhenReady
+                activePlayer.reopenIfExpired(error, opensPaused = holdPaused) { context ->
+                    // The viewer may have skipped to another song meanwhile.
+                    if (currentMusicSession.value?.sessionId != session.sessionId) return@reopenIfExpired
+                    musicIsLoading = true
+                    val positionSecs =
+                        session.positionOffsetSecs + activePlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+                    onRecoverExpiredPlaybackSession(session.sessionId, positionSecs, context)
+                    if (holdPaused) onHoldPendingPlayback()
+                }
             }
         }
         player?.addAnalyticsListener(analyticsListener)
@@ -865,6 +863,7 @@ private fun SwarmApp(
                 val durationSecs = player?.duration?.takeIf { it != C.TIME_UNSET }?.let { session.positionOffsetSecs + it / 1000.0 } ?: 0.0
                 onSavePlaybackPosition(session.entry, positionSecs, session.mediaDurationSecs ?: durationSecs)
             }
+            musicPreviewHandoff.cancel()
             player?.release()
         }
     }
@@ -1332,3 +1331,15 @@ private fun KeepScreenAwakeWhile(enabled: Boolean) {
         }
     }
 }
+
+/**
+ * [onSongEnded] starts the next song, if it is *not* already queued as a
+ * playlist item: a queued one crosses over via onMediaItemTransition without
+ * ever ending the player.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun buildMusicPlayer(context: Context, onSongEnded: () -> Unit = {}): ExoPlayer =
+    ExoPlayer.Builder(context)
+        .setMediaSourceFactory(serverOfflineMediaSourceFactory(context))
+        .buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .also { it.onEndedWhenHeard(onSongEnded) }

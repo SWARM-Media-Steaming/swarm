@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.roundToLong
 
 /**
@@ -54,24 +55,31 @@ internal fun PausePlayerWhenAppBackgrounded(
 /**
  * Inline previews include audio, so music in the minimized bar pauses while
  * one plays and resumes afterwards; two soundtracks are never mixed. The
- * caller holds [pausedForPreview] so it can withdraw the resume (HDMI removed).
+ * caller holds [handoff] so it can withdraw the resume (HDMI removed, app
+ * left); it also keeps the music paused if another app took the sound (#691).
  */
 @Composable
 internal fun PauseMusicForPreview(
-    player: Player?,
+    player: ExoPlayer?,
     previewSessionId: String?,
-    pausedForPreview: Boolean,
-    onPausedForPreviewChange: (Boolean) -> Unit,
+    handoff: MusicPreviewHandoff,
 ) {
-    LaunchedEffect(player, previewSessionId) {
-        // playWhenReady, not isPlaying: a song that is buffering right now
-        // would otherwise carry on over the preview once it has data.
-        if (previewSessionId != null && player?.playWhenReady == true) {
-            onPausedForPreviewChange(true)
-            player.pause()
-        } else if (previewSessionId == null && pausedForPreview) {
-            onPausedForPreviewChange(false)
-            player?.play()
+    DisposableEffect(player, handoff) {
+        val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    handoff.onMusicSoundLost(forGood = true)
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (player?.isSoundBorrowed == true) handoff.onMusicSoundLost(forGood = false)
+            }
         }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    LaunchedEffect(player, previewSessionId) {
+        player?.let { handoff.update(it, previewActive = previewSessionId != null) }
     }
 }

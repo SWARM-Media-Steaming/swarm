@@ -43,6 +43,7 @@ import app.swarm.tv.core.token.InMemoryTokenStore
 import app.swarm.tv.core.transport.PeerConnection
 import app.swarm.tv.core.transport.PeerResponse
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -468,15 +469,24 @@ class HdmiAppPreviewTest : HdmiAppHarness() {
     @Test
     fun `hover preview ends when HDMI goes away`() {
         val finished = mutableListOf<String>()
+        // Real audio: a preview starts only once it knows the stream has sound (#691).
+        val data = 600 * 16_000
+        val wav = File(application.cacheDir, "preview.wav").apply {
+            writeBytes(
+                ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN)
+                    .put("RIFF".toByteArray()).putInt(data + 36).put("WAVEfmt ".toByteArray())
+                    .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
+                    .put("data".toByteArray()).putInt(data).array(),
+            )
+        }
         val host = Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup()
         host.get().setContent {
             app.swarm.tv.app.ui.screens.BrowsePreviewPlayer(
-                app.swarm.tv.app.data.BrowsePreview("k", "http://127.0.0.1:1/x", 1_000_000, 0, SERVER_ID, "preview"),
+                app.swarm.tv.app.data.BrowsePreview("k", wav.toURI().toString(), 1_000_000, 0, SERVER_ID, "preview"),
                 shouldPlay = true, onFinished = { finished += it },
             )
         }
-        pump(100)
-        assertEquals(1, running().size)
+        pumpUntil("the preview never started") { running().size == 1 }
         audio.removeOutputDevice(hdmi, true)
         pump(1_600)
         assertNothingRuns("preview")

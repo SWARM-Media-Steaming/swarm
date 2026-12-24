@@ -38,7 +38,11 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            silent = !tracks.isEmpty && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+            val nowSilent = !tracks.isEmpty && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+            // Only on a change: setting the attributes again asks for focus
+            // again, which would cut short another app's brief hold on it.
+            if (nowSilent == silent) return
+            silent = nowSilent
             player.setAudioAttributes(attributes, !silent)
         }
     })

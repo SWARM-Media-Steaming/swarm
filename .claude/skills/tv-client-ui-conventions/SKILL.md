@@ -301,7 +301,8 @@ Build every player with `buildWithAudioFocus(contentType)`
 Media3 handles focus; the helper also releases it on pause and keeps streams
 with no sound from taking it. Don't write another focus manager. A preview
 starts only after its tracks are known, and minimized music resumes after a
-preview only through `MusicPreviewHandoff`.
+preview only through `MusicPreviewHandoff`. Anything that starts playback on a
+timer (the Up next countdown) must hold while another app has the sound.
 
 ## Rewind/fast-forward scrubbing (#498)
 

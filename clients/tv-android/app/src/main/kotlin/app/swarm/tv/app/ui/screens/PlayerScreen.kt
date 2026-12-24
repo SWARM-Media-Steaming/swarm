@@ -972,6 +972,11 @@ fun PlayerScreen(
         onDispose { scrubPreviewFrames?.close() }
     }
     var showPauseOverlay by remember(sessionId) { mutableStateOf(!player.playWhenReady) }
+    // Another app has the sound, for good (until the viewer plays again) or
+    // briefly. Up next must not count down meanwhile: starting the next
+    // episode would take the sound back (#691).
+    var soundTaken by remember(sessionId) { mutableStateOf(false) }
+    var soundBorrowed by remember(sessionId) { mutableStateOf(false) }
     var consumeSurfaceSelectKeyUp by remember(sessionId) { mutableStateOf(false) }
     var offeredIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
     var dismissedIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
@@ -1535,6 +1540,20 @@ fun PlayerScreen(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 showPauseOverlay = !playWhenReady && player.playbackState != Player.STATE_ENDED
+                if (playWhenReady) {
+                    soundTaken = false
+                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    soundTaken = true
+                    // Mid-credits the episode is now paused, so show the
+                    // ordinary paused screen. At the very end there is nothing
+                    // to resume: Up next stays, without its countdown.
+                    if (player.playbackState != Player.STATE_ENDED) showContinuePrompt = false
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                soundBorrowed = playbackSuppressionReason ==
+                    Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -1714,6 +1733,7 @@ fun PlayerScreen(
             ContinueOverlay(
                 nextTitle = nextTitle,
                 nextArtworkUrl = nextArtworkUrl,
+                countdownHeld = soundTaken || soundBorrowed,
                 onPlayNow = { showContinuePrompt = false; onContinue() },
                 onCancel = {
                     showContinuePrompt = false
@@ -3009,9 +3029,16 @@ private fun applySwarmPlaybackControlColors(root: ViewGroup) {
 }
 
 @Composable
-private fun ContinueOverlay(nextTitle: String?, nextArtworkUrl: String?, onPlayNow: () -> Unit, onCancel: () -> Unit) {
+private fun ContinueOverlay(
+    nextTitle: String?,
+    nextArtworkUrl: String?,
+    countdownHeld: Boolean,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+) {
     var secondsLeft by remember { mutableStateOf(CONTINUE_COUNTDOWN_SECS) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(countdownHeld) {
+        if (countdownHeld) return@LaunchedEffect
         while (secondsLeft > 0) {
             delay(1000)
             secondsLeft -= 1
@@ -3046,7 +3073,12 @@ private fun ContinueOverlay(nextTitle: String?, nextArtworkUrl: String?, onPlayN
                         .testTag(UatTestTags.CONTINUE_PLAY_NOW_BUTTON),
                     colors = swarmActionButtonColors(),
                 ) {
-                    Text("Play now ($secondsLeft)", color = Color(0xFF04263A), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (countdownHeld) "Play now" else "Play now ($secondsLeft)",
+                        color = Color(0xFF04263A),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Button(
                     onClick = onCancel,

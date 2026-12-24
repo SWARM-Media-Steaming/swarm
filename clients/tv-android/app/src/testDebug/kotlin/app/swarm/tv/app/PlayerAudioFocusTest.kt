@@ -7,21 +7,36 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import app.swarm.tv.app.data.BrowsePreview
+import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.BrowsePreviewPlayer
 import app.swarm.tv.app.ui.screens.PlaybackPlayerConfig
+import app.swarm.tv.app.ui.screens.PlayerScreen
 import app.swarm.tv.app.ui.screens.VideoPlayerPool
+import app.swarm.tv.core.catalog.MergedEntry
+import app.swarm.tv.core.peer.CatalogEntry
+import app.swarm.tv.core.peer.MediaKind
+import app.swarm.tv.core.peer.PlaybackMode
+import app.swarm.tv.core.peer.SkipSegment
+import app.swarm.tv.core.peer.SkipSegmentKind
+import java.io.Closeable
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,10 +63,12 @@ class PlayerAudioFocusTest {
     private val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
     private val pool = VideoPlayerPool(context)
     private val players = mutableListOf<ExoPlayer>()
+    private val servers = CopyOnWriteArrayList<Closeable>()
 
     @After
     fun releasePlayers() {
         players.forEach { it.release() }
+        servers.forEach { it.close() }
     }
 
     private fun video(session: String = "movie"): ExoPlayer =
@@ -91,14 +108,175 @@ class PlayerAudioFocusTest {
 
     private fun abandoned() = audio.lastAbandonedAudioFocusRequest
 
-    /** A tenth of a second of silence; a real audio track for Media3 to select. */
-    private fun soundFile(): String {
-        val data = 1_600
+    /** Silence; a real audio track for Media3 to select. */
+    private fun soundFile(seconds: Double = 0.1): String {
+        val data = (seconds * 16_000).toInt()
         val wav = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + data).put("WAVEfmt ".toByteArray())
             .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(data)
-        return Uri.fromFile(File(context.cacheDir, "tone.wav").apply { writeBytes(wav.array()) }).toString()
+        return Uri.fromFile(File(context.cacheDir, "tone-$data.wav").apply { writeBytes(wav.array()) }).toString()
+    }
+
+    @Test
+    fun `tracks that load during a brief loss do not take the sound back`() {
+        val player = buildMusicPlayer(context).also { players += it }
+        player.setMediaItem(MediaItem.fromUri(soundFile()))
+        player.playWhenReady = true
+        player.prepare()
+        val request = lastRequest()
+
+        // Before the looper has delivered anything about the file.
+        send(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, request)
+        compose.waitUntil(10_000) { idle(); player.playbackState == Player.STATE_READY }
+
+        assertTrue("asked for focus again", lastRequest() === request)
+        assertFalse(player.isPlaying)
+        send(AudioManager.AUDIOFOCUS_GAIN, request)
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `up next waits while another app has the sound`() {
+        data class Case(
+            val label: String,
+            val url: String,
+            val resumeSecs: Double,
+            val change: Int,
+            val promptStays: Boolean,
+        )
+        var case by mutableStateOf<Case?>(null)
+        var advanced = false
+        val wholeEpisode = soundFile(seconds = 60.0)
+        // Mid-credits the end must stay unloaded: Robolectric's audio output
+        // swallows loaded sound at once, so even a paused player would end.
+        val unfinished = stallingUrl(File(Uri.parse(wholeEpisode).path!!).readBytes(), sendUpTo = 44 + 50 * 16_000)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            case?.let { current ->
+                // The ended case has no credits marker, so only reaching the end offers Up next.
+                val creditsAtMs = if (current.url == unfinished) 40_000L else null
+                key(current.label) {
+                    Episode(current.label, current.url, current.resumeSecs, creditsAtMs) { advanced = true }
+                }
+            }
+        }
+        fun step(ms: Long) {
+            idle()
+            compose.mainClock.advanceTimeBy(ms)
+            idle()
+        }
+        fun shows(tag: String) =
+            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+        listOf(
+            Case("credits, permanent", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = false),
+            Case("ended, permanent", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = true),
+            Case("credits, brief", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, promptStays = true),
+        ).forEach {
+            case = null
+            step(500) // The previous case's screen is gone before this one opens.
+            advanced = false
+            case = it
+            val giveUpAt = System.nanoTime() + 20_000_000_000L
+            while (!shows(UatTestTags.CONTINUE_OVERLAY)) {
+                assertTrue("${it.label}: no Up next", System.nanoTime() < giveUpAt)
+                Thread.sleep(5)
+                step(50)
+            }
+            val request = lastRequest()
+
+            send(it.change, request)
+            repeat(120) { step(100) }
+
+            assertFalse("${it.label}: advanced", advanced)
+            assertTrue("${it.label}: took the sound back", lastRequest() === request)
+            assertEquals(it.label, it.promptStays, shows(UatTestTags.CONTINUE_OVERLAY))
+            assertEquals(it.label, !it.promptStays, shows(UatTestTags.PAUSE_RESUME_BUTTON))
+
+            if (it.change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                send(AudioManager.AUDIOFOCUS_GAIN, request)
+                repeat(120) { step(100) }
+                assertTrue("${it.label}: countdown carries on", advanced)
+            }
+        }
+    }
+
+    /** Serves [file] but never anything from [sendUpTo] on. */
+    private fun stallingUrl(file: ByteArray, sendUpTo: Int): String {
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).also { servers += it }
+        thread(isDaemon = true) {
+            while (true) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                servers += socket
+                thread(isDaemon = true) {
+                    runCatching {
+                        val request = socket.getInputStream().bufferedReader()
+                        var from = 0
+                        generateSequence { request.readLine()?.takeIf(String::isNotEmpty) }.forEach { line ->
+                            Regex("(?i)range: bytes=(\\d+)-.*").matchEntire(line)
+                                ?.let { from = it.groupValues[1].toInt() }
+                        }
+                        socket.getOutputStream().apply {
+                            write(
+                                ("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\n" +
+                                    "Content-Range: bytes $from-${file.size - 1}/${file.size}\r\n" +
+                                    "Content-Length: ${file.size - from}\r\n\r\n").toByteArray(),
+                            )
+                            if (from < sendUpTo) write(file, from, sendUpTo - from)
+                            flush()
+                        }
+                    }
+                }
+            }
+        }
+        return "http://127.0.0.1:${server.localPort}/episode.wav"
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Episode(id: String, url: String, resumeSecs: Double, creditsAtMs: Long?, onContinue: () -> Unit) {
+        PlayerScreen(
+            sessionId = id,
+            url = url,
+            title = id,
+            playbackMode = PlaybackMode.DIRECT,
+            resumePositionSecs = resumeSecs,
+            positionOffsetSecs = 0.0,
+            mediaDurationSecs = 60.0,
+            maxBitrate = 1_000_000L,
+            subtitles = emptyList(),
+            entry = MergedEntry(
+                fingerprint = id,
+                sources = listOf("server"),
+                entry = CatalogEntry(
+                    entryKey = id,
+                    fingerprint = id,
+                    kind = MediaKind.EPISODE,
+                    title = id,
+                    size = 1,
+                    durationSecs = 60.0,
+                    skipSegments = listOfNotNull(creditsAtMs?.let { SkipSegment(SkipSegmentKind.CREDITS, startMs = it) }),
+                ),
+            ),
+            recommendations = emptyList(),
+            artworkUrl = { null },
+            hasNext = true,
+            nextTitle = "next",
+            nextArtworkUrl = null,
+            preloadedNext = null,
+            onBack = {},
+            onPositionUpdate = { _, _ -> },
+            onContinue = onContinue,
+            onPlayRecommendation = {},
+            onPreloadNext = {},
+            onSeekOutsideBuffer = { _, _ -> },
+            onPlaybackSessionExpired = { _, _ -> },
+            onServerOffline = {},
+            onPlaybackRuntimeError = { _, _ -> },
+            onPlaybackBuffering = {},
+            onPlaybackQualityReduced = {},
+            onReportProblem = { _, _ -> },
+        )
     }
 
     @Test

@@ -728,19 +728,12 @@ private fun SwarmApp(
         }
     }
 
-    // Inline previews intentionally include audio. If music was already
-    // playing in the minimized bar, pause it for the preview and restore it
-    // afterward; never mix two unrelated soundtracks together.
-    LaunchedEffect(musicPlayer, browsePreview?.sessionId, browsePreview?.released) {
-        val previewPlaying = browsePreview != null && !browsePreview.released
-        if (previewPlaying && musicPlayer?.isPlaying == true) {
-            musicPausedForPreview = true
-            musicPlayer.pause()
-        } else if (!previewPlaying && musicPausedForPreview) {
-            musicPausedForPreview = false
-            musicPlayer?.play()
-        }
-    }
+    PauseMusicForPreview(
+        player = musicPlayer,
+        previewSessionId = browsePreview?.takeIf { !it.released }?.sessionId,
+        pausedForPreview = musicPausedForPreview,
+        onPausedForPreviewChange = { musicPausedForPreview = it },
+    )
 
     // Lyrics need a lightweight playhead clock, but only while the full
     // music screen is visible. The minimized player does not trigger a

@@ -305,8 +305,11 @@ preview only through `MusicPreviewHandoff`. A closing preview must check
 `staysForMusicOnHold()` before it stops or releases its player: if another app
 has only borrowed the sound, that player alone hears when it is free again.
 Anything that starts playback without the viewer asking must hold while
-playback is paused or another app has the sound: the Up next countdown does,
-and an expired stream reopens only through `reopenIfExpired`.
+playback is paused or another app has the sound (`Player.mayBeHeard`): the Up
+next countdown does, an expired stream reopens only through `reopenIfExpired`,
+and an ended song moves on only through `onEndedWhenHeard`. Don't act on
+`STATE_ENDED` alone, because Media3 also ends a paused stream when the server
+has no more of it.
 
 ## Rewind/fast-forward scrubbing (#498)
 

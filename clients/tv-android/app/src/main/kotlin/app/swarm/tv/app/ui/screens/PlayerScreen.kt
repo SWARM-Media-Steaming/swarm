@@ -158,6 +158,7 @@ import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.buildWithAudioFocus
+import app.swarm.tv.app.mayBeHeard
 import app.swarm.tv.app.reopenIfExpired
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
@@ -979,11 +980,9 @@ fun PlayerScreen(
         onDispose { scrubPreviewFrames?.close() }
     }
     var showPauseOverlay by remember(sessionId) { mutableStateOf(!player.playWhenReady) }
-    // Another app has the sound, for good (until the viewer plays again) or
-    // briefly. Up next must not count down meanwhile: starting the next
-    // episode would take the sound back (#691).
-    var soundTaken by remember(sessionId) { mutableStateOf(false) }
-    var soundBorrowed by remember(sessionId) { mutableStateOf(false) }
+    // Up next must not count down while the episode is paused or another app
+    // has the sound: starting the next one would take the sound back (#691).
+    var mayBeHeard by remember(sessionId) { mutableStateOf(player.mayBeHeard) }
     var consumeSurfaceSelectKeyUp by remember(sessionId) { mutableStateOf(false) }
     var offeredIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
     var dismissedIntro by remember(sessionId) { mutableStateOf<SkipSegment?>(null) }
@@ -1564,10 +1563,8 @@ fun PlayerScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) pausedForHdmi = false
                 showPauseOverlay = !playWhenReady && player.playbackState != Player.STATE_ENDED
-                if (playWhenReady) {
-                    soundTaken = false
-                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
-                    soundTaken = true
+                mayBeHeard = player.mayBeHeard
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
                     // Mid-credits the episode is now paused, so show the
                     // ordinary paused screen. At the very end there is nothing
                     // to resume: Up next stays, without its countdown.
@@ -1577,9 +1574,10 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-                soundBorrowed = playbackSuppressionReason ==
-                    Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
-                if (soundBorrowed) holdQueuedNextEpisode()
+                mayBeHeard = player.mayBeHeard
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    holdQueuedNextEpisode()
+                }
             }
 
             /** The countdown may have run out and be waiting for the next
@@ -1770,7 +1768,7 @@ fun PlayerScreen(
             ContinueOverlay(
                 nextTitle = nextTitle,
                 nextArtworkUrl = nextArtworkUrl,
-                countdownHeld = continueCountdownHeld || soundTaken || soundBorrowed,
+                countdownHeld = continueCountdownHeld || !mayBeHeard,
                 onPlayNow = { showContinuePrompt = false; onContinue() },
                 onCancel = {
                     showContinuePrompt = false

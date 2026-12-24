@@ -618,7 +618,7 @@ private fun SwarmApp(
     val context = LocalContext.current
     val musicPlayer = remember(activeMusicSession?.musicQueueId ?: activeMusicSession?.sessionId) {
         activeMusicSession?.let { session ->
-            buildMusicPlayer(context)
+            buildMusicPlayer(context, onSongEnded = onTrackPlaybackEnded)
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
                 if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
@@ -798,19 +798,11 @@ private fun SwarmApp(
                 if (playWhenReady) musicPausedForHdmi = false else musicIsPlaying = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) musicIsLoading = false
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) musicIsLoading = false
                 musicPlaybackOutage.onPlaybackStateChanged(playbackState)?.let { context ->
                     currentMusicSession.value?.let { session -> onServerOffline(session.sessionId, context) }
                 }
                 if (playbackState == Player.STATE_BUFFERING && musicPlaybackOutage.isPending) musicIsLoading = true
-                // onTrackPlaybackEnded reads the *current* session fresh off
-                // the ViewModel's own state rather than anything captured
-                // here, so this stays correct even if nextEntry changed
-                // (shuffle toggled) since this listener was attached. Only
-                // reached when the next track was *not* already queued as a
-                // playlist item; a queued next crosses over via
-                // onMediaItemTransition below without ever hitting ENDED.
-                if (playbackState == Player.STATE_ENDED) onTrackPlaybackEnded()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -1339,8 +1331,14 @@ private fun KeepScreenAwakeWhile(enabled: Boolean) {
     }
 }
 
+/**
+ * [onSongEnded] starts the next song, if it is *not* already queued as a
+ * playlist item: a queued one crosses over via onMediaItemTransition without
+ * ever ending the player.
+ */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun buildMusicPlayer(context: Context): ExoPlayer =
+internal fun buildMusicPlayer(context: Context, onSongEnded: () -> Unit = {}): ExoPlayer =
     ExoPlayer.Builder(context)
         .setMediaSourceFactory(serverOfflineMediaSourceFactory(context))
         .buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .also { it.onEndedWhenHeard(onSongEnded) }

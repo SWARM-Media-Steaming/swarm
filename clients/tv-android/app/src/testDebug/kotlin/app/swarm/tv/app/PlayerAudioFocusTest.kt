@@ -92,8 +92,8 @@ class PlayerAudioFocusTest {
             ),
         ).also { players += it; idle() }
 
-    private fun song(url: String = soundFile()): ExoPlayer =
-        buildMusicPlayer(context).also {
+    private fun song(url: String = soundFile(), onEnded: () -> Unit = {}): ExoPlayer =
+        buildMusicPlayer(context, onEnded).also {
             players += it
             it.setMediaItem(MediaItem.fromUri(url))
             it.playWhenReady = true
@@ -142,25 +142,29 @@ class PlayerAudioFocusTest {
     private fun abandoned() = audio.lastAbandonedAudioFocusRequest
 
     /** Silence; a real audio track for Media3 to select. */
-    private fun soundFile(seconds: Double = 0.1): String {
+    private fun sound(seconds: Double): ByteArray {
         val data = (seconds * 16_000).toInt()
-        val wav = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN)
+        return ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + data).put("WAVEfmt ".toByteArray())
             .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(data)
-        return Uri.fromFile(File(context.cacheDir, "tone-$data.wav").apply { writeBytes(wav.array()) }).toString()
+            .put("data".toByteArray()).putInt(data).array()
     }
+
+    private fun soundFile(seconds: Double = 0.1): String =
+        Uri.fromFile(File(context.cacheDir, "tone-$seconds.wav").apply { writeBytes(sound(seconds)) }).toString()
+
+    /** Never ends: Robolectric's audio output swallows loaded sound at once,
+     * so a file of any length may be over before a busy machine gets to it. */
+    private fun endlessSound(): String = stallingUrl(sound(60.0), sendUpTo = 44 + 50 * 16_000)
 
     @Test
     fun `tracks that load during a brief loss do not take the sound back`() {
-        val player = buildMusicPlayer(context).also { players += it }
-        player.setMediaItem(MediaItem.fromUri(soundFile(seconds = 60.0)))
-        player.playWhenReady = true
-        player.prepare()
+        val mayLoad = CountDownLatch(1)
+        val player = song(serve { from, out -> mayLoad.await(); out.sendFile(sound(60.0), from) })
         val request = lastRequest()
 
-        // Before the looper has delivered anything about the file.
         send(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, request)
+        mayLoad.countDown()
         waitFor { player.playbackState == Player.STATE_READY }
 
         assertTrue("asked for focus again", lastRequest() === request)
@@ -175,7 +179,8 @@ class PlayerAudioFocusTest {
             val label: String,
             val url: String,
             val resumeSecs: Double,
-            val change: Int,
+            /** Reaches SWARM once Up next is showing; null if it never got the sound at all. */
+            val change: Int?,
             val promptStays: Boolean,
             /** The countdown has run out and the next episode is still on its way. */
             val queued: Boolean = false,
@@ -184,9 +189,7 @@ class PlayerAudioFocusTest {
         var advanced = false
         var held = false
         val wholeEpisode = soundFile(seconds = 60.0)
-        // Mid-credits the end must stay unloaded: Robolectric's audio output
-        // swallows loaded sound at once, so even a paused player would end.
-        val unfinished = stallingUrl(File(Uri.parse(wholeEpisode).path!!).readBytes(), sendUpTo = 44 + 50 * 16_000)
+        val unfinished = endlessSound()
         compose.mainClock.autoAdvance = false
         compose.setContent {
             case?.let { current ->
@@ -206,7 +209,10 @@ class PlayerAudioFocusTest {
             Case("credits, brief", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, promptStays = true),
             Case("queued, permanent", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = true, queued = true),
             Case("queued, brief", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, promptStays = true, queued = true),
+            // Nothing to play: Media3 ends such a stream even while paused.
+            Case("ended, refused", soundFile(seconds = 0.0), 0.0, change = null, promptStays = true),
         ).forEach {
+            if (it.change == null) audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
             case = null
             step(500) // The previous case's screen is gone before this one opens.
             advanced = false
@@ -219,11 +225,11 @@ class PlayerAudioFocusTest {
             val request = lastRequest()
             held = false
 
-            send(it.change, request)
+            it.change?.let { change -> send(change, request) }
             repeat(120) { step(100) }
 
             assertFalse("${it.label}: advanced", advanced)
-            assertTrue("${it.label}: anything on its way is held", held)
+            if (it.change != null) assertTrue("${it.label}: anything on its way is held", held)
             assertTrue("${it.label}: took the sound back", lastRequest() === request)
             assertEquals(it.label, it.promptStays, shows(UatTestTags.CONTINUE_OVERLAY))
             assertEquals(it.label, !it.promptStays, shows(UatTestTags.PAUSE_RESUME_BUTTON))
@@ -304,15 +310,50 @@ class PlayerAudioFocusTest {
         }
     }
 
+    @Test
+    fun `a song that ends moves on to the next one only when SWARM may be heard`() {
+        // Nothing to play: Media3 ends such a stream even while paused.
+        val song = sound(seconds = 0.0)
+        listOf(
+            "playing" to null,
+            "lost for good" to AudioManager.AUDIOFOCUS_LOSS,
+            "brief loss" to AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+        ).forEach { (label, change) ->
+            var movedOn = 0
+            val serverGoesOn = CountDownLatch(1)
+            val url = serve { from, out ->
+                serverGoesOn.await()
+                out.sendFile(song, from)
+            }
+            val player = song(url) { movedOn++ }
+            val request = lastRequest()
+
+            change?.let { send(it, request) }
+            serverGoesOn.countDown()
+            waitFor { player.playbackState == Player.STATE_ENDED }
+            idle()
+            if (change != null) {
+                assertEquals("$label: moved on by itself", 0, movedOn)
+                if (change == AudioManager.AUDIOFOCUS_LOSS) player.play() else send(AudioManager.AUDIOFOCUS_GAIN, request)
+                idle()
+            }
+
+            assertEquals(label, 1, movedOn)
+        }
+    }
+
     /** Serves [file] but never anything from [sendUpTo] on. */
-    private fun stallingUrl(file: ByteArray, sendUpTo: Int): String = serve { from, out ->
-        out.write(
+    private fun stallingUrl(file: ByteArray, sendUpTo: Int): String =
+        serve { from, out -> out.sendFile(file, from, sendUpTo) }
+
+    private fun OutputStream.sendFile(file: ByteArray, from: Int, sendUpTo: Int = file.size) {
+        write(
             ("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\n" +
                 "Content-Range: bytes $from-${file.size - 1}/${file.size}\r\n" +
                 "Content-Length: ${file.size - from}\r\n\r\n").toByteArray(),
         )
-        if (from < sendUpTo) out.write(file, from, sendUpTo - from)
-        out.flush()
+        if (from < sendUpTo) write(file, from, sendUpTo - from)
+        flush()
     }
 
     /** A media server; [respond] gets the first byte asked for. */
@@ -570,6 +611,7 @@ class PlayerAudioFocusTest {
             idle()
             compose.waitForIdle()
         }
+        val sound = endlessSound()
 
         listOf(
             Case("left alone", resumes = true),
@@ -583,14 +625,14 @@ class PlayerAudioFocusTest {
             Case("brief loss, but the preview played", before = brief, resumes = true),
         ).forEach {
             case = it
-            val player = song()
+            val player = song(sound)
             val musicRequest = lastRequest()
             handoff = MusicPreviewHandoff()
             music = player
             settle()
             case.before?.let { send(it, musicRequest) }
 
-            preview = BrowsePreview(case.label, soundFile(60.0), 1_000_000L, 0L, "server", case.label)
+            preview = BrowsePreview(case.label, sound, 1_000_000L, 0L, "server", case.label)
             settle()
             if (case.previewPlays) waitFor { lastRequest() !== musicRequest }
             assertFalse("${case.label}: music under the preview", player.isPlaying)

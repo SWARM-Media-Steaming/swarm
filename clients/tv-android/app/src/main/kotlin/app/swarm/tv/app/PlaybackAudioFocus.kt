@@ -58,6 +58,35 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
 }
 
 /**
+ * Whether this player is meant to be heard now: it is not paused, and no other
+ * app has borrowed the sound. While it is not, nothing the server does may
+ * start something else that would take the sound.
+ */
+internal val Player.mayBeHeard: Boolean
+    get() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+/**
+ * Runs [moveOn] once each time this player reaches the end. Media3 also ends a
+ * paused stream when the server has no more of it, and what [moveOn] starts
+ * plays by itself. So it then waits until the viewer presses play, or the app
+ * that borrowed the sound is done; going back into the stream calls it off.
+ */
+internal fun Player.onEndedWhenHeard(moveOn: () -> Unit) {
+    addListener(object : Player.Listener {
+        private var ended = false
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                ended = player.playbackState == Player.STATE_ENDED
+            }
+            if (!ended || !player.mayBeHeard) return
+            ended = false
+            moveOn()
+        }
+    })
+}
+
+/**
  * Handles an [error] that means the server no longer knows this stream, which
  * only a new session can heal. Returns false for any other error.
  *
@@ -73,14 +102,13 @@ internal fun Player.reopenIfExpired(
 ): Boolean {
     if (!shouldRecoverExpiredPlaybackSession(error.errorCode, playbackHttpResponseCode(error))) return false
     val context = playbackErrorContext(error, this)
-    fun hasSound() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-    if (opensPaused || hasSound()) {
+    if (opensPaused || mayBeHeard) {
         reopen(context)
         return true
     }
     addListener(object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (!hasSound()) return
+            if (!player.mayBeHeard) return
             removeListener(this)
             reopen(context)
         }

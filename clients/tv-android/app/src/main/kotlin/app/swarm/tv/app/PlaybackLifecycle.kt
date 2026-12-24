@@ -2,11 +2,21 @@ package app.swarm.tv.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import kotlin.math.roundToLong
+
+/**
+ * A saved position as a player seek target. Rounded, not truncated: seconds
+ * made from a millisecond position can multiply back to just under it
+ * (513.122 * 1000 = 513121.999...), which resumed 1 ms early.
+ */
+internal fun resumePositionMs(positionSecs: Double): Long = (positionSecs * 1000).roundToLong()
 
 /**
  * Silences a local Media3 player as soon as the Activity loses the foreground,
@@ -39,5 +49,22 @@ internal fun PausePlayerWhenAppBackgrounded(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+}
+
+/**
+ * Inline previews include audio, so music in the minimized bar pauses while
+ * one plays and resumes afterwards; two soundtracks are never mixed. The
+ * caller holds [handoff] so it can withdraw the resume (HDMI removed, app
+ * left); it also keeps the music paused if another app took the sound (#691).
+ */
+@Composable
+internal fun PauseMusicForPreview(
+    player: ExoPlayer?,
+    previewSessionId: String?,
+    handoff: MusicPreviewHandoff,
+) {
+    LaunchedEffect(player, previewSessionId) {
+        player?.let { handoff.update(it, previewActive = previewSessionId != null) }
     }
 }

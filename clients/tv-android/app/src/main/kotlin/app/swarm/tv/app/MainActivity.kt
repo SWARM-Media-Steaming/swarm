@@ -621,7 +621,7 @@ private fun SwarmApp(
             buildMusicPlayer(context, onSongEnded = onTrackPlaybackEnded)
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
-                if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
+                if (session.resumePositionSecs > 0) seekTo(resumePositionMs(session.resumePositionSecs))
                 playWhenReady = !session.startPaused
                 prepare()
             }
@@ -672,7 +672,7 @@ private fun SwarmApp(
                 player.setMediaItem(
                     MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build(),
                 )
-                if (session.resumePositionSecs > 0) player.seekTo((session.resumePositionSecs * 1000).toLong())
+                if (session.resumePositionSecs > 0) player.seekTo(resumePositionMs(session.resumePositionSecs))
                 player.playWhenReady = !session.startPaused
                 player.prepare()
             }
@@ -730,13 +730,11 @@ private fun SwarmApp(
         }
     }
 
-    // Inline previews intentionally include audio. If music was already
-    // playing in the minimized bar, pause it for the preview and restore it
-    // afterward; never mix two unrelated soundtracks together.
-    LaunchedEffect(musicPlayer, browsePreview?.sessionId, browsePreview?.released) {
-        val player = musicPlayer ?: return@LaunchedEffect
-        musicPreviewHandoff.update(player, previewActive = browsePreview != null && !browsePreview.released)
-    }
+    PauseMusicForPreview(
+        player = musicPlayer,
+        previewSessionId = browsePreview?.takeIf { !it.released }?.sessionId,
+        handoff = musicPreviewHandoff,
+    )
 
     // Lyrics need a lightweight playhead clock, but only while the full
     // music screen is visible. The minimized player does not trigger a

@@ -222,6 +222,13 @@ class HdmiDisconnectPauseTest {
     }
 
     @Test
+    fun `a video resumes at exactly the millisecond it was saved at`() {
+        // 513.122 s multiplies back to just under 513122 ms in floating point.
+        val player = video(resumePositionSecs = 513_122 / 1000.0)()
+        assertEquals(513_122L, player.currentPosition)
+    }
+
+    @Test
     fun `removing HDMI pauses a song and saves its place, and it stays paused`() {
         plug(hdmi)
         val saved = mutableListOf<Long>()
@@ -406,6 +413,31 @@ class HdmiDisconnectPauseTest {
             }.toByteArray()
             return PeerResponse(PeerResponseHeader(200, body.size.toLong(), "application/json"), ByteArrayInputStream(body))
         }
+    }
+
+    @Test
+    fun `a preview pauses a song that is still buffering, and it resumes afterwards`() {
+        var preview by mutableStateOf<String?>(null)
+        val handoff = MusicPreviewHandoff()
+        lateinit var player: ExoPlayer
+        compose.setContent {
+            val context = LocalContext.current
+            // No media yet: set to play, but not producing any sound.
+            player = androidx.compose.runtime.remember {
+                ExoPlayer.Builder(context).build().apply { playWhenReady = true }
+            }
+            PauseMusicForPreview(player, preview, handoff)
+        }
+        compose.waitForIdle()
+        assertFalse(player.isPlaying)
+
+        compose.runOnUiThread { preview = "preview" }
+        compose.waitForIdle()
+        assertFalse(player.playWhenReady)
+
+        compose.runOnUiThread { preview = null }
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
     }
 
     @Test

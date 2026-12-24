@@ -50,6 +50,17 @@ variable "demo_rebuild_generation" {
   default     = 1
 }
 
+variable "demo_hostname" {
+  description = "DNS name of the demo server's HTTPS front end for Roku, such as demo.swarm-media.tv (the repository variable SWARM_DEMO_HOSTNAME). Its DNS zone must already exist in this DigitalOcean account. Empty leaves HTTPS off."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.demo_hostname == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.demo_hostname))
+    error_message = "demo_hostname must be empty or a lowercase DNS name."
+  }
+}
+
 variable "demo_alert_email" {
   description = "Email address for the uptime alert. Empty creates the check without an alert."
   type        = string
@@ -104,6 +115,7 @@ resource "digitalocean_droplet" "demo" {
     run_script         = base64encode(file("${local.demo_droplet_files}/run_server.sh"))
     bootstrap_script   = base64encode(file("${local.demo_droplet_files}/bootstrap.sh"))
     settings_seed      = base64encode(file("${local.demo_droplet_files}/settings.seed.json"))
+    demo_hostname      = var.demo_hostname
   })
 
   lifecycle {
@@ -121,6 +133,16 @@ resource "digitalocean_firewall" "demo" {
     protocol         = "udp"
     port_range       = "443"
     source_addresses = ["0.0.0.0/0", "::/0"]
+  }
+
+  # HTTPS for Roku, which cannot use QUIC. Open only when it has a name.
+  dynamic "inbound_rule" {
+    for_each = var.demo_hostname != "" ? [1] : []
+    content {
+      protocol         = "tcp"
+      port_range       = "443"
+      source_addresses = ["0.0.0.0/0", "::/0"]
+    }
   }
 
   # The uptime check's health answer. It carries only ok or down.
@@ -158,8 +180,28 @@ resource "digitalocean_firewall" "demo" {
   }
 }
 
+# The demo name is its own DigitalOcean DNS zone, so a rebuilt droplet's new
+# address is published without touching the parent domain. The zone is made by
+# hand and only looked up here, never managed: DigitalOcean's nameservers are
+# shared by all its customers, so deleting the zone while the parent domain still
+# delegates to them would let another account claim the name. Looking it up also
+# stops the deploy when this account does not hold the zone (see the demo runbook).
+data "digitalocean_domain" "demo" {
+  count = var.demo_hostname != "" ? 1 : 0
+  name  = var.demo_hostname
+}
+
+resource "digitalocean_record" "demo" {
+  count  = var.demo_hostname != "" ? 1 : 0
+  domain = data.digitalocean_domain.demo[0].name
+  type   = "A"
+  name   = "@"
+  value  = digitalocean_droplet.demo.ipv4_address
+  ttl    = 60
+}
+
 # The check asks the droplet whether SWARM Server is serving and signed in.
-# DNS is not involved: TVs find the server through the SWARM service.
+# DNS is not involved: it uses the droplet's address.
 resource "digitalocean_uptime_check" "demo" {
   name    = "swarm-demo"
   target  = "http://${digitalocean_droplet.demo.ipv4_address}/healthz"

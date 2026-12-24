@@ -2,7 +2,8 @@
 
 The Roku app is built with BrighterScript and SceneGraph. It connects to a
 paired SWARM server over the LAN and provides Movies, Shows, Music, Search,
-Ask Buzz, and General settings. The Fire TV app is the reference for the
+Ask Buzz, and General settings. With no saved server it also offers **Try the
+demo server** when the hosted demo is open. The Fire TV app is the reference for the
 layout, artwork, navigation, and playback controls.
 
 The [feature inventory](../../.claude/skills/swarm-client-platform-knowledge/references/feature-inventory.md)

@@ -1,3 +1,4 @@
+import "pkg:/source/Http.bs"
 import "pkg:/source/Artwork.bs"
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Theme.bs"
@@ -145,6 +146,7 @@ sub onMusicNegotiated()
             content.streamFormat = musicDirectFormat(m.musicEntry)
         end if
         print "MusicPlayer: negotiated "; result.mode; " as "; content.streamFormat
+        Swarm.Http.SecureMedia(m.musicAudio, content)
         m.musicAudio.content = content
         m.musicAudio.control = "play"
     else

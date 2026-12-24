@@ -31,6 +31,16 @@ Demo join errors use the standard `ApiError` shape. The service returns `404 not
 when the demo is unconfigured, `429 rate_limited` when the caller exceeds the join limit,
 `503 demo_full` when it reaches capacity, and `400` for invalid registration.
 
+**Demo over HTTPS (Roku, no client certificate).** The client makes a random 256-bit secret
+(64 lowercase hex), joins with `cert_fingerprint = SHA-256(secret)`, and reads the roster
+until the one `server` device has `metadata.http_url` (a bare `https://` origin). It sends
+`Authorization: Bearer <secret>` to that address, and never sends the service's
+`access_token` there. The secret works only while its hash is on the demo server's synced
+roster, so retry a `401` for up to 35 s after joining. Only `/play`, `/stop`, `/stream`,
+`/media`, `/hls`, `/catalog/*`, `/art` and `/subtitles` exist on that address; pairing,
+likes, problem reports, notifications and `/health` do not. Reading the roster on each
+launch keeps the membership alive; `401`/`403` from it means the membership expired.
+
 `SwarmDevice.metadata` is a free-form string map — this is how a server publishes its
 reachability (QUIC `peer_addr`, or a Roku-relevant `http_media_port`/`relay_addr` once
 built) without a schema change. A client should read metadata defensively (missing keys are
@@ -45,7 +55,7 @@ must treat this the same way — a stale/revoked token is not a retryable error.
 (`hello`/`hello_ack`/`ping`/`pong`/`presence`/`signal`/`bye`/`error`). An HTTP-only client
 (Roku) has **no equivalent** — it never needs a live signaling session because it never
 hole-punches. Skip this section entirely for such a platform; it is not a gap to fill in,
-it's out of scope by construction.
+it's out of scope by construction. (Roku still reads the roster for the demo, see above.)
 
 The signaling service is shared with strangers on the public demo, so both ends bound it. The
 service caps a frame at 64 KiB, ignores then disconnects a session that sends more than 120

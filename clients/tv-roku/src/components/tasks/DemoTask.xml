@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  "Try the demo server" (DashboardScreen): checks whether the public demo is
+  open, or joins it and waits for the demo server to accept this TV. Saves
+  nothing itself, so a cancelled or failed attempt leaves no trace.
+-->
+<component name="DemoTask" extends="Task">
+    <interface>
+        <!-- "availability" or "connect" -->
+        <field id="operation" type="string" />
+        <field id="deviceName" type="string" />
+        <field id="deviceId" type="string" />
+        <field id="cancelRequested" type="boolean" value="false" />
+        <!-- availability: { available }. connect: { ok, connection, token } or { ok, errorMessage } -->
+        <field id="demoResult" type="assocarray" />
+    </interface>
+</component>

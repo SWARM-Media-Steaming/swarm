@@ -65,6 +65,70 @@ write_files:
     encoding: b64
     content: ${updater_pubkey_b64}
 
+  # HTTPS for Roku. Caddy gets and renews a public certificate over TCP 443
+  # (port 80 stays with the health answer) and forwards to the server's demo
+  # listener, which has only the browse and play routes. UDP 443 stays QUIC.
+  - path: /etc/swarm-demo/Caddyfile
+    permissions: "0644"
+    content: |
+%{ if demo_hostname != "" ~}
+      {
+        admin off
+        auto_https disable_redirects
+        key_type rsa2048
+        servers {
+          protocols h1 h2
+          timeouts {
+            read_header 10s
+            read_body 30s
+            idle 2m
+          }
+        }
+      }
+      ${demo_hostname} {
+        tls {
+          issuer acme {
+            disable_http_challenge
+          }
+        }
+        request_body {
+          max_size 64KB
+        }
+        reverse_proxy 127.0.0.1:8548
+      }
+%{ endif ~}
+%{ if demo_hostname == "" ~}
+      # No demo name, so no HTTPS front end.
+%{ endif ~}
+  # Enabled by the bootstrap only when the droplet has a Caddyfile.
+  - path: /etc/systemd/system/swarm-demo-https.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=HTTPS front end of the SWARM demo server
+      After=network-online.target
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+
+      [Service]
+      User=caddy
+      Group=caddy
+      Environment=XDG_DATA_HOME=/var/lib/caddy
+      Environment=XDG_CONFIG_HOME=/var/lib/caddy
+      ExecStart=/usr/bin/caddy run --config /etc/swarm-demo/Caddyfile --adapter caddyfile
+      Restart=always
+      RestartSec=5
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+      NoNewPrivileges=true
+      PrivateTmp=true
+      ProtectHome=true
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/caddy
+
+      [Install]
+      WantedBy=multi-user.target
+
   - path: /etc/systemd/system/swarm-demo-server.service
     permissions: "0644"
     content: |
@@ -84,6 +148,10 @@ write_files:
       Environment=XDG_CACHE_HOME=/var/lib/swarm-demo/cache
       # Browse and play only, background jobs off. Ignored by builds without demo mode.
       Environment=SWARM_DEMO_MODE=1
+%{ if demo_hostname != "" ~}
+      # Where Roku finds this server: the HTTPS front end below.
+      Environment=SWARM_DEMO_PUBLIC_URL=https://${demo_hostname}
+%{ endif ~}
       # QUIC on UDP 443. The media-over-HTTP ports stay on this machine.
       Environment=SWARM_PEER_BIND=0.0.0.0:443
       Environment=SWARM_HTTP_MEDIA_BIND=127.0.0.1:8546

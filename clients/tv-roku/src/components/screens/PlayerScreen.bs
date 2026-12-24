@@ -1,3 +1,4 @@
+import "pkg:/source/Http.bs"
 import "pkg:/source/Registry.bs"
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/SkipSegments.bs"
@@ -179,6 +180,7 @@ sub onNegotiateResult()
     end for
     if subtitles.Count() > 0 then content.SubtitleTracks = subtitles
 
+    Swarm.Http.SecureMedia(m.video, content)
     m.video.content = content
     m.video.visible = true
     m.statusLabel.text = ""

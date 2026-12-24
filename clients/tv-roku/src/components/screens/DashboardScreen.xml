@@ -17,6 +17,15 @@
         <Label id="subheading" translation="[120, 150]" width="1200" color="0x9FB0C9FF" />
         <Group id="buttonList" translation="[120, 230]" />
 
+        <!-- "Try the demo server": connecting, then a failure with a way back -->
+        <Group id="demoOverlay" visible="false">
+            <Rectangle color="0x101828FF" width="1280" height="720" />
+            <Label translation="[240, 200]" width="800" horizAlign="center" text="Connecting to SWARM Demo" color="0xECF6FFFF" />
+            <BusySpinner id="demoSpinner" translation="[608, 270]" />
+            <Label id="demoError" translation="[240, 280]" width="800" wrap="true" horizAlign="center" color="0x9FB0C9FF" />
+            <SwarmButton id="demoButton" translation="[510, 400]" text="Cancel" buttonWidth="260" />
+        </Group>
+
         <!-- Pairing overlay -->
         <Group id="pairingOverlay" visible="false">
             <Rectangle color="0x000000D8" width="1920" height="1080" />

@@ -145,7 +145,7 @@ class CloudInitRenderedByTerraform(unittest.TestCase):
     def test_every_program_the_first_boot_starts_is_delivered(self):
         _text, doc, files = self.plain
         units = {Path(path).name: item for path, item in files.items() if path.startswith("/etc/systemd/system/")}
-        system_programs = ("/usr/bin/python3", "/usr/bin/x11vnc")  # installed from packages
+        system_programs = ("/usr/bin/python3", "/usr/bin/x11vnc", "/usr/bin/caddy")  # installed from packages
         for name, item in units.items():
             for command in unit_lines(item["content"]).get("ExecStart", []):
                 words = command.split()

@@ -8,8 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
+import app.swarm.tv.app.data.SwarmViewModel
 
 /** How long HDMI must stay gone before it counts. A format change (surround
  * sound, 4K) can be reported as a remove followed at once by an add. */
@@ -36,6 +39,18 @@ internal fun OnHdmiOutputRemoved(enabled: Boolean = true, onRemoved: () -> Unit)
         if (enabled) HdmiOutputWatcher.add(context, listener)
         onDispose { if (enabled) HdmiOutputWatcher.remove(listener) }
     }
+}
+
+/**
+ * Nothing is playing yet while a stream is being negotiated, so there is no
+ * player to pause: ask for it to open paused instead. Keyed on the request
+ * itself rather than the screen, because the mini player's next song is
+ * fetched with the browse screen showing and no player at all.
+ */
+@Composable
+internal fun HoldPendingPlaybackOnHdmiRemoval(viewModel: SwarmViewModel) {
+    val pending by viewModel.playbackPending.collectAsState()
+    OnHdmiOutputRemoved(enabled = pending, onRemoved = viewModel::holdPendingPlayback)
 }
 
 /**

@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
                     val isLikedCallback: (MergedEntry) -> Boolean = remember(likedFingerprints) {
                         { entry -> entry.entry.fingerprint in likedFingerprints }
                     }
+                    HoldPendingPlaybackOnHdmiRemoval(viewModel)
                     SwarmApp(
                         state = state,
                         defaultDeviceName = defaultDeviceName,
@@ -653,12 +654,6 @@ private fun SwarmApp(
             onSavePlaybackPosition(session.entry, positionSecs, session.mediaDurationSecs ?: durationSecs)
         }
     }
-    // Nothing is playing yet while a stream is being negotiated, so ask for
-    // it to open paused instead (#692).
-    OnHdmiOutputRemoved(
-        enabled = state is UiState.PreparingPlayback || state is UiState.PlaybackLoading,
-        onRemoved = onHoldPendingPlayback,
-    )
 
     // Keep the hoisted player's playlist tracking the active session as it
     // advances from song to song (#160). The player instance itself

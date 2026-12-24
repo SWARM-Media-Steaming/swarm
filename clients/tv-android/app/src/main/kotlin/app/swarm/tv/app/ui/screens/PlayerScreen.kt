@@ -911,8 +911,8 @@ fun PlayerScreen(
     /** Pause screen's Seasons button: back to the show's seasons with the
      * paused episode focused. Null hides the button (movies, unbrowsable). */
     onShowSeasons: (() -> Unit)? = null,
-    /** Keeps a renegotiation paused, for a stream that expired after the HDMI
-     * output was removed and before the viewer pressed play (#692). */
+    /** Stops anything still on its way from starting by itself after the HDMI
+     * output was removed (#692). */
     onHoldPendingPlayback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1354,14 +1354,18 @@ fun PlayerScreen(
     )
     OnHdmiOutputRemoved {
         pausedForHdmi = true
+        // The countdown may already have run out and be waiting for the next
+        // episode's stream.
+        onHoldPendingPlayback?.invoke()
         // "Up next" must not start the next episode with nobody watching. A
         // credits offer comes back after Resume; at the true end it stays up
-        // without counting down.
+        // (or comes back) without counting down.
         if (showContinuePrompt && continuePromptCreditsSegment != null) {
             showContinuePrompt = false
             continuePromptCreditsSegment = null
-        } else if (showContinuePrompt) {
+        } else if (showContinuePrompt || (hasNext && player.playbackState == Player.STATE_ENDED)) {
             continueCountdownHeld = true
+            showContinuePrompt = true
         }
     }
     val skipIntroFocusRequester = remember(sessionId) { FocusRequester() }

@@ -116,6 +116,7 @@ differences from Fire TV.
 | Loading indicator + themed message rotation | Complete (50-message rotation + GIF) | Partial | `LoadingScreen` shows one static message, no rotation, no animated asset |
 | Exit-confirm modal | Complete | Not implemented | |
 | Keep-awake during active playback only | Complete | Not implemented | No explicit keep-awake call yet (worth checking whether the `Video` node's own playing state already covers this on Roku before adding one) |
+| Pause when HDMI is disconnected, TV switches input or turns off, and stay paused (#692) | Complete (`OnHdmiOutputRemoved`; no HDMI output, e.g. a TV with Fire TV built in, is never affected) | Not implemented | Roku has no HDMI handling. Not confirmed on hardware whether Roku OS already stops playback, so it was left unchanged; if it does not, `roHdmiStatus` is the likely hook |
 | Two-tier catalog Back (scroll to top bar, then exit) | Complete | N/A | No top bar/search yet in this pass |
 | Two-tier player Back (video pause-then-exit; music minimize) | Complete | Complete | Video opens the pause overlay before exiting. Music Back minimizes, and Close stops playback. |
 

@@ -62,14 +62,19 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
  * only a new session can heal. Returns false for any other error.
  *
  * The new session starts playing by itself and takes the sound. So [reopen]
- * runs at once only if this player is meant to be heard now. Otherwise it waits
- * until the viewer presses play, or the app that borrowed the sound is done.
+ * runs at once only if this player is meant to be heard now, or if the caller
+ * has the new session open paused ([opensPaused]). Otherwise it waits until the
+ * viewer presses play, or the app that borrowed the sound is done.
  */
-internal fun Player.reopenIfExpired(error: PlaybackException, reopen: (context: String) -> Unit): Boolean {
+internal fun Player.reopenIfExpired(
+    error: PlaybackException,
+    opensPaused: Boolean = false,
+    reopen: (context: String) -> Unit,
+): Boolean {
     if (!shouldRecoverExpiredPlaybackSession(error.errorCode, playbackHttpResponseCode(error))) return false
     val context = playbackErrorContext(error, this)
     fun hasSound() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-    if (hasSound()) {
+    if (opensPaused || hasSound()) {
         reopen(context)
         return true
     }

@@ -8,7 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  # Every push to main gets its own run: each one publishes a release.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -18,8 +19,21 @@ permissions:
 jobs:
   # ---------------------------------------------------------------- tests ----
   test-rust:
-    # macOS 14 runners were retired; use the same image the releases build on.
-    runs-on: macos-latest
+    # Releases wait for this job, and GitHub often has no macOS runner free for
+    # it. The release build itself still compiles the server on macOS.
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Check CI branch triggers
@@ -28,22 +42,20 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev libclang-dev ffmpeg
+          ffmpeg -version
       - run: cargo fmt --all --check
         continue-on-error: true
       - run: cargo clippy --workspace --all-targets
         continue-on-error: true
-      # macOS runners have no service containers, so run Postgres directly.
-      - name: Start Postgres for the rendezvous tests
-        run: |
-          brew install postgresql@16
-          bin="$(brew --prefix postgresql@16)/bin"
-          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U postgres --auth=trust
-          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
       - run: cargo test --workspace --locked --no-fail-fast
         env:
           SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       - name: Release script tests
-        run: node --test scripts/ci/compute-release-version.test.mjs scripts/ci/stamp-media-server-version.test.mjs
+        run: node --test scripts/ci/compute-release-version.test.mjs scripts/ci/stamp-media-server-version.test.mjs scripts/ci/release-notes.test.mjs
 
   test-android:
     runs-on: ubuntu-latest
@@ -64,23 +76,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 
+  test-roku:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/tv-roku
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/tv-roku/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Compile and package
+        run: npm run package
+
+  # test-rust covers Linux.
   test-desktop-portability:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux test dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev libclang-dev ffmpeg
-      - name: Install Windows test dependencies
-        if: runner.os == 'Windows'
+      - name: Install test dependencies
         run: choco install ffmpeg --yes --no-progress
       - name: Check FFmpeg availability
         shell: bash
@@ -92,11 +112,23 @@ jobs:
       - name: Test LAN playback and seeking
         run: cargo test --locked -p swarm-server --test lan_direct_play
       - name: Test Windows network paths
-        if: runner.os == 'Windows'
         run: cargo test --locked -p swarm-server --bin swarm-server-app windows_smb_location_recognizes_unc_roots
       - name: Test real FFmpeg HLS playback
         run: cargo test --locked -p swarm-media --lib ffmpeg_hls_pipeline_smoke_test
 
+  # -------------------------------------------------------------- release ----
+  # Nothing is published from main unless every test above passed.
+  release:
+    needs: [test-rust, test-android, test-roku, test-desktop-portability]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-media-server.yml
+    with:
+      tested: true
+    secrets: inherit
+
+  # Retry CI (retry-ci.yml) reruns a first failure, so only a second one counts.
   # Report a CI break on main so SWARM Automation picks it up. If the
   # failing run landed a commit that names the issue it was working on behalf of
   # (e.g. "[claude] Fix the thing (#215) (#209)") and that issue is still open,
@@ -105,8 +137,8 @@ jobs:
   # assignee, labelled ci-failure). PR failures are the author's to fix and are
   # skipped.
   report-failure:
-    needs: [test-rust, test-android, test-desktop-portability]
-    if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [test-rust, test-android, test-roku, test-desktop-portability, release]
+    if: failure() && github.run_attempt > 1 && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

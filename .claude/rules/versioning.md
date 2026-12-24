@@ -18,10 +18,15 @@ rules so it stays a strictly increasing plain semver (`MAJOR.MINOR.PATCH`).
   `apps/server/tauri.conf.json` versions are placeholders the workflow
   overwrites — do not keep them in sync by hand and do not touch `Cargo.lock`
   for a version.
-- This is a monorepo (STUN server, TV clients, docs). The patch counts every
-  commit on the branch, but a release publishes only when the server or what it
-  depends on changed, so published versions can skip a number. They never
-  repeat or go backwards. Releases are tagged `server-v<version>`.
+- This is a monorepo (STUN server, TV clients, docs). Every push to `main` that
+  passes CI publishes one release holding the TV apps, stamped with the same
+  version. It is tagged `server-v<version>` when the server or what it depends on
+  changed since the last server release, and carries the installers. Otherwise it
+  is tagged `apps-v<version>`. Published server versions can skip a number, but
+  never repeat or go backwards.
+- Only a `server-v` release may be GitHub's latest release. Installed servers and
+  the demo droplet update from that endpoint, and an `apps-v` release has no
+  updater manifest.
 - Keep Beta releases marked as prereleases. Stable installations use GitHub's
   latest-release manifest, and installations already on Beta also check for
   newer prereleases. The manual picker in Settings offers both channels.

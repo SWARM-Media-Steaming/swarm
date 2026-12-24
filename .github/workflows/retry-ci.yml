@@ -1,0 +1,26 @@
+name: Retry CI
+
+# GitHub sometimes never supplies a runner. Releases wait for CI, so a failed
+# run on main gets one more try before it is reported as a break.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun the jobs that did not pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --failed || gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY"

@@ -2540,7 +2540,7 @@
       "command": [
         "node",
         "--test",
-        "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js"
+        "clients/tv-roku/tests/up_next.test.js"
       ],
       "disruptive": false,
       "enabled": true,
@@ -2555,9 +2555,9 @@
           "npm"
         ],
         "files": [
-          "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js",
-          "tests/adversarial/issue_536_roku/player_harness.js",
-          "tests/adversarial/issue_536_roku/brs_eval.js",
+          "clients/tv-roku/tests/up_next.test.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/tests/brs_eval.js",
           "clients/tv-roku/package-lock.json",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.xml",
@@ -4303,6 +4303,72 @@
           "clients/tv-android/gradlew",
           "tests/adversarial/security/issue_691_audio_focus/init.gradle",
           "tests/adversarial/security/issue_691_audio_focus/src/ExpiredStreamFocusTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-692/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HdmiPending*Test"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-692-hdmi-pending-start",
+      "name": "Adversarial: Fire TV titles still being fetched stay paused after HDMI is removed",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-692/init.gradle",
+          "tests/adversarial/issue-692/src/HdmiDisconnectAppTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-692/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HdmiApp*Test"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-692-hdmi-app-playback",
+      "name": "Adversarial: Fire TV pause, wait and resume through the real app after HDMI is removed",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-692/init.gradle",
+          "tests/adversarial/issue-692/src/HdmiDisconnectAppTest.kt"
         ],
         "mounts": [],
         "servers": []

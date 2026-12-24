@@ -155,6 +155,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
+import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.buildWithAudioFocus
 import app.swarm.tv.app.reopenIfExpired
@@ -912,6 +913,9 @@ fun PlayerScreen(
     /** Pause screen's Seasons button: back to the show's seasons with the
      * paused episode focused. Null hides the button (movies, unbrowsable). */
     onShowSeasons: (() -> Unit)? = null,
+    /** Stops anything still on its way from starting by itself after the HDMI
+     * output was removed (#692). */
+    onHoldPendingPlayback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audioLanguagePreferences = remember(context) {
@@ -953,6 +957,8 @@ fun PlayerScreen(
             ?: 0.0
         onPositionUpdate(positionSecs, durationSecs)
     }
+    var pausedForHdmi by remember(player) { mutableStateOf(false) }
+    var continueCountdownHeld by remember(sessionId) { mutableStateOf(false) }
     var audioBoostStatus by remember(player) { mutableStateOf("Unavailable: audio output not ready") }
     var isLoading by remember(sessionId) { mutableStateOf(player.playbackState != Player.STATE_READY) }
     var hasStartedPlayback by remember(sessionId) {
@@ -1353,6 +1359,22 @@ fun PlayerScreen(
             }
         },
     )
+    OnHdmiOutputRemoved {
+        pausedForHdmi = true
+        // The countdown may already have run out and be waiting for the next
+        // episode's stream.
+        onHoldPendingPlayback?.invoke()
+        // "Up next" must not start the next episode with nobody watching. A
+        // credits offer comes back after Resume; at the true end it stays up
+        // (or comes back) without counting down.
+        if (showContinuePrompt && continuePromptCreditsSegment != null) {
+            showContinuePrompt = false
+            continuePromptCreditsSegment = null
+        } else if (showContinuePrompt || (hasNext && player.playbackState == Player.STATE_ENDED)) {
+            continueCountdownHeld = true
+            showContinuePrompt = true
+        }
+    }
     val skipIntroFocusRequester = remember(sessionId) { FocusRequester() }
     LaunchedEffect(sessionId, playerView, showPauseOverlay, showContinuePrompt, offeredIntro, offeredPostCredits) {
         if ((offeredIntro != null || offeredPostCredits != null) && !showPauseOverlay && !showContinuePrompt) {
@@ -1540,6 +1562,7 @@ fun PlayerScreen(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) pausedForHdmi = false
                 showPauseOverlay = !playWhenReady && player.playbackState != Player.STATE_ENDED
                 if (playWhenReady) {
                     soundTaken = false
@@ -1585,10 +1608,12 @@ fun PlayerScreen(
                 // again can never heal it: negotiate a fresh session at the
                 // absolute playhead instead. Other 404s and all other player
                 // failures retain the normal reporting path below.
-                val expired = player.reopenIfExpired(error) { context ->
+                val holdPaused = pausedForHdmi && !player.playWhenReady
+                val expired = player.reopenIfExpired(error, opensPaused = holdPaused) { context ->
                     isLoading = true
                     val positionSecs = positionOffsetSecs + player.currentPosition.coerceAtLeast(0L) / 1000.0
                     onPlaybackSessionExpired(positionSecs, context)
+                    if (holdPaused) onHoldPendingPlayback?.invoke()
                 }
                 if (expired) return
 
@@ -1734,7 +1759,7 @@ fun PlayerScreen(
             ContinueOverlay(
                 nextTitle = nextTitle,
                 nextArtworkUrl = nextArtworkUrl,
-                countdownHeld = soundTaken || soundBorrowed,
+                countdownHeld = continueCountdownHeld || soundTaken || soundBorrowed,
                 onPlayNow = { showContinuePrompt = false; onContinue() },
                 onCancel = {
                     showContinuePrompt = false

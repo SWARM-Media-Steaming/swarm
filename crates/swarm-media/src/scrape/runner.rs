@@ -2141,6 +2141,8 @@ mod tests {
 
     #[tokio::test]
     async fn local_album_cover_import_finds_a_unicode_normalized_album_directory() {
+        use unicode_normalization::UnicodeNormalization;
+
         let (root, db_path) = fixture_dirs("local-album-cover-unicode");
         let album = root.join("music/Cafe\u{301}");
         std::fs::create_dir_all(&album).unwrap();
@@ -2156,7 +2158,11 @@ mod tests {
             .await
             .expect("cover beside an NFD directory should be imported");
 
-        assert_eq!(relative, "music/Café/images/album-cover.jpg");
+        // macOS reports the name it was asked for, Linux the one on disk.
+        assert_eq!(
+            relative.nfc().collect::<String>(),
+            "music/Café/images/album-cover.jpg"
+        );
         assert_eq!(
             std::fs::read(album.join("images/album-cover.jpg")).unwrap(),
             [1u8]

@@ -355,6 +355,21 @@ the player is actually playing, including while minimized. Clear it from
 window flag prevents the Fire TV screensaver while playback is active without
 keeping the device awake after pause, close, or navigation.
 
+## Pause on HDMI disconnect (#692)
+
+A Fire TV Stick or Cube gets no `ON_PAUSE` when the TV turns off or switches
+input. Detection lives in `HdmiOutput.kt` (`OnHdmiOutputRemoved`), an
+`AudioDeviceCallback` shared by every player; `PausePlayerWhenAppBackgrounded`
+already calls it, so a new player only needs that. It reacts only to removal of
+a `TYPE_HDMI` output, after a short settle so a format change does not pause
+(the 1.5 s is a judgement, not measured on hardware).
+AOSP Android 11 reports a surround-sound setting change as an HDMI remove
+queued straight before an add (`AudioDeviceInventory.onToggleHdmi`), well inside
+that delay; neither Fire OS itself nor a 4K switch has been confirmed (#696). Nothing resumes on
+reconnect. Anything that can start playback by itself (countdowns, pending
+negotiation via `holdPendingPlayback`) must be held too. Robolectric tests:
+`HdmiDisconnectPauseTest`.
+
 ## Side-loaded subtitles
 
 Peer paths in `PlaybackPlan.subtitles` are not directly fetchable URLs.

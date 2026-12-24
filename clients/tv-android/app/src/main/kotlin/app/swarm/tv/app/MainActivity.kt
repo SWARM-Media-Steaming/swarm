@@ -298,6 +298,7 @@ class MainActivity : ComponentActivity() {
                     val isLikedCallback: (MergedEntry) -> Boolean = remember(likedFingerprints) {
                         { entry -> entry.entry.fingerprint in likedFingerprints }
                     }
+                    HoldPendingPlaybackOnHdmiRemoval(viewModel)
                     SwarmApp(
                         state = state,
                         defaultDeviceName = defaultDeviceName,
@@ -369,6 +370,7 @@ class MainActivity : ComponentActivity() {
                         onPlayNext = viewModel::playNext,
                         onCancelPlaybackPreparation = viewModel::cancelPlaybackPreparation,
                         onResumePreparingPlayback = viewModel::resumeFromPreparingPlayback,
+                        onHoldPendingPlayback = viewModel::holdPendingPlayback,
                         onPreloadNextEpisode = viewModel::preloadNextEpisode,
                         onSeekPlayback = viewModel::seekPlayback,
                         onStopPlayback = viewModel::stopPlayback,
@@ -533,6 +535,7 @@ private fun SwarmApp(
     onPlayNext: () -> Unit,
     onCancelPlaybackPreparation: () -> Unit,
     onResumePreparingPlayback: () -> Unit,
+    onHoldPendingPlayback: () -> Unit,
     onPreloadNextEpisode: (String) -> Unit,
     onSeekPlayback: (positionSecs: Double, startPaused: Boolean) -> Unit,
     onStopPlayback: () -> Unit,
@@ -619,7 +622,7 @@ private fun SwarmApp(
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
                 if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
-                playWhenReady = true
+                playWhenReady = !session.startPaused
                 prepare()
             }
         }
@@ -630,11 +633,26 @@ private fun SwarmApp(
     val currentMusicSession = rememberUpdatedState(activeMusicSession)
     val musicPreviewHandoff = remember(musicPlayer) { MusicPreviewHandoff() }
     PausePlayerWhenAppBackgrounded(musicPlayer) { musicPreviewHandoff.cancel() }
-    // Starts false when another app's hold on audio focus refused playback.
+    // Starts false when the song opens paused, or another app's hold on audio
+    // focus refused playback.
     var musicIsPlaying by remember(musicPlayer) { mutableStateOf(musicPlayer?.playWhenReady != false) }
     var musicIsLoading by remember(musicPlayer) { mutableStateOf(true) }
     var musicPositionMs by remember(musicPlayer) { mutableLongStateOf(0L) }
     val musicPlaybackOutage = remember(musicPlayer) { PlaybackOutageTracker() }
+    var musicPausedForHdmi by remember(musicPlayer) { mutableStateOf(false) }
+    // The shared call above pauses, and drops any preview handoff so a preview
+    // that ends afterwards cannot restart the song. A song also has to keep
+    // its place.
+    OnHdmiOutputRemoved(enabled = musicPlayer != null) {
+        musicPausedForHdmi = true
+        val player = musicPlayer ?: return@OnHdmiOutputRemoved
+        currentMusicSession.value?.let { session ->
+            val positionSecs = session.positionOffsetSecs + player.currentPosition / 1000.0
+            val durationSecs = player.duration.takeIf { it != C.TIME_UNSET }
+                ?.let { session.positionOffsetSecs + it / 1000.0 } ?: 0.0
+            onSavePlaybackPosition(session.entry, positionSecs, session.mediaDurationSecs ?: durationSecs)
+        }
+    }
 
     // Keep the hoisted player's playlist tracking the active session as it
     // advances from song to song (#160). The player instance itself
@@ -655,7 +673,7 @@ private fun SwarmApp(
                     MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build(),
                 )
                 if (session.resumePositionSecs > 0) player.seekTo((session.resumePositionSecs * 1000).toLong())
-                player.playWhenReady = true
+                player.playWhenReady = !session.startPaused
                 player.prepare()
             }
             index > player.currentMediaItemIndex -> {
@@ -777,7 +795,7 @@ private fun SwarmApp(
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // A player that never got going reports no isPlaying change.
-                if (!playWhenReady) musicIsPlaying = false
+                if (playWhenReady) musicPausedForHdmi = false else musicIsPlaying = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) musicIsLoading = false
@@ -826,13 +844,15 @@ private fun SwarmApp(
                 // cannot restore its old in-memory playback session, so the
                 // first successful request is a 404. Music used to stop here
                 // because only PlayerScreen's video listener renegotiated.
-                activePlayer.reopenIfExpired(error) { context ->
+                val holdPaused = musicPausedForHdmi && !activePlayer.playWhenReady
+                activePlayer.reopenIfExpired(error, opensPaused = holdPaused) { context ->
                     // The viewer may have skipped to another song meanwhile.
                     if (currentMusicSession.value?.sessionId != session.sessionId) return@reopenIfExpired
                     musicIsLoading = true
                     val positionSecs =
                         session.positionOffsetSecs + activePlayer.currentPosition.coerceAtLeast(0L) / 1000.0
                     onRecoverExpiredPlaybackSession(session.sessionId, positionSecs, context)
+                    if (holdPaused) onHoldPendingPlayback()
                 }
             }
         }
@@ -1241,6 +1261,7 @@ private fun SwarmApp(
                         onPlaybackBuffering = onPlaybackBuffering,
                         onPlaybackQualityReduced = onPlaybackQualityReduced,
                         onReportProblem = onReportProblem,
+                        onHoldPendingPlayback = onHoldPendingPlayback,
                         // Only for an episode of a browsable show; otherwise
                         // the pause screen shows no Seasons button.
                         onShowSeasons = if (remember(state) { showSeasonsTarget(state) != null }) {

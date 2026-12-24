@@ -3115,6 +3115,68 @@ async fn passkey_challenges_work_once_in_time_from_one_browser_and_one_origin() 
     cleanup.cleanup().await;
 }
 
+/// Everything the service's log wrote.
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn passkey_challenges_and_credential_data_stay_out_of_the_log() {
+    use base64::Engine;
+    // The most an operator can ask for, naming the library's crates directly.
+    // This is the process's log, so it also hears the other tests running.
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    tracing::subscriber::set_global_default(stun_server::logging::subscriber(
+        "info,webauthn_rs=trace,webauthn_rs_core=trace,webauthn_rs_core::core=trace,crypto_glue=trace".into(),
+        false,
+        move || writer.clone(),
+    ))
+    .unwrap();
+
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_passkey_server(pool.clone()).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let mut laptop = PasskeyDevice::new(&base);
+    laptop.create(&alice).await;
+    let mut secrets = Vec::new();
+    for ceremony in [Ceremony { origin: "https://evil.swarm-media.tv", ..HONEST }, HONEST] {
+        let started = laptop.start_sign_in().await;
+        secrets.push(("challenge", started["publicKey"]["challenge"].as_str().unwrap().to_string()));
+        let answer = laptop.answer_sign_in(started, ceremony).await;
+        for (label, value) in [
+            ("credential id", &answer["credential"]["id"]),
+            ("signature", &answer["credential"]["response"]["signature"]),
+        ] {
+            secrets.push((label, value.as_str().unwrap().to_string()));
+        }
+        laptop.finish_sign_in(&answer, laptop.browser_cookie.as_deref()).await;
+    }
+
+    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(written.contains("passkey sign-in was refused"), "the service's own refusal is logged");
+    for (label, secret) in secrets {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&secret).unwrap();
+        // The library prints binary values as text or as a list of numbers.
+        let numbers = format!("{:?}", &bytes[..8]);
+        let logged = written.contains(&secret) || written.contains(numbers.trim_matches(['[', ']']));
+        assert!(!logged, "{label} was logged");
+    }
+    // Nothing else the libraries say gets through either.
+    assert!(!written.contains("webauthn_rs"), "the passkey library reached the log");
+    cleanup.cleanup().await;
+}
+
 #[tokio::test]
 async fn passkeys_belong_to_one_confirmed_enabled_account() {
     let (pool, cleanup) = open_direct_db().await;

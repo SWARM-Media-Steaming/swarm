@@ -72,9 +72,9 @@ async function openPage({ autofill = false } = {}) {
   return { page, device };
 }
 
-async function signInWithPassword(page) {
+async function signInWithPassword(page, email = site.email) {
   await page.goto(site.base);
-  await page.fill("#auth-email", site.email);
+  await page.fill("#auth-email", email);
   await page.fill("#auth-password", site.password);
   await page.click("#auth-submit");
   await page.waitForSelector("#view-dashboard:not([hidden])");
@@ -179,6 +179,27 @@ test("cancelling the prompt shows no error and leaves the page working", async (
   await page.click("#passkey-signin");
   await page.waitForSelector("#view-dashboard:not([hidden])");
   await removePasskeys(page);
+});
+
+test("confirming the email lets the account page create a passkey", async () => {
+  const { page } = await openPage();
+  await signInWithPassword(page, site.unconfirmed_email);
+  await openAccount(page);
+  assert.equal(await page.locator("#passkey-create").isVisible(), false);
+  assert.equal(await page.locator("#passkey-resend-verify").isVisible(), true);
+
+  // The emailed link opens in its own tab and leads on to the account page.
+  const linkTab = (await openPage()).page;
+  await linkTab.goto(`${site.base}/#verify=${site.verify_token}`);
+  await linkTab.waitForSelector("#view-dashboard:not([hidden])");
+  await linkTab.evaluate(() => { location.hash = "#/account"; });
+  await createPasskey(linkTab);
+  assert.equal(await linkTab.locator("#passkey-verify").isVisible(), false);
+
+  // The tab that was left waiting catches up when the person returns to it.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForSelector("#passkey-create");
+  assert.equal(await page.locator("#passkey-verify").isVisible(), false);
 });
 
 test("the passkey button shows only on Sign in, in browsers that support passkeys", async () => {

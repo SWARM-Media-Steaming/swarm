@@ -3,7 +3,8 @@
 //!
 //! It serves the real router and static pages against a scratch database
 //! (`SWARM_TEST_DATABASE_URL`, like the Rust tests), with one confirmed
-//! account. It prints `{"base": ..., "email": ..., "password": ...}` on one
+//! account and one still waiting for its emailed link. It prints
+//! `{"base", "email", "password", "unconfirmed_email", "verify_token"}` on one
 //! line, then runs until its standard input closes and drops the database.
 
 use std::net::SocketAddr;
@@ -12,10 +13,11 @@ use std::time::Duration;
 use stun_server::config::{Config, PasskeyConfig};
 use stun_server::email::Mailer;
 use stun_server::hub::Hub;
-use stun_server::security::{hash_password, new_id, AllocationLimiter, BruteForceBlocker};
+use stun_server::security::{generate_token, hash_password, new_id, token_hash, AllocationLimiter, BruteForceBlocker};
 use stun_server::state::AppState;
 
 const EMAIL: &str = "owner@example.com";
+const UNCONFIRMED_EMAIL: &str = "newcomer@example.com";
 const PASSWORD: &str = "correct horse battery";
 
 #[tokio::main]
@@ -25,16 +27,32 @@ async fn main() {
     let (db, scratch) = stun_server::db::connect_scratch_db(&admin_url, "browser")
         .await
         .expect("scratch database");
-    sqlx::query(
-        "INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $4)",
-    )
-    .bind(new_id())
-    .bind(EMAIL)
-    .bind(hash_password(PASSWORD).expect("password hash"))
-    .bind(stun_server::db::now())
-    .execute(&db)
-    .await
-    .expect("seed account");
+    let now = stun_server::db::now();
+    let newcomer = new_id();
+    for (id, email, verified_at) in [
+        (&new_id(), EMAIL, Some(now)),
+        (&newcomer, UNCONFIRMED_EMAIL, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(hash_password(PASSWORD).expect("password hash"))
+        .bind(verified_at)
+        .bind(now)
+        .execute(&db)
+        .await
+        .expect("seed account");
+    }
+    let verify_token = generate_token();
+    sqlx::query("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', $3)")
+        .bind(token_hash(&verify_token))
+        .bind(&newcomer)
+        .bind(now + 3600)
+        .execute(&db)
+        .await
+        .expect("seed confirmation link");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let port = listener.local_addr().expect("address").port();
@@ -85,7 +103,13 @@ async fn main() {
     });
     println!(
         "{}",
-        serde_json::json!({"base": base, "email": EMAIL, "password": PASSWORD})
+        serde_json::json!({
+            "base": base,
+            "email": EMAIL,
+            "password": PASSWORD,
+            "unconfirmed_email": UNCONFIRMED_EMAIL,
+            "verify_token": verify_token,
+        })
     );
 
     // The test runner holds our standard input open for as long as it needs us.

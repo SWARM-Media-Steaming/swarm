@@ -156,6 +156,8 @@ async function consumeHashTokens() {
     try {
       await api("/api/v1/auth/verify", { method: "POST", body: { token: verify[1] } });
       toast("Email confirmed. Thanks!", "success");
+      // What the pages offer depends on it, so don't keep the old answer.
+      await refreshSession();
     } catch (err) { toast(err.message, "error"); }
     history.replaceState(null, "", "#/dashboard");
   }
@@ -579,9 +581,11 @@ $("#enroll-dismiss").addEventListener("click", () => {
 
 // The email may have been confirmed in another tab.
 window.addEventListener("focus", async () => {
-  if (!pendingEnrollment() || !session.authenticated || session.email_verified) return;
+  if (!session.authenticated || session.email_verified) return;
   try {
     await refreshSession();
+    // Still unconfirmed: leave the page, and anything typed in it, alone.
+    if (session.authenticated && !session.email_verified) return;
     await route();
   } catch (err) { toast(err.message, "error"); }
 });

@@ -38,17 +38,14 @@ async fn main() {
     // See swarm-server's main.rs for why this is explicit rather than left
     // to tracing-subscriber's own (unreliable-in-practice) auto-detection.
     use std::io::IsTerminal;
-    tracing_subscriber::fmt()
-        .with_ansi(std::io::stdout().is_terminal())
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into())
-                // The passkey library prints credential data at debug level
-                // and an error for every synced passkey, so it stays quiet
-                // whatever RUST_LOG says. The passkey routes log refusals.
-                .add_directive("webauthn_rs=off".parse().expect("valid log directive")),
-        )
-        .init();
+    use tracing_subscriber::util::SubscriberInitExt;
+    stun_server::logging::subscriber(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "info,sqlx=warn".into()),
+        std::io::stdout().is_terminal(),
+        std::io::stdout,
+    )
+    .init();
 
     if std::env::args().any(|arg| arg == "--migrate-postgres") {
         let url = std::env::var("SWARM_POSTGRES_MIGRATION_URL")

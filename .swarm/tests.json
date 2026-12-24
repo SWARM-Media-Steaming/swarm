@@ -4421,6 +4421,41 @@
         "-p",
         "clients/tv-android",
         "--init-script",
+        "../../tests/adversarial/security/issue_691_audio_focus/app/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.LatePreviewFocus*Test"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-691-late-preview-keeps-pause",
+      "name": "Adversarial security: Fire TV preview that has not started yet does not take the sound back",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-692/src/HdmiDisconnectAppTest.kt",
+          "tests/adversarial/security/issue_691_audio_focus/app/init.gradle",
+          "tests/adversarial/security/issue_691_audio_focus/app/src/LatePreviewFocusTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
         "../../tests/adversarial/issue-691/busy/init.gradle",
         ":app:testDebugUnitTest",
         "--tests",

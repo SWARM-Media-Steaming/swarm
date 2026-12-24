@@ -7,9 +7,10 @@
     "build": "bsc --project bsconfig.json",
     "watch": "bsc --project bsconfig.json --watch",
     "package": "roku-deploy package --project bsconfig.json",
-    "test": "ropm-cli run rooibos -- --config rooibos.json"
+    "test": "npm run build && node --test tests/*.test.js"
   },
   "devDependencies": {
+    "@rokucommunity/brs": "^0.47.6",
     "brighterscript": "^0.69.9",
     "roku-deploy": "^3.12.4"
   }

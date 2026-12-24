@@ -65,6 +65,13 @@ class Roku:
 
 class DeviceParity(unittest.TestCase):
     def open_catalog(self):
+        self.relaunch()
+        roku = self.roku
+        roku.wait("the catalog", lambda: roku.node("BrowseScreen"), timeout=35)
+        self.assertEqual(roku.query("active-app").findtext("app"), "SWARM")
+        roku.wait("catalog data", lambda: roku.node("topHeader"), timeout=35)
+
+    def relaunch(self):
         roku = self.roku
         def exit_swarm():
             if roku.query("active-app").findtext("app") != "SWARM":
@@ -84,9 +91,12 @@ class DeviceParity(unittest.TestCase):
             return True
 
         roku.wait("the launch request", launch_swarm, timeout=25)
-        roku.wait("the catalog", lambda: roku.node("BrowseScreen"), timeout=35)
-        self.assertEqual(roku.query("active-app").findtext("app"), "SWARM")
-        roku.wait("catalog data", lambda: roku.node("topHeader"), timeout=35)
+
+    def assert_back_exits(self):
+        roku = self.roku
+        roku.keys("Back")
+        roku.wait("Back to exit SWARM",
+                  lambda: True if roku.query("active-app").findtext("app") != "SWARM" else None)
 
     def open_first_card(self):
         self.focus_recent_card()
@@ -109,6 +119,43 @@ class DeviceParity(unittest.TestCase):
         if player.get("state") == "play" and value:
             return int(value.split()[0])
         return None
+
+    def test_back_from_the_relaunched_library_exits(self):
+        roku = self.roku
+        self.open_catalog()
+        roku.keys("Down", "Back")  # A shelf, then Back up to the top bar.
+        self.assertIsNotNone(roku.node("BrowseScreen"))
+        self.assertEqual(roku.query("active-app").findtext("app"), "SWARM")
+        self.assert_back_exits()
+
+    # Named to run last: it changes which server the TV is connected to.
+    def test_zz_forget_the_demo_server_from_settings(self):
+        roku = self.roku
+        self.open_catalog()
+        roku.keys("Right", "Right", "Right", "Right", "Select")
+        roku.wait("Settings", lambda: roku.node("SettingsScreen"))
+        roku.keys("Right", "Right", "Right", "Select")
+        connected = roku.wait("the connected server", lambda: settings_lan_connected(roku))
+        if not connected.get("text").startswith("Connected to SWARM Demo "):
+            self.skipTest("The TV is not connected to SWARM Demo; forgetting would remove its real "
+                          "pairing, which needs a person to restore.")
+        roku.keys("Down", "Down", "Select")
+        try:
+            roku.wait("the first screen", lambda: roku.node("DashboardScreen"))
+            self.assert_back_exits()
+            self.relaunch()
+            roku.wait("the first screen after reopening", lambda: roku.node("DashboardScreen"), timeout=35)
+            self.assertIsNone(roku.node("BrowseScreen"))
+        finally:
+            self.restore_demo()
+
+    def restore_demo(self):
+        roku = self.roku
+        self.relaunch()
+        roku.wait("the first screen", lambda: roku.node("DashboardScreen"), timeout=35)
+        roku.wait("the demo button", lambda: demo_button(roku))
+        roku.keys("Up", "Select")  # It is the last button, so Up wraps to it.
+        roku.wait("the demo library", lambda: roku.node("BrowseScreen"), timeout=60)
 
     def test_catalog_and_movie_detail(self):
         roku = self.roku
@@ -368,6 +415,13 @@ class DeviceParity(unittest.TestCase):
         roku.wait("resumed playback to advance", lambda: advanced_position(position, first))
         roku.keys("Right", "Right", "Right", "Select")
         roku.wait("the player to close", lambda: True if roku.node("MusicPlayerScreen") is None else None)
+
+
+def demo_button(roku):
+    buttons = roku.node("buttonList")
+    if buttons is None:
+        return None
+    return next((node for node in buttons.iter("Label") if node.get("text") == "Try the demo server"), None)
 
 
 def settings_lan_connected(roku):

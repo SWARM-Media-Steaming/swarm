@@ -180,14 +180,30 @@ sub renderSettingsLanRows()
     clearSettingsRows(m.lanRows)
     addSettingsRow(m.lanRows, "Rescan", 0)
     m.settingsLanActions = []
+    ' Listed before the servers so it never moves when discovery finishes, and
+    ' offered even when no server is found.
+    if m.appState.serverBaseUrl <> ""
+        addSettingsRow(m.lanRows, "Forget this server", 1)
+        m.settingsLanActions.Push({ forget: true })
+    end if
+    serverCount = 0
     for each server in m.discoveredSettingsServers
-        if m.settingsLanActions.Count() >= 5 then exit for
+        if serverCount >= 5 then exit for
+        serverCount = serverCount + 1
         connected = server.fingerprint = m.appState.serverFingerprint
         status = "  •  Available"
         if connected then status = "  •  Connected"
         addSettingsRow(m.lanRows, server.name + status, m.settingsLanActions.Count() + 1)
         m.settingsLanActions.Push({ server: server, connected: connected })
     end for
+    ' Seven rows only fit inside the panel when packed like Kid Mode's.
+    if m.lanRows.getChildCount() > 6
+        for i = 0 to m.lanRows.getChildCount() - 1
+            row = m.lanRows.getChild(i)
+            row.buttonHeight = 43
+            row.translation = [0, i * 49]
+        end for
+    end if
 end sub
 
 sub requestSettingsNotifications(notificationId = "" as string)
@@ -301,7 +317,11 @@ sub selectSettingsControl()
             scanSettingsLan()
         else
             action = m.settingsLanActions[index - 1]
-            if not action.connected then m.appState.callFunc("pushScreen", { screen: "dashboard", data: { pairServer: action.server } })
+            if action.forget = true
+                m.appState.callFunc("forgetServer", invalid)
+            else if not action.connected
+                m.appState.callFunc("pushScreen", { screen: "dashboard", data: { pairServer: action.server } })
+            end if
         end if
     else if index < m.settingsNotifications.Count()
         showSettingsNotification(m.settingsNotifications[index])

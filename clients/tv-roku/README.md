@@ -30,6 +30,11 @@ repository root, sideload the app using the Roku's IP address.
 The script prompts for the developer password if `SWARM_ROKU_PASSWORD` is
 unset. The desktop server's Roku HTTP media port defaults to 8546.
 
+## Test without a Roku
+
+`npm test` in `clients/tv-roku` builds the app and runs the Back and
+forget-server logic in a headless BrightScript runner.
+
 ## Test on Backyard 55
 
 With Developer Mode enabled and the app paired to the desktop server, run
@@ -42,7 +47,10 @@ python3 clients/tv-roku/tests/device_parity.py --host 192.168.0.232
 The suite drives the real SWARM channel through Roku's External Control
 Protocol. It checks movie and episode playback, both pause flows, hover
 preview timing and playback, Continue Watching, Watchlist, genre navigation,
-search results and query restoration, Music, Ask Buzz, and the Settings tabs. Playback assertions
+search results and query restoration, Music, Ask Buzz, the Settings tabs, and
+Back leaving SWARM from a relaunched library. When the TV is connected to SWARM
+Demo it also forgets that server from Settings and reconnects; otherwise that
+case is skipped, so a real pairing is never removed. Playback assertions
 sample the device-reported position and require it to advance.
 
 With `SWARM_ROKU_PASSWORD` set in the environment, add `--watch 300` to

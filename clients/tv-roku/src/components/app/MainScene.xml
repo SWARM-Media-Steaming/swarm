@@ -7,6 +7,10 @@
   swarm-client-platform-knowledge/references/state-model.md.
 -->
 <component name="MainScene" extends="Scene">
+    <interface>
+        <!-- Main closes the channel when this is set. -->
+        <field id="exitRequested" type="boolean" alias="appState.exitRequested" />
+    </interface>
     <children>
         <AppState id="appState" />
         <Rectangle id="background" color="0x101828FF" width="1280" height="720" />

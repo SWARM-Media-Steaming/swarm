@@ -98,6 +98,10 @@ panel — never add an on-screen "Cancel"/"Back" button next to it; it's redunda
 real estate the user has to navigate around, and every overlay already gets a working
 physical Back for free once it's wired up.
 
+Back on the home screen must never be swallowed: with no previous screen it leaves the
+app (Roku certification 4.6 allows at most one confirmation dialog). That includes a
+library opened directly at startup.
+
 Two navigation surfaces get **more than one Back tier**, and both must be reproduced:
 - The catalog browse page: Back first closes the search popup if it's open, then scrolls
   to the top and focuses the top bar (search icon / Movies / Shows / Music); only a

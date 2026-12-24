@@ -4274,6 +4274,40 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_691_audio_focus/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ExpiredStreamFocusTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-691-expired-stream-keeps-pause",
+      "name": "Adversarial security: Fire TV expired stream does not take the sound back",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_691_audio_focus/init.gradle",
+          "tests/adversarial/security/issue_691_audio_focus/src/ExpiredStreamFocusTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
     }
   ]
 }

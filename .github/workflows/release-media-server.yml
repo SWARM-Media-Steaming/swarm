@@ -327,7 +327,6 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.SWARM_ANDROID_KEYSTORE_BASE64 }}
           SWARM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SWARM_ANDROID_KEYSTORE_PASSWORD }}
           SWARM_ANDROID_KEY_ALIAS: ${{ secrets.SWARM_ANDROID_KEY_ALIAS }}
-          SWARM_ANDROID_KEY_PASSWORD: ${{ secrets.SWARM_ANDROID_KEY_PASSWORD }}
           SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv
           VERSION: ${{ needs.version.outputs.version }}
         run: |

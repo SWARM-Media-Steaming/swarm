@@ -100,10 +100,7 @@ import app.swarm.tv.app.ui.screens.PlayerScreen
 import app.swarm.tv.app.ui.screens.PlaybackOutageTracker
 import app.swarm.tv.app.ui.screens.PreparingPlaybackScreen
 import app.swarm.tv.app.ui.screens.isServerOfflineLoadError
-import app.swarm.tv.app.ui.screens.playbackErrorContext
-import app.swarm.tv.app.ui.screens.playbackHttpResponseCode
 import app.swarm.tv.app.ui.screens.serverOfflineMediaSourceFactory
-import app.swarm.tv.app.ui.screens.shouldRecoverExpiredPlaybackSession
 import app.swarm.tv.app.ui.screens.SeasonScreen
 import app.swarm.tv.app.ui.screens.resumeEpisode
 import app.swarm.tv.app.ui.screens.ShowShelfScreen
@@ -664,6 +661,9 @@ private fun SwarmApp(
             index > player.currentMediaItemIndex -> {
                 player.seekToDefaultPosition(index)
                 player.playWhenReady = true
+                // Only does anything if the song before it had expired while
+                // paused, which leaves the player stopped.
+                player.prepare()
             }
         }
         while (player.mediaItemCount > 1 && player.currentMediaItemIndex > 0) {
@@ -820,20 +820,20 @@ private fun SwarmApp(
             override fun onPlayerError(error: PlaybackException) {
                 val session = currentMusicSession.value ?: return
                 val activePlayer = player ?: return
-                val responseCode = playbackHttpResponseCode(error)
-                if (!shouldRecoverExpiredPlaybackSession(error.errorCode, responseCode)) return
+                musicIsLoading = false
 
                 // A restarted server accepts the proxy connection again but
                 // cannot restore its old in-memory playback session, so the
                 // first successful request is a 404. Music used to stop here
                 // because only PlayerScreen's video listener renegotiated.
-                musicIsLoading = true
-                val positionSecs = session.positionOffsetSecs + activePlayer.currentPosition.coerceAtLeast(0L) / 1000.0
-                onRecoverExpiredPlaybackSession(
-                    session.sessionId,
-                    positionSecs,
-                    playbackErrorContext(error, activePlayer),
-                )
+                activePlayer.reopenIfExpired(error) { context ->
+                    // The viewer may have skipped to another song meanwhile.
+                    if (currentMusicSession.value?.sessionId != session.sessionId) return@reopenIfExpired
+                    musicIsLoading = true
+                    val positionSecs =
+                        session.positionOffsetSecs + activePlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+                    onRecoverExpiredPlaybackSession(session.sessionId, positionSecs, context)
+                }
             }
         }
         player?.addAnalyticsListener(analyticsListener)

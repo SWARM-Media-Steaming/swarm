@@ -3303,6 +3303,9 @@ class SwarmViewModel(
      * silent for an ordinary idle-expiry 404; an actual outage/reconnect toast
      * is driven by the transport transition tracked above. The 404 is still
      * reported with Media3 context for diagnostics.
+     *
+     * The new session starts playing by itself, so call this only once
+     * playback is wanted (see `reopenIfExpired`).
      */
     fun recoverExpiredPlaybackSession(sessionId: String, positionSecs: Double, context: String? = null) {
         val current = activePlayerSession()?.takeIf { it.sessionId == sessionId } ?: return

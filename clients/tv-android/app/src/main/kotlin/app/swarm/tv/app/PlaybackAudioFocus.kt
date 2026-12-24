@@ -2,10 +2,14 @@ package app.swarm.tv.app
 
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import app.swarm.tv.app.ui.screens.playbackErrorContext
+import app.swarm.tv.app.ui.screens.playbackHttpResponseCode
+import app.swarm.tv.app.ui.screens.shouldRecoverExpiredPlaybackSession
 
 /** The handoff that has music on hold for a preview, if any. */
 private var musicOnHold: MusicPreviewHandoff? = null
@@ -51,6 +55,32 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
         }
     })
     return player
+}
+
+/**
+ * Handles an [error] that means the server no longer knows this stream, which
+ * only a new session can heal. Returns false for any other error.
+ *
+ * The new session starts playing by itself and takes the sound. So [reopen]
+ * runs at once only if this player is meant to be heard now. Otherwise it waits
+ * until the viewer presses play, or the app that borrowed the sound is done.
+ */
+internal fun Player.reopenIfExpired(error: PlaybackException, reopen: (context: String) -> Unit): Boolean {
+    if (!shouldRecoverExpiredPlaybackSession(error.errorCode, playbackHttpResponseCode(error))) return false
+    val context = playbackErrorContext(error, this)
+    fun hasSound() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    if (hasSound()) {
+        reopen(context)
+        return true
+    }
+    addListener(object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (!hasSound()) return
+            removeListener(this)
+            reopen(context)
+        }
+    })
+    return true
 }
 
 /**

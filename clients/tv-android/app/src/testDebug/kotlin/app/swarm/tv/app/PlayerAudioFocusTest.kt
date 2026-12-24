@@ -11,10 +11,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
@@ -32,12 +36,15 @@ import app.swarm.tv.core.peer.SkipSegment
 import app.swarm.tv.core.peer.SkipSegmentKind
 import java.io.Closeable
 import java.io.File
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -85,10 +92,10 @@ class PlayerAudioFocusTest {
             ),
         ).also { players += it; idle() }
 
-    private fun song(): ExoPlayer =
+    private fun song(url: String = soundFile()): ExoPlayer =
         buildMusicPlayer(context).also {
             players += it
-            it.setMediaItem(MediaItem.fromUri(soundFile()))
+            it.setMediaItem(MediaItem.fromUri(url))
             it.playWhenReady = true
             it.prepare()
             idle()
@@ -99,6 +106,26 @@ class PlayerAudioFocusTest {
     /** Also moves Robolectric's clock on, which a player that is loading waits for. */
     private fun waitFor(done: () -> Boolean) =
         compose.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10)); done() }
+
+    /** Moves a screen on by [ms]. The players only notice a failed load once
+     * their own clock moves too, by [playersMs]. */
+    private fun step(ms: Long, playersMs: Long = 0) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(playersMs))
+        compose.mainClock.advanceTimeBy(ms)
+        idle()
+    }
+
+    private fun stepUntil(what: String, playersMs: Long = 0, done: () -> Boolean) {
+        val giveUpAt = System.nanoTime() + 20_000_000_000L
+        while (!done()) {
+            assertTrue(what, System.nanoTime() < giveUpAt)
+            Thread.sleep(5)
+            step(50, playersMs)
+        }
+    }
+
+    private fun shows(tag: String) =
+        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     /** The focus request a player made last; its listener is how the system reaches that player. */
     private fun lastRequest() = audio.lastAudioFocusRequest
@@ -167,13 +194,6 @@ class PlayerAudioFocusTest {
                 }
             }
         }
-        fun step(ms: Long) {
-            idle()
-            compose.mainClock.advanceTimeBy(ms)
-            idle()
-        }
-        fun shows(tag: String) =
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
         listOf(
             Case("credits, permanent", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = false),
@@ -184,12 +204,7 @@ class PlayerAudioFocusTest {
             step(500) // The previous case's screen is gone before this one opens.
             advanced = false
             case = it
-            val giveUpAt = System.nanoTime() + 20_000_000_000L
-            while (!shows(UatTestTags.CONTINUE_OVERLAY)) {
-                assertTrue("${it.label}: no Up next", System.nanoTime() < giveUpAt)
-                Thread.sleep(5)
-                step(50)
-            }
+            stepUntil("${it.label}: no Up next") { shows(UatTestTags.CONTINUE_OVERLAY) }
             val request = lastRequest()
 
             send(it.change, request)
@@ -208,8 +223,87 @@ class PlayerAudioFocusTest {
         }
     }
 
+    @Test
+    fun `an expired stream reopens only when SWARM may be heard`() {
+        val lost = AudioManager.AUDIOFOCUS_LOSS
+        val brief = AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        var episode by mutableStateOf<Pair<String, String>?>(null)
+        var reopened = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            episode?.let { (label, url) ->
+                key(label) { Episode(label, url, resumeSecs = 0.0, creditsAtMs = null, onExpired = { reopened++ }) {} }
+            }
+        }
+
+        listOf(
+            Triple("video, playing", false, null),
+            Triple("video, lost for good", false, lost),
+            Triple("video, brief loss", false, brief),
+            Triple("song, playing", true, null),
+            Triple("song, lost for good", true, lost),
+            Triple("song, brief loss", true, brief),
+        ).forEach { (label, isSong, change) ->
+            reopened = 0
+            val serverIsBack = CountDownLatch(1)
+            val refused = AtomicInteger()
+            // Keeps the stream waiting, as during an outage, then no longer knows it.
+            val url = serve { _, out ->
+                serverIsBack.await()
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                out.flush()
+                refused.incrementAndGet()
+            }
+            val previous = audio.lastAudioFocusRequest
+            var play = {
+                compose.onNodeWithTag(UatTestTags.PAUSE_RESUME_BUTTON, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.OnClick)
+                Unit
+            }
+            if (isSong) {
+                val player = song(url)
+                player.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        player.reopenIfExpired(error) { reopened++ }
+                    }
+                })
+                play = player::play
+            } else {
+                episode = label to url
+            }
+            stepUntil("$label: never asked for the sound") { audio.lastAudioFocusRequest !== previous }
+            val request = lastRequest()
+
+            change?.let { send(it, request) }
+            serverIsBack.countDown()
+            stepUntil("$label: stream still known", playersMs = 10) { refused.get() > 0 }
+            if (change != null) {
+                repeat(50) { Thread.sleep(2); step(100, playersMs = 10) }
+                assertEquals("$label: reopened by itself", 0, reopened)
+                assertTrue("$label: took the sound back", lastRequest() === request)
+                if (change == brief) send(AudioManager.AUDIOFOCUS_GAIN, request) else play()
+            }
+
+            stepUntil("$label: never reopened", playersMs = 10) { reopened > 0 }
+            assertEquals(label, 1, reopened)
+            episode = null
+            step(500)
+        }
+    }
+
     /** Serves [file] but never anything from [sendUpTo] on. */
-    private fun stallingUrl(file: ByteArray, sendUpTo: Int): String {
+    private fun stallingUrl(file: ByteArray, sendUpTo: Int): String = serve { from, out ->
+        out.write(
+            ("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\n" +
+                "Content-Range: bytes $from-${file.size - 1}/${file.size}\r\n" +
+                "Content-Length: ${file.size - from}\r\n\r\n").toByteArray(),
+        )
+        if (from < sendUpTo) out.write(file, from, sendUpTo - from)
+        out.flush()
+    }
+
+    /** A media server; [respond] gets the first byte asked for. */
+    private fun serve(respond: (from: Int, out: OutputStream) -> Unit): String {
         val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).also { servers += it }
         thread(isDaemon = true) {
             while (true) {
@@ -223,15 +317,7 @@ class PlayerAudioFocusTest {
                             Regex("(?i)range: bytes=(\\d+)-.*").matchEntire(line)
                                 ?.let { from = it.groupValues[1].toInt() }
                         }
-                        socket.getOutputStream().apply {
-                            write(
-                                ("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\n" +
-                                    "Content-Range: bytes $from-${file.size - 1}/${file.size}\r\n" +
-                                    "Content-Length: ${file.size - from}\r\n\r\n").toByteArray(),
-                            )
-                            if (from < sendUpTo) write(file, from, sendUpTo - from)
-                            flush()
-                        }
+                        respond(from, socket.getOutputStream())
                     }
                 }
             }
@@ -240,7 +326,14 @@ class PlayerAudioFocusTest {
     }
 
     @androidx.compose.runtime.Composable
-    private fun Episode(id: String, url: String, resumeSecs: Double, creditsAtMs: Long?, onContinue: () -> Unit) {
+    private fun Episode(
+        id: String,
+        url: String,
+        resumeSecs: Double,
+        creditsAtMs: Long?,
+        onExpired: () -> Unit = {},
+        onContinue: () -> Unit,
+    ) {
         PlayerScreen(
             sessionId = id,
             url = url,
@@ -276,7 +369,7 @@ class PlayerAudioFocusTest {
             onPlayRecommendation = {},
             onPreloadNext = {},
             onSeekOutsideBuffer = { _, _ -> },
-            onPlaybackSessionExpired = { _, _ -> },
+            onPlaybackSessionExpired = { _, _ -> onExpired() },
             onServerOffline = {},
             onPlaybackRuntimeError = { _, _ -> },
             onPlaybackBuffering = {},

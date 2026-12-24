@@ -157,6 +157,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.buildWithAudioFocus
+import app.swarm.tv.app.reopenIfExpired
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
 import app.swarm.tv.app.data.episodeNumberLabel
@@ -1573,7 +1574,9 @@ fun PlayerScreen(
             // not caught by, the negotiation-failure path in SwarmViewModel.
             // Playback-triage-worthy either way, so it gets the same report.
             override fun onPlayerError(error: PlaybackException) {
-                val context = playbackErrorContext(error, player)
+                // Nothing is loading any more, so a paused screen must not
+                // look busy while it waits below.
+                isLoading = false
 
                 // Playback URLs name a server-side session that is removed
                 // after five idle minutes. A long pause therefore makes the
@@ -1582,18 +1585,16 @@ fun PlayerScreen(
                 // again can never heal it: negotiate a fresh session at the
                 // absolute playhead instead. Other 404s and all other player
                 // failures retain the normal reporting path below.
-                val responseCode = playbackHttpResponseCode(error)
-                if (shouldRecoverExpiredPlaybackSession(error.errorCode, responseCode)) {
+                val expired = player.reopenIfExpired(error) { context ->
                     isLoading = true
                     val positionSecs = positionOffsetSecs + player.currentPosition.coerceAtLeast(0L) / 1000.0
                     onPlaybackSessionExpired(positionSecs, context)
-                    return
                 }
+                if (expired) return
 
-                isLoading = false
                 onPlaybackRuntimeError(
                     "${error.message ?: "Playback failed"} (${error.errorCodeName})",
-                    context,
+                    playbackErrorContext(error, player),
                 )
             }
         }

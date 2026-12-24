@@ -166,7 +166,9 @@ cross-cancel protection the way QUIC peers do (`resolve_for_client` passes
 - **400** → `MissingPreferences` or similar client-side mistake
 - **404 on a direct-play stream mid-playback** → treat as an **expired session**, not a
   generic error: renegotiate a fresh session at the current absolute position rather than
-  surfacing a hard error to the user (server sessions expire after several idle minutes)
+  surfacing a hard error to the user (server sessions expire after several idle minutes).
+  If playback is paused, or another app has the sound, wait until it resumes: the fresh
+  session starts playing by itself
 - **anything else 4xx/5xx** → surface as a real error, report via `/errors/report`
 
 ## Capability profile

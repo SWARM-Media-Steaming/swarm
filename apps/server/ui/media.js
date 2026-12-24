@@ -60,13 +60,48 @@ function pollMediaProgress(refresh, tabs = ["media"]) {
   }, MEDIA_PROGRESS_POLL_MS);
 }
 
-// This panel deliberately lives outside renderMediaTab(), so browsing,
-// searching, or rebuilding the library never interrupts its updates.
+// The Media progress panels show only while a job is working or needs
+// attention. Disabled, paused and finished (idle) jobs are hidden; Settings
+// keeps showing their status and counts.
+const VISIBLE_JOB_PHASES = new Set([
+  "downloading_model", "verifying_model", "preparing", "transcribing", "finalizing", "analyzing",
+  "error", "waiting_for_media",
+]);
+
+// Never shows 100% while the job still has work: only a model download, one
+// step of the job, may reach it.
+function jobPercentLabel(percent, phase) {
+  const capped = VISIBLE_JOB_PHASES.has(phase) && phase !== "downloading_model" ? Math.min(99, percent) : percent;
+  return `${Math.floor(capped)}%`;
+}
+
+function jobSettingCounts(status) {
+  return `${status.completed || 0} completed · ${status.queued || 0} queued · ${status.failed || 0} failed`;
+}
+
+// A newer refresh supersedes one still in flight, so a stale snapshot cannot
+// bring back a panel that has since been hidden (or hide a resumed one).
+let transcriptionProgressSeq = 0;
+
+// These panels deliberately live outside renderMediaTab(), so browsing,
+// searching, or rebuilding the library never interrupts their updates.
 async function refreshTranscriptionProgress() {
+  const seq = ++transcriptionProgressSeq;
   const fill = document.getElementById("transcriptionProgressFill");
   if (!fill) return;
+  const settingStatus = document.getElementById("localTranscriptionSettingStatus");
+  const settingCounts = document.getElementById("localTranscriptionSettingCounts");
   try {
     const status = await invoke("get_transcription_status");
+    if (seq !== transcriptionProgressSeq) return;
+    if (status.enabled) {
+      settingStatus.textContent = status.message;
+    } else {
+      settingStatus.textContent = status.model_installed
+        ? "Paused. Work done so far is kept."
+        : "Off. Turning it on downloads a 142 MB file the first time.";
+    }
+    settingCounts.textContent = jobSettingCounts(status);
     let percent = 0;
     if (status.phase === "downloading_model" && status.download_total_bytes > 0) {
       percent = status.downloaded_bytes / status.download_total_bytes * 100;
@@ -78,7 +113,7 @@ async function refreshTranscriptionProgress() {
     }
     percent = Math.max(0, Math.min(100, percent));
     fill.style.width = `${percent}%`;
-    document.getElementById("transcriptionProgressPercent").textContent = `${Math.round(percent)}%`;
+    document.getElementById("transcriptionProgressPercent").textContent = jobPercentLabel(percent, status.phase);
     document.getElementById("transcriptionProgressText").textContent = status.message;
 
     let counts = "";
@@ -92,14 +127,21 @@ async function refreshTranscriptionProgress() {
       counts = "Enable in Settings";
     }
     document.getElementById("transcriptionProgressCounts").textContent = counts;
-    document.getElementById("transcriptionProgress").classList.toggle("transcription-progress-active", status.enabled);
+    const panel = document.getElementById("transcriptionProgress");
+    panel.classList.toggle("transcription-progress-active", status.enabled);
+    panel.classList.toggle("d-none", !VISIBLE_JOB_PHASES.has(status.phase));
   } catch (_) {
+    // A failed poll leaves the panel as it was: hidden until a status has
+    // been read, and no flicker over a momentarily busy database.
+    if (seq !== transcriptionProgressSeq) return;
+    settingStatus.textContent = "Unable to load subtitle-generation status.";
+    settingCounts.textContent = "";
     document.getElementById("transcriptionProgressText").textContent = "Subtitle status will appear when the media server is ready.";
     document.getElementById("transcriptionProgressCounts").textContent = "";
   }
 }
 
-pollMediaProgress(refreshTranscriptionProgress);
+pollMediaProgress(refreshTranscriptionProgress, ["media", "settings"]);
 
 // Monotonic guard: a newer refresh started while this one was in flight,
 // so this snapshot predates the displayed state and must not overwrite it
@@ -116,6 +158,7 @@ async function refreshCreditsDetectionProgress() {
     const status = await invoke("get_credits_detection_status");
     if (seq !== creditsDetectionProgressSeq) return;
     settingStatus.textContent = status.message;
+    document.getElementById("localCreditsDetectionSettingCounts").textContent = jobSettingCounts(status);
     const done = (status.completed || 0) + (status.failed || 0);
     const total = done + (status.queued || 0) + (status.analyzing || 0);
     let percent = 0;
@@ -127,7 +170,7 @@ async function refreshCreditsDetectionProgress() {
     }
     percent = Math.max(0, Math.min(100, percent));
     fill.style.width = `${percent}%`;
-    document.getElementById("creditsDetectionProgressPercent").textContent = `${Math.round(percent)}%`;
+    document.getElementById("creditsDetectionProgressPercent").textContent = jobPercentLabel(percent, status.phase);
     document.getElementById("creditsDetectionProgressText").textContent = status.message || "";
     let counts = "";
     if (status.current_title) {
@@ -139,11 +182,14 @@ async function refreshCreditsDetectionProgress() {
       counts = `${counts}${counts ? " · " : ""}${status.agreed}/${status.compared} agree with TheIntroDB`;
     }
     document.getElementById("creditsDetectionProgressCounts").textContent = counts;
-    document.getElementById("creditsDetectionProgress").classList.toggle("transcription-progress-active", status.phase === "analyzing");
+    const panel = document.getElementById("creditsDetectionProgress");
+    panel.classList.toggle("transcription-progress-active", status.phase === "analyzing");
+    panel.classList.toggle("d-none", !VISIBLE_JOB_PHASES.has(status.phase));
   } catch (_) {
     if (seq !== creditsDetectionProgressSeq) return;
     const message = "Credits detection status will appear when the media server is ready.";
     settingStatus.textContent = message;
+    document.getElementById("localCreditsDetectionSettingCounts").textContent = "";
     document.getElementById("creditsDetectionProgressText").textContent = message;
     document.getElementById("creditsDetectionProgressCounts").textContent = "";
   }

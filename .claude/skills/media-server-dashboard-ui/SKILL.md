@@ -253,16 +253,22 @@ container whose `.innerHTML` is rebuilt by search, filters, or navigation.
 
 `media.js` polls `get_transcription_status` and `get_credits_detection_status`
 through `pollMediaProgress` every 2s while a tab that displays the status and
-the window are visible, and only after the previous poll finishes. Media shows
-both workers. Settings also shows the credits status next to its toggle. A fixed 1s
+the window are visible, and only after the previous poll finishes. Media and
+Settings both show both workers. A fixed 1s
 timer with no in-flight guard piled requests onto a backed-up server database
 (Dec 2026); use the same helper for any new progress poll. Opening the tab
 refreshes immediately, so nothing waits for the first tick. The poll updates
 only text, width, and active classes. Its catch is deliberately silent because
 a background poll must not produce a toast on every tick during startup or a
 transient IPC failure. User-initiated operations still toast every failure.
-Represent disabled, download, verify, transcribe, playback-paused, idle, and
-failed states in the same always-present panel. Combine durable checkpoint
+A Media panel is shown only while its job is working or needs attention
+(`VISIBLE_JOB_PHASES` in `media.js`): disabled, paused (scan or streaming) and
+finished (`idle`, even with failed items) panels are hidden with `.d-none`
+(issue #678). Panels start hidden in the markup, a failed read never reveals
+one, and polling continues while hidden. A new phase must be added to that set
+to be visible. Show less than 100% while work remains (a model download alone
+may reach it). Settings → Subtitles & credits is where each job's status and
+completed/queued/failed counts are always available. Combine durable checkpoint
 counts with native in-section progress so the bar keeps moving during one
 expensive checkpoint.
 

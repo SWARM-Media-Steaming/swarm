@@ -3890,6 +3890,99 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=confirming the email makes",
+        "tests/adversarial/issue_594_passkeys.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-594-confirmed-email-offers-passkey",
+      "name": "Issue #594 Confirming the email makes the passkey panel offer creation",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_594_passkeys.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/stun-server/tests/browser/package-lock.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=stay out of the log",
+        "tests/adversarial/issue_594_passkeys.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-594-passkey-log-secrecy",
+      "name": "Issue #594 Challenges and credential data stay out of the log",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_594_passkeys.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/stun-server/tests/browser/package-lock.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=honours the address block",
+        "tests/adversarial/issue_594_passkeys.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-594-passkey-sign-in-refusals",
+      "name": "Issue #594 Passkey sign-in honours the address block and refuses managed accounts",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_594_passkeys.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/stun-server/tests/browser/package-lock.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

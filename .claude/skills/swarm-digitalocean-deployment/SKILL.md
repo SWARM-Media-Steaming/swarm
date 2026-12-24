@@ -17,6 +17,14 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   Applications. The DigitalOcean Terraform root is the only active root.
   The old AWS and Oracle root is archived under `deploy/archive/aws-terraform`
   and must not be applied.
+- A deploy must not take STUN offline. Read "Deploys keep STUN online" in the
+  runbook before changing the STUN Dockerfile, chart, or deploy workflows. The
+  Dockerfile's `COPY` lines decide when STUN restarts, so keep them narrow and
+  add a line for every new workspace member or STUN dependency. Keep one
+  replica, a rolling update, and no `ReadWriteOnce` volume. Migrations must
+  work with the previous version still running
+  ([rule](../../../apps/stun-server/migrations/README.md)). Keep the tests in
+  `deploy/scripts/tests` passing (needs PyYAML, Helm and jq).
 - `swarm-media.tv` uses the existing Chomp ingress and cert-manager.
   `stun.swarm-media.tv` uses a separate regional network load balancer with
   HTTPS and WSS on TCP 443 and UDP reflection on 9443 and 3478. The reflector

@@ -3983,6 +3983,32 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/test_issue_666_availability_blip.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-666-availability-blip",
+      "name": "Issue #666 One failed answer does not switch off the rollout availability check",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/test_issue_666_availability_blip.py",
+          "deploy/scripts/watch-availability.py"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ]
 }

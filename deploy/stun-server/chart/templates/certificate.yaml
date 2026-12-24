@@ -1,0 +1,18 @@
+# The HTTPS certificate lives in a Secret that every pod can mount, so two pods
+# can overlap on any node and a deploy never requests a new one. cert-manager
+# renews it; its HTTP-01 challenge reaches it through this pod's Caddy.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: swarm-stun-tls
+spec:
+  secretName: swarm-stun-tls
+  dnsNames:
+    - {{ required "host is required" .Values.host | quote }}
+  issuerRef:
+    kind: ClusterIssuer
+    name: {{ .Values.tls.clusterIssuer | quote }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always

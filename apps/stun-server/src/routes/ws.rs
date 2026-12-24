@@ -13,13 +13,14 @@ use crate::db::now;
 use crate::routes::swarms::parse_device_type;
 use crate::security::new_id;
 use crate::state::SharedState;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::response::IntoResponse;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use swarm_core::signal::{SignalMessage, StreamingStatus};
 use swarm_core::PROTOCOL_VERSION;
+use tokio::sync::watch;
 
 /// Largest signaling frame accepted. Real frames (hello, presence, a
 /// hole-punch payload) are a few hundred bytes; the cap keeps one session from
@@ -88,6 +89,26 @@ async fn send(socket: &mut WebSocket, message: &SignalMessage) -> bool {
     socket.send(to_frame(message)).await.is_ok()
 }
 
+async fn stopping(shutdown: &mut watch::Receiver<bool>) {
+    // An error means the hub is gone, which is also the end of the session.
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+/// Tell the client the server is restarting, so it reconnects at once, and
+/// give it a moment to answer before the connection is dropped.
+async fn close_for_restart(mut socket: WebSocket) {
+    let frame = CloseFrame {
+        code: close_code::RESTART,
+        reason: "server restarting".into(),
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        if socket.send(Message::Close(Some(frame))).await.is_ok() {
+            while let Some(Ok(_)) = socket.recv().await {}
+        }
+    })
+    .await;
+}
+
 /// Apply the same policy in both directions for presence and direct signals.
 /// Even a stale regular membership cannot grant a demo device a private peer.
 async fn peers(
@@ -140,8 +161,13 @@ async fn broadcast_presence(
 }
 
 async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
+    let mut shutdown = state.hub.shutdown_signal();
     // --- Handshake: first frame must be a valid hello within 10s. ---
-    let hello = tokio::time::timeout(std::time::Duration::from_secs(10), socket.recv()).await;
+    let hello = tokio::select! {
+        biased;
+        () = stopping(&mut shutdown) => return close_for_restart(socket).await,
+        hello = tokio::time::timeout(std::time::Duration::from_secs(10), socket.recv()) => hello,
+    };
     let Ok(Some(Ok(Message::Text(text)))) = hello else {
         return;
     };
@@ -214,8 +240,13 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
 
     // --- Main loop: fan hub messages out, route socket messages in. ---
     let mut budget = FrameBudget::new(std::time::Instant::now());
+    let mut restarting = false;
     loop {
         tokio::select! {
+            () = stopping(&mut shutdown) => {
+                restarting = true;
+                break;
+            }
             outbound = inbox.recv() => {
                 match outbound {
                     // Channel closed means a newer connection replaced us.
@@ -282,13 +313,20 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
     }
 
     state.hub.disconnect(&device_id, &session_id);
+    if restarting {
+        close_for_restart(socket).await;
+    }
     let _ = sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2")
         .bind(now())
         .bind(&device_id)
         .execute(&state.db)
         .await;
     tracing::debug!("signaling session closed");
-    broadcast_presence(&state, &device_id, device_type, false, None).await;
+    // On shutdown every session is closing and clients reconnect, so telling
+    // swarm-mates this device went offline would only be misleading.
+    if !restarting {
+        broadcast_presence(&state, &device_id, device_type, false, None).await;
+    }
 }
 
 #[cfg(test)]

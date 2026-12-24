@@ -4,8 +4,16 @@ metadata:
   name: swarm-stun
 spec:
   replicas: 1
+  # The old pod keeps serving until the new one is ready. Live sessions are in
+  # memory, so there is only ever one pod outside of a rollout.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  # Time for the load balancer to start using the new pod's node before the old
+  # pod is told to leave.
+  minReadySeconds: 10
   selector:
     matchLabels:
       app.kubernetes.io/name: swarm-stun
@@ -17,6 +25,7 @@ spec:
         checksum/caddy: {{ include (print $.Template.BasePath "/caddy.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       imagePullSecrets:
         - name: ghcr-pull
       securityContext:
@@ -92,6 +101,13 @@ spec:
             - secretRef:
                 name: swarm-stun-smtp
                 optional: true
+          # Keep serving while the load balancer and the cluster move new
+          # connections to the new pod. Only then does SIGTERM close the
+          # WebSocket sessions, so clients reconnect to the new pod.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "10"]
           ports:
             - name: reflector
               containerPort: 9443
@@ -115,8 +131,6 @@ spec:
             limits:
               memory: 512Mi
           volumeMounts:
-            - name: state
-              mountPath: /state
             - name: stun-tmp
               mountPath: /tmp
             {{- if .Values.platform.enabled }}
@@ -127,9 +141,15 @@ spec:
         - name: caddy
           image: caddy:2-alpine
           securityContext: *restricted
+          command: [sh, /etc/caddy/run.sh]
           env:
             - name: XDG_DATA_HOME
-              value: /state
+              value: /config/data
+          # Outlives the server's preStop so its close frames get through.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "13"]
           ports:
             - name: http
               containerPort: 80
@@ -145,17 +165,20 @@ spec:
             limits:
               memory: 256Mi
           volumeMounts:
-            - name: state
-              mountPath: /state
+            - name: tls
+              mountPath: /certs
+              readOnly: true
             - name: caddy-config
               mountPath: /config
             - name: caddyfile
               mountPath: /etc/caddy
               readOnly: true
       volumes:
-        - name: state
-          persistentVolumeClaim:
-            claimName: swarm-stun-data
+        - name: tls
+          secret:
+            secretName: swarm-stun-tls
+            optional: true
+            defaultMode: 0440
         - name: caddyfile
           configMap:
             name: swarm-stun-caddy

@@ -913,7 +913,7 @@ fun PlayerScreen(
     onShowSeasons: (() -> Unit)? = null,
     /** Keeps a renegotiation paused, for a stream that expired after the HDMI
      * output was removed and before the viewer pressed play (#692). */
-    onHoldPendingPlayback: () -> Unit = {},
+    onHoldPendingPlayback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audioLanguagePreferences = remember(context) {
@@ -1586,7 +1586,7 @@ fun PlayerScreen(
                     isLoading = true
                     val positionSecs = positionOffsetSecs + player.currentPosition.coerceAtLeast(0L) / 1000.0
                     onPlaybackSessionExpired(positionSecs, context)
-                    if (pausedForHdmi && !player.playWhenReady) onHoldPendingPlayback()
+                    if (pausedForHdmi && !player.playWhenReady) onHoldPendingPlayback?.invoke()
                     return
                 }
 

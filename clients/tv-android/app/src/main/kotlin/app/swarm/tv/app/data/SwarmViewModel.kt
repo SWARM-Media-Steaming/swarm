@@ -3189,7 +3189,7 @@ class SwarmViewModel(
                 recommendations = recommendations,
                 // A Resume press on the PreparingPlayback cover cancels the
                 // "open paused" behavior so the stream just starts (#122).
-                startPaused = (startPaused || holdPlaybackRequested) && !preparingResumeRequested,
+                startPaused = startPaused && !preparingResumeRequested || holdPlaybackRequested,
                 musicQueueId = if (entry.entry.kind == MediaKind.TRACK) {
                     continueMusicQueueId ?: UUID.randomUUID().toString()
                 } else {
@@ -3795,6 +3795,7 @@ class SwarmViewModel(
         val current = _state.value as? UiState.PreparingPlayback ?: return
         if (!current.startPaused || current.resumeRequested) return
         preparingResumeRequested = true
+        holdPlaybackRequested = false
         val prepared = current.prepared
         if (prepared != null) {
             // Resume is when this Continue Watching asset is initially played.

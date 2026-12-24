@@ -202,13 +202,16 @@ class CertificateMoveTests(unittest.TestCase):
 
 class AvailabilityMonitorTests(unittest.TestCase):
     def test_reports_the_longest_outage_and_fails_over_the_limit(self):
-        down = threading.Event()
+        failing, blips, demo_on = set(), set(), threading.Event()
 
         class Service(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(503 if down.is_set() else 200)
+                failed = self.path in failing or self.path in blips
+                blips.discard(self.path)
+                self.send_response(503 if failed else 200)
                 self.end_headers()
-                self.wfile.write(b"ok" if self.path == "/health" else b'{"available": true}')
+                available = json.dumps({"available": demo_on.is_set()}).encode()
+                self.wfile.write(b"ok" if self.path == "/health" else available)
 
             def log_message(self, *args):
                 pass
@@ -218,12 +221,28 @@ class AvailabilityMonitorTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         script = str(SCRIPTS / "watch-availability.py")
-        cases = (("no outage", 0.0, True, 0), ("long outage", 1.5, True, 1), ("never recovers", 1.5, False, 1))
-        for name, outage, recovers, code in cases:
+        health, demo = "/health", "/api/v1/demo"
+        both = {health, demo}
+        cases = (
+            # label, paths whose first answer fails, paths down beforehand,
+            # what breaks during the rollout, recovers, report exit code
+            ("no outage", (), (), (), True, 0),
+            ("long outage", (), (), both, True, 1),
+            ("never recovers", (), (), both, False, 1),
+            ("one failed health answer first", {health}, (), both, True, 1),
+            ("one failed demo answer first, then the demo is off", {demo}, (), "demo off", True, 1),
+            ("demo already down, health breaks", (), {demo}, {health}, True, 1),
+            ("everything already down", (), both, (), True, 0),
+        )
+        for name, first, before, outage, recovers, code in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as state:
-                down.clear()
+                demo_on.set()
+                failing.clear()
+                failing.update(before)
+                blips.clear()
+                blips.update(first)
                 watcher = subprocess.Popen(
-                    [sys.executable, script, "watch", state, "--demo", "--interval", "0.1",
+                    [sys.executable, script, "watch", state, "--demo", "--interval", "0.1", "--settle", "1",
                      "--base-url", f"http://127.0.0.1:{server.server_port}"])
                 self.addCleanup(watcher.kill)
                 deadline = time.monotonic() + 10
@@ -231,17 +250,21 @@ class AvailabilityMonitorTests(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.05)
                 if outage:
-                    down.set()
-                    time.sleep(outage)
+                    if outage == "demo off":
+                        demo_on.clear()
+                    else:
+                        failing.update(outage)
+                    time.sleep(1.5)
                     if recovers:
-                        down.clear()
+                        demo_on.set()
+                        failing.clear()
                         time.sleep(0.5)
                 summary = Path(state, "summary")
                 report = subprocess.run([sys.executable, script, "report", state, "--limit", "1"],
                                         env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(report.returncode, code, report.stdout)
-                self.assertIn("Longest gap", summary.read_text())
+                self.assertEqual("Longest gap" in summary.read_text(), before != both)
                 watcher.wait(timeout=10)
 
 

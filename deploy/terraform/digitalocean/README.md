@@ -112,7 +112,9 @@ self-signed certificate until the first one is issued.
 
 **Measured gap.** The workflow polls `/health` and `/api/v1/demo` over public
 HTTPS during the rollout, writes the longest gap to the run summary and fails
-when it is over 10 seconds.
+when it is over 10 seconds. An address that gives no good answer for 10 seconds
+before the rollout starts, as on a new installation, is reported as not
+measured.
 
 For remote pairing, the desktop release workflow sets `SWARM_RENDEZVOUS_URL`.
 Use that same URL for Fire TV Appstore builds using the build environment or

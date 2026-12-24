@@ -160,7 +160,7 @@ const INFO_TOPICS = {
   },
   "local-credits": {
     icon: "bi-skip-end-fill", title: "End credits",
-    body: "SWARM finds where the end credits start in each episode, so your TV can offer the next episode on time. It runs on this computer and pauses while you stream or scan. Turn it off any time; what it has found is kept. You can follow its progress on the Media page.",
+    body: "SWARM finds where the end credits start in each episode, so your TV can offer the next episode on time. It runs on this computer and pauses while you stream or scan. Turn it off any time; what it has found is kept. The Media page shows its progress while it is working; Settings always shows its status.",
   },
   "local-subtitles": {
     icon: "bi-badge-cc-fill", title: "Whisper subtitles",

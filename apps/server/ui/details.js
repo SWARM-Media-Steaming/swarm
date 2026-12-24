@@ -324,19 +324,7 @@ async function refreshTranscriptionSetting() {
   document.getElementById("localTranscriptionEnabledCheck").checked = settings.local_transcription_enabled;
   document.getElementById("transcriptionPauseWhileStreamingCheck").checked = settings.transcription_pause_while_streaming;
   document.getElementById("transcriptionSkipIfSubtitlesExistCheck").checked = settings.transcription_skip_if_subtitles_exist;
-  const statusEl = document.getElementById("localTranscriptionSettingStatus");
-  try {
-    const status = await invoke("get_transcription_status");
-    if (!settings.local_transcription_enabled) {
-      statusEl.textContent = status.model_installed
-        ? "Paused. Work done so far is kept."
-        : "Off. Turning it on downloads a 142 MB file the first time.";
-    } else {
-      statusEl.textContent = status.message;
-    }
-  } catch (err) {
-    statusEl.textContent = "Unable to load subtitle-generation status.";
-  }
+  await refreshTranscriptionProgress();
 }
 
 let creditsSettingSaving = false;
@@ -390,7 +378,7 @@ document.getElementById("localTranscriptionEnabledCheck").addEventListener("chan
     } else {
       showToast("Local subtitle generation paused. Progress has been saved.", "success");
     }
-    await Promise.all([refreshTranscriptionSetting(), refreshTranscriptionProgress()]);
+    await refreshTranscriptionSetting();
   } catch (err) {
     event.currentTarget.checked = !enabled;
     showToast(String(err), "error");

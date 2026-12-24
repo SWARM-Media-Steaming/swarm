@@ -98,7 +98,7 @@ The job analyzes only the last 10 minutes (`blackdetect` and `silencedetect` via
 
 ffmpeg writes the input file name, container and stream tags, and chapter titles to the same stderr that carries the `blackdetect`/`silencedetect` results, so treat that log as untrusted media data. `parse_blackdetect` and `parse_silencedetect` read only lines that start with the filter's own `[<filter> @ <address>]` or `[Parsed_<filter>_<n> @ <address>]` prefix, and parse the expected fields in order. Never go back to "line contains `black_start`". A tag such as `title=black_start:1 black_end:9` would plant a credits marker. Apply the same rule to any new ffmpeg or ffprobe log you parse in a worker.
 
-The Media progress panel stays outside the library re-render. Both it and the Settings status line use `get_credits_detection_status`, refreshed every two seconds when either tab is visible. The `local-credits` info topic explains pausing and resuming. The Media detail checklist shows the marker source.
+The Media progress panel stays outside the library re-render and is hidden while the job is disabled, paused or finished. Both it and the Settings status line use `get_credits_detection_status`, refreshed every two seconds when either tab is visible. The `local-credits` info topic explains pausing and resuming. The Media detail checklist shows the marker source.
 
 ## Install optional models safely
 
@@ -134,8 +134,9 @@ On the dashboard:
   `INFO_TOPICS` modal; enabling must explicitly say the model downloads
   automatically;
 - keep progress markup outside any library `.innerHTML` re-render;
-- show the progress panel even while disabled, and poll status silently in the
-  background (one second is appropriate for active progress);
+- show the Media panel only while the job is working or needs attention (hide
+  it when disabled, paused or finished; Settings keeps status and counts), and
+  poll status silently with `pollMediaProgress`, even while the panel is hidden;
 - combine checkpoint totals with the current native callback percentage so
   the bar does not freeze during a long section;
 - make the panel sticky only within the Media card so it remains visible while

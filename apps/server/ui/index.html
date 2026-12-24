@@ -386,6 +386,7 @@
             <div class="setting-copy">
               <div class="setting-name" id="localTranscriptionName">Make subtitles with Whisper</div>
               <p id="localTranscriptionSettingStatus" class="setting-desc">Loading subtitle settings…</p>
+              <p id="localTranscriptionSettingCounts" class="setting-desc"></p>
             </div>
             <div class="setting-control">
               <label class="checkbox-label setting-switch"><input type="checkbox" id="localTranscriptionEnabledCheck" aria-labelledby="localTranscriptionName" aria-describedby="localTranscriptionSettingStatus"></label>
@@ -438,6 +439,7 @@
           <div class="setting-copy">
             <div class="setting-name" id="localCreditsDetectionName">Find end credits</div>
             <p id="localCreditsDetectionSettingStatus" class="setting-desc">Loading…</p>
+            <p id="localCreditsDetectionSettingCounts" class="setting-desc"></p>
           </div>
           <div class="setting-control">
             <label class="checkbox-label setting-switch"><input type="checkbox" id="localCreditsDetectionEnabledCheck" aria-labelledby="localCreditsDetectionName" aria-describedby="localCreditsDetectionSettingStatus" disabled></label>
@@ -658,7 +660,7 @@
           <button id="maintainLibraryBtn" class="primary-button"><i class="bi bi-arrow-repeat"></i>Scan and update library</button>
         </div>
       </div>
-      <div id="transcriptionProgress" class="transcription-progress" aria-live="polite">
+      <div id="transcriptionProgress" class="transcription-progress d-none" aria-live="polite">
         <div class="transcription-progress-head">
           <span><i class="bi bi-badge-cc-fill"></i> Local subtitle generation</span>
           <span id="transcriptionProgressPercent" class="muted">0%</span>
@@ -669,7 +671,7 @@
           <span id="transcriptionProgressCounts" class="muted"></span>
         </div>
       </div>
-      <div id="creditsDetectionProgress" class="transcription-progress" aria-live="polite">
+      <div id="creditsDetectionProgress" class="transcription-progress d-none" aria-live="polite">
         <div class="transcription-progress-head">
           <span class="info-trigger" data-info="local-credits" tabindex="0" role="button"><i class="bi bi-skip-end-fill heading-icon"></i> End credits detection <i class="bi bi-info-circle info-affordance"></i></span>
           <span id="creditsDetectionProgressPercent" class="muted">0%</span>

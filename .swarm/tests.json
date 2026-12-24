@@ -4076,6 +4076,33 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "bash",
+        "-c",
+        "set -e; d=target/adversarial-ui-node; [ -d \"$d/node_modules/jsdom\" ] || npm install --prefix \"$d\" --no-audit --no-fund jsdom@25 >&2; NODE_PATH=\"$PWD/$d/node_modules\" node --test tests/adversarial/issue-678/panels_before_status.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-678-panels-before-status",
+      "name": "Adversarial: issue #678 job panels stay hidden until a status is read",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "bash",
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue-678/panels_before_status.test.js"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
     }
   ]
 }

@@ -4206,6 +4206,74 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.PreviewFocusTest.music paused for a preview waits while another app briefly has the sound"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-brief-loss-during-preview",
+      "name": "Adversarial: Fire TV music paused for a preview waits out a brief audio focus loss",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/init.gradle",
+          "tests/adversarial/issue-691/src/PreviewFocusTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.PreviewFocusTest.a preview with no sound never asks for focus"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-silent-preview",
+      "name": "Adversarial: Fire TV preview with no sound leaves audio focus alone",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/init.gradle",
+          "tests/adversarial/issue-691/src/PreviewFocusTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
     }
   ]
 }

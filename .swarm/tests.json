@@ -2561,7 +2561,6 @@
           "clients/tv-roku/package-lock.json",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.xml",
-          "clients/tv-roku/src/source/Http.bs",
           "clients/tv-roku/src/source/SkipSegments.bs",
           "clients/tv-roku/src/source/CatalogGrouping.bs"
         ],

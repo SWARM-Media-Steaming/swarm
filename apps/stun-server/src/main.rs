@@ -38,13 +38,14 @@ async fn main() {
     // See swarm-server's main.rs for why this is explicit rather than left
     // to tracing-subscriber's own (unreliable-in-practice) auto-detection.
     use std::io::IsTerminal;
-    tracing_subscriber::fmt()
-        .with_ansi(std::io::stdout().is_terminal())
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
-        .init();
+    use tracing_subscriber::util::SubscriberInitExt;
+    stun_server::logging::subscriber(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "info,sqlx=warn".into()),
+        std::io::stdout().is_terminal(),
+        std::io::stdout,
+    )
+    .init();
 
     if std::env::args().any(|arg| arg == "--migrate-postgres") {
         let url = std::env::var("SWARM_POSTGRES_MIGRATION_URL")
@@ -124,7 +125,13 @@ async fn main() {
         None
     };
     routes::platform::spawn_maintenance(telemetry_db.clone());
-    let router = routes::build_router_with_telemetry(state, static_dir.as_deref(), telemetry_db);
+    let passkeys = stun_server::config::PasskeyConfig::from_env(&state.config.public_url);
+    let router = routes::build_router_with_passkeys(
+        state,
+        static_dir.as_deref(),
+        telemetry_db,
+        passkeys.as_ref(),
+    );
     let router = if std::env::var("SWARM_TRUST_LOOPBACK_PROXY").as_deref() == Ok("true") {
         assert!(
             bind.ip().is_loopback(),

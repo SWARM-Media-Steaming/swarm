@@ -50,6 +50,11 @@
             <button type="button" aria-pressed="true" data-auth-mode="login">Sign in</button>
             <button type="button" aria-pressed="false" data-auth-mode="register">Create account</button>
           </div>
+          <div class="sso" id="passkey-login" hidden>
+            <button type="button" class="button secondary" id="passkey-signin">
+              <span class="sso-mark" aria-hidden="true"><svg class="key-mark" viewBox="0 0 24 24" width="16" height="16"><circle cx="8" cy="12" r="4.5" /><path d="M12.5 12H21v3.5M17 12v3" /></svg></span>
+              Sign in with a passkey</button>
+          </div>
           <div class="sso" id="sso-buttons"></div>
           <div class="divider" id="sso-divider" hidden>OR WITH EMAIL</div>
           <form id="auth-form" novalidate>
@@ -159,6 +164,17 @@
             <div class="panel">
               <div class="panel-head"><div><h3>Sign-in methods</h3><p class="subtle">Link a provider to sign in without a password.</p></div></div>
               <div id="account-providers" class="list"></div>
+            </div>
+            <div class="panel" id="passkeys-panel" hidden>
+              <div class="panel-head">
+                <div><h3>Passkeys</h3><p class="subtle">Sign in with your face, fingerprint, or screen lock. No password needed.</p></div>
+                <button type="button" class="button small primary" id="passkey-create" hidden>Create a passkey</button>
+              </div>
+              <div class="banner" id="passkey-verify" hidden>
+                <span>Confirm your email address to create a passkey.</span>
+                <button type="button" class="button small secondary" id="passkey-resend-verify">Resend email</button>
+              </div>
+              <div id="account-passkeys" class="list"></div>
             </div>
             <div class="panel">
               <div class="panel-head"><h3 id="password-title">Change password</h3></div>

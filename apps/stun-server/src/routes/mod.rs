@@ -7,10 +7,13 @@ pub mod desktop;
 pub mod devices;
 pub mod managed;
 pub mod oauth;
+pub mod passkeys;
 pub mod platform;
 pub mod swarms;
 pub mod ws;
 
+use crate::config::PasskeyConfig;
+use crate::passkeys::Passkeys;
 use crate::state::SharedState;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
@@ -29,6 +32,8 @@ use utoipa::{Modify, OpenApi};
         auth::register, auth::login, auth::logout, auth::session, auth::change_password,
         auth::verify_email, auth::request_reset, auth::reset_password,
         auth::resend_verification, auth::providers,
+        passkeys::register_start, passkeys::register_finish, passkeys::list, passkeys::remove,
+        passkeys::login_start, passkeys::login_finish,
         desktop::start, desktop::token, desktop::whoami, desktop::logout, desktop::move_proof,
         swarms::list, swarms::create, swarms::delete, swarms::create_code, swarms::devices, swarms::leave,
         devices::register, devices::join_swarm, devices::my_devices, devices::revoke, devices::patch_metadata,
@@ -59,6 +64,7 @@ use utoipa::{Modify, OpenApi};
     modifiers(&SecuritySchemes),
     tags(
         (name = "auth", description = "Account registration and sessions (browser, cookie auth)"),
+        (name = "passkeys", description = "Passkey sign-in and the signed-in account's passkeys"),
         (name = "swarms", description = "Swarm management and rosters"),
         (name = "devices", description = "Device registration and management"),
         (name = "managed swarms", description = "Media-server-owned automatic swarms"),
@@ -92,10 +98,24 @@ pub fn build_router(state: SharedState, static_dir: Option<&str>) -> Router {
     build_router_with_telemetry(state, static_dir, telemetry)
 }
 
+/// Passkeys use the public URL's host as their domain, and are off when that
+/// cannot work (an IP address, or plain HTTP other than localhost).
 pub fn build_router_with_telemetry(
     state: SharedState,
     static_dir: Option<&str>,
     telemetry: sqlx::PgPool,
+) -> Router {
+    let passkeys = PasskeyConfig::resolve(&state.config.public_url, None);
+    build_router_with_passkeys(state, static_dir, telemetry, passkeys.as_ref())
+}
+
+/// The full router, with the passkey relying party given explicitly
+/// (`SWARM_PASSKEY_RP_ID` in production). `None` turns passkeys off.
+pub fn build_router_with_passkeys(
+    state: SharedState,
+    static_dir: Option<&str>,
+    telemetry: sqlx::PgPool,
+    passkeys: Option<&PasskeyConfig>,
 ) -> Router {
     let platform = platform::router(state.clone(), telemetry);
     let api = Router::new()
@@ -113,6 +133,12 @@ pub fn build_router_with_telemetry(
         .route("/oauth/{provider}/start", get(oauth::start))
         .route("/oauth/{provider}/callback", get(oauth::callback))
         .route("/me/providers/{provider}", delete(auth::unlink_provider))
+        .route("/auth/passkey/start", post(passkeys::login_start))
+        .route("/auth/passkey/finish", post(passkeys::login_finish))
+        .route("/me/passkeys", get(passkeys::list))
+        .route("/me/passkeys/start", post(passkeys::register_start))
+        .route("/me/passkeys/finish", post(passkeys::register_finish))
+        .route("/me/passkeys/{id}", delete(passkeys::remove))
         .route("/me/desktop-sessions", get(desktop::my_sessions))
         .route("/me/desktop-sessions/{id}", delete(desktop::revoke_my_session))
         .route("/desktop-auth/start", post(desktop::start))
@@ -167,7 +193,8 @@ pub fn build_router_with_telemetry(
         )
         .route("/demo", get(demo::availability))
         .route("/demo/join", post(demo::join))
-        .route("/ws", get(ws::upgrade));
+        .route("/ws", get(ws::upgrade))
+        .layer(axum::Extension(Passkeys::new(passkeys)));
 
     let mut router = Router::new()
         .nest("/api/v1", api)

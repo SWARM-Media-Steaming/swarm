@@ -92,6 +92,71 @@ impl DemoConfig {
     }
 }
 
+/// Passkey (WebAuthn) relying party: the domain passkeys are bound to and the
+/// one origin they are accepted from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasskeyConfig {
+    /// `SWARM_PASSKEY_RP_ID`, or the host of the public URL. Changing it later
+    /// makes every existing passkey unusable.
+    pub rp_id: String,
+    /// The public URL's origin. Other subdomains of the RP ID are not accepted.
+    pub origin: url::Url,
+}
+
+impl PasskeyConfig {
+    /// `None` when passkeys cannot work with these settings, which turns the
+    /// feature off instead of stopping the service. Browsers only offer
+    /// passkeys on HTTPS (or `http://localhost`), never for an IP address,
+    /// and only for an RP ID that is the page's host or a parent domain of it.
+    pub fn resolve(public_url: &str, rp_id: Option<&str>) -> Option<Self> {
+        let url = url::Url::parse(public_url.trim()).ok()?;
+        // `domain()` is `None` for an IP address.
+        let host = url.domain()?.trim_end_matches('.').to_ascii_lowercase();
+        let secure = url.scheme() == "https" || (url.scheme() == "http" && host == "localhost");
+        if !secure {
+            return None;
+        }
+        let rp_id = match rp_id.map(str::trim).filter(|raw| !raw.is_empty()) {
+            Some(raw) => raw.to_ascii_lowercase(),
+            None => host.clone(),
+        };
+        let well_formed = rp_id.len() <= 253
+            && rp_id.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        // An all-numeric last label is an IP address, not a domain; a bare
+        // label other than localhost is a whole top-level domain.
+        let is_domain = rp_id == "localhost"
+            || (rp_id.contains('.')
+                && rp_id
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|tld| !tld.bytes().all(|b| b.is_ascii_digit())));
+        let covers_host = host == rp_id || host.ends_with(&format!(".{rp_id}"));
+        if !(well_formed && is_domain && covers_host) {
+            return None;
+        }
+        let origin = url::Url::parse(&url.origin().ascii_serialization()).ok()?;
+        Some(Self { rp_id, origin })
+    }
+
+    pub fn from_env(public_url: &str) -> Option<Self> {
+        let rp_id = std::env::var("SWARM_PASSKEY_RP_ID").ok();
+        let config = Self::resolve(public_url, rp_id.as_deref());
+        if config.is_none() {
+            tracing::warn!(
+                "passkeys are off: SWARM_PUBLIC_URL must be HTTPS (or http://localhost) on a domain name, \
+                 and SWARM_PASSKEY_RP_ID must be that host or a parent domain of it"
+            );
+        }
+        config
+    }
+}
+
 pub const DEFAULT_ADMIN_EMAILS: &[&str] = &["mr_jerrodh@hotmail.com"];
 
 pub fn parse_admin_emails(raw: &str) -> Vec<String> {
@@ -201,6 +266,30 @@ mod tests {
             let demo = DemoConfig::parse(raw, None);
             assert_eq!(demo.swarm_id, None);
             assert_eq!(demo.max_members, 500);
+        }
+    }
+
+    #[test]
+    fn passkey_relying_party_is_resolved_or_turned_off() {
+        let rp = |url, id| PasskeyConfig::resolve(url, id).map(|c| (c.rp_id, c.origin.to_string()));
+        let on = |id: &str, origin: &str| Some((id.to_string(), origin.to_string()));
+        for (label, url, id, expected) in [
+            ("defaults to the host", "https://stun.swarm-media.tv", None, on("stun.swarm-media.tv", "https://stun.swarm-media.tv/")),
+            ("parent domain", "https://stun.swarm-media.tv/", Some(" Swarm-Media.tv "), on("swarm-media.tv", "https://stun.swarm-media.tv/")),
+            ("empty falls back", "https://stun.swarm-media.tv", Some(""), on("stun.swarm-media.tv", "https://stun.swarm-media.tv/")),
+            ("localhost over http", "http://localhost:8080", None, on("localhost", "http://localhost:8080/")),
+            ("IP address", "http://127.0.0.1:8080", None, None),
+            ("IP address over https", "https://203.0.113.7", None, None),
+            ("plain http", "http://stun.swarm-media.tv", None, None),
+            ("unrelated domain", "https://stun.swarm-media.tv", Some("example.com"), None),
+            ("look-alike suffix", "https://stun.swarm-media.tv", Some("media.tv"), None),
+            ("child of the host", "https://swarm-media.tv", Some("stun.swarm-media.tv"), None),
+            ("whole top-level domain", "https://stun.swarm-media.tv", Some("tv"), None),
+            ("IP as the RP ID", "http://localhost:8080", Some("127.0.0.1"), None),
+            ("not a host name", "https://stun.swarm-media.tv", Some("swarm-media.tv/x"), None),
+            ("not a URL", "stun.swarm-media.tv", None, None),
+        ] {
+            assert_eq!(rp(url, id), expected, "{label}");
         }
     }
 

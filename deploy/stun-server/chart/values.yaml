@@ -1,6 +1,13 @@
 host: stun.example.com
 image: ghcr.io/swarm-media-steaming/swarm-stun-server:local
 
+# HTTPS certificate, issued and renewed by the cluster's cert-manager.
+tls:
+  clusterIssuer: letsencrypt
+  # Where port 80 sends certificate challenges: the ingress that serves
+  # cert-manager's solver.
+  acmeUpstream: ingress-nginx-controller.ingress-nginx.svc.cluster.local:80
+
 # Passkeys belong to this domain, so they survive a move to another subdomain.
 # NEVER change it once people have passkeys: every one would stop working.
 # It must be the host or a parent domain of it. Any other value turns passkeys

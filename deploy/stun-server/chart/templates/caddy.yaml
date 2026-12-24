@@ -5,15 +5,61 @@ metadata:
 data:
   Caddyfile: |
     {
-      admin off
+      # Reachable only inside the Caddy container, for certificate reloads.
+      admin unix//config/admin.sock
+      # A stopping pod must not wait on lingering connections.
+      grace_period 5s
+      skip_install_trust
       servers {
         protocols h1 h2
       }
     }
 
-    {{ required "host is required" .Values.host }} {
+    http://{{ required "host is required" .Values.host }} {
+      handle /.well-known/acme-challenge/* {
+        reverse_proxy {{ .Values.tls.acmeUpstream }}
+      }
+      handle {
+        redir https://{host}{uri} permanent
+      }
+    }
+
+    {{ .Values.host }} {
+      import /config/tls.caddy
       encode zstd gzip
       reverse_proxy 127.0.0.1:8080 {
         header_up X-Swarm-Client-Address {remote}
       }
     }
+  # Caddy does not watch certificate files, so reload when the Secret changes.
+  # Before the first certificate exists, a self-signed one keeps the pod ready
+  # to receive the authority's challenge.
+  run.sh: |
+    set -eu
+    certificate() { cat /certs/tls.crt /certs/tls.key 2>/dev/null | sha256sum; }
+    use_certificate() {
+      if [ -s /certs/tls.crt ] && [ -s /certs/tls.key ]; then
+        echo 'tls /certs/tls.crt /certs/tls.key'
+      else
+        echo 'tls internal'
+      fi > /config/tls.caddy
+    }
+    loaded="$(certificate)"
+    use_certificate
+    rm -f /config/admin.sock
+    caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+    caddy_pid=$!
+    trap 'kill -TERM "$caddy_pid"; wait "$caddy_pid"; exit 0' TERM INT
+    while kill -0 "$caddy_pid" 2>/dev/null; do
+      sleep "${CERTIFICATE_CHECK_SECONDS:-60}" &
+      wait $!
+      current="$(certificate)"
+      if [ "$current" != "$loaded" ]; then
+        use_certificate
+        if caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile \
+            --address unix//config/admin.sock; then
+          loaded="$current"
+        fi
+      fi
+    done
+    wait "$caddy_pid"

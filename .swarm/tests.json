@@ -4104,6 +4104,108 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.AudioFocusTakeoverTest.the next episode does not start by itself after another app takes the sound"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-no-self-restart-after-loss",
+      "name": "Adversarial: Fire TV next episode stays put after another app takes the sound",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/init.gradle",
+          "tests/adversarial/issue-691/src/AudioFocusTakeoverTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.AudioFocusTakeoverTest.a brief loss while loading lasts until the other app is done"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-brief-loss-while-loading",
+      "name": "Adversarial: Fire TV brief audio focus loss while loading",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/init.gradle",
+          "tests/adversarial/issue-691/src/AudioFocusTakeoverTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.AudioFocusTakeoverTest.refused focus opens on the paused screen"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-refused-shows-paused",
+      "name": "Adversarial: Fire TV refused audio focus shows the paused screen",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/init.gradle",
+          "tests/adversarial/issue-691/src/AudioFocusTakeoverTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
     }
   ]
 }

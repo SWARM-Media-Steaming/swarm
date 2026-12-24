@@ -1,0 +1,22 @@
+// Compiles the issue #691 regressions with the app's own debug unit tests,
+// which have Robolectric and the Compose test rule.
+def regressionSources = new File(initscript.sourceFile.parentFile, 'src')
+
+// A fresh checkout has no local.properties, and the shell may not set
+// ANDROID_HOME. Point the Android plugin at Android Studio's default SDK.
+def androidDir = new File(initscript.sourceFile.parentFile, '../../../clients/tv-android')
+def defaultSdk = ['Library/Android/sdk', 'Android/Sdk']
+    .collect { new File(System.getProperty('user.home'), it) }
+    .find { it.directory }
+if (defaultSdk && !System.getenv('ANDROID_HOME') && !System.getenv('ANDROID_SDK_ROOT') &&
+        !new File(androidDir, 'local.properties').file) {
+    System.setProperty('android.home', defaultSdk.absolutePath)
+}
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.getByName('testDebug').java.srcDir(regressionSources)
+        }
+    }
+}

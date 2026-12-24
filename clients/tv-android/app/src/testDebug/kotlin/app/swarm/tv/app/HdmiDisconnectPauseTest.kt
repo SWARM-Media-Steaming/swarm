@@ -222,6 +222,13 @@ class HdmiDisconnectPauseTest {
     }
 
     @Test
+    fun `a video resumes at exactly the millisecond it was saved at`() {
+        // 513.122 s multiplies back to just under 513122 ms in floating point.
+        val player = video(resumePositionSecs = 513_122 / 1000.0)()
+        assertEquals(513_122L, player.currentPosition)
+    }
+
+    @Test
     fun `removing HDMI pauses a song and saves its place, and it stays paused`() {
         plug(hdmi)
         val saved = mutableListOf<Long>()

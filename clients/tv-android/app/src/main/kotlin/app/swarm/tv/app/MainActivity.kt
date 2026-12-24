@@ -631,12 +631,12 @@ private fun SwarmApp(
     // queue-keyed, so they must read the *current* session rather than the
     // one captured when the player was built.
     val currentMusicSession = rememberUpdatedState(activeMusicSession)
-    PausePlayerWhenAppBackgrounded(musicPlayer)
+    val musicPreviewHandoff = remember(musicPlayer) { MusicPreviewHandoff() }
+    PausePlayerWhenAppBackgrounded(musicPlayer) { musicPreviewHandoff.cancel() }
     // Starts false when another app's hold on audio focus refused playback.
     var musicIsPlaying by remember(musicPlayer) { mutableStateOf(musicPlayer?.playWhenReady != false) }
     var musicIsLoading by remember(musicPlayer) { mutableStateOf(true) }
     var musicPositionMs by remember(musicPlayer) { mutableLongStateOf(0L) }
-    val musicPreviewHandoff = remember(musicPlayer) { MusicPreviewHandoff() }
     val musicPlaybackOutage = remember(musicPlayer) { PlaybackOutageTracker() }
 
     // Keep the hoisted player's playlist tracking the active session as it
@@ -850,6 +850,7 @@ private fun SwarmApp(
                 val durationSecs = player?.duration?.takeIf { it != C.TIME_UNSET }?.let { session.positionOffsetSecs + it / 1000.0 } ?: 0.0
                 onSavePlaybackPosition(session.entry, positionSecs, session.mediaDurationSecs ?: durationSecs)
             }
+            musicPreviewHandoff.cancel()
             player?.release()
         }
     }

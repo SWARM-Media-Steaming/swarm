@@ -52,6 +52,7 @@ import androidx.tv.material3.CardDefaults
 import app.swarm.tv.R
 import app.swarm.tv.app.buildWithAudioFocus
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
+import app.swarm.tv.app.staysForMusicOnHold
 import app.swarm.tv.app.data.BrowsePreview
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.theme.SwarmAccentHot
@@ -338,16 +339,19 @@ internal fun BrowsePreviewPlayer(
     // asks for audio focus and interrupts another app's music.
     var tracksKnown by remember(player) { mutableStateOf(!player.currentTracks.isEmpty) }
     LaunchedEffect(player, shouldPlay, finished, tracksKnown) {
-        player.playWhenReady = shouldPlay && !finished && tracksKnown
+        // A finished preview was already stopped, or stays for the music.
+        if (!finished) player.playWhenReady = shouldPlay && tracksKnown
     }
 
     fun freezeAndRelease(reason: String) {
         if (finished) return
         finished = true
-        player.pause()
-        // Cancels buffering/the active HTTP request. PlayerView below keeps
-        // the already-rendered frame on its surface after this reset.
-        player.stop()
+        if (!player.staysForMusicOnHold()) {
+            player.pause()
+            // Cancels buffering/the active HTTP request. PlayerView below keeps
+            // the already-rendered frame on its surface after this reset.
+            player.stop()
+        }
         Log.i("BrowsePreview", "Stopped ${preview.sessionId}: $reason")
         onFinished(preview.sessionId)
     }
@@ -376,7 +380,7 @@ internal fun BrowsePreviewPlayer(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
+            if (!player.staysForMusicOnHold()) player.release()
         }
     }
 

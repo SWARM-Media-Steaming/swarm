@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import org.junit.After
@@ -94,6 +96,10 @@ class PlayerAudioFocusTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
+    /** Also moves Robolectric's clock on, which a player that is loading waits for. */
+    private fun waitFor(done: () -> Boolean) =
+        compose.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10)); done() }
+
     /** The focus request a player made last; its listener is how the system reaches that player. */
     private fun lastRequest() = audio.lastAudioFocusRequest
 
@@ -121,14 +127,14 @@ class PlayerAudioFocusTest {
     @Test
     fun `tracks that load during a brief loss do not take the sound back`() {
         val player = buildMusicPlayer(context).also { players += it }
-        player.setMediaItem(MediaItem.fromUri(soundFile()))
+        player.setMediaItem(MediaItem.fromUri(soundFile(seconds = 60.0)))
         player.playWhenReady = true
         player.prepare()
         val request = lastRequest()
 
         // Before the looper has delivered anything about the file.
         send(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, request)
-        compose.waitUntil(10_000) { idle(); player.playbackState == Player.STATE_READY }
+        waitFor { player.playbackState == Player.STATE_READY }
 
         assertTrue("asked for focus again", lastRequest() === request)
         assertFalse(player.isPlaying)
@@ -383,7 +389,7 @@ class PlayerAudioFocusTest {
                 )
             }
         }
-        compose.waitUntil(10_000) { idle(); audio.lastAudioFocusRequest != null }
+        waitFor { audio.lastAudioFocusRequest != null }
         val previewRequest = lastRequest()
         assertEquals(C.AUDIO_CONTENT_TYPE_MUSIC, previewRequest.audioFocusRequest.audioAttributes.contentType)
 
@@ -402,7 +408,7 @@ class PlayerAudioFocusTest {
         val player = ExoPlayer.Builder(context).buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MOVIE).also { players += it }
         player.setMediaItem(MediaItem.Builder().setUri(Uri.fromFile(picture)).setImageDurationMs(5_000).build())
         player.prepare()
-        compose.waitUntil(10_000) { idle(); !player.currentTracks.isEmpty }
+        waitFor { !player.currentTracks.isEmpty }
 
         player.play()
         idle()
@@ -412,22 +418,100 @@ class PlayerAudioFocusTest {
     }
 
     @Test
-    fun `minimized music resumes after a preview unless another app took over`() {
-        listOf(false, true).forEach { otherAppTookOver ->
-            val handoff = MusicPreviewHandoff()
-            val music = song()
-
-            handoff.update(music, previewActive = true)
-            assertFalse(music.playWhenReady)
-            if (otherAppTookOver) {
-                val preview = video("preview-$otherAppTookOver")
-                send(AudioManager.AUDIOFOCUS_LOSS)
-                assertFalse(preview.playWhenReady)
+    fun `minimized music resumes after a preview once no other app has the sound`() {
+        val gain = AudioManager.AUDIOFOCUS_GAIN
+        val lost = AudioManager.AUDIOFOCUS_LOSS
+        val brief = AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        data class Case(
+            val label: String,
+            /** Reaches the music before the preview opens. */
+            val before: Int? = null,
+            /** Whether the preview gets to play, and so takes the sound. */
+            val previewPlays: Boolean = true,
+            /** Reaches the preview while it is open. */
+            val during: Int? = null,
+            /** The preview's time runs out while its card stays focused. */
+            val timesOut: Boolean = false,
+            /** Happens after the preview closed: a focus change, or the viewer leaves the app. */
+            val after: Int? = null,
+            val leavesApp: Boolean = false,
+            val waits: Boolean = false,
+            val resumes: Boolean,
+        )
+        var preview by mutableStateOf<BrowsePreview?>(null)
+        var case by mutableStateOf(Case("", resumes = true))
+        var music by mutableStateOf<ExoPlayer?>(null)
+        var handoff = MusicPreviewHandoff()
+        compose.setContent {
+            // As MainActivity wires the hoisted music player to previews.
+            LaunchedEffect(music, preview?.sessionId, preview?.released) {
+                music?.let { handoff.update(it, previewActive = preview?.released == false) }
             }
-            handoff.update(music, previewActive = false)
+            preview?.let { open ->
+                BrowsePreviewPlayer(
+                    open,
+                    shouldPlay = case.previewPlays,
+                    onFinished = { preview = open.copy(released = true) },
+                    // Waiting for a picture that never comes is what times out.
+                    hasVideo = case.timesOut,
+                )
+            }
+        }
+        fun settle() {
+            compose.waitForIdle()
             idle()
+            compose.waitForIdle()
+        }
 
-            assertEquals("other app took over: $otherAppTookOver", !otherAppTookOver, music.playWhenReady)
+        listOf(
+            Case("left alone", resumes = true),
+            Case("lost for good", during = lost, resumes = false),
+            Case("brief loss, then free", during = brief, after = gain, waits = true, resumes = true),
+            Case("brief loss outlasts the preview", during = brief, timesOut = true, after = gain, waits = true, resumes = true),
+            Case("brief loss, then lost for good", during = brief, after = lost, waits = true, resumes = false),
+            Case("brief loss, then SWARM is left", during = brief, leavesApp = true, after = gain, waits = true, resumes = false),
+            Case("brief loss over before closing", before = brief, previewPlays = false, during = gain, resumes = true),
+            Case("brief loss before the preview", before = brief, previewPlays = false, after = gain, waits = true, resumes = true),
+            Case("brief loss, but the preview played", before = brief, resumes = true),
+        ).forEach {
+            case = it
+            val player = song()
+            val musicRequest = lastRequest()
+            handoff = MusicPreviewHandoff()
+            music = player
+            settle()
+            case.before?.let { send(it, musicRequest) }
+
+            preview = BrowsePreview(case.label, soundFile(60.0), 1_000_000L, 0L, "server", case.label)
+            settle()
+            if (case.previewPlays) waitFor { lastRequest() !== musicRequest }
+            assertFalse("${case.label}: music under the preview", player.isPlaying)
+            val request = lastRequest()
+            case.during?.let { send(it, request) }
+            settle()
+            if (case.timesOut) {
+                compose.mainClock.advanceTimeBy(21_000)
+                settle()
+                assertEquals("${case.label}: preview over", true, preview?.released)
+            }
+            assertFalse("${case.label}: music before closing", player.isPlaying)
+            preview = null
+            settle()
+
+            if (case.waits) {
+                assertFalse("${case.label}: music over the other app", player.isPlaying)
+                assertTrue("${case.label}: took the sound back early", lastRequest() === request)
+            }
+            if (case.leavesApp) handoff.cancel()
+            case.after?.let { send(it, request) }
+            settle()
+
+            val hasSound = player.playWhenReady &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            assertEquals(case.label, case.resumes, hasSound)
+            music = null
+            player.release()
+            settle()
         }
     }
 }

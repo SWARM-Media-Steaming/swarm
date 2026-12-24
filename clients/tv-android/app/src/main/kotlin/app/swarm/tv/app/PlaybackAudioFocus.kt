@@ -4,10 +4,11 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
-/** How often any SWARM player was stopped, or refused, by audio focus. */
-private var audioFocusStops = 0
+/** The handoff that has music on hold for a preview, if any. */
+private var musicOnHold: MusicPreviewHandoff? = null
 
 /**
  * The one way SWARM builds a player: Media3 handles audio focus, so SWARM is
@@ -26,8 +27,11 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
         private var silent = false
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady) return
-            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) audioFocusStops++
+            if (playWhenReady) {
+                if (!silent) musicOnHold?.onSoundTakenBySwarm()
+                return
+            }
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) musicOnHold?.cancel()
             if (!silent) {
                 // Media3 has no "abandon" call: switching its handling off
                 // releases focus, and switching it back on while paused
@@ -49,23 +53,99 @@ internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer 
     return player
 }
 
-/** Pauses minimized music while a preview is up and restores it afterwards,
- * unless another app took the sound in the meantime. */
-internal class MusicPreviewHandoff {
-    private var stopsWhenPaused: Int? = null
+/**
+ * Whether a closing preview must stay for the music it interrupted, because
+ * another app has only borrowed the sound. [MusicPreviewHandoff] then releases
+ * it; otherwise the caller does.
+ */
+internal fun ExoPlayer.staysForMusicOnHold(): Boolean {
+    if (musicOnHold?.waitWith(this) != true) return false
+    // Not stop(): that would give up its place in line for the sound.
+    clearMediaItems()
+    return true
+}
 
-    fun update(music: Player, previewActive: Boolean) {
-        val pausedAt = stopsWhenPaused
-        if (previewActive) {
-            // playWhenReady, not isPlaying: music that is still buffering
-            // would otherwise lose focus to the preview and stay paused.
-            if (music.playWhenReady && music.playbackState != Player.STATE_ENDED) {
-                stopsWhenPaused = audioFocusStops
-                music.pause()
-            }
-        } else if (pausedAt != null) {
-            stopsWhenPaused = null
-            if (pausedAt == audioFocusStops) music.play()
+/**
+ * Pauses minimized music while a preview is up and resumes it afterwards,
+ * unless another app took the sound in the meantime.
+ *
+ * If another app only borrowed the sound, the music waits until it is free.
+ * Android tells that only to the player that lost the sound, and asking again
+ * would take it back early, so that player is kept until then ([waiting]).
+ */
+internal class MusicPreviewHandoff {
+    private var music: ExoPlayer? = null
+    private var previewActive = false
+
+    /** The silenced player that hears when the sound is free again: a closed
+     * preview, or the music itself if it was silenced before the preview. */
+    private var waiting: ExoPlayer? = null
+
+    private val soundBack = object : Player.Listener {
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            val waited = waiting ?: return
+            // Paused meanwhile, by the viewer or by leaving the app.
+            if (!waited.playWhenReady) return cancel()
+            val isMusic = waited === music
+            waiting = null
+            if (isMusic && previewActive) waited.pause()
+            // The music asks for the sound before the preview lets go of it.
+            resumeIfFree()
+            if (isMusic) waited.removeListener(this) else waited.release()
         }
+    }
+
+    fun update(music: ExoPlayer, previewActive: Boolean) {
+        this.previewActive = previewActive
+        // playWhenReady, not isPlaying: music that is still buffering would
+        // otherwise lose focus to the preview and stay paused.
+        if (previewActive && music.playWhenReady && music.playbackState != Player.STATE_ENDED) {
+            this.music = music
+            musicOnHold = this
+            if (!waitWith(music)) music.pause()
+        }
+        resumeIfFree()
+    }
+
+    /** Forgets the music on hold: it no longer resumes by itself. */
+    fun cancel() {
+        stopWaiting()
+        music = null
+        if (musicOnHold === this) musicOnHold = null
+    }
+
+    /** Keeps [player] until the sound is free, if another app borrowed it. */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun waitWith(player: ExoPlayer): Boolean {
+        if (waiting === player) return true
+        if (player.isReleased ||
+            player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        ) {
+            return false
+        }
+        waiting = player
+        player.addListener(soundBack)
+        return true
+    }
+
+    /** Another preview, or the viewer pressing play, ends the wait. */
+    fun onSoundTakenBySwarm() {
+        if (!previewActive) return cancel()
+        val musicWaited = waiting != null && waiting === music
+        stopWaiting()
+        if (musicWaited) music?.pause()
+    }
+
+    private fun stopWaiting() {
+        val waited = waiting ?: return
+        waiting = null
+        if (waited === music) waited.removeListener(soundBack) else waited.release()
+    }
+
+    private fun resumeIfFree() {
+        if (previewActive || waiting != null) return
+        val held = music ?: return
+        cancel()
+        held.play()
     }
 }

@@ -17,6 +17,7 @@ const SECTIONS = [
   ["Fire TV", /^fire tv:/i, /^clients\/tv-android\//],
   ["Roku", /^roku:/i, /^clients\/tv-roku\//],
 ];
+const ABOUT_TESTS = /\btests\b/i;
 const NOT_SHIPPED = /(^|\/)(tests?|testDebug|gui_tests)\/|\.md$/;
 
 function git(repo, ...args) {
@@ -47,6 +48,7 @@ function parseSubject(subject) {
 }
 
 function sectionsFor(title, files) {
+  if (ABOUT_TESTS.test(title)) return ["Other"];
   const named = SECTIONS.find(([, prefix]) => prefix.test(title));
   if (named) return [named[0]];
   const shipped = files.filter((file) => !NOT_SHIPPED.test(file));
@@ -66,15 +68,17 @@ export function releaseNotes({ repo = ".", ref = "HEAD", channel = "stable", ser
     const text = title.replace(/@(?=\w)/g, "@\u200b");
     const link = number ? ` ([#${number}](${url}/issues/${number}))` : "";
     for (const name of sectionsFor(title, files)) {
-      if (!sections.get(name).has(title)) sections.get(name).set(title, { text, link });
+      if (!sections.get(name).has(title)) sections.get(name).set(title, { text, number, link });
     }
   }
 
-  // SWARM Server shows only the first line in its update notice.
-  const titles = [...sections.values()].flatMap((items) => [...items.values()].map((item) => item.text));
-  const unique = [...new Set(titles)];
-  const more = unique.length > 2 ? `; and ${unique.length - 2} more` : "";
-  const lines = [unique.length ? `What's new: ${unique.slice(0, 2).join("; ")}${more}.` : "Maintenance release."];
+  // SWARM Server shows only the first line in its update notice, so it names
+  // changes to the apps, those made for an issue first.
+  const changes = SECTIONS.flatMap(([name]) => [...sections.get(name).values()]);
+  const ordered = [...changes.filter((item) => item.number), ...changes.filter((item) => !item.number)];
+  const titles = [...new Set(ordered.map((item) => item.text))];
+  const more = titles.length > 2 ? `; and ${titles.length - 2} more` : "";
+  const lines = [titles.length ? `What's new: ${titles.slice(0, 2).join("; ")}${more}.` : "Maintenance release."];
 
   for (const [name, items] of sections) {
     if (!items.size) continue;

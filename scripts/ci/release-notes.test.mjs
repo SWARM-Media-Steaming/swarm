@@ -44,13 +44,13 @@ test("changes are grouped by the app they changed and linked to their issue", ()
     commit("[claude] Faster scans (#10) (#11)", "apps/server/src/scan.rs");
     commit("[claude] Roku: fix Back (#12) (#13)", "clients/tv-roku/src/a.bs", "apps/server/src/b.rs");
     commit("Shared wire change", "crates/swarm-core/src/peer.rs", "clients/tv-android/app/src/main/A.kt");
-    commit("Steadier tests for @someone", "apps/server/tests/lan.rs");
+    commit("Steadier tests for @someone", "apps/server/src/scan.rs");
     const notes = releaseNotes({ repo, url });
     assert.deepEqual(section(notes, "Server"), [`- Faster scans ([#10](${url}/issues/10))`, "- Shared wire change"]);
     assert.deepEqual(section(notes, "Fire TV"), ["- Shared wire change"]);
     assert.deepEqual(section(notes, "Roku"), [`- Roku: fix Back ([#12](${url}/issues/12))`]);
     assert.deepEqual(section(notes, "Other"), ["- Steadier tests for @\u200bsomeone"]);
-    assert.equal(notes.split("\n")[0], "What's new: Faster scans; Shared wire change; and 2 more.");
+    assert.equal(notes.split("\n")[0], "What's new: Faster scans; Roku: fix Back; and 1 more.");
   }));
 
 test("the range starts at the last release of the channel", () =>
@@ -64,6 +64,8 @@ test("the range starts at the last release of the channel", () =>
     commit("fourth", "d");
     // A rerun must not start from the tag it is publishing.
     git("tag", "server-v0.1.3");
-    assert.deepEqual(section(releaseNotes({ repo, url }), "Other"), ["- third", "- fourth"]);
+    const notes = releaseNotes({ repo, url });
+    assert.deepEqual(section(notes, "Other"), ["- third", "- fourth"]);
+    assert.equal(notes.split("\n")[0], "Maintenance release.");
     assert.deepEqual(section(releaseNotes({ repo, url, channel: "beta" }), "Other"), ["- fourth"]);
   }));

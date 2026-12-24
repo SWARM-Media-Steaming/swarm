@@ -165,7 +165,9 @@ android {
             isEnable = true
             reset()
             include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = false
+            // Amazon wants one file for every Fire TV: the store build passes
+            // -PswarmUniversalApk to add an APK holding both ABIs.
+            isUniversalApk = providers.gradleProperty("swarmUniversalApk").isPresent
         }
     }
 }

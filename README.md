@@ -307,10 +307,13 @@ One-time setup: `scripts/ci/generate-signing-material.sh` generates the macOS
 certificate, the server updater keypair, and the Android upload keystore, and
 sets the repository secrets.
 
-Publishing a Fire TV update remains an operator step: download both APKs from
-the GitHub Release, upload them as a new version in the Amazon Developer
-Console, target the appropriate ABI devices, and submit the version for review.
-Once Amazon approves it, the Appstore manages delivery to installed Fire TVs.
+Publishing a Fire TV update remains an operator step. Run the **Build Fire TV
+store app** workflow on `main` and download its `swarm-fire-tv` artifact: one
+signed APK for every Fire TV. The workflow only builds and publishes nothing.
+Upload the APK as a new release in the Amazon Developer Console, select the Fire
+TV devices, and submit it for review. The listing's privacy policy is
+`https://swarm-media.tv/privacy/`. Once Amazon approves the release, the Appstore
+delivers it to installed Fire TVs.
 
 Use this Amazon submission testing note once the hosted demo is available.
 

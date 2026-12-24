@@ -177,9 +177,12 @@ class PlayerAudioFocusTest {
             val resumeSecs: Double,
             val change: Int,
             val promptStays: Boolean,
+            /** The countdown has run out and the next episode is still on its way. */
+            val queued: Boolean = false,
         )
         var case by mutableStateOf<Case?>(null)
         var advanced = false
+        var held = false
         val wholeEpisode = soundFile(seconds = 60.0)
         // Mid-credits the end must stay unloaded: Robolectric's audio output
         // swallows loaded sound at once, so even a paused player would end.
@@ -190,7 +193,9 @@ class PlayerAudioFocusTest {
                 // The ended case has no credits marker, so only reaching the end offers Up next.
                 val creditsAtMs = if (current.url == unfinished) 40_000L else null
                 key(current.label) {
-                    Episode(current.label, current.url, current.resumeSecs, creditsAtMs) { advanced = true }
+                    Episode(current.label, current.url, current.resumeSecs, creditsAtMs, onHold = { held = true }) {
+                        advanced = true
+                    }
                 }
             }
         }
@@ -199,18 +204,26 @@ class PlayerAudioFocusTest {
             Case("credits, permanent", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = false),
             Case("ended, permanent", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = true),
             Case("credits, brief", unfinished, 45.0, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, promptStays = true),
+            Case("queued, permanent", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS, promptStays = true, queued = true),
+            Case("queued, brief", wholeEpisode, 60.0, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, promptStays = true, queued = true),
         ).forEach {
             case = null
             step(500) // The previous case's screen is gone before this one opens.
             advanced = false
             case = it
             stepUntil("${it.label}: no Up next") { shows(UatTestTags.CONTINUE_OVERLAY) }
+            if (it.queued) {
+                stepUntil("${it.label}: countdown never ran out") { advanced }
+                advanced = false
+            }
             val request = lastRequest()
+            held = false
 
             send(it.change, request)
             repeat(120) { step(100) }
 
             assertFalse("${it.label}: advanced", advanced)
+            assertTrue("${it.label}: anything on its way is held", held)
             assertTrue("${it.label}: took the sound back", lastRequest() === request)
             assertEquals(it.label, it.promptStays, shows(UatTestTags.CONTINUE_OVERLAY))
             assertEquals(it.label, !it.promptStays, shows(UatTestTags.PAUSE_RESUME_BUTTON))
@@ -332,6 +345,7 @@ class PlayerAudioFocusTest {
         resumeSecs: Double,
         creditsAtMs: Long?,
         onExpired: () -> Unit = {},
+        onHold: () -> Unit = {},
         onContinue: () -> Unit,
     ) {
         PlayerScreen(
@@ -375,6 +389,7 @@ class PlayerAudioFocusTest {
             onPlaybackBuffering = {},
             onPlaybackQualityReduced = {},
             onReportProblem = { _, _ -> },
+            onHoldPendingPlayback = onHold,
         )
     }
 

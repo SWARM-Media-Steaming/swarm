@@ -914,7 +914,7 @@ fun PlayerScreen(
      * paused episode focused. Null hides the button (movies, unbrowsable). */
     onShowSeasons: (() -> Unit)? = null,
     /** Stops anything still on its way from starting by itself after the HDMI
-     * output was removed (#692). */
+     * output was removed (#692), or another app took the sound (#691). */
     onHoldPendingPlayback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1572,12 +1572,23 @@ fun PlayerScreen(
                     // ordinary paused screen. At the very end there is nothing
                     // to resume: Up next stays, without its countdown.
                     if (player.playbackState != Player.STATE_ENDED) showContinuePrompt = false
+                    holdQueuedNextEpisode()
                 }
             }
 
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 soundBorrowed = playbackSuppressionReason ==
                     Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                if (soundBorrowed) holdQueuedNextEpisode()
+            }
+
+            /** The countdown may have run out and be waiting for the next
+             * episode's stream: take that back, so it cannot start over the
+             * other app. At the true end Up next returns, and counts down
+             * only once the sound is free. */
+            private fun holdQueuedNextEpisode() {
+                onHoldPendingPlayback?.invoke()
+                if (hasNext && player.playbackState == Player.STATE_ENDED) showContinuePrompt = true
             }
 
             override fun onTracksChanged(tracks: Tracks) {

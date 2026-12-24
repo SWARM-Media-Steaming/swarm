@@ -3825,9 +3825,10 @@ class SwarmViewModel(
         }
     }
 
-    /** The HDMI output was removed while something was still on its way: a
-     * stream being negotiated opens paused, a queued next episode no longer
-     * starts by itself, and a preview is dropped (#692). */
+    /** The HDMI output was removed (#692), or another app took the sound
+     * (#691), while something was still on its way: a stream being negotiated
+     * opens paused, a queued next episode no longer starts by itself, and a
+     * preview is dropped. */
     fun holdPendingPlayback() {
         continueAfterPreloadSessionId = null
         stopBrowsePreview()

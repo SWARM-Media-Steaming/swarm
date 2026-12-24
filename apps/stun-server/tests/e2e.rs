@@ -134,11 +134,26 @@ async fn spawn_with_demo(
     demo: stun_server::config::DemoConfig,
     demo_allocations: stun_server::security::AllocationLimiter,
 ) -> String {
+    spawn_app(db, activation_ttl_secs, demo, demo_allocations, "http://test.invalid", None).await
+}
+
+/// `passkey_rp_id` set serves passkeys for that domain; the tests' own
+/// address is plain HTTP on an IP, where passkeys are off.
+async fn spawn_app(
+    db: sqlx::PgPool,
+    activation_ttl_secs: i64,
+    demo: stun_server::config::DemoConfig,
+    demo_allocations: stun_server::security::AllocationLimiter,
+    public_url: &str,
+    passkey_rp_id: Option<&str>,
+) -> String {
+    let passkeys = passkey_rp_id
+        .map(|rp_id| stun_server::config::PasskeyConfig::resolve(public_url, Some(rp_id)).unwrap());
     let config = Config {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         reflector_ports: vec![443, 3478],
-        public_url: "http://test.invalid".into(),
+        public_url: public_url.into(),
         session_ttl_secs: 3600,
         join_code_ttl_secs: 900,
         activation_ttl_secs,
@@ -170,7 +185,13 @@ async fn spawn_with_demo(
         http: reqwest::Client::new(),
         mailer: Mailer::from_config(None),
     });
-    let router = build_router(state, None);
+    let router = match passkeys {
+        None => build_router(state, None),
+        Some(passkeys) => {
+            let telemetry = state.db.clone();
+            stun_server::routes::build_router_with_passkeys(state, None, telemetry, Some(&passkeys))
+        }
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -267,24 +288,19 @@ impl Browser {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        let mut session = String::new();
-        let mut csrf = String::new();
-        for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
-            let raw = value.to_str().unwrap();
-            let (pair, _) = raw.split_once(';').unwrap_or((raw, ""));
-            let (name, val) = pair.split_once('=').unwrap();
-            match name {
-                "swarm_session" => session = val.to_string(),
-                "swarm_csrf" => csrf = val.to_string(),
-                _ => {}
-            }
-        }
+        Self::from_sign_in(base, &response)
+    }
+
+    /// The browser a successful sign-in response leaves signed in.
+    fn from_sign_in(base: &str, response: &reqwest::Response) -> Self {
+        let session = set_cookie(response, "swarm_session").unwrap_or_default();
+        let csrf = set_cookie(response, "swarm_csrf").unwrap_or_default();
         assert!(
             !session.is_empty() && !csrf.is_empty(),
-            "login must set both cookies"
+            "sign-in must set both cookies"
         );
         Self {
-            client,
+            client: reqwest::Client::new(),
             base: base.to_string(),
             session,
             csrf,
@@ -300,6 +316,17 @@ impl Browser {
             )
             .header("x-swarm-csrf", &self.csrf)
     }
+}
+
+/// The value a response sets for the named cookie.
+fn set_cookie(response: &reqwest::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok()?.split(';').next()?.split_once('='))
+        .find(|(cookie, _)| *cookie == name)
+        .map(|(_, value)| value.to_string())
 }
 
 type WsStream =
@@ -2627,4 +2654,589 @@ async fn admin_overview_counts_demo_devices_apart_from_real_ones() {
     let flagged = devices["devices"].as_array().unwrap().iter().filter(|d| d["demo"] == true).count();
     assert_eq!(flagged, 2);
     scratch.cleanup().await;
+}
+
+// ---- Passkeys ----
+//
+// The device side is the `passkey` crate's software authenticator and WebAuthn
+// client, an implementation independent of the `webauthn-rs` verifier the
+// service uses.
+
+const PASSKEY_ORIGIN: &str = "https://stun.swarm-media.tv";
+const PASSKEY_RP_ID: &str = "swarm-media.tv";
+
+/// The person always passes the device's face, fingerprint or PIN check.
+struct VerifiedUser;
+
+#[async_trait::async_trait]
+impl passkey::authenticator::UserValidationMethod for VerifiedUser {
+    type PasskeyItem = passkey::types::Passkey;
+
+    async fn check_user<'a>(
+        &self,
+        _hint: passkey::authenticator::UiHint<'a, Self::PasskeyItem>,
+        presence: bool,
+        verification: bool,
+    ) -> Result<passkey::authenticator::UserCheck, passkey::types::ctap2::Ctap2Error> {
+        Ok(passkey::authenticator::UserCheck {
+            presence,
+            verification,
+        })
+    }
+
+    fn is_presence_enabled(&self) -> bool {
+        true
+    }
+
+    fn is_verification_enabled(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+
+/// The device's answer as the account page sends it: the response fields the
+/// page picks, with binary values as base64url.
+fn page_json(credential: impl serde::Serialize, fields: &[&str]) -> serde_json::Value {
+    use base64::Engine;
+    let credential = serde_json::to_value(credential).unwrap();
+    let text = |value: &serde_json::Value| match value.as_array() {
+        Some(bytes) => {
+            let bytes: Vec<u8> = bytes.iter().map(|byte| byte.as_u64().unwrap() as u8).collect();
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes).into()
+        }
+        None => value.clone(),
+    };
+    let response: serde_json::Map<String, serde_json::Value> = fields
+        .iter()
+        .map(|field| (field.to_string(), text(&credential["response"][field])))
+        .collect();
+    serde_json::json!({
+        "id": credential["id"],
+        "rawId": text(&credential["rawId"]),
+        "type": credential["type"],
+        "response": response,
+    })
+}
+
+/// One device holding one passkey, as seen through one browser.
+struct PasskeyDevice {
+    client: passkey::client::Client<
+        Option<passkey::types::Passkey>,
+        VerifiedUser,
+        passkey::crypto::rust_crypto::RustCryptoBackend,
+        public_suffix::PublicSuffixList,
+        (),
+    >,
+    http: reqwest::Client,
+    base: String,
+    /// The HttpOnly cookie that ties a sign-in challenge to this browser.
+    browser_cookie: Option<String>,
+}
+
+/// What the page changes about a ceremony before handing it to the device.
+#[derive(Clone, Copy)]
+struct Ceremony<'a> {
+    origin: &'a str,
+    rp_id: Option<&'a str>,
+    /// Off lets the device answer without checking the person.
+    user_verification: bool,
+}
+
+const HONEST: Ceremony<'static> = Ceremony {
+    origin: PASSKEY_ORIGIN,
+    rp_id: None,
+    user_verification: true,
+};
+
+impl PasskeyDevice {
+    fn new(base: &str) -> Self {
+        let authenticator = passkey::authenticator::Authenticator::new(
+            passkey::types::ctap2::Aaguid::new_empty(),
+            None,
+            VerifiedUser,
+            passkey::crypto::rust_crypto::RustCryptoBackend,
+        );
+        Self {
+            client: passkey::client::Client::new(authenticator),
+            http: reqwest::Client::new(),
+            base: base.to_string(),
+            browser_cookie: None,
+        }
+    }
+
+    /// Ask the service to start creating a passkey for the signed-in account.
+    async fn start_creating(account: &Browser) -> reqwest::Response {
+        account
+            .request(reqwest::Method::POST, "/api/v1/me/passkeys/start")
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// Answer a creation challenge the way a browser on `ceremony.origin` would.
+    async fn answer_creation(
+        &mut self,
+        mut started: serde_json::Value,
+        ceremony: Ceremony<'_>,
+    ) -> serde_json::Value {
+        if let Some(rp_id) = ceremony.rp_id {
+            started["publicKey"]["rp"]["id"] = rp_id.into();
+        }
+        if !ceremony.user_verification {
+            started["publicKey"]["authenticatorSelection"]["userVerification"] = "discouraged".into();
+        }
+        let options = serde_json::from_value(serde_json::json!({"publicKey": started["publicKey"]}))
+            .expect("the service's creation options are standard WebAuthn JSON");
+        let origin = url::Url::parse(ceremony.origin).unwrap();
+        let created = self
+            .client
+            .register(&origin, options, passkey::client::DefaultClientData)
+            .await
+            .expect("the device creates the passkey");
+        let credential = page_json(created, &["attestationObject", "clientDataJSON"]);
+        serde_json::json!({"ceremony": started["ceremony"], "credential": credential})
+    }
+
+    /// Create a passkey on this device for the signed-in account.
+    async fn create(&mut self, account: &Browser) -> serde_json::Value {
+        let started = Self::start_creating(account).await;
+        assert_eq!(started.status(), 200);
+        let answer = self.answer_creation(started.json().await.unwrap(), HONEST).await;
+        let finished = account
+            .request(reqwest::Method::POST, "/api/v1/me/passkeys/finish")
+            .json(&answer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(finished.status(), 201);
+        finished.json().await.unwrap()
+    }
+
+    /// Ask the service for a sign-in challenge, keeping the browser cookie.
+    async fn start_sign_in(&mut self) -> serde_json::Value {
+        let mut request = self.http.post(format!("{}/api/v1/auth/passkey/start", self.base));
+        if let Some(cookie) = &self.browser_cookie {
+            request = request.header("cookie", format!("swarm_passkey={cookie}"));
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        self.browser_cookie = set_cookie(&response, "swarm_passkey");
+        assert!(self.browser_cookie.is_some(), "sign-in must tie the challenge to the browser");
+        response.json().await.unwrap()
+    }
+
+    /// Answer a sign-in challenge with a passkey on this device. No email or
+    /// credential list is supplied: the device finds the passkey itself.
+    async fn answer_sign_in(
+        &mut self,
+        mut started: serde_json::Value,
+        ceremony: Ceremony<'_>,
+    ) -> serde_json::Value {
+        // For another RP ID, the same passkey answers as if it belonged to
+        // that domain: same key and credential id, different domain hash.
+        if let Some(rp_id) = ceremony.rp_id {
+            started["publicKey"]["rpId"] = rp_id.into();
+        }
+        if !ceremony.user_verification {
+            started["publicKey"]["userVerification"] = "discouraged".into();
+        }
+        let mut options = started["publicKey"].clone();
+        // An empty list means "any passkey for this site", which this client
+        // spells as no list at all.
+        if options["allowCredentials"].as_array().is_some_and(|list| list.is_empty()) {
+            options.as_object_mut().unwrap().remove("allowCredentials");
+        }
+        let options = serde_json::from_value(serde_json::json!({"publicKey": options}))
+            .expect("the service's sign-in options are standard WebAuthn JSON");
+        let origin = url::Url::parse(ceremony.origin).unwrap();
+        let asserted = self
+            .client
+            .authenticate(&origin, options, passkey::client::DefaultClientData)
+            .await
+            .expect("the device signs the challenge");
+        let fields = ["authenticatorData", "clientDataJSON", "signature", "userHandle"];
+        serde_json::json!({"ceremony": started["ceremony"], "credential": page_json(asserted, &fields)})
+    }
+
+    /// Send an answer from this browser (or from one holding `cookie`).
+    async fn finish_sign_in(&self, answer: &serde_json::Value, cookie: Option<&str>) -> reqwest::Response {
+        let mut request = self
+            .http
+            .post(format!("{}/api/v1/auth/passkey/finish", self.base))
+            .header("user-agent", "passkey-e2e")
+            .json(answer);
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", format!("swarm_passkey={cookie}"));
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn sign_in(&mut self) -> reqwest::Response {
+        let started = self.start_sign_in().await;
+        let answer = self.answer_sign_in(started, HONEST).await;
+        self.finish_sign_in(&answer, self.browser_cookie.as_deref()).await
+    }
+}
+
+async fn spawn_passkey_server(db: sqlx::PgPool) -> String {
+    spawn_app(
+        db,
+        600,
+        Default::default(),
+        stun_server::security::AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
+        PASSKEY_ORIGIN,
+        Some(PASSKEY_RP_ID),
+    )
+    .await
+}
+
+async fn passkey_list(account: &Browser) -> Vec<serde_json::Value> {
+    let listed: serde_json::Value = account
+        .request(reqwest::Method::GET, "/api/v1/me/passkeys")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    listed["passkeys"].as_array().unwrap().clone()
+}
+
+/// Status and error code; the code is empty for a success.
+async fn outcome(response: reqwest::Response) -> (u16, String) {
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.json().await.unwrap();
+    (status, body["code"].as_str().unwrap_or_default().to_string())
+}
+
+async fn remove_passkey(account: &Browser, id: &str) -> (u16, String) {
+    outcome(
+        account
+            .request(reqwest::Method::DELETE, &format!("/api/v1/me/passkeys/{id}"))
+            .send().await.unwrap(),
+    )
+    .await
+}
+
+/// (method, success) for the account's sign-in history, newest first.
+async fn sign_in_history(pool: &sqlx::PgPool, email: &str) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT le.method, le.success FROM login_events le JOIN users u ON u.id = le.user_id \
+         WHERE u.email = $1 ORDER BY le.id DESC",
+    )
+    .bind(email)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_passkey_is_created_signs_in_without_an_email_survives_a_reset_and_is_removed() {
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_passkey_server(pool.clone()).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let mut laptop = PasskeyDevice::new(&base);
+
+    let offered: serde_json::Value = reqwest::get(format!("{base}/api/v1/auth/providers"))
+        .await.unwrap().json().await.unwrap();
+    assert_eq!(offered["passkeys"], true);
+
+    // Creation asks for a discoverable, user-verified passkey, with no
+    // attestation, and never puts the email in the user handle.
+    let started: serde_json::Value = PasskeyDevice::start_creating(&alice).await.json().await.unwrap();
+    let options = &started["publicKey"];
+    assert_eq!(options["rp"]["id"], PASSKEY_RP_ID);
+    assert_eq!(options["authenticatorSelection"]["residentKey"], "required");
+    assert_eq!(options["authenticatorSelection"]["requireResidentKey"], true);
+    assert_eq!(options["authenticatorSelection"]["userVerification"], "required");
+    assert_eq!(options["attestation"], "none");
+    assert_eq!(options["user"]["name"], "alice@example.com");
+    let handle = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        options["user"]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(handle.len(), 16);
+    assert!(!String::from_utf8_lossy(&handle).contains("alice"));
+
+    let created = laptop.create(&alice).await;
+    assert!(!created["name"].as_str().unwrap().is_empty());
+    let listed = passkey_list(&alice).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], created["id"]);
+    assert!(listed[0]["last_used_at"].is_null());
+    assert_eq!(listed[0].as_object().unwrap().len(), 4, "the list carries no credential data");
+    // A second creation names the existing passkey so the device can say it
+    // already has one.
+    let again: serde_json::Value = PasskeyDevice::start_creating(&alice).await.json().await.unwrap();
+    assert_eq!(again["publicKey"]["excludeCredentials"].as_array().unwrap().len(), 1);
+    assert_eq!(again["publicKey"]["user"]["id"], options["user"]["id"]);
+
+    // Signed out, the passkey alone signs Alice in.
+    let signed_in = laptop.sign_in().await;
+    assert_eq!(signed_in.status(), 200);
+    let session = Browser::from_sign_in(&base, &signed_in);
+    let body: serde_json::Value = signed_in.json().await.unwrap();
+    assert_eq!(body["email"], "alice@example.com");
+    assert!(passkey_list(&session).await[0]["last_used_at"].is_string());
+    assert_eq!(
+        sign_in_history(&pool, "alice@example.com").await.first(),
+        Some(&("passkey".to_string(), true))
+    );
+    // That session approves a desktop app sign-in like any other.
+    assert!(!desktop_token_for(&base, &session, "c").await.is_empty());
+    // Administrators see the passkey as one of the account's sign-in methods.
+    let boss = seeded_account(&base, &pool, "boss@example.com", true).await;
+    let users: serde_json::Value = boss
+        .request(reqwest::Method::GET, "/api/v1/admin/users")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let row = users["users"].as_array().unwrap().iter().find(|u| u["email"] == "alice@example.com").unwrap();
+    assert_eq!(row["passkeys"], 1);
+
+    // A password reset signs every browser out but keeps the passkey.
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) \
+         SELECT $1, id, 'reset', $2 FROM users WHERE email = 'alice@example.com'",
+    )
+    .bind(stun_server::security::token_hash("passkey-reset"))
+    .bind(stun_server::db::now() + 90)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reset = reqwest::Client::new()
+        .post(format!("{base}/api/v1/auth/reset"))
+        .json(&serde_json::json!({"token": "passkey-reset", "new_password": "recovered strong password"}))
+        .send().await.unwrap();
+    assert_eq!(reset.status(), 200);
+    assert_eq!(
+        session.request(reqwest::Method::GET, "/api/v1/me/passkeys").send().await.unwrap().status(),
+        401
+    );
+    let after_reset = laptop.sign_in().await;
+    assert_eq!(after_reset.status(), 200);
+    let session = Browser::from_sign_in(&base, &after_reset);
+
+    // A signature counter behind the recorded one (synced passkeys report 0)
+    // does not lock the passkey out.
+    let raised = sqlx::query(
+        "UPDATE passkeys SET sign_count = 41, credential = jsonb_set(credential::jsonb, '{cred,counter}', '41', false)::text \
+         WHERE credential::jsonb #>> '{cred,counter}' = '0'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(raised.rows_affected(), 1);
+    assert_eq!(laptop.sign_in().await.status(), 200);
+
+    // Removed, it is off the list and can no longer sign in.
+    assert_eq!(remove_passkey(&session, created["id"].as_str().unwrap()).await.0, 200);
+    assert!(passkey_list(&session).await.is_empty());
+    assert_eq!(
+        error_code(laptop.sign_in().await).await,
+        (401, "unknown_passkey".to_string())
+    );
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn passkey_challenges_work_once_in_time_from_one_browser_and_one_origin() {
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_passkey_server(pool.clone()).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let mallory = seeded_account(&base, &pool, "mallory@example.com", false).await;
+    let mut laptop = PasskeyDevice::new(&base);
+    let finish_creating = |account: &Browser, answer: &serde_json::Value| {
+        account
+            .request(reqwest::Method::POST, "/api/v1/me/passkeys/finish")
+            .json(answer)
+            .send()
+    };
+
+    // Creating a passkey.
+    let dishonest = [
+        ("another origin", Ceremony { origin: "https://evil.swarm-media.tv", ..HONEST }),
+        ("another RP ID", Ceremony { rp_id: Some("stun.swarm-media.tv"), ..HONEST }),
+        ("no check of the person", Ceremony { user_verification: false, ..HONEST }),
+    ];
+    for (label, ceremony) in dishonest {
+        let started = PasskeyDevice::start_creating(&alice).await.json().await.unwrap();
+        let answer = PasskeyDevice::new(&base).answer_creation(started, ceremony).await;
+        let refused = finish_creating(&alice, &answer).await.unwrap();
+        assert_eq!(error_code(refused).await, (400, "passkey_rejected".to_string()), "{label}");
+    }
+    let started: serde_json::Value = PasskeyDevice::start_creating(&alice).await.json().await.unwrap();
+    let answer = laptop.answer_creation(started, HONEST).await;
+    // A challenge issued to Alice is no use to another signed-in user.
+    let stolen = finish_creating(&mallory, &answer).await.unwrap();
+    assert_eq!(error_code(stolen).await, (401, "challenge_expired".to_string()));
+    assert_eq!(finish_creating(&alice, &answer).await.unwrap().status(), 201);
+    let replayed = finish_creating(&alice, &answer).await.unwrap();
+    assert_eq!(error_code(replayed).await, (401, "challenge_expired".to_string()));
+    let started: serde_json::Value = PasskeyDevice::start_creating(&alice).await.json().await.unwrap();
+    let late = PasskeyDevice::new(&base).answer_creation(started, HONEST).await;
+    sqlx::query("UPDATE passkey_challenges SET expires_at = $1 WHERE purpose = 'register'")
+        .bind(stun_server::db::now() - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let expired = finish_creating(&alice, &late).await.unwrap();
+    assert_eq!(error_code(expired).await, (401, "challenge_expired".to_string()));
+    assert_eq!(passkey_list(&alice).await.len(), 1);
+    assert!(passkey_list(&mallory).await.is_empty());
+
+    // Signing in. Each refusal is recorded against the account the passkey names.
+    let history_before = sign_in_history(&pool, "alice@example.com").await.len();
+    for (label, ceremony) in dishonest {
+        let started = laptop.start_sign_in().await;
+        let answer = laptop.answer_sign_in(started, ceremony).await;
+        let refused = laptop.finish_sign_in(&answer, laptop.browser_cookie.as_deref()).await;
+        assert_eq!(error_code(refused).await, (401, "unauthorized".to_string()), "{label}");
+    }
+    let started = laptop.start_sign_in().await;
+    let answer = laptop.answer_sign_in(started, HONEST).await;
+    let cookie = laptop.browser_cookie.clone().unwrap();
+    for (label, other_browser) in [("no cookie", None), ("another browser's cookie", Some("ab".repeat(32)))] {
+        let refused = laptop.finish_sign_in(&answer, other_browser.as_deref()).await;
+        assert_eq!(error_code(refused).await, (401, "challenge_expired".to_string()), "{label}");
+    }
+    assert_eq!(laptop.finish_sign_in(&answer, Some(&cookie)).await.status(), 200);
+    let replayed = laptop.finish_sign_in(&answer, Some(&cookie)).await;
+    assert_eq!(error_code(replayed).await, (401, "challenge_expired".to_string()));
+    let started = laptop.start_sign_in().await;
+    let late = laptop.answer_sign_in(started, HONEST).await;
+    sqlx::query("UPDATE passkey_challenges SET expires_at = $1 WHERE purpose = 'login'")
+        .bind(stun_server::db::now() - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let expired = laptop.finish_sign_in(&late, laptop.browser_cookie.as_deref()).await;
+    assert_eq!(error_code(expired).await, (401, "challenge_expired".to_string()));
+
+    let history = sign_in_history(&pool, "alice@example.com").await;
+    let recorded: Vec<bool> = history[..history.len() - history_before].iter().map(|(_, ok)| *ok).collect();
+    // Newest first: expired, replayed, the one success, two wrong browsers,
+    // then the three dishonest ceremonies.
+    assert_eq!(recorded, [false, false, true, false, false, false, false, false]);
+    assert!(history.iter().all(|(method, _)| method == "passkey"));
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn passkeys_belong_to_one_confirmed_enabled_account() {
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_passkey_server(pool.clone()).await;
+    let alice = seeded_account(&base, &pool, "alice@example.com", false).await;
+    let mallory = seeded_account(&base, &pool, "mallory@example.com", false).await;
+    let mut laptop = PasskeyDevice::new(&base);
+    let passkey_id = laptop.create(&alice).await["id"].as_str().unwrap().to_string();
+
+    // Another user neither sees nor removes it.
+    assert!(passkey_list(&mallory).await.is_empty());
+    assert_eq!(remove_passkey(&mallory, &passkey_id).await.0, 404);
+    assert_eq!(passkey_list(&alice).await.len(), 1);
+    let no_csrf = reqwest::Client::new()
+        .delete(format!("{base}/api/v1/me/passkeys/{passkey_id}"))
+        .header("cookie", format!("swarm_session={}", alice.session))
+        .send().await.unwrap();
+    assert_eq!(no_csrf.status(), 403);
+
+    // An account that has not confirmed its email cannot create one.
+    let newcomer = seeded_account(&base, &pool, "newcomer@example.com", false).await;
+    sqlx::query("UPDATE users SET email_verified_at = NULL WHERE email = 'newcomer@example.com'")
+        .execute(&pool).await.unwrap();
+    let unconfirmed = PasskeyDevice::start_creating(&newcomer).await;
+    assert_eq!(error_code(unconfirmed).await, (403, "email_unverified".to_string()));
+    // Confirming between the two steps is the only way through, so losing
+    // the confirmation between them is refused too.
+    let started = PasskeyDevice::start_creating(&mallory).await.json().await.unwrap();
+    let answer = PasskeyDevice::new(&base).answer_creation(started, HONEST).await;
+    sqlx::query("UPDATE users SET email_verified_at = NULL WHERE email = 'mallory@example.com'")
+        .execute(&pool).await.unwrap();
+    let finished = mallory
+        .request(reqwest::Method::POST, "/api/v1/me/passkeys/finish")
+        .json(&answer).send().await.unwrap();
+    assert_eq!(error_code(finished).await, (403, "email_unverified".to_string()));
+    assert!(passkey_list(&mallory).await.is_empty());
+
+    // A disabled account cannot sign in with its passkey, and the attempt is
+    // in its sign-in history.
+    sqlx::query("UPDATE users SET disabled_at = 1 WHERE email = 'alice@example.com'")
+        .execute(&pool).await.unwrap();
+    let disabled = laptop.sign_in().await;
+    assert!(set_cookie(&disabled, "swarm_session").is_none());
+    assert_eq!(error_code(disabled).await.0, 403);
+    assert_eq!(
+        sign_in_history(&pool, "alice@example.com").await,
+        [("passkey".to_string(), false)]
+    );
+
+    // Deleting the account takes its passkeys with it.
+    sqlx::query("DELETE FROM users WHERE email = 'alice@example.com'").execute(&pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passkeys").fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 0);
+
+    // Where passkeys cannot work (here: plain HTTP on a non-local name), the
+    // service says so and the routes are absent, but it still runs.
+    let plain = spawn_with_db(pool.clone(), 600).await;
+    let offered: serde_json::Value = reqwest::get(format!("{plain}/api/v1/auth/providers"))
+        .await.unwrap().json().await.unwrap();
+    assert_eq!(offered["passkeys"], false);
+    let start = reqwest::Client::new()
+        .post(format!("{plain}/api/v1/auth/passkey/start"))
+        .send().await.unwrap();
+    assert_eq!(start.status(), 404);
+    cleanup.cleanup().await;
+}
+
+/// An account with no password, one passkey and Google linked.
+async fn passwordless_account(base: &str, pool: &sqlx::PgPool, email: &str) -> (Browser, String) {
+    let account = seeded_account(base, pool, email, false).await;
+    let passkey = PasskeyDevice::new(base).create(&account).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE users SET has_password = FALSE WHERE email = $1")
+        .bind(email).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO oauth_identities (provider, subject, user_id, email, created_at, last_used_at) \
+         SELECT 'google', $1, id, $1, 1, 1 FROM users WHERE email = $1",
+    )
+    .bind(email).execute(pool).await.unwrap();
+    (account, passkey)
+}
+
+async fn unlink_google(account: &Browser) -> (u16, String) {
+    outcome(
+        account
+            .request(reqwest::Method::DELETE, "/api/v1/me/providers/google")
+            .send().await.unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_last_sign_in_method_cannot_be_removed() {
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_passkey_server(pool.clone()).await;
+    let last = (400, "last_sign_in_method".to_string());
+
+    // The passkey is what is left once the provider is unlinked.
+    let (alice, passkey) = passwordless_account(&base, &pool, "alice@example.com").await;
+    assert_eq!(unlink_google(&alice).await.0, 200);
+    assert_eq!(remove_passkey(&alice, &passkey).await, last);
+    assert_eq!(passkey_list(&alice).await.len(), 1);
+
+    // The provider is what is left once the passkey is removed.
+    let (bob, passkey) = passwordless_account(&base, &pool, "bob@example.com").await;
+    assert_eq!(remove_passkey(&bob, &passkey).await.0, 200);
+    assert_eq!(unlink_google(&bob).await, last);
+
+    // Removing both at the same moment still leaves one.
+    for round in 0..4 {
+        let email = format!("carol{round}@example.com");
+        let (carol, passkey) = passwordless_account(&base, &pool, &email).await;
+        let (removed, unlinked) = tokio::join!(remove_passkey(&carol, &passkey), unlink_google(&carol));
+        let mut outcomes = [removed, unlinked];
+        outcomes.sort();
+        assert_eq!(outcomes, [(200, "".to_string()), last.clone()], "round {round}");
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) \
+                  + (SELECT COUNT(*) FROM oauth_identities o WHERE o.user_id = u.id) \
+             FROM users u WHERE u.email = $1",
+        )
+        .bind(&email).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 1, "round {round}");
+    }
+    cleanup.cleanup().await;
 }

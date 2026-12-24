@@ -79,3 +79,31 @@ pub async fn record_login(
         .await?;
     Ok(())
 }
+
+/// Lock the account row for the rest of the transaction. Every removal of a
+/// sign-in method takes this lock first, so two removals at once cannot both
+/// conclude that the other method is still there.
+pub async fn lock_sign_in_methods(
+    tx: &mut sqlx::PgConnection,
+    user_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// How many ways the account can still sign in: a password, each linked
+/// provider, and each passkey. An account must always keep at least one.
+pub async fn sign_in_methods(tx: &mut sqlx::PgConnection, user_id: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT (CASE WHEN u.has_password THEN 1 ELSE 0 END) \
+            + (SELECT COUNT(*) FROM oauth_identities oi WHERE oi.user_id = u.id) \
+            + (SELECT COUNT(*) FROM passkeys pk WHERE pk.user_id = u.id) \
+         FROM users u WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(tx)
+    .await
+}

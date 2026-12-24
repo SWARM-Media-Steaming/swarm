@@ -41,6 +41,10 @@ spec:
           env:
             - name: SWARM_PUBLIC_URL
               value: {{ printf "https://%s" .Values.host | quote }}
+            {{- with .Values.passkeyRpId }}
+            - name: SWARM_PASSKEY_RP_ID
+              value: {{ . | quote }}
+            {{- end }}
             - name: SWARM_HTTP_BIND
               value: "127.0.0.1:8080"
             - name: SWARM_TRUST_LOOPBACK_PROXY

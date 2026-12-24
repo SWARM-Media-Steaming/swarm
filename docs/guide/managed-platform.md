@@ -5,6 +5,11 @@ Create or sign in to a SWARM account in your browser, verify your email and
 confirm the link. Return to the registration tab after verification. If the link
 expires, create a new one from the desktop app.
 
+To sign in without a password, open your account page and choose **Create a
+passkey**. Next time, choose **Sign in with a passkey** and use your face,
+fingerprint or screen lock. Confirm your email first. Changing or resetting your
+password keeps your passkeys; remove one from the same page if you lose a device.
+
 The account page lists registered servers, their last heartbeat, remote paired
 devices and optional connection statistics. Register each server separately
 under the same account. The device list shows whether each TV is online in
@@ -65,7 +70,8 @@ one that finds the other running it stays off and says so.
 
 ## Privacy and retention
 
-SWARM uses email for sign-in, verification and recovery. The hosted service stores
+SWARM uses email for sign-in, verification and recovery. For a passkey it stores
+only the public key, never your face, fingerprint or PIN. The hosted service stores
 account and server registrations, the latest heartbeat and remote pairings.
 It processes network addresses in memory for signaling, abuse protection and
 short-lived route hints. Media, catalogs and playback requests stay between the

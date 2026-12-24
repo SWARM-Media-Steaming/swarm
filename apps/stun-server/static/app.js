@@ -90,8 +90,14 @@ function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-const PROVIDER_NAMES = { google: "Google", microsoft: "Microsoft", github: "GitHub", password: "Password", desktop: "Desktop app" };
+const PROVIDER_NAMES = { google: "Google", microsoft: "Microsoft", github: "GitHub", password: "Password", passkey: "Passkey", desktop: "Desktop app" };
 const PROVIDER_MARKS = { google: "G", microsoft: "⊞", github: "◆" };
+const KEY_MARK = `<svg class="key-mark" viewBox="0 0 24 24" width="16" height="16"><circle cx="8" cy="12" r="4.5" /><path d="M12.5 12H21v3.5M17 12v3" /></svg>`;
+
+// Every way an account can sign in, for the admin lists.
+function signInMethods(u) {
+  return [u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p]), u.passkeys ? "Passkey" : ""].filter(Boolean).join(", ");
+}
 const DEVICE_TYPES = { server: "Media server", client: "TV / client", both: "Server + client" };
 
 const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android", "android-tv": "Android TV", firetv: "Fire TV", roku: "Roku", ios: "iOS", test: "Test" };
@@ -113,6 +119,7 @@ function status(online) {
 
 let session = { authenticated: false };
 let providers = [];
+let passkeysOffered = false;
 let authMode = "login";
 let adminTab = "overview";
 let adminData = {};
@@ -239,7 +246,183 @@ function renderSso() {
     <a class="button secondary" href="/api/v1/oauth/${p}/start${ret}">
       <span class="sso-mark" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
       Continue with ${PROVIDER_NAMES[p]}</a>`).join("");
-  $("#sso-divider").hidden = providers.length === 0;
+  const passkey = authMode === "login" && passkeysSupported();
+  $("#passkey-login").hidden = !passkey;
+  $("#sso-divider").hidden = providers.length === 0 && !passkey;
+  // Lets the browser offer saved passkeys when the email field is focused.
+  $("#auth-email").autocomplete = passkey ? "username webauthn" : "username";
+  if (passkey) offerPasskeyAutofill(); else stopPasskeyPrompt();
+}
+
+// ---------- passkeys ----------
+
+// The service offers passkeys and this browser can use them.
+function passkeysSupported() {
+  return passkeysOffered && !!window.PublicKeyCredential && !!navigator.credentials;
+}
+
+function bytesFromBase64Url(text) {
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(text.length / 4) * 4, "=");
+  return Uint8Array.from(atob(padded), (ch) => ch.charCodeAt(0));
+}
+
+function base64UrlFromBytes(buffer) {
+  let binary = "";
+  for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+const withBinaryId = (entry) => ({ ...entry, id: bytesFromBase64Url(entry.id) });
+
+// The person closed or dismissed the browser's prompt, or we replaced it.
+function passkeyPromptClosed(err) {
+  return err?.name === "NotAllowedError" || err?.name === "AbortError";
+}
+
+let passkeyPrompt = null;
+let passkeyRefresh = null;
+
+function stopPasskeyPrompt() {
+  clearTimeout(passkeyRefresh);
+  passkeyPrompt?.abort();
+  passkeyPrompt = null;
+}
+
+// Ask the browser for a passkey and sign in with it. `autofill` waits quietly
+// in the email field's suggestions; otherwise the browser's prompt opens.
+async function passkeySignIn(autofill) {
+  stopPasskeyPrompt();
+  const prompt = passkeyPrompt = new AbortController();
+  // Whether to go back to offering passkeys in the email field afterwards.
+  let offerAgain = !autofill;
+  try {
+    let started;
+    try {
+      started = await api("/api/v1/auth/passkey/start", { method: "POST" });
+    } catch (err) {
+      if (autofill) return;
+      throw err;
+    }
+    if (prompt.signal.aborted) return;
+    // A challenge lasts five minutes, so a waiting autofill offer is renewed.
+    if (autofill) {
+      passkeyRefresh = setTimeout(() => {
+        if (passkeyPrompt !== prompt) return;
+        stopPasskeyPrompt();
+        offerPasskeyAutofill();
+      }, 4 * 60 * 1000);
+    }
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        ...started.publicKey,
+        challenge: bytesFromBase64Url(started.publicKey.challenge),
+        allowCredentials: (started.publicKey.allowCredentials || []).map(withBinaryId),
+      },
+      signal: prompt.signal,
+      ...(autofill ? { mediation: "conditional" } : {}),
+    });
+    // A passkey was chosen, so a refusal below is worth another offer.
+    offerAgain = true;
+    const response = credential.response;
+    await api("/api/v1/auth/passkey/finish", { method: "POST", body: {
+      ceremony: started.ceremony,
+      credential: {
+        id: credential.id,
+        rawId: base64UrlFromBytes(credential.rawId),
+        type: credential.type,
+        response: {
+          authenticatorData: base64UrlFromBytes(response.authenticatorData),
+          clientDataJSON: base64UrlFromBytes(response.clientDataJSON),
+          signature: base64UrlFromBytes(response.signature),
+          userHandle: response.userHandle ? base64UrlFromBytes(response.userHandle) : null,
+        },
+      },
+    } });
+    offerAgain = false;
+    stopPasskeyPrompt();
+    await refreshSession();
+    if (!pendingDesktopFlow()) history.replaceState(null, "", "#/dashboard");
+    await route();
+  } catch (err) {
+    if (!passkeyPromptClosed(err)) toast(err.message, "error");
+  } finally {
+    // Unless something newer replaced this prompt, it is over.
+    if (passkeyPrompt === prompt) {
+      stopPasskeyPrompt();
+      if (offerAgain) offerPasskeyAutofill();
+    }
+  }
+}
+
+async function offerPasskeyAutofill() {
+  if (passkeyPrompt || session.authenticated || authMode !== "login" || !passkeysSupported()) return;
+  const available = await window.PublicKeyCredential.isConditionalMediationAvailable?.().catch(() => false);
+  if (!available || passkeyPrompt || session.authenticated || authMode !== "login" || $("#view-auth").hidden) return;
+  passkeySignIn(true);
+}
+
+$("#passkey-signin").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { await passkeySignIn(false); } finally { button.disabled = false; }
+});
+
+async function createPasskey() {
+  const started = await api("/api/v1/me/passkeys/start", { method: "POST" });
+  let credential;
+  try {
+    credential = await navigator.credentials.create({ publicKey: {
+      ...started.publicKey,
+      challenge: bytesFromBase64Url(started.publicKey.challenge),
+      user: withBinaryId(started.publicKey.user),
+      excludeCredentials: (started.publicKey.excludeCredentials || []).map(withBinaryId),
+    } });
+  } catch (err) {
+    if (err?.name === "InvalidStateError") {
+      toast("This device's passkey is already on your account.");
+      return;
+    }
+    if (passkeyPromptClosed(err)) return;
+    throw err;
+  }
+  const created = await api("/api/v1/me/passkeys/finish", { method: "POST", body: {
+    ceremony: started.ceremony,
+    credential: {
+      id: credential.id,
+      rawId: base64UrlFromBytes(credential.rawId),
+      type: credential.type,
+      response: {
+        attestationObject: base64UrlFromBytes(credential.response.attestationObject),
+        clientDataJSON: base64UrlFromBytes(credential.response.clientDataJSON),
+      },
+    },
+  } });
+  toast(`Passkey created: ${created.name}.`, "success");
+}
+
+$("#passkey-create").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await createPasskey();
+    await renderPasskeys();
+  } catch (err) { toast(err.message, "error"); } finally { button.disabled = false; }
+});
+
+async function renderPasskeys() {
+  $("#passkeys-panel").hidden = !passkeysOffered;
+  if (!passkeysOffered) return;
+  const confirmed = session.email_verified === true;
+  $("#passkey-create").hidden = !confirmed || !passkeysSupported();
+  $("#passkey-verify").hidden = confirmed;
+  const { passkeys } = await api("/api/v1/me/passkeys");
+  $("#account-passkeys").innerHTML = passkeys.length ? passkeys.map((p) => `
+    <div class="item"><span class="item-icon" aria-hidden="true">${KEY_MARK}</span>
+      <div><div class="item-title">${esc(p.name)}</div>
+        <div class="item-meta">Created ${esc(new Date(p.created_at).toLocaleDateString())} · last used ${esc(ago(p.last_used_at))}</div></div>
+      <button type="button" class="button small danger" data-passkey-remove="${esc(p.id)}" data-name="${esc(p.name)}">Remove</button>
+    </div>`).join("")
+    : `<div class="empty">No passkeys yet. Create one to sign in with your face, fingerprint, or screen lock.</div>`;
 }
 
 for (const button of $$("[data-auth-mode]")) {
@@ -250,6 +433,7 @@ for (const button of $$("[data-auth-mode]")) {
     $("#auth-hint").hidden = authMode === "login";
     $("#auth-password").autocomplete = authMode === "login" ? "current-password" : "new-password";
     $("#forgot").hidden = authMode !== "login";
+    renderSso();
   });
 }
 
@@ -266,6 +450,7 @@ $("#auth-form").addEventListener("submit", async (event) => {
     }
     await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
     $("#auth-password").value = "";
+    stopPasskeyPrompt();
     await refreshSession();
     if (authMode === "register") toast("Welcome to SWARM! Check your inbox to confirm your email.", "success");
     if (!pendingDesktopFlow()) history.replaceState(null, "", "#/dashboard");
@@ -301,6 +486,7 @@ $("#reset-form").addEventListener("submit", async (event) => {
 });
 
 $("#logout").addEventListener("click", async () => {
+  stopPasskeyPrompt();
   await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
   session = { authenticated: false };
   history.replaceState(null, "", "#/");
@@ -460,15 +646,17 @@ $("#create-swarm").addEventListener("submit", async (event) => {
   } catch (err) { toast(err.message, "error"); }
 });
 
-$("#resend-verify").addEventListener("click", async () => {
-  try {
-    await api("/api/v1/auth/resend-verification", { method: "POST" });
-    toast("Confirmation email sent.", "success");
-  } catch (err) { toast(err.message, "error"); }
-});
+for (const button of $$("#resend-verify, #passkey-resend-verify")) {
+  button.addEventListener("click", async () => {
+    try {
+      await api("/api/v1/auth/resend-verification", { method: "POST" });
+      toast("Confirmation email sent.", "success");
+    } catch (err) { toast(err.message, "error"); }
+  });
+}
 
 document.addEventListener("click", async (event) => {
-  const target = event.target.closest("[data-revoke],[data-code],[data-delete-swarm],[data-desktop-revoke],[data-unlink]");
+  const target = event.target.closest("[data-revoke],[data-code],[data-delete-swarm],[data-desktop-revoke],[data-unlink],[data-passkey-remove]");
   if (!target) return;
   try {
     if (target.dataset.revoke) {
@@ -496,6 +684,11 @@ document.addEventListener("click", async (event) => {
       await api(`/api/v1/me/providers/${target.dataset.unlink}`, { method: "DELETE" });
       await refreshSession();
       await renderAccount();
+    } else if (target.dataset.passkeyRemove) {
+      if (!await confirmAction(`Remove ${target.dataset.name}?`, "You won't be able to sign in with this passkey any more. It may still be listed on your device until you delete it there.", "Remove passkey")) return;
+      await api(`/api/v1/me/passkeys/${encodeURIComponent(target.dataset.passkeyRemove)}`, { method: "DELETE" });
+      toast("Passkey removed.", "success");
+      await renderPasskeys();
     }
   } catch (err) { toast(err.message, "error"); }
 });
@@ -521,6 +714,7 @@ async function renderAccount() {
   ].join("");
   $("#password-title").textContent = session.has_password ? "Change password" : "Set a password";
   $("#current-password-field").hidden = !session.has_password;
+  await renderPasskeys();
 
   const { sessions } = await api("/api/v1/me/desktop-sessions");
   $("#account-desktops").innerHTML = sessions.length ? sessions.map((s) => `
@@ -798,7 +992,7 @@ function adminUsers() {
   const table = dataTable({
     id: "users",
     rows: adminData.users,
-    search: (u) => `${u.email} ${u.providers.join(" ")} ${u.last_login_ip || ""}`,
+    search: (u) => `${u.email} ${u.providers.join(" ")}${u.passkeys ? " passkey" : ""} ${u.last_login_ip || ""}`,
     empty: "No users match.",
     columns: [
       { key: "email", label: "User", value: (u) => u.email },
@@ -818,7 +1012,7 @@ function adminUsers() {
       <td class="num">${u.login_count}</td>
       <td class="num">${u.device_count}</td>
       <td class="num">${u.swarm_count}</td>
-      <td class="cell-sub">${[u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p])].filter(Boolean).join(", ")}</td>
+      <td class="cell-sub">${esc(signInMethods(u))}</td>
       <td><div class="row-actions">${userActions(u)}</div></td>
     </tr>`,
   });
@@ -1072,7 +1266,7 @@ async function openUserDrawer(userId) {
         <div><span>Sign-ins</span><b>${u.login_count}</b></div>
         <div><span>Last IP</span><b>${esc(u.last_login_ip || "—")}</b></div>
         <div><span>Failed (30 days)</span><b>${u.failed_logins_30d}</b></div>
-        <div><span>Sign-in with</span><b>${esc([u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p])].filter(Boolean).join(", ") || "—")}</b></div>
+        <div><span>Sign-in with</span><b>${esc(signInMethods(u) || "—")}</b></div>
       </div>
       <div class="row-actions" style="justify-content:flex-start;margin-top:14px">${userActions(u)}</div>
       <section><h3>Swarms (${detail.swarms.length})</h3><div class="list">${detail.swarms.map((s) => `
@@ -1111,6 +1305,7 @@ window.addEventListener("hashchange", () => route().catch((err) => toast(err.mes
   try {
     const [, list] = await Promise.all([refreshSession(), api("/api/v1/auth/providers")]);
     providers = list.providers;
+    passkeysOffered = list.passkeys === true;
     await route();
   } catch (err) {
     showView("auth");

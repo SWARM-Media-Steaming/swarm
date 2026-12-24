@@ -42,7 +42,11 @@ async fn main() {
         .with_ansi(std::io::stdout().is_terminal())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into()),
+                .unwrap_or_else(|_| "info,sqlx=warn".into())
+                // The passkey library prints credential data at debug level
+                // and an error for every synced passkey, so it stays quiet
+                // whatever RUST_LOG says. The passkey routes log refusals.
+                .add_directive("webauthn_rs=off".parse().expect("valid log directive")),
         )
         .init();
 
@@ -124,7 +128,13 @@ async fn main() {
         None
     };
     routes::platform::spawn_maintenance(telemetry_db.clone());
-    let router = routes::build_router_with_telemetry(state, static_dir.as_deref(), telemetry_db);
+    let passkeys = stun_server::config::PasskeyConfig::from_env(&state.config.public_url);
+    let router = routes::build_router_with_passkeys(
+        state,
+        static_dir.as_deref(),
+        telemetry_db,
+        passkeys.as_ref(),
+    );
     let router = if std::env::var("SWARM_TRUST_LOOPBACK_PROXY").as_deref() == Ok("true") {
         assert!(
             bind.ip().is_loopback(),

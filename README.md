@@ -274,10 +274,17 @@ saved LAN pairing, use the optimized APK against the installed media server.
 
 ## Releases and self-update
 
-The [media server release workflow](.github/workflows/release-media-server.yml)
-publishes a stable `server-v<version>` release when a push to `main` changes
-the server, a shared dependency, or its release tooling. Pushes to `ai-main`
-use the beta channel. Each release includes these installers:
+Every push to `main` runs the [CI workflow](.github/workflows/release.yml). When
+the server, Fire TV, and Roku tests pass, it publishes one GitHub release with
+notes listing what changed, the signed Fire TV app (`.apk`), and the Roku package
+(`.zip`, for a Roku in developer mode). A failed run is retried once.
+
+- `server-v<version>`: the server, a shared dependency, or its release tooling
+  changed since the last server release. It adds the installers below and becomes
+  GitHub's latest release, which installed servers update from.
+- `apps-v<version>`: only the TV apps. It is never marked latest.
+
+Pushes to `ai-main` publish server betas. Server releases include:
 
 - **Windows x64** — setup executable and MSI
 - **Linux x86-64** — Debian package, AppImage, and RPM
@@ -307,10 +314,9 @@ One-time setup: `scripts/ci/generate-signing-material.sh` generates the macOS
 certificate, the server updater keypair, and the Android upload keystore, and
 sets the repository secrets.
 
-Publishing a Fire TV update remains an operator step. Run the **Build Fire TV
-store app** workflow on `main` and download its `swarm-fire-tv` artifact: one
-signed APK for every Fire TV. The workflow only builds and publishes nothing.
-Upload the APK as a new release in the Amazon Developer Console, select the Fire
+Publishing a Fire TV update to the Appstore remains an operator step. Download
+the `.apk` from the newest GitHub release: one signed file for every Fire TV.
+Upload it as a new release in the Amazon Developer Console, select the Fire
 TV devices, and submit it for review. The listing's privacy policy is
 `https://swarm-media.tv/privacy/`. Once Amazon approves the release, the Appstore
 delivers it to installed Fire TVs.

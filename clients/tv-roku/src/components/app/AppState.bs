@@ -1,4 +1,6 @@
-' Navigation history and toast dispatch shared by the screens.
+' Navigation history, forgetting the server and toast dispatch shared by the
+' screens.
+import "pkg:/source/Registry.bs"
 
 sub init()
     m.navigationHistory = []
@@ -31,7 +33,30 @@ function popScreen(params = invalid as dynamic) as void
         ' Same ordering rule as pushScreen: data first, then the screen.
         state.screenData = previous.data
         state.currentScreen = previous.screen
+    else
+        ' Back on the first screen leaves SWARM (Roku certification 4.6).
+        ' Screens report Back as handled, so the app has to close itself.
+        state.exitRequested = true
     end if
+end function
+
+' Drops the saved server and returns to the first screen with no history.
+function forgetServer(params = invalid as dynamic) as void
+    state = m.top
+    state.stopMediaRequested = true
+    Swarm.Registry.ClearConnection()
+    Swarm.Registry.ClearAuthToken()
+    state.serverBaseUrl = ""
+    state.serverFingerprint = ""
+    state.serverName = ""
+    state.authToken = ""
+    state.httpCaPem = ""
+    state.catalogCache = invalid
+    state.catalogEntries = []
+    m.navigationHistory.Clear()
+    state.screenData = {}
+    state.currentScreen = "dashboard"
+    notify({ message: "Forgot this server.", kind: "warning" })
 end function
 
 ' params: { message: string, kind: "success" | "warning" | "error" }

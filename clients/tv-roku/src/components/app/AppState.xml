@@ -42,6 +42,11 @@
 
         <!-- Cross-cutting overlay: the toast/notification surface (see
              ux-rules.md's "Loading, empty, and error states"). -->
+        <!-- Set by popScreen when there is nowhere left to go back to. -->
+        <field id="exitRequested" type="boolean" />
+        <!-- Set by forgetServer: stop whatever plays from that server. -->
+        <field id="stopMediaRequested" type="boolean" alwaysNotify="true" />
+
         <field id="notification" type="assocarray" alwaysNotify="true" />
 
         <!-- Playback session bookkeeping. Exactly one negotiation at a time;
@@ -56,6 +61,7 @@
         <function name="pushScreen" />
         <function name="replacePlayerWithSeasons" />
         <function name="popScreen" />
+        <function name="forgetServer" />
         <function name="notify" />
     </interface>
 </component>

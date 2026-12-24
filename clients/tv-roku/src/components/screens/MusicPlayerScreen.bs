@@ -115,9 +115,12 @@ sub beginMusicTrack(index as integer, resumeTrack as boolean)
     m.musicStatus.text = "Getting your stream ready..."
     setMusicPlayButton("Getting your stream ready", "loading")
 
+    ' Kept so the reservation is released on the server that made it, even
+    ' after that server has been forgotten.
+    m.musicServer = { baseUrl: m.musicAppState.serverBaseUrl, authToken: m.musicAppState.authToken }
     m.musicTask = CreateObject("roSGNode", "PlaybackTask")
-    m.musicTask.baseUrl = m.musicAppState.serverBaseUrl
-    m.musicTask.authToken = m.musicAppState.authToken
+    m.musicTask.baseUrl = m.musicServer.baseUrl
+    m.musicTask.authToken = m.musicServer.authToken
     m.musicTask.entryKey = m.musicEntry.entry_key
     m.musicTask.mediaKind = "track"
     m.musicTask.operation = "negotiate"
@@ -341,8 +344,8 @@ sub releaseMusicSession()
     if sessionId = "" then return
     m.musicSession = ""
     stopTask = CreateObject("roSGNode", "PlaybackTask")
-    stopTask.baseUrl = m.musicAppState.serverBaseUrl
-    stopTask.authToken = m.musicAppState.authToken
+    stopTask.baseUrl = m.musicServer.baseUrl
+    stopTask.authToken = m.musicServer.authToken
     stopTask.operation = "stop"
     stopTask.sessionIdToStop = sessionId
     stopTask.control = "RUN"

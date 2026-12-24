@@ -4348,6 +4348,41 @@
     {
       "command": [
         "./clients/tv-android/gradlew",
+        "--no-daemon",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-691/busy/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.PlayerAudioFocusTest.minimized music resumes after a preview once no other app has the sound"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-691-preview-test-on-busy-machine",
+      "name": "Adversarial: Fire TV minimized music test does not depend on machine speed",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-691/busy/init.gradle",
+          "tests/adversarial/issue-691/busy/resources/app/swarm/tv/app/robolectric.properties",
+          "tests/adversarial/issue-691/busy/src/BusyAudioManager.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
         "-p",
         "clients/tv-android",
         "--init-script",

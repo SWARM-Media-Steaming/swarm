@@ -8,6 +8,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
+import kotlin.math.roundToLong
+
+/**
+ * A saved position as a player seek target. Rounded, not truncated: seconds
+ * made from a millisecond position can multiply back to just under it
+ * (513.122 * 1000 = 513121.999...), which resumed 1 ms early.
+ */
+internal fun resumePositionMs(positionSecs: Double): Long = (positionSecs * 1000).roundToLong()
 
 /**
  * Silences a local Media3 player as soon as the Activity loses the foreground,

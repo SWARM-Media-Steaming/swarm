@@ -624,7 +624,7 @@ private fun SwarmApp(
                 .build()
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
-                if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
+                if (session.resumePositionSecs > 0) seekTo(resumePositionMs(session.resumePositionSecs))
                 playWhenReady = !session.startPaused
                 prepare()
             }
@@ -673,7 +673,7 @@ private fun SwarmApp(
                 player.setMediaItem(
                     MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build(),
                 )
-                if (session.resumePositionSecs > 0) player.seekTo((session.resumePositionSecs * 1000).toLong())
+                if (session.resumePositionSecs > 0) player.seekTo(resumePositionMs(session.resumePositionSecs))
                 player.playWhenReady = !session.startPaused
                 player.prepare()
             }

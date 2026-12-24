@@ -163,6 +163,7 @@ import app.swarm.tv.app.data.episodeNumberLabel
 import app.swarm.tv.app.data.pauseRecommendationTitle
 import app.swarm.tv.app.data.PreparedEpisodePlayback
 import app.swarm.tv.app.data.ProblemReportCategory
+import app.swarm.tv.app.resumePositionMs
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.components.SelectableChip
 import app.swarm.tv.app.ui.components.ProblemReportPicker
@@ -861,7 +862,7 @@ private class VideoPlayerPool(context: Context) {
                     .build(),
             )
             if (config.resumePositionSecs > 0) {
-                seekTo((config.resumePositionSecs * 1000).toLong())
+                seekTo(resumePositionMs(config.resumePositionSecs))
             }
             this.playWhenReady = playWhenReady
             prepare()

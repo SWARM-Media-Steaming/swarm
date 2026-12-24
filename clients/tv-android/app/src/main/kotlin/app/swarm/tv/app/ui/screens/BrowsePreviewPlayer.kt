@@ -48,6 +48,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import app.swarm.tv.R
+import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.data.BrowsePreview
 import app.swarm.tv.app.ui.UatTestTags
@@ -342,6 +343,12 @@ internal fun BrowsePreviewPlayer(
         player.stop()
         Log.i("BrowsePreview", "Stopped ${preview.sessionId}: $reason")
         onFinished(preview.sessionId)
+    }
+
+    // A preview does not wait for the TV to come back: it just ends.
+    OnHdmiOutputRemoved {
+        failedBeforeFirstFrame = !renderedFirstFrame
+        freezeAndRelease("HDMI output removed")
     }
 
     DisposableEffect(player) {

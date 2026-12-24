@@ -4104,6 +4104,72 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-692/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HdmiPending*Test"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-692-hdmi-pending-start",
+      "name": "Adversarial: Fire TV titles still being fetched stay paused after HDMI is removed",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-692/init.gradle",
+          "tests/adversarial/issue-692/src/HdmiDisconnectAppTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-692/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HdmiApp*Test"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-692-hdmi-app-playback",
+      "name": "Adversarial: Fire TV pause, wait and resume through the real app after HDMI is removed",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-692/init.gradle",
+          "tests/adversarial/issue-692/src/HdmiDisconnectAppTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 900
     }
   ]
 }

@@ -9,9 +9,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 
 /**
- * Silences a local Media3 player as soon as the Activity loses the foreground.
- * Home and Power are system-owned keys on Fire TV, so ON_PAUSE is the first
- * reliable app callback for both actions and arrives before ON_STOP.
+ * Silences a local Media3 player as soon as the Activity loses the foreground,
+ * or the HDMI output is removed (see [OnHdmiOutputRemoved]). Home and Power are
+ * system-owned keys on Fire TV, so ON_PAUSE is the first reliable app callback
+ * for both actions and arrives before ON_STOP. Every player uses this.
+ * Nothing here resumes playback: that takes a press of play.
  */
 @Composable
 internal fun PausePlayerWhenAppBackgrounded(
@@ -20,6 +22,10 @@ internal fun PausePlayerWhenAppBackgrounded(
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnBackgrounded = rememberUpdatedState(onBackgrounded)
+    OnHdmiOutputRemoved(enabled = player != null) {
+        latestOnBackgrounded.value?.invoke()
+        player?.pause()
+    }
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {

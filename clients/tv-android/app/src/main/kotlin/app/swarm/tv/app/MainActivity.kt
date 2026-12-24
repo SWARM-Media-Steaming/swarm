@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
                     val isLikedCallback: (MergedEntry) -> Boolean = remember(likedFingerprints) {
                         { entry -> entry.entry.fingerprint in likedFingerprints }
                     }
+                    HoldPendingPlaybackOnHdmiRemoval(viewModel)
                     SwarmApp(
                         state = state,
                         defaultDeviceName = defaultDeviceName,
@@ -370,6 +371,7 @@ class MainActivity : ComponentActivity() {
                         onPlayNext = viewModel::playNext,
                         onCancelPlaybackPreparation = viewModel::cancelPlaybackPreparation,
                         onResumePreparingPlayback = viewModel::resumeFromPreparingPlayback,
+                        onHoldPendingPlayback = viewModel::holdPendingPlayback,
                         onPreloadNextEpisode = viewModel::preloadNextEpisode,
                         onSeekPlayback = viewModel::seekPlayback,
                         onStopPlayback = viewModel::stopPlayback,
@@ -534,6 +536,7 @@ private fun SwarmApp(
     onPlayNext: () -> Unit,
     onCancelPlaybackPreparation: () -> Unit,
     onResumePreparingPlayback: () -> Unit,
+    onHoldPendingPlayback: () -> Unit,
     onPreloadNextEpisode: (String) -> Unit,
     onSeekPlayback: (positionSecs: Double, startPaused: Boolean) -> Unit,
     onStopPlayback: () -> Unit,
@@ -622,7 +625,7 @@ private fun SwarmApp(
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
                 if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
-                playWhenReady = true
+                playWhenReady = !session.startPaused
                 prepare()
             }
         }
@@ -632,11 +635,25 @@ private fun SwarmApp(
     // one captured when the player was built.
     val currentMusicSession = rememberUpdatedState(activeMusicSession)
     PausePlayerWhenAppBackgrounded(musicPlayer)
-    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(true) }
+    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(activeMusicSession?.startPaused != true) }
     var musicIsLoading by remember(musicPlayer) { mutableStateOf(true) }
     var musicPositionMs by remember(musicPlayer) { mutableLongStateOf(0L) }
     var musicPausedForPreview by remember(musicPlayer) { mutableStateOf(false) }
     val musicPlaybackOutage = remember(musicPlayer) { PlaybackOutageTracker() }
+    var musicPausedForHdmi by remember(musicPlayer) { mutableStateOf(false) }
+    // The shared call above pauses; a song also has to keep its place, and
+    // must not be restarted by a preview that ends afterwards.
+    OnHdmiOutputRemoved(enabled = musicPlayer != null) {
+        musicPausedForHdmi = true
+        musicPausedForPreview = false
+        val player = musicPlayer ?: return@OnHdmiOutputRemoved
+        currentMusicSession.value?.let { session ->
+            val positionSecs = session.positionOffsetSecs + player.currentPosition / 1000.0
+            val durationSecs = player.duration.takeIf { it != C.TIME_UNSET }
+                ?.let { session.positionOffsetSecs + it / 1000.0 } ?: 0.0
+            onSavePlaybackPosition(session.entry, positionSecs, session.mediaDurationSecs ?: durationSecs)
+        }
+    }
 
     // Keep the hoisted player's playlist tracking the active session as it
     // advances from song to song (#160). The player instance itself
@@ -657,7 +674,7 @@ private fun SwarmApp(
                     MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build(),
                 )
                 if (session.resumePositionSecs > 0) player.seekTo((session.resumePositionSecs * 1000).toLong())
-                player.playWhenReady = true
+                player.playWhenReady = !session.startPaused
                 player.prepare()
             }
             index > player.currentMediaItemIndex -> {
@@ -780,6 +797,9 @@ private fun SwarmApp(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 musicIsPlaying = isPlaying
             }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) musicPausedForHdmi = false
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) musicIsLoading = false
                 musicPlaybackOutage.onPlaybackStateChanged(playbackState)?.let { context ->
@@ -835,6 +855,7 @@ private fun SwarmApp(
                     positionSecs,
                     playbackErrorContext(error, activePlayer),
                 )
+                if (musicPausedForHdmi && !activePlayer.playWhenReady) onHoldPendingPlayback()
             }
         }
         player?.addAnalyticsListener(analyticsListener)
@@ -1241,6 +1262,7 @@ private fun SwarmApp(
                         onPlaybackBuffering = onPlaybackBuffering,
                         onPlaybackQualityReduced = onPlaybackQualityReduced,
                         onReportProblem = onReportProblem,
+                        onHoldPendingPlayback = onHoldPendingPlayback,
                         // Only for an episode of a browsable show; otherwise
                         // the pause screen shows no Seasons button.
                         onShowSeasons = if (remember(state) { showSeasonsTarget(state) != null }) {

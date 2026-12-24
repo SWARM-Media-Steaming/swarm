@@ -605,6 +605,13 @@ class SwarmViewModel(
      * cover before negotiation has finished: the still-buffering session then
      * starts playing the instant it is ready instead of opening paused. */
     private var preparingResumeRequested = false
+    /** Set by [holdPendingPlayback] for the negotiation in flight. */
+    private var holdPlaybackRequested = false
+    private val _playbackPending = MutableStateFlow(false)
+    /** True while a stream or preview is being negotiated. No player exists
+     * for it yet, and the screen may not show it either (the mini player's
+     * next song), so the UI listens for HDMI removal on this (#692). */
+    val playbackPending: StateFlow<Boolean> = _playbackPending.asStateFlow()
     /** The player removed while a replacement is negotiated. Retained so a
      * foreground-loss cleanup can release it and restore its previous screen. */
     private var pendingPlaybackReplacement: PendingPlaybackReplacement? = null
@@ -2284,6 +2291,7 @@ class SwarmViewModel(
                 return@launch
             }
         }
+        trackPendingPlayback(browsePreviewWorker)
     }
 
     /** Stop and forget the active preview when focus leaves its card. */
@@ -3024,6 +3032,7 @@ class SwarmViewModel(
         if (playbackNegotiationJob?.isActive == true) return
         val requestGeneration = ++playbackRequestGeneration
         preparingResumeRequested = false
+        holdPlaybackRequested = false
         if (replaceSession != null) {
             pendingPlaybackReplacement = PendingPlaybackReplacement(requestGeneration, replaceSession)
             // Drop the client-side reader before doing any network cleanup.
@@ -3186,7 +3195,7 @@ class SwarmViewModel(
                 recommendations = recommendations,
                 // A Resume press on the PreparingPlayback cover cancels the
                 // "open paused" behavior so the stream just starts (#122).
-                startPaused = startPaused && !preparingResumeRequested,
+                startPaused = startPaused && !preparingResumeRequested || holdPlaybackRequested,
                 musicQueueId = if (entry.entry.kind == MediaKind.TRACK) {
                     continueMusicQueueId ?: UUID.randomUUID().toString()
                 } else {
@@ -3217,6 +3226,15 @@ class SwarmViewModel(
                 }
             }
             if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) pendingPlaybackReplacement = null
+        }
+        trackPendingPlayback(playbackNegotiationJob)
+    }
+
+    private fun trackPendingPlayback(job: Job?) {
+        _playbackPending.value = true
+        job?.invokeOnCompletion {
+            _playbackPending.value =
+                playbackNegotiationJob?.isActive == true || browsePreviewWorker?.isActive == true
         }
     }
 
@@ -3792,6 +3810,7 @@ class SwarmViewModel(
         val current = _state.value as? UiState.PreparingPlayback ?: return
         if (!current.startPaused || current.resumeRequested) return
         preparingResumeRequested = true
+        holdPlaybackRequested = false
         val prepared = current.prepared
         if (prepared != null) {
             // Resume is when this Continue Watching asset is initially played.
@@ -3799,6 +3818,20 @@ class SwarmViewModel(
             _state.value = prepared.copy(startPaused = false)
         } else {
             _state.value = current.copy(resumeRequested = true)
+        }
+    }
+
+    /** The HDMI output was removed while something was still on its way: a
+     * stream being negotiated opens paused, a queued next episode no longer
+     * starts by itself, and a preview is dropped (#692). */
+    fun holdPendingPlayback() {
+        continueAfterPreloadSessionId = null
+        stopBrowsePreview()
+        if (playbackNegotiationJob?.isActive != true) return
+        holdPlaybackRequested = true
+        preparingResumeRequested = false
+        (_state.value as? UiState.PreparingPlayback)?.let {
+            _state.value = it.copy(startPaused = true, resumeRequested = false)
         }
     }
 

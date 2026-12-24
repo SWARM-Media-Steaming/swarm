@@ -1,6 +1,7 @@
 package app.swarm.tv.app
 
 import app.swarm.tv.BuildConfig
+import android.content.Context
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -42,6 +43,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -616,9 +618,7 @@ private fun SwarmApp(
     val context = LocalContext.current
     val musicPlayer = remember(activeMusicSession?.musicQueueId ?: activeMusicSession?.sessionId) {
         activeMusicSession?.let { session ->
-            ExoPlayer.Builder(context)
-                .setMediaSourceFactory(serverOfflineMediaSourceFactory(context))
-                .build()
+            buildMusicPlayer(context)
                 .apply {
                 setMediaItem(MediaItem.Builder().setUri(Uri.parse(session.url)).setMediaId(session.title).build())
                 if (session.resumePositionSecs > 0) seekTo((session.resumePositionSecs * 1000).toLong())
@@ -632,10 +632,11 @@ private fun SwarmApp(
     // one captured when the player was built.
     val currentMusicSession = rememberUpdatedState(activeMusicSession)
     PausePlayerWhenAppBackgrounded(musicPlayer)
-    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(true) }
+    // Starts false when another app's hold on audio focus refused playback.
+    var musicIsPlaying by remember(musicPlayer) { mutableStateOf(musicPlayer?.playWhenReady != false) }
     var musicIsLoading by remember(musicPlayer) { mutableStateOf(true) }
     var musicPositionMs by remember(musicPlayer) { mutableLongStateOf(0L) }
-    var musicPausedForPreview by remember(musicPlayer) { mutableStateOf(false) }
+    val musicPreviewHandoff = remember(musicPlayer) { MusicPreviewHandoff() }
     val musicPlaybackOutage = remember(musicPlayer) { PlaybackOutageTracker() }
 
     // Keep the hoisted player's playlist tracking the active session as it
@@ -715,14 +716,8 @@ private fun SwarmApp(
     // playing in the minimized bar, pause it for the preview and restore it
     // afterward; never mix two unrelated soundtracks together.
     LaunchedEffect(musicPlayer, browsePreview?.sessionId, browsePreview?.released) {
-        val previewPlaying = browsePreview != null && !browsePreview.released
-        if (previewPlaying && musicPlayer?.isPlaying == true) {
-            musicPausedForPreview = true
-            musicPlayer.pause()
-        } else if (!previewPlaying && musicPausedForPreview) {
-            musicPausedForPreview = false
-            musicPlayer?.play()
-        }
+        val player = musicPlayer ?: return@LaunchedEffect
+        musicPreviewHandoff.update(player, previewActive = browsePreview != null && !browsePreview.released)
     }
 
     // Lyrics need a lightweight playhead clock, but only while the full
@@ -779,6 +774,10 @@ private fun SwarmApp(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 musicIsPlaying = isPlaying
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // A player that never got going reports no isPlaying change.
+                if (!playWhenReady) musicIsPlaying = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) musicIsLoading = false
@@ -1317,3 +1316,9 @@ private fun KeepScreenAwakeWhile(enabled: Boolean) {
         }
     }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun buildMusicPlayer(context: Context): ExoPlayer =
+    ExoPlayer.Builder(context)
+        .setMediaSourceFactory(serverOfflineMediaSourceFactory(context))
+        .buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MUSIC)

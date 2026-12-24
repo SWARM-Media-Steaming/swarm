@@ -296,6 +296,13 @@ screen does not accidentally create another ExoPlayer or leave an abandoned
 transcode alive. Every close, skip, cancellation, and runtime error path must
 release the previous player before negotiating another stream.
 
+Build every player with `buildWithAudioFocus(contentType)`
+(`PlaybackAudioFocus.kt`), never a bare `ExoPlayer.Builder.build()` (#691).
+Media3 handles focus; the helper also releases it on pause and keeps streams
+with no sound from taking it. Don't write another focus manager. A preview
+starts only after its tracks are known, and minimized music resumes after a
+preview only through `MusicPreviewHandoff`.
+
 ## Rewind/fast-forward scrubbing (#498)
 
 Every rewind/fast-forward input — D-pad left/right on the bare playing

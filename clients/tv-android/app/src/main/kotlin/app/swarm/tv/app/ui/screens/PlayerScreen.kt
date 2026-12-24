@@ -156,6 +156,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
+import app.swarm.tv.app.buildWithAudioFocus
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
 import app.swarm.tv.app.data.episodeNumberLabel
@@ -504,7 +505,7 @@ internal fun bufferingRecoveryVideoBitrateCap(
     return minOf(reducedBitrate, currentMaxVideoBitrate)
 }
 
-private data class PlaybackPlayerConfig(
+internal data class PlaybackPlayerConfig(
     val sessionId: String,
     val url: String,
     val title: String,
@@ -700,7 +701,7 @@ private const val QUALITY_INCREASE_HOLD_MS = 30_000
  * lets [activate] promote the exact preloaded ExoPlayer instead of throwing
  * away its buffer during the state handoff. */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class VideoPlayerPool(context: Context) {
+internal class VideoPlayerPool(context: Context) {
     private val appContext = context.applicationContext
     private var activeSessionId: String? = null
     private var activePlayer: ExoPlayer? = null
@@ -800,7 +801,7 @@ private class VideoPlayerPool(context: Context) {
             // same 15-second step as the remote (#498).
             .setSeekBackIncrementMs(PLAYBACK_SEEK_STEP_MS)
             .setSeekForwardIncrementMs(PLAYBACK_SEEK_STEP_MS)
-            .build()
+            .buildWithAudioFocus(C.AUDIO_CONTENT_TYPE_MOVIE)
             .apply {
             // Register before initial preparation because this player may be preloaded
             // and initialize its AudioTrack before PlayerScreen is composed.

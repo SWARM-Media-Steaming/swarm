@@ -38,8 +38,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -48,6 +50,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import app.swarm.tv.R
+import app.swarm.tv.app.buildWithAudioFocus
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.data.BrowsePreview
 import app.swarm.tv.app.ui.UatTestTags
@@ -310,7 +313,9 @@ internal fun BrowsePreviewPlayer(
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
             .setInitialBitrateEstimate(preview.maxBitrate.coerceIn(250_000L, 2_000_000L))
             .build()
-        ExoPlayer.Builder(context).setBandwidthMeter(bandwidthMeter).build().apply {
+        ExoPlayer.Builder(context).setBandwidthMeter(bandwidthMeter).buildWithAudioFocus(
+            if (hasVideo) C.AUDIO_CONTENT_TYPE_MOVIE else C.AUDIO_CONTENT_TYPE_MUSIC,
+        ).apply {
             // Keep direct/HLS preview selection aligned with full playback.
             // The server already maps English into transcoded previews; this
             // also covers any multi-track source exposed directly to Media3.
@@ -323,14 +328,17 @@ internal fun BrowsePreviewPlayer(
             // Prepare immediately so the first frame can buffer during the
             // second half of the focus dwell, but do not produce audio or
             // advance video until the card expands.
-            playWhenReady = shouldPlay && !preview.released
+            playWhenReady = false
             prepare()
         }
     }
     PausePlayerWhenAppBackgrounded(player)
 
-    LaunchedEffect(player, shouldPlay, finished) {
-        player.playWhenReady = shouldPlay && !finished
+    // Start only once the tracks are known, so a preview with no sound never
+    // asks for audio focus and interrupts another app's music.
+    var tracksKnown by remember(player) { mutableStateOf(!player.currentTracks.isEmpty) }
+    LaunchedEffect(player, shouldPlay, finished, tracksKnown) {
+        player.playWhenReady = shouldPlay && !finished && tracksKnown
     }
 
     fun freezeAndRelease(reason: String) {
@@ -346,6 +354,10 @@ internal fun BrowsePreviewPlayer(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                if (!tracks.isEmpty) tracksKnown = true
+            }
+
             override fun onRenderedFirstFrame() {
                 renderedFirstFrame = true
                 Log.i("BrowsePreview", "First frame rendered for ${preview.sessionId}")

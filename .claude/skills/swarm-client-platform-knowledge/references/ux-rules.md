@@ -183,6 +183,14 @@ active playback — that's a meaningfully different (worse) power/behavior contr
 this rule intends, even though the visible symptom of not having it is the same on first
 glance.
 
+## Pause when nobody can see the screen
+
+Losing the foreground or the HDMI output (unplugged, TV input switched, TV off) pauses
+video and music at once and saves the position; a hover preview just stops. It stays
+paused when the screen returns, and only a press of play resumes. Anything that would
+start by itself (next-episode countdown, a stream still being prepared) must wait too.
+A device with no HDMI output is never treated as disconnected.
+
 ## Porting to another TV client
 
 - Compare the installed reference app with the same library and at the same

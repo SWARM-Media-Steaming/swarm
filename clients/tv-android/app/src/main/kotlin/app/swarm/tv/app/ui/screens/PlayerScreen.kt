@@ -155,6 +155,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
+import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
@@ -910,6 +911,9 @@ fun PlayerScreen(
     /** Pause screen's Seasons button: back to the show's seasons with the
      * paused episode focused. Null hides the button (movies, unbrowsable). */
     onShowSeasons: (() -> Unit)? = null,
+    /** Keeps a renegotiation paused, for a stream that expired after the HDMI
+     * output was removed and before the viewer pressed play (#692). */
+    onHoldPendingPlayback: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val audioLanguagePreferences = remember(context) {
@@ -951,6 +955,8 @@ fun PlayerScreen(
             ?: 0.0
         onPositionUpdate(positionSecs, durationSecs)
     }
+    var pausedForHdmi by remember(player) { mutableStateOf(false) }
+    var continueCountdownHeld by remember(sessionId) { mutableStateOf(false) }
     var audioBoostStatus by remember(player) { mutableStateOf("Unavailable: audio output not ready") }
     var isLoading by remember(sessionId) { mutableStateOf(player.playbackState != Player.STATE_READY) }
     var hasStartedPlayback by remember(sessionId) {
@@ -1346,6 +1352,18 @@ fun PlayerScreen(
             }
         },
     )
+    OnHdmiOutputRemoved {
+        pausedForHdmi = true
+        // "Up next" must not start the next episode with nobody watching. A
+        // credits offer comes back after Resume; at the true end it stays up
+        // without counting down.
+        if (showContinuePrompt && continuePromptCreditsSegment != null) {
+            showContinuePrompt = false
+            continuePromptCreditsSegment = null
+        } else if (showContinuePrompt) {
+            continueCountdownHeld = true
+        }
+    }
     val skipIntroFocusRequester = remember(sessionId) { FocusRequester() }
     LaunchedEffect(sessionId, playerView, showPauseOverlay, showContinuePrompt, offeredIntro, offeredPostCredits) {
         if ((offeredIntro != null || offeredPostCredits != null) && !showPauseOverlay && !showContinuePrompt) {
@@ -1533,6 +1551,7 @@ fun PlayerScreen(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) pausedForHdmi = false
                 showPauseOverlay = !playWhenReady && player.playbackState != Player.STATE_ENDED
             }
 
@@ -1567,6 +1586,7 @@ fun PlayerScreen(
                     isLoading = true
                     val positionSecs = positionOffsetSecs + player.currentPosition.coerceAtLeast(0L) / 1000.0
                     onPlaybackSessionExpired(positionSecs, context)
+                    if (pausedForHdmi && !player.playWhenReady) onHoldPendingPlayback()
                     return
                 }
 
@@ -1711,6 +1731,7 @@ fun PlayerScreen(
 
         if (showContinuePrompt) {
             ContinueOverlay(
+                countdown = !continueCountdownHeld,
                 nextTitle = nextTitle,
                 nextArtworkUrl = nextArtworkUrl,
                 onPlayNow = { showContinuePrompt = false; onContinue() },
@@ -3008,9 +3029,16 @@ private fun applySwarmPlaybackControlColors(root: ViewGroup) {
 }
 
 @Composable
-private fun ContinueOverlay(nextTitle: String?, nextArtworkUrl: String?, onPlayNow: () -> Unit, onCancel: () -> Unit) {
+private fun ContinueOverlay(
+    nextTitle: String?,
+    nextArtworkUrl: String?,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+    countdown: Boolean = true,
+) {
     var secondsLeft by remember { mutableStateOf(CONTINUE_COUNTDOWN_SECS) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(countdown) {
+        if (!countdown) return@LaunchedEffect
         while (secondsLeft > 0) {
             delay(1000)
             secondsLeft -= 1
@@ -3045,7 +3073,7 @@ private fun ContinueOverlay(nextTitle: String?, nextArtworkUrl: String?, onPlayN
                         .testTag(UatTestTags.CONTINUE_PLAY_NOW_BUTTON),
                     colors = swarmActionButtonColors(),
                 ) {
-                    Text("Play now ($secondsLeft)", color = Color(0xFF04263A), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(if (countdown) "Play now ($secondsLeft)" else "Play now", color = Color(0xFF04263A), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     onClick = onCancel,

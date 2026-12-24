@@ -1,10 +1,15 @@
-name: Release media server
+name: Release
 
-# Issue #309: publishes a signed, auto-updatable SWARM Server build for
-# macOS, Windows, and Linux on every push to `main` or `ai-main` that
-# actually touches this app or something it depends on — NOT on every push
-# to this monorepo (the STUN server, the TV clients, shared docs, etc. all
-# live here too and must not trigger a media-server release).
+# Every push to `main` gets one GitHub release, once its tests pass (the CI
+# workflow calls this one). It holds the signed Fire TV app, the Roku package
+# and release notes written from the commits.
+#
+# Issue #309: the signed, auto-updatable SWARM Server installers are added only
+# when the push touches the server or something it depends on:
+#   - `server-v<version>` has the installers and becomes the "latest" release.
+#   - `apps-v<version>` has only the TV apps and must never become "latest":
+#     installed servers and the demo droplet update from that endpoint.
+# `ai-main` publishes server betas only.
 #
 # Versioning (see .claude/rules/versioning.md):
 #   - The version is computed from the VERSION file and git history by
@@ -38,8 +43,14 @@ name: Release media server
 
 on:
   push:
-    branches: [main, ai-main]
+    branches: [ai-main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tested:
+        description: The caller has run the tests. main is released no other way.
+        type: boolean
+        required: true
 
 concurrency:
   group: release-media-server-${{ github.ref_name }}
@@ -51,12 +62,13 @@ permissions:
 jobs:
   # ------------------------------------------------------------- version ----
   version:
-    if: github.ref_name == 'main' || github.ref_name == 'ai-main'
+    if: (github.ref_name == 'main' && inputs.tested) || github.ref_name == 'ai-main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      changed: ${{ steps.changes.outputs.changed }}
+      server: ${{ steps.changes.outputs.server }}
+      apps: ${{ github.ref_name == 'main' }}
       version: ${{ steps.compute.outputs.version }}
       tag: ${{ steps.compute.outputs.tag }}
       prerelease: ${{ steps.compute.outputs.prerelease }}
@@ -65,15 +77,20 @@ jobs:
         with:
           # The patch number counts commits, so a shallow clone cannot work.
           fetch-depth: 0
-      # GitHub path filters can miss server files beyond the first 300
-      # changed files. Compare the complete push locally before building.
+      # main compares with the last published server, so a server change whose
+      # own run failed still ships with the next push. GitHub path filters can
+      # miss server files beyond the first 300 changed files, so compare here.
       - name: Check for media server changes
         id: changes
         env:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push && ! "$BEFORE" =~ ^0+$ ]]; then
+          if [[ "$GITHUB_REF_NAME" == main ]]; then
+            BEFORE="$(git describe --tags --abbrev=0 --match 'server-v*' --exclude '*-beta*' "$GITHUB_SHA^" || echo 0)"
+            echo "Comparing with $BEFORE"
+          fi
+          if [[ ( "$GITHUB_EVENT_NAME" == push || "$GITHUB_REF_NAME" == main ) && ! "$BEFORE" =~ ^0+$ ]]; then
             if ! git cat-file -e "$BEFORE^{commit}"; then
               git fetch --no-tags origin "$BEFORE"
             fi
@@ -83,18 +100,18 @@ jobs:
               'scripts/ci/*release*.mjs' scripts/ci/stamp-media-server-version.mjs \
               > "$RUNNER_TEMP/media-server-changes"
             if [[ ! -s "$RUNNER_TEMP/media-server-changes" ]]; then
-              echo "changed=false" >> "$GITHUB_OUTPUT"
+              echo "server=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "server=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
-        if: steps.changes.outputs.changed == 'true'
         with:
           node-version: 20
       - name: Compute the release version
-        if: steps.changes.outputs.changed == 'true'
         id: compute
+        env:
+          SERVER: ${{ steps.changes.outputs.server }}
         run: |
           set -euo pipefail
           if [ "${{ github.ref_name }}" = "ai-main" ]; then
@@ -107,6 +124,7 @@ jobs:
           version="$(node scripts/ci/compute-release-version.mjs \
             --channel "$channel" --run-number "${{ github.run_number }}")"
           tag="server-v${version}"
+          if [ "$SERVER" != true ]; then tag="apps-v${version}"; fi
           echo "Publishing $tag (prerelease=$prerelease)"
           {
             echo "version=$version"
@@ -116,7 +134,7 @@ jobs:
 
   prepare-release:
     needs: version
-    if: needs.version.outputs.changed == 'true'
+    if: needs.version.outputs.server == 'true' || needs.version.outputs.apps == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,6 +142,12 @@ jobs:
       release-id: ${{ steps.draft.outputs.release_id }}
       is-draft: ${{ steps.draft.outputs.is_draft }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - name: Create or reuse the release draft
         id: draft
         env:
@@ -131,17 +155,20 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          SERVER: ${{ needs.version.outputs.server }}
         run: |
           set -euo pipefail
           release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
             jq -sc --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | first // empty')
           if [[ -z "$release" ]]; then
-            title="SWARM Server $VERSION"
-            body="Stable release from main. Downloads include a Windows installer, a Linux Debian package, and disk images for Apple Silicon and Intel Macs."
+            title="SWARM $VERSION"
+            channel=stable
+            if [[ "$SERVER" != true ]]; then title="SWARM TV apps $VERSION"; fi
             if [[ "$PRERELEASE" == true ]]; then
-              title="$title — Beta"
-              body="Beta release from ai-main. Downloads include a Windows installer, a Linux Debian package, and disk images for Apple Silicon and Intel Macs."
+              title="SWARM Server $VERSION — Beta"
+              channel=beta
             fi
+            body="$(node scripts/ci/release-notes.mjs --channel "$channel" --server "$SERVER")"
             release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
               -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
               -f name="$title" -f body="$body" -F draft=true -F prerelease="$PRERELEASE")
@@ -150,7 +177,7 @@ jobs:
 
   build:
     needs: [version, prepare-release]
-    if: needs.prepare-release.outputs.is-draft == 'true'
+    if: needs.prepare-release.outputs.is-draft == 'true' && needs.version.outputs.server == 'true'
     permissions:
       contents: write
     strategy:
@@ -273,8 +300,118 @@ jobs:
           retryAttempts: 2
           args: ${{ matrix.args }}
 
+  # One APK holding both ABIs covers every Fire TV. Amazon replaces the
+  # signature but refuses debug-signed files.
+  fire-tv:
+    needs: [version, prepare-release]
+    if: needs.prepare-release.outputs.is-draft == 'true' && needs.version.outputs.apps == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/tv-android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version code is the commit count.
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SWARM_ANDROID_KEYSTORE_BASE64 }}
+          SWARM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SWARM_ANDROID_KEYSTORE_PASSWORD }}
+          SWARM_ANDROID_KEY_ALIAS: ${{ secrets.SWARM_ANDROID_KEY_ALIAS }}
+          SWARM_ANDROID_KEY_PASSWORD: ${{ secrets.SWARM_ANDROID_KEY_PASSWORD }}
+          SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "SWARM_ANDROID_KEYSTORE_BASE64 is not configured" >&2
+            exit 1
+          fi
+          trap 'rm -f app/upload.keystore' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/upload.keystore
+          ./gradlew :app:assembleRelease -PswarmUniversalApk \
+            -PswarmVersionCode="$(git rev-list --count HEAD)" -PswarmVersionName="$VERSION"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/apk/release/app-universal-release.apk \
+            "$RUNNER_TEMP/out/SWARM_${VERSION}_fire-tv.apk"
+      - name: Check the signature and contents
+        run: |
+          set -euo pipefail
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          apk="$(ls "$RUNNER_TEMP"/out/*.apk)"
+          "$tools/zipalign" -c 4 "$apk"
+          certs="$("$tools/apksigner" verify --print-certs "$apk")"
+          echo "$certs"
+          if grep -q 'CN=Android Debug' <<< "$certs"; then
+            echo "This APK is debug-signed. Amazon would refuse it." >&2
+            exit 1
+          fi
+          badging="$("$tools/aapt" dump badging "$apk")"
+          grep -E "^package|native-code" <<< "$badging"
+          grep "native-code" <<< "$badging" | grep arm64-v8a | grep -q armeabi-v7a
+          if grep -q application-debuggable <<< "$badging"; then
+            echo "This APK is debuggable." >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-app-fire-tv
+          path: ${{ runner.temp }}/out/*.apk
+          if-no-files-found: error
+
+  # For a Roku in developer mode. The Roku channel store needs a package signed
+  # on a Roku device, which cannot be made here.
+  roku:
+    needs: [version, prepare-release]
+    if: needs.prepare-release.outputs.is-draft == 'true' && needs.version.outputs.apps == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/tv-roku
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/tv-roku/package-lock.json
+      - run: npm ci
+      - name: Build the package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r major minor patch <<< "$VERSION"
+          sed -i -e "s/^major_version=.*/major_version=$major/" \
+            -e "s/^minor_version=.*/minor_version=$minor/" \
+            -e "s/^build_version=.*/build_version=$patch/" src/manifest
+          npm run package
+          unzip -p out/swarm-tv-roku.zip manifest | grep -x "build_version=$patch"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp out/swarm-tv-roku.zip "$RUNNER_TEMP/out/SWARM_${VERSION}_roku.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-app-roku
+          path: ${{ runner.temp }}/out/*.zip
+          if-no-files-found: error
+
   publish:
-    needs: [version, prepare-release, build]
+    needs: [version, prepare-release, build, fire-tv, roku]
+    # Jobs this release does not need are skipped; the others must have passed.
+    if: >-
+      !cancelled() && needs.prepare-release.outputs.is-draft == 'true' &&
+      (needs.version.outputs.server != 'true' || needs.build.result == 'success') &&
+      (needs.version.outputs.apps != 'true' ||
+      (needs.fire-tv.result == 'success' && needs.roku.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -283,7 +420,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - uses: actions/download-artifact@v4
+        if: needs.version.outputs.apps == 'true'
+        with:
+          pattern: tv-app-*
+          path: tv-apps
+          merge-multiple: true
+      - name: Add the TV apps
+        if: needs.version.outputs.apps == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release upload "$TAG" tv-apps/*.apk tv-apps/*.zip --repo "$GITHUB_REPOSITORY" --clobber
       - name: Verify installers and upload the updater manifest
+        if: needs.version.outputs.server == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare-release.outputs.release-id }}
@@ -301,11 +451,28 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare-release.outputs.release-id }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          SERVER: ${{ needs.version.outputs.server }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          make_latest=legacy
-          if [[ "$PRERELEASE" == true ]]; then
-            make_latest=false
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          make_latest=false
+          if [[ "$PRERELEASE" != true ]]; then
+            latest="$(gh api "$releases/latest")"
+            tag="$(jq -r .tag_name <<< "$latest")"
+            newest="$(printf '%s\n' "${tag#server-v}" "$VERSION" | sort -V | tail -1)"
+            if [[ "$SERVER" == true && "$newest" == "$VERSION" ]]; then
+              make_latest=true
+            else
+              # Pin the current server release, or GitHub may pick this newer one.
+              gh api --method PATCH "$releases/$(jq -r .id <<< "$latest")" -f make_latest=true --jq .tag_name
+            fi
           fi
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+          gh api --method PATCH "$releases/$RELEASE_ID" \
             -F draft=false -f make_latest="$make_latest" --jq .html_url
+          # Installed servers and the demo update from the latest release.
+          tag="$(gh api "$releases/latest" --jq .tag_name)"
+          if [[ "$tag" != server-v* ]]; then
+            echo "The latest release is $tag, which has no server update." >&2
+            exit 1
+          fi

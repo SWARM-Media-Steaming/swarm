@@ -6,7 +6,7 @@
   "scripts": {
     "build": "bsc --project bsconfig.json",
     "watch": "bsc --project bsconfig.json --watch",
-    "package": "roku-deploy package --project bsconfig.json",
+    "package": "bsc --project bsconfig.json --create-package",
     "test": "npm run build && node --test tests/*.test.js"
   },
   "devDependencies": {

@@ -2540,7 +2540,7 @@
       "command": [
         "node",
         "--test",
-        "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js"
+        "clients/tv-roku/tests/up_next.test.js"
       ],
       "disruptive": false,
       "enabled": true,
@@ -2555,9 +2555,9 @@
           "npm"
         ],
         "files": [
-          "tests/adversarial/issue_536_roku/issue_536_roku_up_next.test.js",
-          "tests/adversarial/issue_536_roku/player_harness.js",
-          "tests/adversarial/issue_536_roku/brs_eval.js",
+          "clients/tv-roku/tests/up_next.test.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/tests/brs_eval.js",
           "clients/tv-roku/package-lock.json",
           "clients/tv-roku/src/components/screens/PlayerScreen.bs",
           "clients/tv-roku/src/components/screens/PlayerScreen.xml",

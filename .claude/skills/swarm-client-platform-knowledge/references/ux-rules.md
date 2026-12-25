@@ -197,7 +197,9 @@ A device with no HDMI output is never treated as disconnected.
 ## Touch screens (phones and tablets)
 
 The palette, the wording of messages, loading, empty and error states, and Kid Mode are
-the same as on a TV. These replace the focus, Back and 10-foot layout rules:
+the same as on a TV. iPhone and Android follow the same rules here and look the same
+([mobile parity rule](../../../rules/mobile-parity.md)). These replace the focus, Back and
+10-foot layout rules:
 
 - **Buttons are white at rest and gold while pressed.** Cyan has no focus to show, so it
   marks what is selected (the current tab, a chosen season or filter) and plain text links.

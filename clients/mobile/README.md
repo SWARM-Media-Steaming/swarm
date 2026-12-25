@@ -9,6 +9,10 @@ What it does and how it differs from the TV apps is in the
 Design notes and lessons are in the
 [platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/android-mobile.md).
 
+To put the app on your own phone, see [Install SWARM on a phone](../../docs/mobile-install/README.md).
+The iPhone and Android apps must stay as close as possible, as the
+[mobile parity rule](../../.claude/rules/mobile-parity.md) explains.
+
 ## Layout
 
 | Folder | What it is |

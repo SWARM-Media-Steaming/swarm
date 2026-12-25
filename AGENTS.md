@@ -66,3 +66,10 @@ Parallelism inside that one invocation is wanted: decide how to run the tests in
 5. Run tests serially when they share ports, databases, files or other global state.
 6. If a test fails in a parallel run, rerun only that test by itself, once. This is an explicit exception to the limits on reruns above. If it then passes, report it as a parallel-only failure and do not change product code to fix it.
 <!-- chomp:policy:end -->
+
+## Phone and tablet apps
+
+The iPhone and Android apps are one app and must stay as close as possible: the same screens,
+wording, settings and behavior. Before changing `clients/mobile`, `clients/tv-android/core`,
+`clients/tv-android/android-shared` or `crates/swarm-mobile`, read and follow
+[the mobile parity rule](.claude/rules/mobile-parity.md).

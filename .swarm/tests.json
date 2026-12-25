@@ -4244,6 +4244,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_711_router_answers/Cargo.toml",
+        "--test",
+        "hostile_answers",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-711-hostile-router-answers",
+      "name": "Adversarial security: issue #711 a small hostile answer to the router search cannot use up the server's memory",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_711_router_answers/Cargo.toml",
+          "tests/adversarial/security/issue_711_router_answers/Cargo.lock",
+          "tests/adversarial/security/issue_711_router_answers/tests/hostile_answers.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

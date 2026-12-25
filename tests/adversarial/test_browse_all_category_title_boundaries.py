@@ -31,10 +31,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
+# Shelf rules are shared with the phone and tablet app since #709.
+SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
 ACTIVITY = APP / "MainActivity.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-BROWSE_ALL = APP / "data/BrowseAllShelf.kt"
+BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
 HEADER = APP / "ui/screens/BrowseAllHeader.kt"
 DRIVER = Path(__file__).with_name("BrowseAllCategoryTitleBoundariesDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
@@ -68,7 +70,7 @@ def assert_top_level_is_not_inferred_from_heading() -> None:
     catalog = CATALOG.read_text()
     constants = BROWSE_ALL.read_text()
     for const in ("BROWSE_ALL_MOVIES_TITLE", "BROWSE_ALL_SHOWS_TITLE", "BROWSE_ALL_MUSIC_TITLE"):
-        if f'internal const val {const} = "Top Rated"' not in constants:
+        if f'const val {const} = "Top Rated"' not in constants:
             fail(f"{const} drifted from the catalog's 'Top Rated' row label")
     if catalog.count('"Top Rated",') < 3:
         fail("CatalogScreen no longer labels all three top-level rows 'Top Rated'")
@@ -173,8 +175,7 @@ def assert_refresh_keeps_the_heading() -> None:
 
 def assert_shelf_membership_matches_refresh() -> None:
     """Genre shelves and Browse All refresh must use the same category key."""
-    catalog = CATALOG.read_text()
-    shelves = function_body(catalog, "topGenreShelves")
+    shelves = function_body(SHELVES.read_text(), "topGenreShelves")
     if "it.entry.genres.contains(genre)" not in shelves:
         fail("genre shelves no longer key rows by the genre string shown as the row title")
     helpers = BROWSE_ALL.read_text()
@@ -203,7 +204,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

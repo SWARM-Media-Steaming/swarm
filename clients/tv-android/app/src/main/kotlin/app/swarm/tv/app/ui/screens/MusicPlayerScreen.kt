@@ -86,22 +86,6 @@ import coil.compose.AsyncImage
  * [PLAYBACK_SEEK_STEP_MS]'s 15s video step. */
 internal const val MUSIC_SEEK_STEP_MS = 10_000L
 
-/** "Previous" restarts the current song once playback is more than this
- * far in; before it, "Previous" steps to the actual previous track
- * (#161). */
-internal const val MUSIC_PREVIOUS_RESTART_THRESHOLD_MS = 7_000L
-
-internal enum class PreviousButtonAction { RESTART_CURRENT, PREVIOUS_TRACK }
-
-/** Pure decision for what the Previous button does at [positionMs] — see
- * [MUSIC_PREVIOUS_RESTART_THRESHOLD_MS]. */
-internal fun previousButtonAction(positionMs: Long): PreviousButtonAction =
-    if (positionMs > MUSIC_PREVIOUS_RESTART_THRESHOLD_MS) {
-        PreviousButtonAction.RESTART_CURRENT
-    } else {
-        PreviousButtonAction.PREVIOUS_TRACK
-    }
-
 /** Icon-only shuffle states. The small symbol paired with the shuffle
  * mark distinguishes album and library scope without turning the control
  * into a second text label (#249). */

@@ -95,7 +95,6 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import app.swarm.tv.R
 import app.swarm.tv.app.data.BrowsePreview
-import app.swarm.tv.app.data.WatchlistKeys
 import app.swarm.tv.app.ui.components.SwarmLoadingIndicator
 import app.swarm.tv.app.ui.components.TvOutlinedTextField
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
@@ -117,13 +116,7 @@ import app.swarm.tv.core.catalog.displayTitle
 import app.swarm.tv.core.peer.MediaKind
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.watch.WatchState
-import app.swarm.tv.core.watch.stateFor
 import kotlinx.coroutines.launch
-
-/** The top-bar destinations, in display order. Movies is the landing page. A search is the only thing that spans all three. */
-internal enum class KindFilter(val label: String) {
-    MOVIES("Movies"), SHOWS("Shows"), MUSIC("Music"),
-}
 
 internal data class CatalogBrowseState(
     val searchText: String = "",
@@ -131,12 +124,6 @@ internal data class CatalogBrowseState(
     val kindFilter: KindFilter = KindFilter.MOVIES,
     val genreFilter: String? = null,
 )
-
-/** Cap on visible assets per Movies/Shows/Music row (root or genre) before a
- * "Browse All" tile takes over showing the rest — a real 10-foot remote
- * can't usefully scroll an unbounded row, and every row already has a full
- * grid destination one click away. */
-private const val MAX_SHELF_ITEMS = 20
 
 /**
  * Sentinel [initialFocusMovieKey]/[initialFocusShowKey]/[initialFocusArtistKey]
@@ -167,32 +154,6 @@ internal fun <T> shelfRestoreIndex(
         if (genreFiltered) null else items.size.coerceAtMost(MAX_SHELF_ITEMS).takeIf { items.size > MAX_SHELF_ITEMS }
     else -> items.indexOfFirst { keyOf(it) == focusKey }.takeIf { it >= 0 }
 }
-
-/** Last-watched-wins cap on the Continue Watching row. */
-private const val MAX_CONTINUE_WATCHING = 6
-
-/** A genre sub-shelf needs at least this many distinct assets to be worth
- * its own row — fewer reads as a scraping gap, not a real category. */
-private const val MIN_GENRE_SHELF_SIZE = 6
-
-/** How many genre sub-shelves each kind (Movies/Shows/Music) shows on the
- * browse page — trimmed down from 5 (the previous cap) per live feedback
- * asking for a shorter, less repetitive scroll to reach the actual
- * Movies/Shows/Music rows. */
-private const val MAX_GENRE_SHELVES = 3
-
-private enum class QuickAccessKind { MOVIE, EPISODE, SHOW }
-
-private data class QuickAccessItem(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val representative: MergedEntry,
-    val kind: QuickAccessKind,
-    val progress: Float? = null,
-    val updatedAt: Long = 0,
-    val show: ShowGroup? = null,
-)
 
 @Composable
 internal fun CatalogScreen(
@@ -371,14 +332,7 @@ internal fun CatalogScreen(
     // Categories follow the selected tab and are ranked by how many assets
     // carry each one. They belong to a tab's own page, so a search hides them.
     val categories = remember(entries, kindFilter) {
-        val scoped = entries.filter { kindMatches(it, kindFilter) }
-        when (kindFilter) {
-            KindFilter.MOVIES -> CatalogGrouping.movies(scoped).map { it.entry.genres }
-            KindFilter.SHOWS -> CatalogGrouping.groupEpisodesByShowSeason(scoped)
-                .map { show -> show.seasons.flatMap { season -> season.episodes.flatMap { it.entry.genres } } }
-            KindFilter.MUSIC -> CatalogGrouping.groupTracksByArtistAlbum(scoped)
-                .map { artist -> artist.albums.flatMap { album -> album.tracks.flatMap { it.entry.genres } } }
-        }.let(::rankCategories)
+        catalogCategories(entries, kindFilter)
     }
     val showCategoryRow = !searchActive && categories.isNotEmpty()
     // The category row is item 0 of the page's scrolling list when shown, and
@@ -480,14 +434,7 @@ internal fun CatalogScreen(
                         // under it even though the entry's own title might not
                         // mention it.
                         val filtered = remember(entries, appliedSearchQuery, scopeKind, genreFilter) {
-                            val q = appliedSearchQuery.trim().lowercase()
-                            entries.filter { merged ->
-                                val e = merged.entry
-                                if (!kindMatches(merged, scopeKind)) return@filter false
-                                if (genreFilter != null && !e.genres.contains(genreFilter)) return@filter false
-                                if (q.isEmpty()) return@filter true
-                                listOfNotNull(e.scrapedTitle, e.title, e.artist, e.album, e.showTitle).any { it.lowercase().contains(q) }
-                            }
+                            filterCatalog(entries, scopeKind, genreFilter, appliedSearchQuery)
                         }
                         // Highest rated/reviewed first in every shelf this feeds
                         // (root rows, genre sub-shelves, and the genre-selected
@@ -495,22 +442,13 @@ internal fun CatalogScreen(
                         // browse order to actually reflect quality, not just
                         // alphabetical/insertion order.
                         val movies = remember(filtered) {
-                            CatalogGrouping.movies(filtered)
-                                .sortedWith(compareByDescending<MergedEntry> { it.ratingScore() }.thenBy { it.entry.displayTitle().lowercase() })
+                            moviesByRating(filtered)
                         }
                         val shows = remember(filtered) {
-                            // CatalogGrouping.browsableShows(filtered) is the
-                            // composition of CatalogGrouping.groupEpisodesByShowSeason(filtered)
-                            // filtered by CatalogGrouping.previewSeasons(it).isNotEmpty() — a
-                            // search can match specials, featurettes, or unnumbered episodes
-                            // without matching a real season, and those groups must not
-                            // surface as show cards (they would render as "0 seasons").
-                            CatalogGrouping.browsableShows(filtered)
-                                .sortedWith(compareByDescending<ShowGroup> { it.ratingScore() }.thenBy { it.show.lowercase() })
+                            showsByRating(filtered)
                         }
                         val artists = remember(filtered) {
-                            CatalogGrouping.groupTracksByArtistAlbum(filtered)
-                                .sortedWith(compareByDescending<ArtistGroup> { it.ratingScore() }.thenBy { it.artist.lowercase() })
+                            artistsByRating(filtered)
                         }
 
                         // Quick-access rows intentionally use the full currently-visible
@@ -520,107 +458,11 @@ internal fun CatalogScreen(
                         // to vanish mid-search.
                         val showQuickAccess = !searchActive && genreFilter == null
                         val allShows = remember(entries) { CatalogGrouping.groupEpisodesByShowSeason(entries) }
-                        val showByEpisode = remember(allShows) {
-                            buildMap {
-                                for (show in allShows) {
-                                    for (season in show.seasons) {
-                                        for (episode in season.episodes) put(episode.entry.fingerprint, show)
-                                    }
-                                }
-                            }
-                        }
-                        val continueWatching = remember(entries, watchStates, showQuickAccess, showByEpisode, kindFilter) {
-                            if (!showQuickAccess) {
-                                emptyList()
-                            } else {
-                                val inProgress = entries.mapNotNull { entry ->
-                                    if (entry.entry.kind == MediaKind.TRACK) return@mapNotNull null
-                                    val saved = watchStates.stateFor(entry.entry) ?: return@mapNotNull null
-                                    if (saved.watched || saved.positionSecs <= 0.0) return@mapNotNull null
-                                    entry to saved
-                                }
-                                val movieItems = inProgress
-                                    .filter { it.first.entry.kind == MediaKind.MOVIE && it.first.entry.extraType == null }
-                                    .map { (entry, saved) ->
-                                        QuickAccessItem(
-                                            key = "continue-movie-${entry.entry.fingerprint}",
-                                            title = entry.entry.scrapedTitle ?: entry.entry.title,
-                                            subtitle = "Movie • ${saved.percentComplete()}% watched",
-                                            representative = entry,
-                                            kind = QuickAccessKind.MOVIE,
-                                            progress = saved.progressFraction(),
-                                            updatedAt = saved.updatedAt,
-                                        )
-                                    }
-                                val episodeItems = inProgress
-                                    .filter { it.first.entry.kind == MediaKind.EPISODE }
-                                    .groupBy { (entry, _) -> showByEpisode[entry.entry.fingerprint]?.show ?: entry.entry.showTitle.orEmpty() }
-                                    .values
-                                    .mapNotNull { candidates -> candidates.maxByOrNull { it.second.updatedAt } }
-                                    .map { (entry, saved) ->
-                                        val show = showByEpisode[entry.entry.fingerprint]
-                                        val episodeLabel = listOfNotNull(
-                                            entry.entry.season?.let { "S$it" },
-                                            entry.entry.episode?.let { "E$it" },
-                                        ).joinToString(" ")
-                                        QuickAccessItem(
-                                            key = "continue-episode-${entry.entry.fingerprint}",
-                                            title = show?.show ?: entry.entry.showTitle ?: entry.entry.title,
-                                            subtitle = listOf(episodeLabel, "${saved.percentComplete()}% watched").filter { it.isNotBlank() }.joinToString(" • "),
-                                            representative = entry,
-                                            kind = QuickAccessKind.EPISODE,
-                                            progress = saved.progressFraction(),
-                                            updatedAt = saved.updatedAt,
-                                            show = show,
-                                        )
-                                    }
-                                // Last-watched-wins: only the 6 most recently
-                                // touched titles stay on the home row, so an old
-                                // in-progress title doesn't linger indefinitely.
-                                (movieItems + episodeItems)
-                                    .filter { quickAccessMatches(it.kind, kindFilter) }
-                                    .sortedByDescending { it.updatedAt }
-                                    .take(MAX_CONTINUE_WATCHING)
-                            }
+                        val continueWatching = remember(entries, watchStates, showQuickAccess, allShows, kindFilter) {
+                            if (showQuickAccess) continueWatchingItems(entries, allShows, watchStates, kindFilter) else emptyList()
                         }
                         val watchlist = remember(entries, allShows, watchStates, watchlistKeys, showQuickAccess, kindFilter) {
-                            if (!showQuickAccess) {
-                                emptyList()
-                            } else {
-                                val movieItems = entries
-                                    .filter { entry ->
-                                        entry.entry.kind == MediaKind.MOVIE &&
-                                            entry.entry.extraType == null &&
-                                            WatchlistKeys.movie(entry) in watchlistKeys &&
-                                            watchStates.stateFor(entry.entry)?.watched != true
-                                    }
-                                    .map { entry ->
-                                        QuickAccessItem(
-                                            key = WatchlistKeys.movie(entry),
-                                            title = entry.entry.scrapedTitle ?: entry.entry.title,
-                                            subtitle = "Movie",
-                                            representative = entry,
-                                            kind = QuickAccessKind.MOVIE,
-                                        )
-                                    }
-                                val showItems = allShows
-                                    .filter { show -> WatchlistKeys.show(show) in watchlistKeys && !show.isWatched(watchStates) }
-                                    .mapNotNull { show ->
-                                        val representative = CatalogGrouping.previewSeasons(show).firstOrNull()?.episodes?.firstOrNull()
-                                            ?: show.seasons.firstOrNull()?.episodes?.firstOrNull()
-                                            ?: return@mapNotNull null
-                                        val seasons = CatalogGrouping.previewSeasons(show).size
-                                        QuickAccessItem(
-                                            key = WatchlistKeys.show(show),
-                                            title = show.show,
-                                            subtitle = "$seasons season" + if (seasons == 1) "" else "s",
-                                            representative = representative,
-                                            kind = QuickAccessKind.SHOW,
-                                            show = show,
-                                        )
-                                    }
-                                (movieItems + showItems).filter { quickAccessMatches(it.kind, kindFilter) }.sortedBy { it.title.lowercase() }
-                            }
+                            if (showQuickAccess) watchlistItems(entries, allShows, watchStates, watchlistKeys, kindFilter) else emptyList()
                         }
 
                         // "Recently Added", newest first, from the server's
@@ -631,27 +473,13 @@ internal fun CatalogScreen(
                         // is already scoped to the selected tab.
                         val showRecent = !searchActive && genreFilter == null
                         val recentMovies = remember(movies, showRecent) {
-                            if (!showRecent) emptyList()
-                            else movies.filter { it.entry.addedAtMs != null }
-                                .sortedByDescending { it.entry.addedAtMs }
+                            if (showRecent) recentlyAddedMovies(movies) else emptyList()
                         }
                         val recentShows = remember(shows, showRecent) {
-                            if (!showRecent) emptyList()
-                            else shows.mapNotNull { show ->
-                                val newest = show.seasons.flatMap { it.episodes }
-                                    .mapNotNull { it.entry.addedAtMs }.maxOrNull()
-                                    ?: return@mapNotNull null
-                                show to newest
-                            }.sortedByDescending { it.second }.map { it.first }
+                            if (showRecent) recentlyAddedShows(shows) else emptyList()
                         }
                         val recentArtists = remember(artists, showRecent) {
-                            if (!showRecent) emptyList()
-                            else artists.mapNotNull { artist ->
-                                val newest = artist.albums.flatMap { it.tracks }
-                                    .mapNotNull { it.entry.addedAtMs }.maxOrNull()
-                                    ?: return@mapNotNull null
-                                artist to newest
-                            }.sortedByDescending { it.second }.map { it.first }
+                            if (showRecent) recentlyAddedArtists(artists) else emptyList()
                         }
 
                         // Netflix-style "Top picks in <genre>" sub-shelves, one per
@@ -660,20 +488,13 @@ internal fun CatalogScreen(
                         // above already reduces every existing shelf to just that
                         // genre, so a further breakdown would be redundant).
                         val movieGenreShelves = remember(movies, genreFilter) {
-                            if (genreFilter != null) emptyList() else topGenreShelves(movies) { it }
+                            if (genreFilter != null) emptyList() else genreShelvesForMovies(movies)
                         }
                         val showGenreShelves = remember(filtered, genreFilter) {
-                            if (genreFilter != null) emptyList() else {
-                                topGenreShelves(filtered.filter { it.entry.kind == MediaKind.EPISODE }) {
-                                    CatalogGrouping.groupEpisodesByShowSeason(it)
-                                        .filter { CatalogGrouping.previewSeasons(it).isNotEmpty() }
-                                }
-                            }
+                            if (genreFilter != null) emptyList() else genreShelvesForShows(filtered)
                         }
                         val musicGenreShelves = remember(filtered, genreFilter) {
-                            if (genreFilter != null) emptyList() else {
-                                topGenreShelves(filtered.filter { it.entry.kind == MediaKind.TRACK }) { CatalogGrouping.groupTracksByArtistAlbum(it) }
-                            }
+                            if (genreFilter != null) emptyList() else genreShelvesForMusic(filtered)
                         }
 
                         if (movies.isEmpty() && shows.isEmpty() && artists.isEmpty()) {
@@ -1096,21 +917,6 @@ internal fun CatalogScreen(
     }
 }
 
-/** Continue Watching / Watchlist follow the selected tab: Movies shows movies, Shows shows episodes and series, Music has neither. */
-private fun quickAccessMatches(kind: QuickAccessKind, filter: KindFilter): Boolean = when (filter) {
-    KindFilter.MOVIES -> kind == QuickAccessKind.MOVIE
-    KindFilter.SHOWS -> kind == QuickAccessKind.EPISODE || kind == QuickAccessKind.SHOW
-    KindFilter.MUSIC -> false
-}
-
-/** A search (`kind == null`) spans every kind; otherwise the tab's own kind. */
-private fun kindMatches(entry: MergedEntry, filter: KindFilter?): Boolean = when (filter) {
-    null -> true
-    KindFilter.MOVIES -> entry.entry.kind == MediaKind.MOVIE && entry.entry.extraType == null
-    KindFilter.SHOWS -> entry.entry.kind == MediaKind.EPISODE
-    KindFilter.MUSIC -> entry.entry.kind == MediaKind.TRACK
-}
-
 /**
  * The fixed Netflix-style top bar: search icon, then Movies / Shows / Music
  * (in that order), with the Buzz and SWARM settings buttons pinned right.
@@ -1223,9 +1029,6 @@ private fun CatalogTopBar(
         Spacer(Modifier.height(16.dp))
     }
 }
-
-internal fun unreachableServersMessage(names: List<String>): String? =
-    names.takeIf { it.isNotEmpty() }?.let { "Can't reach ${it.distinct().joinToString(" or ")} right now." }
 
 private val TOP_NAV_SHAPE = RoundedCornerShape(4.dp)
 
@@ -1444,44 +1247,6 @@ private fun SearchKeyboardInput(
             .focusRequester(fieldFocusRequester)
             .testTag(UatTestTags.SEARCH_FIELD),
     )
-}
-
-/** Ranks [entries]' genres by how many entries in this specific kind carry each one (descending), keeps only genres whose *grouped* asset count reaches [MIN_GENRE_SHELF_SIZE] (a scraping gap, not a real category, otherwise), takes the top [MAX_GENRE_SHELVES] of those (or fewer, if fewer qualify), and groups each genre's matching subset via [group] — [ShowGroup]/[ArtistGroup] for Shows/Music, the identity function for the already-flat Movies list. */
-private fun <T> topGenreShelves(entries: List<MergedEntry>, group: (List<MergedEntry>) -> List<T>): List<Pair<String, List<T>>> =
-    entries.flatMap { it.entry.genres }
-        .groupingBy { it }
-        .eachCount()
-        .entries
-        .sortedByDescending { it.value }
-        .filter { (genre, _) -> genre.isNotBlank() }
-        .map { (genre, _) -> genre to group(entries.filter { it.entry.genres.contains(genre) }) }
-        .filter { (_, grouped) -> grouped.size >= MIN_GENRE_SHELF_SIZE }
-        .take(MAX_GENRE_SHELVES)
-
-/** Highest rated/reviewed first within each asset category — falls back to
- * `-1.0` for anything IntroDB/TMDb never scored, so unrated titles sink to
- * the end rather than interleaving with rated ones by coincidence of list
- * order. */
-private fun MergedEntry.ratingScore(): Double = entry.communityRating ?: -1.0
-
-private fun ShowGroup.ratingScore(): Double {
-    val ratings = seasons.flatMap { it.episodes }.mapNotNull { it.entry.communityRating }
-    return if (ratings.isEmpty()) -1.0 else ratings.average()
-}
-
-private fun ArtistGroup.ratingScore(): Double {
-    val ratings = albums.flatMap { it.tracks }.mapNotNull { it.entry.communityRating }
-    return if (ratings.isEmpty()) -1.0 else ratings.average()
-}
-
-private fun WatchState.progressFraction(): Float =
-    if (durationSecs <= 0.0) 0f else (positionSecs / durationSecs).coerceIn(0.0, 1.0).toFloat()
-
-private fun WatchState.percentComplete(): Int = (progressFraction() * 100).toInt()
-
-private fun ShowGroup.isWatched(states: Map<String, WatchState>): Boolean {
-    val episodes = CatalogGrouping.previewSeasons(this).flatMap { it.episodes }
-    return episodes.isNotEmpty() && episodes.all { states.stateFor(it.entry)?.watched == true }
 }
 
 /**

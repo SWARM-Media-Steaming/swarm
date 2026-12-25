@@ -3481,23 +3481,9 @@ class SwarmViewModel(
 
     // --- Kid Mode ---
 
-    /** True if [entry] passes the currently-active Kid Mode rules (or Kid Mode isn't on at all) — the one predicate every entry point into [applyKidModeFilter] shares. */
-    private fun kidModeAllows(entry: MergedEntry, settings: KidModeSettings): Boolean {
-        val e = entry.entry
-        if (e.kind !in settings.allowedKinds) return false
-        if (settings.allowedGenres != null && e.genres.none { it in settings.allowedGenres }) return false
-        return when (e.kind) {
-            MediaKind.MOVIE -> RatingScale.isAllowed(e.rating, settings.maxMovieRating, RatingScale.MOVIE_ORDER)
-            MediaKind.EPISODE -> RatingScale.isAllowed(e.rating, settings.maxTvRating, RatingScale.TV_ORDER)
-            MediaKind.TRACK -> true
-        }
-    }
-
     /** No-op (returns [entries] unchanged) when Kid Mode isn't enabled — the single chokepoint [browseCatalog] filters every fresh manifest through, so restricted content can't surface via search, genre shelves, or any "Browse all" grid just because one screen forgot to re-check. */
-    private fun applyKidModeFilter(entries: List<MergedEntry>): List<MergedEntry> {
-        val settings = _kidModeSettings.value?.takeIf { it.enabled } ?: return entries
-        return entries.filter { kidModeAllows(it, settings) }
-    }
+    private fun applyKidModeFilter(entries: List<MergedEntry>): List<MergedEntry> =
+        applyKidMode(entries, _kidModeSettings.value)
 
     /** Turns Kid Mode on for the first time (or fully replaces the PIN + rules of an already-on one) — see [AndroidKidModeStore.enable]. Immediately re-filters the currently-browsed catalog, if any, so the new restriction takes effect without waiting for the next [browseCatalog]. */
     fun enableKidMode(pin: String, allowedKinds: Set<MediaKind>, allowedGenres: Set<String>?, maxMovieRating: String?, maxTvRating: String?) {

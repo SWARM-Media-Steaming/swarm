@@ -39,7 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-CATEGORY = APP / "data/ProblemReportCategory.kt"
+CATEGORY = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt"
 UAT = ROOT / "clients/tv-android/app/src/androidTest/kotlin/app/swarm/tv/app/uat"
 MOVIE_UAT = UAT / "MovieProblemReportUatTest.kt"
 UAT_BASE = UAT / "UatTestBase.kt"

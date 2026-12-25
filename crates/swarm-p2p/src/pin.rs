@@ -15,6 +15,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, Error as TlsError, SignatureScheme};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Live set of fingerprints allowed to connect — the accepting side's swarm
@@ -163,6 +164,7 @@ fn provider() -> Arc<CryptoProvider> {
 #[derive(Debug)]
 pub struct PinnedServerVerifier {
     expected_fingerprint: String,
+    mismatched: AtomicBool,
     provider: Arc<CryptoProvider>,
 }
 
@@ -170,8 +172,16 @@ impl PinnedServerVerifier {
     pub fn new(expected_fingerprint: &str) -> Arc<Self> {
         Arc::new(Self {
             expected_fingerprint: expected_fingerprint.to_lowercase(),
+            mismatched: AtomicBool::new(false),
             provider: provider(),
         })
+    }
+
+    /// Whether this verifier refused a certificate. QUIC reports that only as
+    /// a generic TLS failure, and a caller must be able to tell it from a
+    /// network problem so it never retries around it.
+    pub fn refused_certificate(&self) -> bool {
+        self.mismatched.load(Ordering::SeqCst)
     }
 }
 
@@ -187,6 +197,7 @@ impl ServerCertVerifier for PinnedServerVerifier {
         if fingerprint_der(end_entity) == self.expected_fingerprint {
             Ok(ServerCertVerified::assertion())
         } else {
+            self.mismatched.store(true, Ordering::SeqCst);
             Err(TlsError::General(
                 "server certificate does not match pinned fingerprint".into(),
             ))

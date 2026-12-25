@@ -1,0 +1,91 @@
+name: iOS library
+
+# The library a future iPhone and iPad app uses to reach media servers
+# (crates/swarm-mobile). Its own workflow and not a job in CI: releases wait for
+# CI, and a macOS runner can take hours to turn up. Its ordinary tests run in CI
+# with the rest of the workspace.
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/swarm-core/**
+      - crates/swarm-p2p/**
+      - crates/swarm-connect/**
+      - crates/swarm-stun-client/**
+      - crates/swarm-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/build_ios_framework.sh
+      - .github/workflows/ios-library.yml
+  pull_request:
+    branches: [main, ai-main]
+    paths:
+      - crates/swarm-core/**
+      - crates/swarm-p2p/**
+      - crates/swarm-connect/**
+      - crates/swarm-stun-client/**
+      - crates/swarm-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/build_ios_framework.sh
+      - .github/workflows/ios-library.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ios-library-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ios-framework:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for Xcode 26 or later
+        run: |
+          xcodebuild -version
+          [ "$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')" -ge 26 ]
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the framework and call it on a simulator
+        run: scripts/build_ios_framework.sh --smoke-test
+      - name: Package
+        run: |
+          cd target/ios
+          zip -qr SwarmMobile.xcframework.zip SwarmMobile.xcframework
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwarmMobile
+          path: |
+            target/ios/SwarmMobile.xcframework.zip
+            target/ios/ThirdPartyLicenses.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  throughput:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: |
+          cargo build --locked --release -p swarm-p2p --example throughput_server
+          cargo build --locked --release -p swarm-mobile --example throughput_check
+      - name: Check how fast a player reads through the library
+        run: ./target/release/examples/throughput_check
+
+  # As in CI: retry-ci.yml reruns a first failure, so only a second one counts.
+  report-failure:
+    needs: [ios-framework, throughput]
+    if: failure() && github.run_attempt > 1 && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-ci-failure.yml

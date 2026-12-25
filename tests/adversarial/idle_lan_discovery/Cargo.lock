@@ -3084,6 +3084,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "swarm-connect"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "quinn",
+ "rand 0.8.8",
+ "swarm-core",
+ "swarm-p2p",
+ "swarm-stun-client",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "swarm-core"
 version = "0.1.0"
 dependencies = [
@@ -3129,6 +3143,7 @@ dependencies = [
  "igd-next",
  "netdev",
  "quinn",
+ "rand 0.8.8",
  "rcgen",
  "rustls",
  "rustls-pki-types",
@@ -3170,6 +3185,7 @@ dependencies = [
  "socket2",
  "spake2",
  "sqlx",
+ "swarm-connect",
  "swarm-core",
  "swarm-media",
  "swarm-p2p",

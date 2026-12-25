@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "adversarial-security-issue-710-proxy-secret"
+description = "Adversarial security test for issue #710: another app that took over the iOS library's proxy port must not get into the user's media server."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+serde_json = "1"
+swarm-core = { path = "../../../../crates/swarm-core" }
+swarm-mobile = { path = "../../../../crates/swarm-mobile" }
+swarm-p2p = { path = "../../../../crates/swarm-p2p" }
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

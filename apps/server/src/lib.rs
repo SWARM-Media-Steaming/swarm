@@ -13,7 +13,7 @@ pub mod lan;
 pub mod link;
 mod my_devices;
 mod platform;
-pub mod punch_connect;
+pub use swarm_connect as punch_connect;
 pub mod reorganize;
 pub mod router_port;
 pub mod server_move;

@@ -56,6 +56,23 @@ answers two open questions:
   and send threads already used about 0.9 of a core below 18 Mbps. Sending
   fewer acknowledgements was tried and saved too little to keep.
 
+## The iOS library
+
+`throughput_check` of `swarm-mobile` measures the iPhone and iPad library the
+same way: 20 responses of 2.5 MB read through its loopback proxy, best of three
+runs. It fails when a player would get too little, and CI runs it whenever the
+library changes.
+
+| Added round trip | Measured on one computer | Must reach |
+|---|---|---|
+| 0 ms | 1300-1450 Mbps | 80 Mbps |
+| 20 ms | 270 Mbps | 40 Mbps |
+| 100 ms | 63 Mbps | 25 Mbps |
+
+The library dials with the server's own QUIC settings. Their 1.25 MB stream
+window allows 100 Mbps at 100 ms, so they suit a client and were not changed.
+These figures say nothing yet about a real iPhone or a real network.
+
 ## Measuring
 
 The server side is the `throughput_server` example of `swarm-p2p`. It uses the
@@ -72,6 +89,13 @@ SWARM_BENCH_DELAY_MS=100 ./gradlew :core:throughputBench
 
 `SWARM_BENCH_SEGMENTS` sets the number of responses and
 `SWARM_BENCH_JFR=<file>` records a CPU and allocation profile.
+
+For the iOS library, also on this computer:
+
+```sh
+cargo build --release -p swarm-p2p --example throughput_server
+cargo run --release -p swarm-mobile --example throughput_check
+```
 
 On a Fire TV connected with `adb`:
 

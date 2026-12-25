@@ -1,6 +1,6 @@
 ---
 name: swarm-client-platform-knowledge
-description: Use when building, changing, or reasoning about any SWARM TV client (clients/tv-android today, clients/tv-roku, or a future platform) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules that must hold on any 10-foot platform, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
+description: Use when building, changing, or reasoning about any SWARM TV client (clients/tv-android today, clients/tv-roku, or a future platform such as the iPhone and iPad app that crates/swarm-mobile is for) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules that must hold on any 10-foot platform, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
 ---
 
 # SWARM client platform knowledge
@@ -55,7 +55,8 @@ Roku diverge" discipline; this skill owns the reference material both skills poi
 - **`references/state-model.md`** — the "screens are states" navigation model, the
   fingerprint-vs-entry-key identity rules, watch-state/watchlist/like semantics, kid-mode
   enforcement, and the playback-session-reservation discipline every client must reproduce.
-- **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`** —
+- **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`**,
+  **`references/platform-notes/ios.md`** (only its networking library exists so far) —
   per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
   constraints, workarounds, and lessons learned. Add a new file here for each future
   platform (Apple TV, Android TV/Google TV, LG webOS, Samsung Tizen, …).

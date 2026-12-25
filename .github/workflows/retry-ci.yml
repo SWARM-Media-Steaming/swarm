@@ -4,7 +4,7 @@ name: Retry CI
 # run on main gets one more try before it is reported as a break.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, iOS library]
     types: [completed]
     branches: [main]
 

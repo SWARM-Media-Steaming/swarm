@@ -7,6 +7,9 @@
 //! subprocess: rcgen generates the cert, PEM files persist it (0600 on the
 //! key), and reuse-if-present keeps the fingerprint stable across restarts —
 //! regenerating breaks every existing pin by design.
+//!
+//! An app with its own secure storage (the iOS Keychain) uses
+//! [`IdentityPem`] instead and nothing is written to disk.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -37,6 +40,36 @@ impl std::fmt::Debug for DeviceIdentity {
     }
 }
 
+/// A device identity as PEM text, for an app that stores it itself.
+#[derive(Clone)]
+pub struct IdentityPem {
+    pub certificate: String,
+    pub private_key: String,
+}
+
+impl IdentityPem {
+    pub fn generate() -> Result<Self, IdentityError> {
+        let rcgen::CertifiedKey { cert, key_pair } =
+            rcgen::generate_simple_self_signed(vec!["swarm-device".to_string()])?;
+        Ok(Self {
+            certificate: cert.pem(),
+            private_key: key_pair.serialize_pem(),
+        })
+    }
+
+    pub fn load(&self) -> Result<DeviceIdentity, IdentityError> {
+        let cert_der = pem_to_der(&self.certificate, "CERTIFICATE")
+            .ok_or_else(|| IdentityError::Corrupt("not a PEM certificate".into()))?;
+        let key_der = pem_to_der(&self.private_key, "PRIVATE KEY")
+            .ok_or_else(|| IdentityError::Corrupt("not a PEM private key".into()))?;
+        Ok(DeviceIdentity {
+            fingerprint: fingerprint_der(&cert_der),
+            cert_der,
+            key_der,
+        })
+    }
+}
+
 pub fn fingerprint_der(cert_der: &[u8]) -> String {
     hex::encode(Sha256::digest(cert_der))
 }
@@ -58,10 +91,9 @@ pub fn ensure_identity(dir: &Path) -> Result<DeviceIdentity, IdentityError> {
         return load(&cert_file, &key_file);
     }
 
-    let rcgen::CertifiedKey { cert, key_pair } =
-        rcgen::generate_simple_self_signed(vec!["swarm-device".to_string()])?;
-    std::fs::write(&cert_file, cert.pem())?;
-    std::fs::write(&key_file, key_pair.serialize_pem())?;
+    let generated = IdentityPem::generate()?;
+    std::fs::write(&cert_file, generated.certificate)?;
+    std::fs::write(&key_file, generated.private_key)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

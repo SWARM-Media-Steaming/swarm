@@ -5,6 +5,8 @@ members = [
     "crates/swarm-p2p",
     "crates/swarm-media",
     "crates/swarm-stun-client",
+    "crates/swarm-connect",
+    "crates/swarm-mobile",
     "apps/stun-server",
     "apps/server",
     "tests/adversarial/security/issue_562_settings",

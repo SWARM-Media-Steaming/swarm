@@ -1902,6 +1902,7 @@ dependencies = [
  "igd-next",
  "netdev",
  "quinn",
+ "rand 0.8.8",
  "rcgen",
  "rustls",
  "rustls-pki-types",

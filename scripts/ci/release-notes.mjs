@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const SECTIONS = [
-  ["Server", /^server:/i, /^(apps\/server|crates\/swarm-(core|media|p2p|stun-client))\//],
+  ["Server", /^server:/i, /^(apps\/server|crates\/swarm-(core|media|p2p|stun-client|connect))\//],
   ["Fire TV", /^fire tv:/i, /^clients\/tv-android\//],
   ["Roku", /^roku:/i, /^clients\/tv-roku\//],
 ];

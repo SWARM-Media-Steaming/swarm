@@ -216,9 +216,17 @@ class StunApiClientTest {
     }
 
     @Test
-    fun `malformed response body is a decode error`() = runTest {
-        server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
-        val error = assertThrows<StunClientError> { client.swarmDevices("token", "sw-1") }
-        assertInstanceOf(StunClientError.Decode::class.java, error)
+    fun `an answer that cannot be read is a decode error that does not repeat it`() = runTest {
+        val cases = mapOf(
+            "not JSON" to "tok-5ecret",
+            "a field of another type" to
+                """{"activation_id":"a","code":"1","poll_token":"poll-5ecret","access_token":"tok-5ecret","expires_at":{}}""",
+            "cut off" to """{"access_token":"tok-5ecret""",
+        )
+        for ((case, body) in cases) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+            val error = assertThrows<StunClientError.Decode>(case) { client.createActivation(sampleDevice()) }
+            assertFalse("5ecret" in error.stackTraceToString(), case)
+        }
     }
 }

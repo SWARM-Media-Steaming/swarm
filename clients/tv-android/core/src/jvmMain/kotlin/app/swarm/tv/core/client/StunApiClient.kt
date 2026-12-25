@@ -123,7 +123,8 @@ class StunApiClient(
             try {
                 SwarmJson.decodeFromString<Resp>(bodyText)
             } catch (e: SerializationException) {
-                throw StunClientError.Decode(e.message ?: "malformed response body")
+                // The library's message quotes the answer, which can hold tokens, and errors get logged.
+                throw StunClientError.Decode("The SWARM service sent an answer this app can't read.")
             }
         } else {
             val apiError = runCatching { SwarmJson.decodeFromString<ApiError>(bodyText) }.getOrNull()

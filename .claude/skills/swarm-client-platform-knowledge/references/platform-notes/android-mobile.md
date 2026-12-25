@@ -42,6 +42,11 @@ compiles for iOS, and CI checks it.
   artwork is cached under its server and path instead, and reports are passed through
   `redactForReport`. Any app on the phone can call `127.0.0.1`, which is why the secret
   exists. Fire TV starts its proxy without one.
+- **Never give a `MediaSession` a media item that has an address.** Media3 publishes the
+  playing item's URI in the system's metadata, which any app with notification access can
+  read. `MusicEngine` shows the session a copy of the playlist without addresses.
+- **Never put a JSON library's error message in an error of ours.** It quotes the input,
+  which can hold tokens, and errors are logged and shown.
 - **A `SimpleBasePlayer` wrapper may crash while loading.** ExoPlayer can still report
   `isLoading` after it was stopped, and `ForwardingSimpleBasePlayer` throws on that
   combination. `MusicEngine`'s `Settled` hides it. Stopping or skipping a song that was

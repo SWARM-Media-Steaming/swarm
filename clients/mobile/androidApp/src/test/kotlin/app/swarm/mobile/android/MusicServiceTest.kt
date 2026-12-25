@@ -1,9 +1,19 @@
 package app.swarm.mobile.android
 
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import app.swarm.mobile.platform.PlayerItem
 import app.swarm.mobile.playback.MusicEngine
 import app.swarm.mobile.playback.MusicService
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.MainScope
@@ -14,6 +24,23 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowMediaSession
+
+/** Keeps what the system is told about a song. Any app allowed to read notifications can see all of it. */
+@Implements(MediaSession::class)
+class PublishedSongs : ShadowMediaSession() {
+    @Implementation
+    fun setMetadata(metadata: MediaMetadata?) {
+        metadata?.keySet()?.forEach { key -> metadata.getText(key)?.let { texts += it.toString() } }
+    }
+
+    companion object {
+        val texts = mutableListOf<String>()
+    }
+}
 
 /** The real player and media session, without a server to play from. */
 @RunWith(RobolectricTestRunner::class)
@@ -49,6 +76,26 @@ class MusicServiceTest {
 
         music.play()
         assertTrue(serviceStarted())
+    }
+
+    /** The address holds the secret that keeps other apps out of the local proxy. */
+    @Test
+    @Config(shadows = [PublishedSongs::class])
+    fun `other apps are told which song plays but not its address, which the player still uses`() {
+        PublishedSongs.texts.clear()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val asked = CompletableFuture<String>()
+            thread(isDaemon = true) { server.accept().use { asked.complete(it.getInputStream().bufferedReader().readLine()) } }
+            fun at(id: String) = song(id).copy(url = "http://127.0.0.1:${server.localPort}/5ec2e7/$id")
+
+            music.load(at("hum"), startMs = 0, play = true)
+            music.queueNext(at("buzz"))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertContains(asked.get(30, TimeUnit.SECONDS), "/5ec2e7/hum")
+            assertContains(PublishedSongs.texts, "hum")
+            assertEquals(emptyList(), PublishedSongs.texts.filter { "5ec2e7" in it })
+        }
     }
 
     @Test

@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 
@@ -130,7 +131,13 @@ class LanPairingClient(private val deviceWord: String = "TV") : LanPairing {
             writer.write(SwarmJson.encodeToString(request))
             writer.newLine()
             writer.flush()
-            SwarmJson.decodeFromString(readReply(socket.getInputStream().buffered()))
+            val reply = readReply(socket.getInputStream().buffered())
+            try {
+                SwarmJson.decodeFromString(reply)
+            } catch (e: SerializationException) {
+                // The library's message quotes the reply, which can hold a poll token.
+                error("That address did not answer like a SWARM media server.")
+            }
         }
 
     private fun readReply(input: InputStream): String {

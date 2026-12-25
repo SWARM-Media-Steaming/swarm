@@ -6,13 +6,16 @@ package app.swarm.mobile.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -86,17 +89,33 @@ class MusicEngine(context: Context, scope: CoroutineScope) : ExoEngine(context, 
             super.isLoading() && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
     }
 
+    /**
+     * The songs without their addresses, which hold this launch's secret. Media3
+     * tells the system the address of the playing song, where any app allowed to
+     * read notifications can see it.
+     */
+    private class WithoutAddresses(songs: Timeline) : ForwardingTimeline(songs) {
+        override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
+            super.getWindow(windowIndex, window, defaultPositionProjectionUs).apply {
+                mediaItem = mediaItem.buildUpon().setUri(null as Uri?).build()
+                // An HLS manifest names its own address as well.
+                manifest = null
+            }
+    }
+
     /** What the system sees. Next and previous are this app's to answer: the player only holds one or two songs. */
     private inner class Controls(player: Player) : ForwardingSimpleBasePlayer(player) {
         fun refresh() = invalidateState()
 
         override fun getState(): State {
             val state = super.getState()
-            val changed = state.buildUpon().setAvailableCommands(
-                state.availableCommands.buildUpon().addAll(COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_PREVIOUS).build(),
-            )
+            val changed = state.buildUpon()
+                .setPlaylist(WithoutAddresses(state.timeline), state.currentTracks, state.currentMetadata)
+                .setAvailableCommands(
+                    state.availableCommands.buildUpon().addAll(COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_PREVIOUS).build(),
+                )
             // Reporting a stop here would let the system end the app's right to play in the background.
-            if (changingSong && state.playbackState == STATE_IDLE && state.playlist.isNotEmpty()) {
+            if (changingSong && state.playbackState == STATE_IDLE && !state.timeline.isEmpty) {
                 changed.setPlayerError(null)
                     .setPlaybackState(STATE_BUFFERING)
                     .setPlayWhenReady(true, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)

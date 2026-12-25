@@ -105,14 +105,19 @@ fun buildClientErrorContext(
     append(runtimeDiagnostics)
 }.trimEnd()
 
+private val BEARER_TOKEN = Regex("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+")
+
+/** A secret after its name, written as a header, as `name=value` or as JSON, which a log may have escaped or cut off. */
+private val NAMED_SECRET = Regex(
+    "(?i)(?<![A-Za-z0-9])(authorization|(?:access|poll|refresh|testing)[_ -]?token|password)" +
+        "([\\\\\"']*\\s*[:=]\\s*|\\s+)(\"[^\"\\\\\n]*(?:\\\\.[^\"\\\\\n]*)*\"?|[^\\s,;]+)",
+)
+
 fun sanitizeAndBoundRecentLogs(raw: String, maxChars: Int = MAX_RECENT_LOG_CHARS): String {
     require(maxChars > 0)
     val redacted = raw
-        .replace(Regex("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+"), "Bearer <redacted>")
-        .replace(
-            Regex("(?i)\\b(authorization|access[_ -]?token|poll[_ -]?token|refresh[_ -]?token|password)(\\s*[:=]\\s*|\\s+)([^\\s,;]+)"),
-            "$1$2<redacted>",
-        )
+        .replace(BEARER_TOKEN, "Bearer <redacted>")
+        .replace(NAMED_SECRET, "$1$2<redacted>")
         .trim()
     if (redacted.length <= maxChars) return redacted
     val tail = redacted.takeLast(maxChars)
@@ -121,10 +126,12 @@ fun sanitizeAndBoundRecentLogs(raw: String, maxChars: Int = MAX_RECENT_LOG_CHARS
 }
 
 private val LOOPBACK_URL = Regex("https?://(?:127\\.0\\.0\\.1|localhost)[^\\s\"']*")
-private val IPV4_ADDRESS = Regex("(?<![\\d.])\\d{1,3}(?:\\.\\d{1,3}){3}(?![\\d.])")
+private val IPV4_ADDRESS = Regex("(?<!\\d)(?<!\\d\\.)\\d{1,3}(?:\\.\\d{1,3}){3}(?!\\.?\\d)")
+
+/** Either may be followed by a port or a plain colon. Eight groups or more, because a short port reads like a ninth. */
 private val IPV6_ADDRESS = Regex(
-    "(?<![\\w:])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|" +
-        "(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)(?![\\w:])",
+    "(?<!\\w)(?:(?:[0-9A-Fa-f]{1,4}:){7,}[0-9A-Fa-f]{1,4}|" +
+        "(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)(?!\\w)",
 )
 
 /**

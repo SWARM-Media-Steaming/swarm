@@ -95,7 +95,7 @@ jobs:
               git fetch --no-tags origin "$BEFORE"
             fi
             git diff --name-only "$BEFORE" "$GITHUB_SHA" -- \
-              apps/server crates/swarm-core crates/swarm-media crates/swarm-p2p crates/swarm-stun-client \
+              apps/server crates/swarm-core crates/swarm-media crates/swarm-p2p crates/swarm-stun-client crates/swarm-connect \
               Cargo.toml Cargo.lock VERSION .github/workflows/release-media-server.yml \
               'scripts/ci/*release*.mjs' scripts/ci/stamp-media-server-version.mjs \
               > "$RUNNER_TEMP/media-server-changes"

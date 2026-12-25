@@ -1,0 +1,16 @@
+[package]
+name = "swarm-connect"
+description = "Establishes a peer connection over signaling: candidate exchange, forwarded dial, hole punch and pinned QUIC. Shared by the media server and the iOS library."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+swarm-core = { workspace = true }
+swarm-p2p = { path = "../swarm-p2p", default-features = false }
+swarm-stun-client = { path = "../swarm-stun-client", default-features = false }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+quinn = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }

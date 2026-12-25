@@ -4144,6 +4144,211 @@
       "command": [
         "cargo",
         "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_calls_in_order",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-calls-in-order",
+      "name": "Adversarial: issue #710 an app that opens signaling and then connects at once reaches the server",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_calls_in_order.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_abandoned_attempt",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-abandoned-attempt",
+      "name": "Adversarial: issue #710 the error of an abandoned connection attempt does not fail the next one",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_abandoned_attempt.rs",
+          "crates/swarm-mobile/src/signaling.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_closed_forwarded_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-closed-forwarded-port",
+      "name": "Adversarial: issue #710 a forwarded port that does not answer leaves time to punch",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_closed_forwarded_port.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_stopped_client",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-stopped-client",
+      "name": "Adversarial: issue #710 stopping a client cancels an attempt that waits for signaling",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_stopped_client.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/signaling.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+        "--test",
+        "taken_over_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-710-taken-over-port",
+      "name": "Adversarial security: issue #710 a proxy secret that another app was sent opens nothing",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.lock",
+          "tests/adversarial/security/issue_710_proxy_secret/tests/taken_over_port.rs",
+          "crates/swarm-p2p/src/proxy.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+        "--test",
+        "released_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-710-released-port",
+      "name": "Adversarial security: issue #710 a proxy secret opens nothing for an app that took the port and let go of it",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.lock",
+          "tests/adversarial/security/issue_710_proxy_secret/tests/released_port.rs",
+          "crates/swarm-p2p/src/proxy.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
         "--locked",
         "--manifest-path",
         "tests/adversarial/issue-711/Cargo.toml",

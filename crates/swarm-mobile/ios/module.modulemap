@@ -1,0 +1,5 @@
+framework module SwarmMobile {
+    umbrella header "SwarmMobile.h"
+    link "iconv"
+    export *
+}

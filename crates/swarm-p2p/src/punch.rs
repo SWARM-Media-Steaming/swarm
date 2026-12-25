@@ -9,9 +9,8 @@
 //! confirmation (so neither side switches to the punched path while the
 //! other is still waiting, per the protocol doc) is the caller's job,
 //! sitting one layer up where both this crate and the signaling client are
-//! already in scope — matches how `apps/server`'s `ServerCore` is the thing
-//! that wires `swarm-stun-client` and `swarm-p2p` together, not either
-//! crate depending on the other.
+//! already in scope: `swarm-connect` wires `swarm-stun-client` and
+//! `swarm-p2p` together, not either crate depending on the other.
 
 use std::net::SocketAddr;
 use std::time::Duration;

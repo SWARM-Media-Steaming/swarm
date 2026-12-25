@@ -15,12 +15,15 @@ COPY apps/server/Cargo.toml apps/server/
 COPY crates/swarm-media/Cargo.toml crates/swarm-media/
 COPY crates/swarm-p2p/Cargo.toml crates/swarm-p2p/
 COPY crates/swarm-stun-client/Cargo.toml crates/swarm-stun-client/
+COPY crates/swarm-connect/Cargo.toml crates/swarm-connect/
+COPY crates/swarm-mobile/Cargo.toml crates/swarm-mobile/
 COPY tests/docs/Cargo.toml tests/docs/
 COPY tests/adversarial/security/issue_562_settings/Cargo.toml tests/adversarial/security/issue_562_settings/
 COPY tests/adversarial/demo_mode_613/Cargo.toml tests/adversarial/demo_mode_613/
 RUN set -e; \
     for manifest in apps/server/Cargo.toml crates/swarm-media/Cargo.toml crates/swarm-p2p/Cargo.toml \
-        crates/swarm-stun-client/Cargo.toml tests/docs/Cargo.toml \
+        crates/swarm-stun-client/Cargo.toml crates/swarm-connect/Cargo.toml crates/swarm-mobile/Cargo.toml \
+        tests/docs/Cargo.toml \
         tests/adversarial/security/issue_562_settings/Cargo.toml tests/adversarial/demo_mode_613/Cargo.toml; do \
       member="$(dirname "$manifest")"; \
       for target in src/lib.rs $(sed -n 's/^path *= *"\(.*\.rs\)"/\1/p' "$manifest"); do \

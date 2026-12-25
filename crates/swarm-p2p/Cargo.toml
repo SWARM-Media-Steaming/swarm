@@ -1,9 +1,15 @@
 [package]
 name = "swarm-p2p"
-description = "Peer connectivity: QUIC endpoint with fingerprint pinning, device identity certs, reflector client, hole punching, router port mapping (PCP, NAT-PMP, UPnP), candidate ordering, loopback HTTP<->QUIC proxy."
+description = "Peer connectivity: QUIC endpoint with fingerprint pinning, device identity certs, reflector client, hole punching, router port mapping (PCP, NAT-PMP, UPnP), loopback HTTP<->QUIC proxy."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[features]
+default = ["port-mapping"]
+# Opening a port on the home router. Only a server does that, so the iOS library
+# leaves it out.
+port-mapping = ["dep:igd-next", "dep:netdev"]
 
 [dependencies]
 swarm-core = { workspace = true }
@@ -20,8 +26,9 @@ time = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 if-addrs = { workspace = true }
-igd-next = { workspace = true }
-netdev = { workspace = true }
+rand = { workspace = true }
+igd-next = { workspace = true, optional = true }
+netdev = { workspace = true, optional = true }
 
 [dev-dependencies]
 stun-server = { path = "../../apps/stun-server" }

@@ -67,6 +67,10 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # NOT the default `java` — too
 export ANDROID_HOME=~/Library/Android/sdk        # only needed for :app tasks
 ```
 
+Builds of one checkout take turns (`gradle/one-build-at-a-time.settings.gradle.kts`,
+applied by this project and `clients/mobile`): "Waiting for another Gradle build"
+means a second one is running, not that yours is stuck.
+
 1. `./gradlew :core:compileKotlin` first — fastest signal.
 2. `./gradlew :core:test` — the fast suite (no subprocess, no Rust
    toolchain needed). Every fixture/unit test lives here. To run only some,

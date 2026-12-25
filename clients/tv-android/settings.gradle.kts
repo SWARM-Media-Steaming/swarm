@@ -14,6 +14,8 @@ dependencyResolutionManagement {
     }
 }
 
+apply(from = "gradle/one-build-at-a-time.settings.gradle.kts")
+
 rootProject.name = "swarm-tv"
 include(":core")
 include(":app")

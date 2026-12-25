@@ -83,6 +83,11 @@ fn server_config(
         .with_client_cert_verifier(RosterClientVerifier::new(allowed))
         .with_single_cert(chain, key)?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
+    // No session resumption: a resumed handshake does not ask for the client's
+    // certificate again, so a removed device would still get in with a session
+    // it kept. Every connection is checked against the allowed set.
+    tls.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    tls.send_tls13_tickets = 0;
     let quic = QuicServerConfig::try_from(tls).map_err(|e| P2pError::Quic(e.to_string()))?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic));
     config.transport_config(peer_transport_config());
@@ -271,4 +276,50 @@ pub async fn write_response_header(
     line.push(b'\n');
     send.write_all(&line).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::ensure_identity;
+
+    #[tokio::test]
+    async fn a_removed_device_cannot_return_with_a_session_it_kept() {
+        let base = tempfile::tempdir().unwrap();
+        let server = ensure_identity(&base.path().join("server")).unwrap();
+        let tv = ensure_identity(&base.path().join("tv")).unwrap();
+        let allowed = AllowedPeers::new();
+        allowed.insert(&tv.fingerprint);
+        let local = "127.0.0.1:0".parse().unwrap();
+        let listener = listen(local, &server, allowed.clone()).unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Some(incoming) = listener.accept().await {
+                tokio::spawn(async move {
+                    let connection = incoming.await.ok()?;
+                    let (mut send, _recv) = connection.accept_bi().await.ok()?;
+                    send.write_all(b"served").await.ok()?;
+                    send.finish().ok()?;
+                    connection.closed().await;
+                    Some(())
+                });
+            }
+        });
+
+        // One client configuration throughout, so it keeps whatever the server
+        // gives it from one connection to the next.
+        let mut device = quinn::Endpoint::client(local).unwrap();
+        let verifier = PinnedServerVerifier::new(&server.fingerprint);
+        device.set_default_client_config(client_config(&tv, verifier).unwrap());
+        let served = || async {
+            let connection = device.connect(address, "swarm-peer").ok()?.await.ok()?;
+            let (mut send, mut recv) = connection.open_bi().await.ok()?;
+            send.write_all(b"ask").await.ok()?;
+            recv.read_to_end(16).await.ok()
+        };
+
+        assert_eq!(served().await.as_deref(), Some(&b"served"[..]));
+        allowed.revoke(&tv.fingerprint);
+        assert_eq!(served().await, None);
+    }
 }

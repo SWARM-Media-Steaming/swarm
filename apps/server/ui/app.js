@@ -117,26 +117,26 @@ const INFO_TOPICS = {
   },
   "upload-budget": {
     icon: "bi-speedometer2", title: "Streaming upload budget",
-    body: "How much of your internet upload speed SWARM uses for TVs away from home. SWARM measures it for you. Turn the limit off to let those streams use your full connection. Streams at home are never limited.",
+    body: "How much of your internet upload speed SWARM uses for devices away from home. SWARM measures it for you. Turn the limit off to let those streams use your full connection. Streams at home are never limited.",
   },
   "active-sessions": {
     icon: "bi-play-circle-fill", title: "Playing now",
-    body: "How many TVs and players are streaming from this server right now.",
+    body: "How many devices are streaming from this server right now.",
   },
   "streaming-bandwidth": {
     icon: "bi-graph-up", title: "Streaming bandwidth",
-    body: "How much data this server is sending to all of your TVs together. The chart shows the last hour.",
+    body: "How much data this server is sending to all of your devices together. The chart shows the last hour.",
   },
   transcoding: {
     icon: "bi-cpu", title: "Transcoding",
     body:
-      "When a TV can't play a file as it is, SWARM converts it while you watch. This is called transcoding, and it uses a lot of processor power.\n\n" +
+      "When a device can't play a file as it is, SWARM converts it while you watch. This is called transcoding, and it uses a lot of processor power.\n\n" +
       "The chart shows the last hour: time spent converting video, and everything else the server does, including making subtitles.\n\n" +
       "The settings below only matter when a video has to be converted. If you're not sure, leave them as they are.",
   },
   "artwork-cache": {
     icon: "bi-images", title: "Artwork cache",
-    body: "SWARM saves a copy of each poster and picture on this computer the first time a TV asks for it. After that, TVs get the saved copy, which is faster, especially for media on a network drive. Saved copies refresh every 30 days, or straight away when artwork changes.",
+    body: "SWARM saves a copy of each poster and picture on this computer the first time a device asks for it. After that, devices get the saved copy, which is faster, especially for media on a network drive. Saved copies refresh every 30 days, or straight away when artwork changes.",
   },
   "media-roots": {
     icon: "bi-folder2-open", title: "Media folders",
@@ -156,11 +156,11 @@ const INFO_TOPICS = {
   },
   "app-permissions": {
     icon: "bi-shield-lock", title: "macOS permissions",
-    body: "SWARM needs two permissions from macOS: one to read your media folders, and one so TVs on your home network can find this server. macOS asks once, usually during setup, and remembers your answer. If you clicked \"Don't Allow\" by mistake, use these buttons to fix it in macOS Settings.",
+    body: "SWARM needs two permissions from macOS: one to read your media folders, and one so devices on your home network can find this server. macOS asks once, usually during setup, and remembers your answer. If you clicked \"Don't Allow\" by mistake, use these buttons to fix it in macOS Settings.",
   },
   "local-credits": {
     icon: "bi-skip-end-fill", title: "End credits",
-    body: "SWARM finds where the end credits start in each episode, so your TV can offer the next episode on time. It runs on this computer and pauses while you stream or scan. Turn it off any time; what it has found is kept. The Media page shows its progress while it is working; Settings always shows its status.",
+    body: "SWARM finds where the end credits start in each episode, so your device can offer the next episode on time. It runs on this computer and pauses while you stream or scan. Turn it off any time; what it has found is kept. The Media page shows its progress while it is working; Settings always shows its status.",
   },
   "local-subtitles": {
     icon: "bi-badge-cc-fill", title: "Whisper subtitles",
@@ -201,15 +201,15 @@ const INFO_TOPICS = {
   },
   "about-invite-only": {
     icon: "bi-key-fill", title: "Invite only",
-    body: "A new TV shows a short code, and it only gets in when you enter that code here. You decide who can watch.",
+    body: "A new device shows a short code, and it only gets in when you enter that code here. You decide who can watch.",
   },
   "about-merged-library": {
     icon: "bi-diagram-3-fill", title: "One library, everywhere",
-    body: "Have SWARM on more than one computer? A TV approved by each of them shows one combined library, and the same movie on two computers only appears once. Each computer still approves its own TVs.",
+    body: "Have SWARM on more than one computer? A device approved by each of them shows one combined library, and the same movie on two computers only appears once. Each computer still approves its own devices.",
   },
   "about-direct": {
     icon: "bi-wifi", title: "Direct device-to-device",
-    body: "Video goes straight from this server to your TV over a private connection. No one else's server sits in the middle.",
+    body: "Video goes straight from this server to your device over a private connection. No one else's server sits in the middle.",
     link: "https://en.wikipedia.org/wiki/Peer-to-peer", linkLabel: "Learn about peer-to-peer",
   },
   "enabled-ai-tools": {
@@ -228,7 +228,7 @@ const INFO_TOPICS = {
       "• Search your library\n" +
       "• Read the details of a title\n" +
       "• See which of your devices are online\n" +
-      "• See problems reported by your TVs",
+      "• See problems reported by your devices",
     links: [
       { href: "https://modelcontextprotocol.io", label: "Read about MCP" },
       { href: "https://developers.openai.com/codex/", label: "Learn about Codex" },
@@ -249,16 +249,16 @@ const INFO_TOPICS = {
       "Untick anything you want left alone. Nothing moves until you approve the plan, files are never overwritten, and you can undo it.",
   },
   "approve-tv": {
-    icon: "bi-shield-check", title: "Approve a TV",
-    body: "Enter the code shown on the TV. The same box works however the TV found this server.",
+    icon: "bi-shield-check", title: "Approve a device",
+    body: "Enter the code shown on your device. The same box works however the device found this server.",
   },
   "my-devices": {
     icon: "bi-tv-fill", title: "My Devices",
-    body: "Every TV and player allowed to use this server. \"Anywhere\" devices also work away from home; the rest work on your home network. Removing a device cuts it off from this server straight away. Other servers it uses aren't affected.",
+    body: "Every device allowed to use this server. \"Anywhere\" devices also work away from home; the rest work on your home network. Removing a device cuts it off from this server straight away. Other servers it uses aren't affected.",
   },
   "remote-access": {
     icon: "bi-globe2", title: "Remote access",
-    body: "Lets your approved TVs reach this server when they're away from home. Video still goes straight from this server to the TV. TVs at home work without it.",
+    body: "Lets your approved devices reach this server when they're away from home. Video still goes straight from this server to the device. Devices at home work without it.",
   },
 };
 
@@ -793,7 +793,7 @@ document.getElementById("accountDashboardBtn").addEventListener("click", async (
 });
 // Signing out stops the media server at once, so ask first.
 const SIGN_OUT_CONFIRM =
-  "Sign out of SWARM? The media server stops right away: anything playing on your TVs stops, " +
+  "Sign out of SWARM? The media server stops right away: anything playing on your devices stops, " +
   "and nothing is served until you sign in again.";
 
 document.getElementById("accountSignOutBtn").addEventListener("click", async event => {

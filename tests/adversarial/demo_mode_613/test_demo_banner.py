@@ -1,5 +1,5 @@
 """Issue #613: "The desktop dashboard shows a small `.banner` ("Demo mode: TVs can
-browse and play only.") when demo mode is on, following
+browse and play only.", worded "devices" since #712) when demo mode is on, following
 `.claude/rules/ui-design-system.md`."
 
 Static checks on apps/server/ui (no browser): the banner exists with the exact
@@ -30,7 +30,7 @@ class DemoBanner(unittest.TestCase):
         tag = self.banner_tag()
         self.assertRegex(tag, r'class="[^"]*\bbanner\b')
         self.assertNotIn("style=", tag, "no inline styles (ui-design-system)")
-        self.assertIn("Demo mode: TVs can browse and play only.", self.html)
+        self.assertIn("Demo mode: devices can browse and play only.", self.html)
 
     def test_banner_is_hidden_until_demo_mode(self):
         self.assertRegex(self.banner_tag(), r'class="[^"]*\bd-none\b')

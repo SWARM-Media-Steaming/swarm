@@ -620,8 +620,23 @@ async fn a_fresh_computer_takes_over_as_the_same_server() {
     assert!(parsed.get("router_port_manual").is_none());
 
     // Same server: identity, paired devices, history, and paths that work here.
-    let core = new.start(&mounted).await;
+    // The standard port is free on the new computer. Use a separate UDP
+    // address so both computers can keep their peer sockets open.
+    drop(taken);
+    let core = new
+        .start_on(&mounted, (std::net::Ipv6Addr::LOCALHOST, port).into())
+        .await;
     assert_eq!(core.identity.fingerprint, old.core.identity.fingerprint);
+    let peer = journal::peer(&old.computer.data).unwrap();
+    assert!(
+        discovery::server_is_running(
+            SocketAddr::new(peer.address, peer.info_port),
+            &peer.fingerprint,
+            Duration::from_secs(3),
+        )
+        .await,
+        "the old computer must find the new one before restarting"
+    );
     assert_eq!(core.local_peers().await.unwrap()[0].name, "Living room");
     assert_eq!(
         core.state_db.http_media_devices().await.unwrap()[0].name,

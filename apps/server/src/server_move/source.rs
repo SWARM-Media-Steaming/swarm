@@ -111,7 +111,9 @@ async fn run(
     let peer = Peer {
         name: peer_name,
         address: options.target.ip(),
-        info_port: options.core.pairing_port(),
+        // The destination normally answers on the shared peer port. Only
+        // our own TCP listener had to fall back if that port was busy here.
+        info_port: options.core.listen_addr.port(),
         fingerprint: options.core.identity.fingerprint.clone(),
     };
     journal::expect_twin(&options.data_dir, &peer)?;

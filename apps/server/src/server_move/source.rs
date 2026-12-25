@@ -354,7 +354,7 @@ async fn core_files(data_dir: &Path, snapshots: &Path) -> Result<Vec<Item>, Move
     for name in ALWAYS_FILES {
         let path = data_dir.join(name);
         if *name == "settings.json" {
-            items.push(Item::memory(name, settings_without_passwords(&path)?));
+            items.push(Item::memory(name, portable_settings(&path)?));
         } else if path.is_file() {
             items.push(Item::file(name.to_string(), path)?);
         }
@@ -407,8 +407,9 @@ fn secrets(data_dir: &Path) -> Result<Vec<u8>, MoveError> {
 }
 
 /// SWARM never stores a share password, but somebody may have put one into
-/// an address by hand, and the move promises not to pass any on.
-fn settings_without_passwords(path: &Path) -> Result<Vec<u8>, MoveError> {
+/// an address by hand, and the move promises not to pass any on. A port
+/// forwarded by hand stays behind too: the router still sends it here.
+fn portable_settings(path: &Path) -> Result<Vec<u8>, MoveError> {
     let unreadable = |_| MoveError::failed("This server's settings could not be read.");
     let mut settings: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path)?).map_err(unreadable)?;
@@ -418,6 +419,9 @@ fn settings_without_passwords(path: &Path) -> Result<Vec<u8>, MoveError> {
                 *url = clean.into();
             }
         }
+    }
+    if let Some(settings) = settings.as_object_mut() {
+        settings.remove("router_port_manual");
     }
     serde_json::to_vec_pretty(&settings).map_err(unreadable)
 }

@@ -27,6 +27,12 @@ is spawned; for asynchronous registration, poll the API/state with a deadline.
 Keep task handles and abort them in teardown. Temporary identities, token
 stores, databases, and media files must stay in test-owned temp directories.
 
+Never let a test reach the developer's real router. `ServerCore::start` leaves
+it alone in tests, because the reflector reports a private address there. For
+router behavior, use the fake one in
+`crates/swarm-p2p/tests/support/fake_router.rs` (PCP, NAT-PMP and UPnP on
+loopback; it can refuse, hang or restart) with `ServerCore::start_with_router`.
+
 ## Kotlin-to-Rust
 
 `:core:interopTest` may spawn `swarm-stun-server` because that is still a real

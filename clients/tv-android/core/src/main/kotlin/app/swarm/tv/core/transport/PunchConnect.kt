@@ -18,7 +18,15 @@ import java.net.InetSocketAddress
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import kotlin.random.Random
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val ANSWER_TIMEOUT_MS = 10_000L
@@ -42,6 +50,12 @@ sealed class PunchConnectError(message: String) : Exception(message) {
  * mutually, and dials QUIC over the punched socket via
  * [PeerQuicClient.connect]'s `localSocketPort` (see its doc comment for
  * why that — not a literal socket handoff — is what kwik allows).
+ *
+ * When the answer carries a `forwarded` candidate (a port open on the
+ * server's router), that one is dialed directly at the same time, and the
+ * first to connect is used. Not one after the other: the server only punches
+ * for about four seconds, so waiting for a dead port to time out would cost
+ * the punch its chance.
  */
 suspend fun initiatePunchConnection(
     signaling: SignalingClient,
@@ -55,7 +69,6 @@ suspend fun initiatePunchConnection(
 ): PeerQuicClient {
     val socket = DatagramSocket(0)
     val punchId = randomPunchId()
-    var succeeded = false
     try {
         val candidates = gatherCandidates(socket, reflectorAddr)
         signaling.sendSignal(peerDeviceId, SignalPayload.Offer(punchId, candidates, ownFingerprint))
@@ -67,28 +80,83 @@ suspend fun initiatePunchConnection(
             throw PunchConnectError.FingerprintMismatch(expectedFingerprint, answer.certFingerprint)
         }
 
-        val targets = candidateAddrs(answer.candidates)
-        if (targets.isEmpty()) throw PunchConnectError.NoCandidates
-        val confirmedAddr = punch(socket, targets)
-        signaling.sendSignal(peerDeviceId, SignalPayload.Punched(punchId, true))
+        val (forwarded, punchable) = answer.candidates.partition { it.kind == CandidateKind.FORWARDED }
+        val punched: suspend () -> PeerQuicClient = {
+            val targets = candidateAddrs(punchable)
+            if (targets.isEmpty()) throw PunchConnectError.NoCandidates
+            val confirmedAddr = punch(socket, targets)
+            signaling.sendSignal(peerDeviceId, SignalPayload.Punched(punchId, true))
 
-        awaitSignalPayload(signalRx, peerDeviceId, CONFIRMATION_TIMEOUT_MS, PunchConnectError.ConfirmationTimeout) { payload ->
-            (payload as? SignalPayload.Punched)?.takeIf { it.punchId == punchId && it.ok }
+            awaitSignalPayload(signalRx, peerDeviceId, CONFIRMATION_TIMEOUT_MS, PunchConnectError.ConfirmationTimeout) { payload ->
+                (payload as? SignalPayload.Punched)?.takeIf { it.punchId == punchId && it.ok }
+            }
+
+            val heldPort = socket.localPort
+            socket.close()
+            dial(confirmedAddr, clientCertificate, clientKey, expectedFingerprint, localSocketPort = heldPort)
         }
-
-        val heldPort = socket.localPort
-        socket.close()
-        succeeded = true
-        return PeerQuicClient.connect(
-            confirmedAddr.address.hostAddress,
-            confirmedAddr.port,
-            clientCertificate,
-            clientKey,
-            expectedFingerprint,
-            localSocketPort = heldPort,
+        val openPort = candidateAddrs(forwarded).firstOrNull { !it.isUnresolved } ?: return punched()
+        return firstToConnect(
+            punched,
+            { dial(openPort, clientCertificate, clientKey, expectedFingerprint) },
         )
     } finally {
-        if (!succeeded) socket.close()
+        socket.close() // also ends a punch still under way
+    }
+}
+
+/** Blocks, so nothing suspends between connecting and handing the connection over. */
+private fun dial(
+    address: InetSocketAddress,
+    clientCertificate: X509Certificate,
+    clientKey: PrivateKey,
+    expectedFingerprint: String,
+    localSocketPort: Int? = null,
+): PeerQuicClient = PeerQuicClient.connect(
+    address.address.hostAddress,
+    address.port,
+    clientCertificate,
+    clientKey,
+    expectedFingerprint,
+    localSocketPort = localSocketPort,
+)
+
+/**
+ * Runs every attempt at once and returns the first connection. The others are
+ * cancelled, and closed should they still connect. When all fail, throws what
+ * the first attempt in the list failed with.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun <T : AutoCloseable> firstToConnect(vararg attempts: suspend () -> T): T {
+    val winner = CompletableDeferred<T>()
+    // Not children of the caller: a blocking dial cannot be interrupted, and
+    // the winner must not wait for it.
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val errors = arrayOfNulls<Throwable>(attempts.size)
+    val running = attempts.mapIndexed { index, attempt ->
+        scope.launch {
+            val connection = runCatching { attempt() }.getOrElse { error ->
+                errors[index] = error
+                return@launch
+            }
+            if (!winner.complete(connection)) runCatching { connection.close() }
+        }
+    }
+    scope.launch {
+        running.joinAll()
+        winner.completeExceptionally(errors.firstNotNullOfOrNull { it } ?: PunchConnectError.NoCandidates)
+    }
+    var handedOver = false
+    try {
+        return winner.await().also { handedOver = true }
+    } finally {
+        scope.cancel()
+        if (!handedOver) {
+            // The caller gave up: nobody owns a connection made in the meantime
+            // or later.
+            winner.cancel()
+            runCatching { winner.getCompleted().close() }
+        }
     }
 }
 

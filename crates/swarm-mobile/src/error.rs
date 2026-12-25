@@ -146,7 +146,8 @@ impl From<&InitiateError> for Failure {
             | PunchConnectError::ConfirmationTimeout
             | PunchConnectError::AcceptTimeout
             | PunchConnectError::NoCandidates
-            | PunchConnectError::Punch(_) => no_path,
+            | PunchConnectError::Punch(_)
+            | PunchConnectError::SameNetwork(_) => no_path,
         }
     }
 }

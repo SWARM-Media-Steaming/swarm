@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "adversarial-issue-711-router-port"
+description = "Adversarial UAT for issue #711: what stays open on the home router after a renewal goes wrong, and whose mappings SWARM touches."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+swarm-p2p = { path = "../../../crates/swarm-p2p" }
+swarm-server = { path = "../../../apps/server", default-features = false }
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

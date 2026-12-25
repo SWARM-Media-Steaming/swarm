@@ -2746,6 +2746,46 @@ async fn admin_overview_counts_demo_devices_apart_from_real_ones() {
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let flagged = devices["devices"].as_array().unwrap().iter().filter(|d| d["demo"] == true).count();
     assert_eq!(flagged, 2);
+
+    // Phones and tablets activate and join the demo like any client, and each
+    // is counted under its own platform name.
+    let server = provision_server(&base, "a1", "Home").await;
+    // Platform statistics cover the clients of enrolled media servers.
+    sqlx::query(
+        "INSERT INTO media_servers (id, swarm_id, owner_user_id, name, credential_hash, platform, app_version, registered_at) \
+         SELECT 'home', id, owner_user_id, 'Home', repeat('a', 64), 'linux', '0.1.0', 0 FROM swarms WHERE id = $1",
+    )
+    .bind(&server.swarm.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let phone = |platform: &str, machine: &str, fp_byte: &str| DeviceRegistration {
+        platform: platform.into(),
+        ..registration("Phone", DeviceType::Client, machine, fp_byte)
+    };
+    for (platform, activated, demo) in [("android", "41", "42"), ("ios", "43", "44")] {
+        approve_tv(&base, &server, phone(platform, activated, activated), None).await;
+        demo_join_ok(&base, &phone(platform, demo, demo)).await;
+    }
+    let counted: Vec<String> =
+        sqlx::query_scalar("SELECT platform FROM registered_remote_clients ORDER BY platform")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(counted, ["android", "ios"], "what operator platform statistics count");
+    let devices: serde_json::Value = admin
+        .request(reqwest::Method::GET, "/api/v1/admin/devices")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    for platform in ["android", "ios"] {
+        for demo in [false, true] {
+            assert!(
+                devices["devices"].as_array().unwrap().iter().any(|d| d["platform"] == platform
+                    && d["demo"] == demo
+                    && d["device_type"] == "client"),
+                "{platform} (demo: {demo}) is missing from the operator device list"
+            );
+        }
+    }
     scratch.cleanup().await;
 }
 

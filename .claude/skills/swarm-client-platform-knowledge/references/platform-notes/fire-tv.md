@@ -23,7 +23,7 @@ duplicate.
 | Catalog/artwork cache | Plain files under `filesDir`, `AtomicFile` writes |
 | Image loading | Coil, fixed 48MB memory / 200MB disk cache, custom TTL interceptor |
 | Video/audio playback | Media3 `ExoPlayer` + `PlayerView` |
-| Transport (remote) | Custom QUIC (kwik) + mTLS cert pinning + UDP hole-punch |
+| Transport (remote) | Custom QUIC (kwik) + mTLS cert pinning + UDP hole-punch, racing a direct dial to the server's `forwarded` router port when it has one (`PunchConnect.kt`) |
 | Transport (LAN) | Same QUIC client, address from mDNS (`NsdManager`) instead of hole-punch |
 | Media→player bridge | `PeerLoopbackProxy` — a local loopback HTTP server translating HTTP range requests into QUIC `PeerRequest`s, because ExoPlayer only speaks HTTP |
 | Capability probe | `MediaCodecList` + `Display.hdrCapabilities` |

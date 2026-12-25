@@ -1,0 +1,29 @@
+[workspace]
+
+[package]
+name = "adversarial-security-issue-711-removed-device"
+description = "Security review of issue #711: a device the owner removed cannot come back through the port that is now open to the internet."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+swarm-core = { path = "../../../../crates/swarm-core" }
+swarm-media = { path = "../../../../crates/swarm-media" }
+swarm-p2p = { path = "../../../../crates/swarm-p2p" }
+swarm-server = { path = "../../../../apps/server", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

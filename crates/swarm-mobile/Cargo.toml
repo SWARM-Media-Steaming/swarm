@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 swarm-core = { workspace = true }
-swarm-p2p = { path = "../swarm-p2p" }
+swarm-p2p = { path = "../swarm-p2p", default-features = false }
 swarm-connect = { path = "../swarm-connect" }
 swarm-stun-client = { path = "../swarm-stun-client", default-features = false }
 serde = { workspace = true }

@@ -19,13 +19,14 @@
 //! attempt a channel of its own and forwards messages into it, as
 //! `swarm-mobile` does.
 //!
-//! No UPnP/NAT-PMP yet, so *our* candidates never include a `forwarded` one.
-//! The initiator does use one it is offered: it dials that address directly
-//! while it punches, so a closed port costs the punch nothing.
+//! When the server's router forwards its port, the `Answer` also carries a
+//! `forwarded` candidate. The initiator dials that one directly *while* it
+//! punches: the responder only punches for about four seconds, so punching
+//! afterwards would come too late.
 
 use rand::RngCore;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use swarm_core::signal::{Candidate, CandidateKind, SignalMessage, SignalPayload, PUNCH_MAGIC};
 use swarm_p2p::endpoint::P2pError;
@@ -73,6 +74,22 @@ pub enum PunchConnectError {
     Punch(#[from] swarm_p2p::punch::PunchError),
     #[error("quic connection failed: {0}")]
     Quic(#[from] P2pError),
+    #[error("{0} (both devices are behind the same router)")]
+    SameNetwork(Box<PunchConnectError>),
+}
+
+impl PunchConnectError {
+    /// Whether the peer's network, or ours, kept the packets out. False when
+    /// the attempt ended for another reason, or when the peer is at home, where
+    /// its network is the user's own.
+    pub fn blocked_by_network(&self) -> bool {
+        matches!(
+            self,
+            Self::Punch(swarm_p2p::punch::PunchError::NoResponse(..))
+                | Self::ConfirmationTimeout
+                | Self::AcceptTimeout
+        )
+    }
 }
 
 /// An `Offer` already pulled off the caller's own signal receiver —
@@ -136,6 +153,14 @@ fn gather_candidates(
         });
     }
     Ok(candidates)
+}
+
+/// The address the internet sees, as announced in `candidates`.
+fn reflexive_ip(candidates: &[Candidate]) -> Option<IpAddr> {
+    candidates
+        .iter()
+        .find(|c| c.kind == CandidateKind::Reflexive)
+        .and_then(|c| c.ip.parse().ok())
 }
 
 /// LAN candidates first, matching the protocol doc's punch ordering.
@@ -265,10 +290,13 @@ pub async fn initiate_connection(
         }
         answered.truncate(MAX_ANSWER_CANDIDATES);
 
-        let forwarded = dial_forwarded(&answered, identity, expected_fingerprint);
+        let (forwarded, punchable): (Vec<_>, Vec<_>) = answered
+            .into_iter()
+            .partition(|c| c.kind == CandidateKind::Forwarded);
+        let forwarded = dial_forwarded(&forwarded, identity, expected_fingerprint);
         let punched = punch_and_confirm(
             &socket,
-            &answered,
+            &punchable,
             signaling,
             signal_rx,
             peer_device_id,
@@ -347,14 +375,11 @@ fn usable(
 }
 
 async fn dial_forwarded(
-    candidates: &[Candidate],
+    forwarded: &[Candidate],
     identity: &DeviceIdentity,
     expected_fingerprint: &str,
 ) -> Result<Option<quinn::Connection>, P2pError> {
-    let forwarded = candidates
-        .iter()
-        .find(|c| c.kind == CandidateKind::Forwarded);
-    let Some(address) = forwarded.and_then(candidate_addr) else {
+    let Some(address) = forwarded.iter().find_map(candidate_addr) else {
         return Ok(None);
     };
     let dial = swarm_p2p::endpoint::connect(address, identity, expected_fingerprint);
@@ -420,7 +445,9 @@ async fn punch_and_confirm(
 /// dial over the punched socket. `allowed` gates who the resulting QUIC
 /// accept trusts — same roster-membership check `listen`/`accept_loop` use
 /// for every other inbound peer connection, not something this function
-/// weakens or bypasses.
+/// weakens or bypasses. `forwarded` is the port open on this server's router,
+/// if any; the peer may connect through that instead, which the caller has to
+/// watch for on its main listener.
 pub async fn respond_to_punch_offer(
     signaling: &SignalingClient,
     signal_rx: &mut mpsc::UnboundedReceiver<SignalMessage>,
@@ -428,12 +455,25 @@ pub async fn respond_to_punch_offer(
     offer: ReceivedOffer,
     identity: &DeviceIdentity,
     allowed: AllowedPeers,
+    forwarded: Option<SocketAddrV4>,
 ) -> Result<quinn::Connection, PunchConnectError> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     let reflexive = swarm_p2p::reflector::reflexive_addr(&socket, reflector_addr)
         .await
         .ok();
-    let candidates = gather_candidates(&socket, reflexive)?;
+    let mut candidates = gather_candidates(&socket, reflexive)?;
+    let public_ip = reflexive.map(|address| address.ip());
+    // Not when the internet sees us elsewhere now: that port is on a network
+    // this computer has left.
+    let current = |ip| public_ip.is_none_or(|public_ip| public_ip == ip);
+    if let Some(forwarded) = forwarded.filter(|f| current(IpAddr::V4(*f.ip()))) {
+        candidates.push(Candidate {
+            kind: CandidateKind::Forwarded,
+            ip: forwarded.ip().to_string(),
+            port: forwarded.port(),
+        });
+    }
+    let same_network = public_ip.is_some() && public_ip == reflexive_ip(&offer.candidates);
 
     signaling.send_signal(
         &offer.from,
@@ -444,6 +484,22 @@ pub async fn respond_to_punch_offer(
         },
     )?;
 
+    accept_punched(signaling, signal_rx, socket, offer, identity, allowed)
+        .await
+        .map_err(|error| match error.blocked_by_network() && same_network {
+            true => PunchConnectError::SameNetwork(Box::new(error)),
+            false => error,
+        })
+}
+
+async fn accept_punched(
+    signaling: &SignalingClient,
+    signal_rx: &mut mpsc::UnboundedReceiver<SignalMessage>,
+    socket: UdpSocket,
+    offer: ReceivedOffer,
+    identity: &DeviceIdentity,
+    allowed: AllowedPeers,
+) -> Result<quinn::Connection, PunchConnectError> {
     let targets = candidate_addrs(&offer.candidates);
     if targets.is_empty() {
         return Err(PunchConnectError::NoCandidates);

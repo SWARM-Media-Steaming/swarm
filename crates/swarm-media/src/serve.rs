@@ -62,6 +62,8 @@ pub struct MediaService {
     artwork_cache_fills: [tokio::sync::Mutex<()>; 32],
     artwork_cache_monitor: ArtworkCacheMonitor,
     client_names: std::sync::RwLock<HashMap<String, String>>,
+    /// See [`MediaService::set_router_address`].
+    router_address: std::sync::RwLock<Option<IpAddr>>,
     /// Called with the certificate fingerprint of every authenticated peer
     /// connection, so the app can record when each TV last connected.
     peer_seen_hook: std::sync::RwLock<Option<PeerSeenHook>>,
@@ -602,6 +604,7 @@ impl MediaService {
             artwork_cache_fills: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             artwork_cache_monitor,
             client_names: std::sync::RwLock::new(HashMap::new()),
+            router_address: std::sync::RwLock::new(None),
             peer_seen_hook: std::sync::RwLock::new(None),
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
@@ -748,6 +751,18 @@ impl MediaService {
 
     pub fn set_client_name(&self, fingerprint: String, name: String) {
         self.client_names.write().unwrap().insert(fingerprint, name);
+    }
+
+    /// The home router's own address, while devices away from home may come in
+    /// through it. Some routers put their own address on what they forward,
+    /// so a connection from there is not one from the home network.
+    pub fn set_router_address(&self, router: Option<IpAddr>) {
+        *self.router_address.write().unwrap() = router;
+    }
+
+    /// Whether a peer at this address is on the home network.
+    pub fn is_lan_peer(&self, ip: IpAddr) -> bool {
+        is_lan_ip(ip) && *self.router_address.read().unwrap() != Some(ip)
     }
 
     pub fn client_name(&self, fingerprint: &str) -> Option<String> {
@@ -2385,7 +2400,7 @@ pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaS
     let _active = ActiveQuicConnection(&service.active_quic_connections);
     let started = std::time::Instant::now();
     let remote = connection.remote_address();
-    let is_lan = is_lan_ip(remote.ip());
+    let is_lan = service.is_lan_peer(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
     if let Some(fingerprint) = fingerprint.as_deref() {
         service.note_peer_seen(fingerprint);
@@ -2534,7 +2549,7 @@ mod catalog_delta_tests {
 
 #[cfg(test)]
 mod network_tests {
-    use super::is_lan_ip;
+    use super::{is_lan_ip, Arc, Library, MediaService};
 
     #[test]
     fn identifies_local_and_internet_addresses() {
@@ -2544,5 +2559,16 @@ mod network_tests {
         assert!(is_lan_ip("fc00::1234".parse().unwrap()));
         assert!(!is_lan_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_lan_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn what_the_router_passes_on_is_not_from_the_home_network() {
+        let library = Library::open(":memory:").await.unwrap();
+        let service = MediaService::new(Arc::new(library), std::env::temp_dir());
+        let router = "192.168.1.1".parse().unwrap();
+        let tv = "192.168.1.20".parse().unwrap();
+        assert!(service.is_lan_peer(router) && service.is_lan_peer(tv));
+        service.set_router_address(Some(router));
+        assert!(!service.is_lan_peer(router) && service.is_lan_peer(tv));
     }
 }

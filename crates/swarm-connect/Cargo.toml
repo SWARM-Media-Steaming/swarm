@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 swarm-core = { workspace = true }
-swarm-p2p = { path = "../swarm-p2p" }
+swarm-p2p = { path = "../swarm-p2p", default-features = false }
 swarm-stun-client = { path = "../swarm-stun-client", default-features = false }
 thiserror = { workspace = true }
 tokio = { workspace = true }

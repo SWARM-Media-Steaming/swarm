@@ -49,6 +49,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "pool", "builder"] }
 if-addrs = "0.13"
+igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
+netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 flate2 = "1"
 unicode-normalization = "0.1"

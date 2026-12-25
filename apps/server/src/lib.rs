@@ -477,10 +477,13 @@ async fn serve_until_stopped(
     }
     let serve = serve_connection(connection.clone(), service);
     tokio::pin!(serve);
+    // In this order, so that nothing is served to a device that lost its
+    // approval while its handshake was finishing.
     let reason: &[u8] = tokio::select! {
-        _ = &mut serve => return,
+        biased;
         _ = stopped_serving(&mut serving) => b"server stopped",
         _ = approvals.withdrawn(&connection) => b"device removed",
+        _ = &mut serve => return,
     };
     connection.close(quinn::VarInt::from_u32(0), reason);
     // Let the per-connection bookkeeping finish now that accept_bi fails.

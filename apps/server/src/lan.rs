@@ -255,6 +255,7 @@ struct Advertisement {
 }
 
 pub struct LanService {
+    pairing_port: u16,
     pairing: Arc<Mutex<PairingState>>,
     state_db: Arc<StateDb>,
     allowed: AllowedPeers,
@@ -376,12 +377,18 @@ impl LanService {
             tokio::task::spawn_blocking(multicast_loopback_check);
         }
         Ok(Self {
+            pairing_port,
             pairing,
             state_db,
             allowed,
             advertisement: std::sync::Mutex::new(advertisement),
             suspended: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// The TCP port that answers activation and `info` requests.
+    pub fn pairing_port(&self) -> u16 {
+        self.pairing_port
     }
 
     /// Withdraws the LAN advertisement while the media server is stopped, so

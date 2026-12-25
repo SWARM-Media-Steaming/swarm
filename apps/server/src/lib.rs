@@ -2883,6 +2883,12 @@ impl ServerCore {
         }
     }
 
+    /// The TCP port other computers ask whether this server is running. It is
+    /// the peer port's number only when that was free for TCP too.
+    pub fn pairing_port(&self) -> u16 {
+        self.lan_service.pairing_port()
+    }
+
     /// Whether this server is serving media at all — see [`Self::stop_serving`].
     pub fn is_serving(&self) -> bool {
         *self.serving.borrow()

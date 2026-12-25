@@ -111,6 +111,8 @@ async fn run(
     let peer = Peer {
         name: peer_name,
         address: options.target.ip(),
+        // The destination normally answers on the shared peer port. Only
+        // our own TCP listener had to fall back if that port was busy here.
         info_port: options.core.listen_addr.port(),
         fingerprint: options.core.identity.fingerprint.clone(),
     };
@@ -200,7 +202,7 @@ async fn copy(
             os: std::env::consts::OS.into(),
             fingerprint: options.core.identity.fingerprint.clone(),
             data_dir: options.data_dir.to_string_lossy().into_owned(),
-            info_port: options.core.listen_addr.port(),
+            info_port: options.core.pairing_port(),
             total_bytes: total,
             core_bytes,
         }))

@@ -36,7 +36,7 @@ VIEW_MODEL = APP / "data/SwarmViewModel.kt"
 CATALOG_SCREEN = APP / "ui/screens/CatalogScreen.kt"
 MAIN_ACTIVITY = APP / "MainActivity.kt"
 DRIVER = Path(__file__).with_name("GenreCardOpenScopeDriver.kt")
-BROWSE_ALL = APP / "data/BrowseAllShelf.kt"
+BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
 GRADLEW = ROOT / "clients/tv-android/gradlew"
 
 
@@ -207,7 +207,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

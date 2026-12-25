@@ -39,13 +39,14 @@ Already have something running from a previous session? `./scripts/run_now.sh` n
 
 Full details, env vars, and troubleshooting: [Manual end-to-end testing](#manual-end-to-end-testing-stun--server--real-fire-tv) below.
 
-Three apps:
+The apps:
 
 | App | Where | Stack |
 |---|---|---|
 | **STUN server** (`apps/stun-server`) | hosted (Oracle Cloud free tier, Docker + Caddy on :443) | Rust, Axum, utoipa/Swagger, SQLite |
 | **Server app** (`apps/server`) | your macOS/Linux/Windows machine with the media | Tauri (Rust core + web UI), FFmpeg/ffprobe runtime |
 | **TV client** (`clients/tv-android`) | Fire TV (first), Amazon Appstore | Kotlin, Compose for TV, Media3/ExoPlayer |
+| **Phone and tablet client** (`clients/mobile`) | Android phones and tablets (not published yet) | Kotlin Multiplatform, Compose Multiplatform, Media3/ExoPlayer |
 
 ## TL;DR — run the automated test suites
 
@@ -109,6 +110,7 @@ crates/swarm-mobile/       the connection code as an iOS library behind a C inte
 apps/stun-server/          the hosted rendezvous service
 apps/server/               Tauri desktop media server
 clients/tv-android/        Fire TV client — Gradle multi-module (:core, :app); see its own README
+clients/mobile/            Android phone and tablet client, shares :core with Fire TV; see its own README
 openapi/                   generated OpenAPI + generated Kotlin client (CI gate)
 deploy/stun-server/        Docker + Compose + Caddy for the hosted STUN server
 tests/integration/         docker-composed multi-node + simulated-NAT harness
@@ -223,6 +225,14 @@ cd clients/tv-android
 ./gradlew :app:assembleDebug  # full APK; needs local.properties -> an Android SDK
 ```
 
+Phone and tablet client (`clients/mobile`, see [its README](clients/mobile/README.md)):
+
+```bash
+cd clients/mobile
+./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest
+./gradlew :androidApp:assembleDebug
+```
+
 ## Manual end-to-end testing (STUN + server + real Fire TV)
 
 Two scripts in `scripts/` drive the full stack for hands-on testing — no
@@ -277,7 +287,7 @@ saved LAN pairing, use the optimized APK against the installed media server.
 ## Releases and self-update
 
 Every push to `main` runs the [CI workflow](.github/workflows/release.yml). When
-the server, Fire TV, and Roku tests pass, it publishes one GitHub release with
+the server, Fire TV, phone and tablet, and Roku tests pass, it publishes one GitHub release with
 notes listing what changed, the signed Fire TV app (`.apk`), and the Roku package
 (`.zip`, for a Roku in developer mode). A failed run is retried once.
 
@@ -326,6 +336,10 @@ delivers it to installed Fire TVs.
 Use this Amazon submission testing note once the hosted demo is available.
 
 > SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
+
+The phone and tablet app is built and tested by the same workflow, but not
+published with a release. Its [README](clients/mobile/README.md#publish-on-google-play)
+has the Google Play steps and draft listing.
 
 To submit the Roku app, first confirm the hosted demo serves Roku
 ([demo runbook](deploy/demo/README.md#roku-https)) and test it on a real Roku on

@@ -98,7 +98,7 @@ capture the real output and compare against it.
    value happens to still parse; asserting the *encoded* string matches the
    captured fixture exactly catches that.
 
-6. Run `./gradlew :core:test --tests "*ContractsTest*"` (fast, no
+6. Run `./gradlew :core:jvmTest --tests "*ContractsTest*"` (fast, no
    subprocess needed) and confirm every fixture round-trips.
 
 If the new contract carries peer-relative asset paths (for example subtitle
@@ -108,7 +108,7 @@ Android APIs; never treat a peer route as a device-local or public URL.
 
 ## Real precedent in this repo
 
-- `crates/swarm-core/src/rest.rs` ↔ `core/src/main/kotlin/.../rest/Contracts.kt`
+- `crates/swarm-core/src/rest.rs` ↔ `core/src/commonMain/kotlin/.../rest/Contracts.kt`
   + `ContractsTest.kt`
 - `crates/swarm-core/src/peer.rs` ↔ `.../peer/Contracts.kt` + `ContractsTest.kt`
   (the `ByteRange` externally-tagged case)

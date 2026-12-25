@@ -1,13 +1,18 @@
 # SWARM
 
 SWARM serves a user's existing media library from the desktop app to paired
-devices. The public landing page lives in `deploy/landing/site` and the signaling
-and reflector service lives in `apps/stun-server`.
+devices. The clients are Fire TV (`clients/tv-android`), Roku (`clients/tv-roku`)
+and Android phones and tablets (`clients/mobile`). The public landing page lives
+in `deploy/landing/site` and the signaling and reflector service lives in
+`apps/stun-server`.
 
 - For the public site, STUN, DNS, or deployment pipeline, use the
   [DigitalOcean deployment skill](.claude/skills/swarm-digitalocean-deployment/SKILL.md).
   The same skill covers the public demo server droplet and its content
   pipeline in `deploy/demo` ([runbook](deploy/demo/README.md)).
+- For the phone and tablet app, start with its [README](clients/mobile/README.md).
+  It shares `clients/tv-android/core` and `android-shared` with Fire TV, so test
+  both apps after changing either.
 - For accounts, enrollment and telemetry, follow the
   [managed platform architecture](docs/reference/platform-architecture.md).
   Keep central service calls out of the media request path.

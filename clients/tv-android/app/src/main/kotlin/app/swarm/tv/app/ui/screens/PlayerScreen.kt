@@ -121,21 +121,15 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.Card
@@ -186,21 +180,12 @@ import app.swarm.tv.core.peer.PlaybackMode
 import app.swarm.tv.core.peer.SkipSegment
 import app.swarm.tv.core.peer.SkipSegmentKind
 import app.swarm.tv.core.peer.SubtitleTrack
-import java.io.EOFException
 import java.io.IOException
-import java.net.ProtocolException
-import java.net.SocketException
-import java.net.SocketTimeoutException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-private const val CONTINUE_COUNTDOWN_SECS = 8
-private const val SERVER_OFFLINE_RETRY_DELAY_MS = 2_000L
-private const val SKIP_INTRO_OFFER_MS = 10_000L
-private const val INTRO_POSITION_POLL_MS = 250L
-private const val PERIODIC_POSITION_SAVE_MS = 15_000L
 internal const val BUFFERING_QUALITY_RECOVERY_MS = 30_000L
 internal const val STARTUP_BUFFERING_QUALITY_RECOVERY_MS = 4_000L
 private const val BUFFERING_VIDEO_BITRATE_PERCENT = 80L
@@ -210,141 +195,10 @@ private const val BUFFERING_VIDEO_BITRATE_PERCENT = 80L
 // delay. Cancelled the moment the player leaves its loading state.
 internal const val BUFFERING_NOTIFICATION_DELAY_MS = 3_000L
 
-/** Rewind/fast-forward step for D-pad left/right, the remote's dedicated
- * transport keys, and the native controller's buttons — 15 seconds, like
- * mainstream streaming apps (#498). Android's own key-repeat mechanism
- * redelivers ACTION_DOWN with an incrementing repeatCount while a hardware
- * button stays held, so applying those repeats (paced by
- * [SCRUB_REPEAT_INTERVAL_MS]) is what makes holding the button keep
- * scrubbing in 15-second increments. */
-internal const val PLAYBACK_SEEK_STEP_MS = 15_000L
-
 /** How long a burst of skip presses must go quiet before it commits a real
  * Player.seekTo (see [coalescedSeekTargetMs]). Short enough that a single,
  * isolated press still feels instant. */
 internal const val SEEK_COALESCE_QUIET_MS = 250L
-
-/** Returns the [kind] IntroDB marker covering [positionMs], using IntroDB's
- * null-start convention for a segment that begins with the episode.
- * Open-ended segments (no [SkipSegment.endMs]) cannot provide a skip target
- * or a reliable "still in this section" bound, so they're ignored — same
- * reasoning [activeIntroSegment] always applied, generalized to any kind. */
-internal fun activeSkipSegment(segments: List<SkipSegment>, positionMs: Long, kind: SkipSegmentKind): SkipSegment? =
-    segments.firstOrNull { segment ->
-        if (segment.kind != kind) return@firstOrNull false
-        val start = segment.startMs ?: 0L
-        val end = segment.endMs ?: return@firstOrNull false
-        start >= 0L && end > start && positionMs >= start && positionMs < end
-    }
-
-internal fun activeIntroSegment(segments: List<SkipSegment>, positionMs: Long): SkipSegment? =
-    activeSkipSegment(segments, positionMs, SkipSegmentKind.INTRO)
-
-/** How close to the end a credits start must fall before it may pop Up next.
- * Keep in sync with `swarm_media::credits::CREDITS_TAIL_WINDOW_MS`. */
-internal const val CREDITS_UP_NEXT_TAIL_MS = 10 * 60 * 1000L
-
-/** Earliest media time at which a credits start is trusted. `null` when the
- * duration is unknown — Up next then waits for the real end of the file. */
-internal fun creditsWindowStartMs(durationMs: Long): Long? {
-    if (durationMs <= 0L) return null
-    val half = durationMs / 2
-    val tail = (durationMs - CREDITS_UP_NEXT_TAIL_MS).coerceAtLeast(0L)
-    return maxOf(half, tail)
-}
-
-/**
- * CREDITS marker that should pop Up next and show the "Credits" label.
- * Open-ended markers (`endMs == null`) run to [durationMs]. Skip intro and
- * the movie "Skip credits" offer stay on [activeSkipSegment], which still
- * requires a real end to jump to.
- */
-internal fun creditsUpNextSegment(
-    segments: List<SkipSegment>,
-    positionMs: Long,
-    durationMs: Long,
-): SkipSegment? {
-    val earliest = creditsWindowStartMs(durationMs) ?: return null
-    return segments.firstOrNull { segment ->
-        if (segment.kind != SkipSegmentKind.CREDITS) return@firstOrNull false
-        val start = segment.startMs ?: return@firstOrNull false
-        if (start < 0L || start >= durationMs || start < earliest) return@firstOrNull false
-        val end = segment.endMs ?: durationMs
-        end > start && positionMs >= start && positionMs < end
-    }
-}
-
-/**
- * The media's runtime for sanity checks such as the credits Up next window,
- * or null when it is unknown. The catalog's probed duration wins. Without it,
- * direct play can use the file's own duration, but an HLS EVENT session
- * cannot: its native duration is only the window generated so far, which
- * would let a bogus early credits marker pass the end-of-episode guard.
- */
-internal fun trustedRuntimeMs(
-    catalogDurationMs: Long?,
-    nativeDurationMs: Long,
-    nativeIsGrowingHlsWindow: Boolean,
-): Long? {
-    if (catalogDurationMs != null && catalogDurationMs > 0L) return catalogDurationMs
-    if (nativeIsGrowingHlsWindow) return null
-    return nativeDurationMs.takeIf { it != C.TIME_UNSET && it > 0L }
-}
-
-/**
- * Next value for the on-surface "Skip intro" offer, given the live playhead.
- *
- * Deliberately keyed only on the INTRO marker under [positionMs] — NOT on
- * transient buffering or overlay state (#102). When the next episode is
- * started from the pause screen there is no preloaded, pre-buffered player,
- * so its opening seconds are spent rebuffering over the peer proxy; folding
- * `isLoading` into this decision let each of those stalls null out a valid
- * offer, and for a short intro that begins at 0:00 (Aqua Teen Hunger Force
- * being the repro) the offer could churn away before it was ever pressable.
- * The pause/continue overlays still hide the button at the call site.
- *
- * Returns [current] unchanged while the active marker is the one the viewer
- * already dismissed, so a click or timeout stays dismissed until the
- * playhead reaches a different marker.
- */
-internal fun nextIntroOffer(
-    segments: List<SkipSegment>,
-    positionMs: Long,
-    isEpisode: Boolean,
-    current: SkipSegment?,
-    dismissed: SkipSegment?,
-): SkipSegment? {
-    if (!isEpisode) return null
-    val active = activeSkipSegment(segments, positionMs, SkipSegmentKind.INTRO) ?: return null
-    return if (active == dismissed) current else active
-}
-
-/** Slack below the media duration: a CREDITS marker whose end is within this
- * of the true end has nothing after it worth skipping to. */
-internal const val POST_CREDITS_MIN_REMAINING_MS = 5_000L
-
-/**
- * Next value for the movie-only "Skip credits" offer: while the playhead is in
- * a CREDITS marker with a known end, offer a jump to that end, where a
- * post-credits scene would begin. Returns null for episodes (they use the
- * next-episode prompt instead) and when the marker ends at/after the end of
- * the media ([durationMs] known), since there is no post-credits scene to
- * reach. Returns [current] while the active marker is the dismissed one.
- */
-internal fun nextPostCreditsOffer(
-    segments: List<SkipSegment>,
-    positionMs: Long,
-    durationMs: Long,
-    isMovie: Boolean,
-    current: SkipSegment?,
-    dismissed: SkipSegment?,
-): SkipSegment? {
-    if (!isMovie) return null
-    val active = activeSkipSegment(segments, positionMs, SkipSegmentKind.CREDITS) ?: return null
-    val end = active.endMs ?: return null
-    if (durationMs > 0L && end > durationMs - POST_CREDITS_MIN_REMAINING_MS) return null
-    return if (active == dismissed) current else active
-}
 
 private const val AUDIO_BOOST_MAX_MILLIBELS = 10_000
 
@@ -527,52 +381,6 @@ private fun PreparedEpisodePlayback.toPlayerConfig() = PlaybackPlayerConfig(
     resumePositionSecs = resumePositionSecs,
 )
 
-/** Media3 normally gives up after a small number of failed loads. A server
- * outage is different from a bad asset or decoder failure: keep requesting
- * the current Range/HLS segment so already-buffered media can play out and
- * playback can resume without user intervention when the route returns. */
-private class ServerOfflineRetryPolicy : DefaultLoadErrorHandlingPolicy(Int.MAX_VALUE) {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
-        val responseCode = playbackHttpResponseCode(loadErrorInfo.exception)
-        return when {
-            isServerOfflineLoadError(loadErrorInfo.exception) -> SERVER_OFFLINE_RETRY_DELAY_MS
-            // A permanent HTTP response (especially the expired-session
-            // 404 handled by onPlayerError) must not inherit the unlimited
-            // transport retry count.
-            responseCode != null -> C.TIME_UNSET
-            else -> super.getRetryDelayMsFor(loadErrorInfo)
-        }
-    }
-}
-
-internal fun serverOfflineMediaSourceFactory(context: Context): DefaultMediaSourceFactory =
-    DefaultMediaSourceFactory(context.applicationContext)
-        .setLoadErrorHandlingPolicy(ServerOfflineRetryPolicy())
-
-internal fun isServerOfflineHttpStatus(responseCode: Int): Boolean =
-    responseCode == 500 || responseCode == 502 || responseCode == 503 || responseCode == 504
-
-internal fun playbackHttpResponseCode(error: Throwable): Int? =
-    generateSequence<Throwable>(error) { it.cause }
-        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-        .firstOrNull()
-        ?.responseCode
-
-/** Intentionally narrow: codec/parser failures and permanent 4xx asset
- * errors must still become terminal player errors instead of retry loops. */
-internal fun isServerOfflineLoadError(error: IOException): Boolean =
-    generateSequence<Throwable>(error) { it.cause }.any { cause ->
-        when (cause) {
-            is HttpDataSource.InvalidResponseCodeException -> isServerOfflineHttpStatus(cause.responseCode)
-            is SocketException,
-            is SocketTimeoutException,
-            is EOFException,
-            is ProtocolException,
-            -> true
-            else -> false
-        }
-    }
-
 /** Accumulates a burst of rapid skip presses (mashed, or held via Android's
  * key-repeat redelivering ACTION_DOWN) into a single pending target, instead
  * of the caller reissuing Player.seekTo once per press. On a direct-play MKV,
@@ -618,87 +426,6 @@ internal fun pauseTransportPressShouldSeek(
     }
     return lastAppliedEventTimeMs == null || nowMs - lastAppliedEventTimeMs >= SCRUB_REPEAT_INTERVAL_MS
 }
-
-/** Delays an offline report until a retryable load failure actually exhausts
- * the player's buffer. A single timed-out prefetch can recover without the
- * viewer noticing (and without the server ever going offline), so reporting
- * from AnalyticsListener.onLoadError alone produces false alarms. */
-internal class PlaybackOutageTracker {
-    private var pendingContext: String? = null
-    private var reported = false
-
-    val isPending: Boolean
-        get() = pendingContext != null
-
-    fun onLoadError(context: String, playbackState: Int): String? {
-        if (pendingContext == null) pendingContext = context
-        return reportIfBuffering(playbackState)
-    }
-
-    fun onPlaybackStateChanged(playbackState: Int): String? = reportIfBuffering(playbackState)
-
-    fun onLoadCompleted() {
-        pendingContext = null
-        reported = false
-    }
-
-    private fun reportIfBuffering(playbackState: Int): String? {
-        val context = pendingContext ?: return null
-        if (reported || playbackState != Player.STATE_BUFFERING) return null
-        reported = true
-        return context
-    }
-}
-
-internal fun playbackErrorContext(error: PlaybackException, player: Player): String {
-    val causes = generateSequence<Throwable>(error) { it.cause }
-        .take(6)
-        .joinToString(" -> ") { cause ->
-            val detail = cause.message?.takeIf { it.isNotBlank() }
-            if (detail == null) cause.javaClass.simpleName else "${cause.javaClass.simpleName}: $detail"
-        }
-    return buildString {
-        append("error_code=").append(error.errorCode)
-        append("; error_code_name=").append(error.errorCodeName)
-        append("; position_ms=").append(player.currentPosition)
-        append("; buffered_position_ms=").append(player.bufferedPosition)
-        append("; duration_ms=").append(player.duration)
-        append("; playback_state=").append(player.playbackState)
-        append("; play_when_ready=").append(player.playWhenReady)
-        append("; causes=").append(causes)
-    }
-}
-
-// Media3's own defaults (DEFAULT_BUFFER_FOR_PLAYBACK_MS = 2_500,
-// DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000) size these for a
-// real internet path. Our source is a same-device loopback proxy, so the two
-// cases are sized differently:
-// - Startup and seeks use a tiny buffer so the picture appears quickly.
-// - A rebuffer means the network path behind the proxy is not keeping up.
-//   Resuming on a sliver of video would stall again at once, so wait for more
-//   and trade rapid stop-start playback for fewer, longer pauses (#641).
-private const val LOOPBACK_BUFFER_FOR_PLAYBACK_MS = 500
-private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000
-
-/** The video player's buffering policy. Min/max stay at Media3's defaults
- * since those bound steady-state memory use. */
-@androidx.annotation.OptIn(UnstableApi::class)
-internal fun loopbackLoadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
-    .setBufferDurationsMs(
-        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-        LOOPBACK_BUFFER_FOR_PLAYBACK_MS,
-        LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-    )
-    .build()
-
-// Media3's own default (AdaptiveTrackSelection.DEFAULT_MIN_DURATION_FOR_QUALITY_INCREASE_MS
-// = 10_000) let quality bounce back up after only ten seconds of recovered
-// bandwidth, rapidly reselecting renditions whenever the estimate hovered
-// near a rendition boundary (#67). Widening the hold to 30s only gates
-// *increases* — a further downgrade is never delayed, since that path
-// reacts to the current bandwidth estimate rather than this cooldown.
-private const val QUALITY_INCREASE_HOLD_MS = 30_000
 
 /** Owns the active video player plus at most one paused, buffering successor.
  * The pool lives across UiState.Player-to-UiState.Player recompositions, which
@@ -783,22 +510,9 @@ internal class VideoPlayerPool(context: Context) {
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
             .setInitialBitrateEstimate(initialBitrate)
             .build()
-        // Widen the quality-increase hold from Media3's 10s default to 30s
-        // (see QUALITY_INCREASE_HOLD_MS) so a downgraded rendition sticks
-        // for at least that long before ExoPlayer switches back up. Further
-        // downgrades on continued/worsening bandwidth are unaffected.
-        val trackSelector = DefaultTrackSelector(
-            appContext,
-            AdaptiveTrackSelection.Factory(
-                QUALITY_INCREASE_HOLD_MS,
-                AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
-                AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
-                AdaptiveTrackSelection.DEFAULT_BANDWIDTH_FRACTION,
-            ),
-        )
         return ExoPlayer.Builder(appContext)
             .setBandwidthMeter(bandwidthMeter)
-            .setTrackSelector(trackSelector)
+            .setTrackSelector(playbackTrackSelector(appContext))
             .setLoadControl(loopbackLoadControl())
             .setMediaSourceFactory(serverOfflineMediaSourceFactory(appContext))
             // The native controller's rewind/fast-forward buttons use the
@@ -1953,20 +1667,6 @@ private fun trackAvailability(tracks: Tracks): TrackAvailability {
     )
 }
 
-/// Falls back to a numbered "Audio N" label, mirroring [subtitleTrackLabel],
-/// when the container has neither a language tag nor a track name. Without
-/// the index, every untagged track collapsed to the same literal "Default
-/// audio" string, and [distinctByLabel] then discarded all but one of them —
-/// silently hiding the rest of a multi-track file's audio from the picker
-/// (#278: an untagged Spanish+English MKV only ever exposed one track).
-internal fun audioTrackLabel(format: Format, index: Int): String =
-    audioTrackLabel(format.language, format.label, index)
-
-internal fun audioTrackLabel(language: String?, label: String?, index: Int): String =
-    language?.takeIf(::isMeaningfulTrackMetadata)?.let(::languageDisplayName)
-        ?: label?.takeIf(::isMeaningfulTrackMetadata)
-        ?: "Audio ${index + 1}"
-
 /**
  * Produces the cross-episode identity for an audio choice. Language codes are
  * converted to their display language so equivalent tags such as `en`, `eng`,
@@ -1986,18 +1686,6 @@ internal fun audioLanguageKey(language: String?, label: String?, index: Int): St
 private fun audioLanguageKey(format: Format, index: Int): String =
     audioLanguageKey(format.language, format.label, index)
 
-private fun isMeaningfulTrackMetadata(value: String): Boolean {
-    val normalized = value.trim().lowercase()
-    return normalized.isNotBlank()
-        && normalized !in setOf("und", "undefined", "undetermined", "unknown")
-        // FFmpeg disambiguates multiple unnamed HLS renditions as `und`,
-        // `und1`, `und2`, … and Media3 may surface those same renditions as
-        // `audio_1`, `audio_2`, … . Those are transport identifiers, not
-        // labels a viewer should see; retain the numbered Audio N fallback.
-        && !(normalized.startsWith("und") && normalized.drop(3).all(Char::isDigit))
-        && !Regex("audio[_ -]?\\d+").matches(normalized)
-}
-
 internal fun isEnglishAudioLabel(value: String): Boolean =
     value.trim().lowercase().split(Regex("[^a-z]+"))
         .any { it == "en" || it == "eng" || it == "english" }
@@ -2011,40 +1699,12 @@ internal fun preferredAudioTrack(
     audioTracks.firstOrNull { it.audioLanguageKey == language }
 } ?: audioTracks.firstOrNull { isEnglishAudioLabel(it.label) }
 
-private fun subtitleTrackLabel(format: Format, index: Int): String =
-    format.label?.takeIf(String::isNotBlank)
-        ?: format.language?.takeIf(String::isNotBlank)?.let(::languageDisplayName)
-        ?: "Subtitle ${index + 1}"
-
-private fun languageDisplayName(code: String, displayLocale: Locale = Locale.getDefault()): String {
-    val normalized = code.trim().replace('_', '-')
-    val locale = Locale.forLanguageTag(normalized)
-    return locale.getDisplayLanguage(displayLocale)
-        .takeIf { it.isNotBlank() && !it.equals(normalized, ignoreCase = true) }
-        ?: code.uppercase()
-}
-
 internal fun List<TrackChoice>.distinctByLabel(): List<TrackChoice> =
     distinctBy { it.label.trim().lowercase() }
 
-/** Preserve every real audio stream while making repeated display labels
- * distinguishable. Two tracks called "English" are not necessarily duplicate
- * streams (commentary, alternate mix, different codec), so label equality can
- * never be used to discard one. */
-internal fun List<TrackChoice>.withDistinctAudioLabels(): List<TrackChoice> {
-    val totals = groupingBy { it.label.trim().lowercase() }.eachCount()
-    val seen = mutableMapOf<String, Int>()
-    return map { choice ->
-        val key = choice.label.trim().lowercase()
-        if (totals[key] == 1) {
-            choice
-        } else {
-            val number = (seen[key] ?: 0) + 1
-            seen[key] = number
-            choice.copy(label = "${choice.label} $number")
-        }
-    }
-}
+/** Two tracks with the same label are still two streams, so neither is dropped. */
+internal fun List<TrackChoice>.withDistinctAudioLabels(): List<TrackChoice> =
+    zip(distinctAudioLabels(map { it.label })) { choice, label -> choice.copy(label = label) }
 
 /** Applies [choice] as the sole override for its track type, so picking a
  * new audio track deselects whichever one was previously playing. */
@@ -2838,12 +2498,6 @@ private fun durationLabel(durationSecs: Double): String {
     return if (hours == 0) "${minutes}m" else "${hours}h ${minutes}m"
 }
 
-/** Only a missing negotiated stream is self-healable. A 404 reported under
- * another Media3 category, or a different bad HTTP status, needs the normal
- * error path instead of an automatic replay loop. */
-internal fun shouldRecoverExpiredPlaybackSession(errorCode: Int, responseCode: Int?): Boolean =
-    errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && responseCode == 404
-
 /**
  * Gives Media3's stock TV controller an absolute, full-length timeline even
  * when the underlying HLS EVENT playlist currently contains only the first
@@ -2973,46 +2627,6 @@ private class FullDurationPlayer(
 
     private fun clampToFullDuration(positionMs: Long): Long =
         catalogDurationMs?.let { positionMs.coerceIn(0L, it) } ?: positionMs.coerceAtLeast(0L)
-}
-
-internal fun shouldRestartHlsPlaybackForSeek(relativeTargetMs: Long, availableDurationMs: Long): Boolean =
-    relativeTargetMs < 0L || availableDurationMs == C.TIME_UNSET || relativeTargetMs > availableDurationMs
-
-/** How close the generated HLS window's end may be to the media's full
- * duration and still count as having reached it. Segment length is 2, 4, or
- * 6 seconds; the probed duration and the summed segment lengths of a finished
- * (or still-closing) transcode differ by up to one segment, plus a little
- * timestamp rounding. Three seconds is shorter than the default 4-second
- * segment, so a seek onto the post-credit tail still restarted the session. */
-internal const val HLS_WINDOW_END_TOLERANCE_MS = 7_000L
-
-/** True when a session that began at [positionOffsetMs] and currently exposes
- * [availableDurationMs] of media already covers the movie through its end, so
- * seeks into the tail can be served locally instead of by a new session. */
-internal fun hlsWindowReachesMediaEnd(
-    positionOffsetMs: Long,
-    availableDurationMs: Long,
-    fullDurationMs: Long?,
-): Boolean =
-    fullDurationMs != null &&
-        availableDurationMs != C.TIME_UNSET &&
-        availableDurationMs > 0L &&
-        positionOffsetMs + availableDurationMs >= fullDurationMs - HLS_WINDOW_END_TOLERANCE_MS
-
-/** In-window position for a seek that would otherwise restart HLS, or null
- * when a new session is still required. The returned position is clamped to
- * the generated window so Media3 does not treat the probe-vs-playlist gap as
- * a seek past the end of the media. */
-internal fun localHlsTailSeekMs(
-    relativeTargetMs: Long,
-    availableDurationMs: Long,
-    positionOffsetMs: Long,
-    fullDurationMs: Long?,
-): Long? {
-    if (relativeTargetMs <= 0L) return null
-    if (!shouldRestartHlsPlaybackForSeek(relativeTargetMs, availableDurationMs)) return null
-    if (!hlsWindowReachesMediaEnd(positionOffsetMs, availableDurationMs, fullDurationMs)) return null
-    return relativeTargetMs.coerceAtMost(availableDurationMs)
 }
 
 /** Single-item timeline facade used by [FullDurationPlayer]. */

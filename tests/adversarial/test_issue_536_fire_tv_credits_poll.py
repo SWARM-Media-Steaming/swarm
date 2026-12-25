@@ -25,6 +25,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PLAYER_SCREEN = (
     ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
 )
+# The marker and HLS window rules are shared with the phone and tablet app since #709.
+PLAYBACK_RULES = (
+    ROOT
+    / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/PlaybackRules.kt"
+)
 DRIVER = Path(__file__).with_name("Issue536CreditsPollDriver.kt")
 STUBBED = {"C", "SkipSegment", "SkipSegmentKind", "MediaKind"}
 
@@ -109,7 +114,7 @@ def helpers_for(source: str, body: str) -> str:
 
 
 def generated_source() -> str:
-    source = PLAYER_SCREEN.read_text()
+    source = PLAYER_SCREEN.read_text() + "\n\n" + PLAYBACK_RULES.read_text()
     body = poll_loop_body(source)
     helpers = helpers_for(source, body)
     return f"""// Generated from PlayerScreen.kt by test_issue_536_fire_tv_credits_poll.py.

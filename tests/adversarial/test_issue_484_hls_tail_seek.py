@@ -33,13 +33,19 @@ PLAYER_SCREEN = (
     ROOT
     / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
 )
+# The marker and HLS window rules are shared with the phone and tablet app since #709.
+PLAYBACK_RULES = (
+    ROOT
+    / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/PlaybackRules.kt"
+)
 DRIVER = Path(__file__).with_name("Issue484HlsTailSeekDriver.kt")
 
 FUNCTION_MARKERS = (
-    "internal fun shouldRestartHlsPlaybackForSeek(",
-    "internal const val HLS_WINDOW_END_TOLERANCE_MS",
-    "internal fun hlsWindowReachesMediaEnd(",
-    "internal fun localHlsTailSeekMs(",
+    "const val TIME_UNSET_MS",
+    "fun shouldRestartHlsPlaybackForSeek(",
+    "const val HLS_WINDOW_END_TOLERANCE_MS",
+    "fun hlsWindowReachesMediaEnd(",
+    "fun localHlsTailSeekMs(",
 )
 
 
@@ -75,12 +81,12 @@ def assert_local_tail_branch_precedes_restart() -> None:
 
 
 def extract_function_sources() -> str:
-    source = PLAYER_SCREEN.read_text()
+    source = PLAYBACK_RULES.read_text()
     chunks: list[str] = []
     for marker in FUNCTION_MARKERS:
         start = source.find(marker)
         if start == -1:
-            fail(f"{marker.strip()} is missing from PlayerScreen.kt")
+            fail(f"{marker.strip()} is missing from PlaybackRules.kt")
         end_candidates = [
             index
             for index in (
@@ -89,9 +95,7 @@ def extract_function_sources() -> str:
             )
             if index != -1
         ]
-        if not end_candidates:
-            fail(f"could not find the end of {marker.strip()}")
-        chunks.append(source[start : min(end_candidates)])
+        chunks.append(source[start : min(end_candidates, default=len(source))])
     joined = "\n\n".join(chunks)
     if "positionOffsetMs + availableDurationMs >= fullDurationMs - HLS_WINDOW_END_TOLERANCE_MS" not in joined:
         fail("extracted hlsWindowReachesMediaEnd no longer compares the window end to the movie end")

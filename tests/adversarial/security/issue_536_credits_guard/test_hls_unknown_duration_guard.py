@@ -37,6 +37,11 @@ ROOT = Path(__file__).resolve().parents[4]
 PLAYER_SCREEN = (
     ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt"
 )
+# The marker and HLS window rules are shared with the phone and tablet app since #709.
+PLAYBACK_RULES = (
+    ROOT
+    / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/PlaybackRules.kt"
+)
 DRIVER = Path(__file__).with_name("HlsUnknownDurationGuardDriver.kt")
 STUBBED = {"C", "SkipSegment", "SkipSegmentKind", "MediaKind"}
 
@@ -133,7 +138,7 @@ def full_duration_get_duration(source: str) -> str:
 
 
 def generated_source() -> str:
-    source = PLAYER_SCREEN.read_text()
+    source = PLAYER_SCREEN.read_text() + "\n\n" + PLAYBACK_RULES.read_text()
     body = poll_loop_body(source)
     helpers, locals_ = helpers_for(source, body)
     if "creditsUpNextSegment" not in helpers and "creditsUpNextSegment" not in locals_:

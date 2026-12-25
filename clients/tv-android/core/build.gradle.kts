@@ -1,45 +1,66 @@
-// Pure Kotlin/JVM module: wire contracts, the STUN REST client, and catalog
-// merge logic. No Android dependency — compiles and tests with just the
-// JDK, so this is the part of the client CI/local dev can always verify
-// even without the Android SDK installed. The Android app module wraps
-// this with platform-specific pieces (Compose UI, Android Keystore token
-// storage, Media3 playback).
-plugins {
-    alias(libs.plugins.kotlin.jvm)
-    alias(libs.plugins.kotlin.serialization)
-}
+// Everything a SWARM client needs that isn't a screen: wire contracts, the
+// catalog and watch rules, the STUN and peer clients, and the loopback proxy.
+//
+//   src/commonMain  platform-free Kotlin. Also compiled for iOS by
+//                   clients/mobile, so no java.* or android.* here.
+//   src/jvmMain     what needs java.*, OkHttp or kwik. The JVM build of this
+//                   module is what both Android apps use.
+//
+// Two builds compile this module: this one (Fire TV) and clients/mobile, each
+// with its own Kotlin version. No Android dependency, so it compiles and
+// tests with just the JDK.
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
     jvmToolchain(17)
+    jvm {
+        compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+    }
+
+    // clients/mobile turns these on (see its gradle.properties). The Fire TV
+    // build never needs an Apple toolchain.
+    if (providers.gradleProperty("swarmIosTargets").orNull.toBoolean()) {
+        iosArm64()
+        iosSimulatorArm64()
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.kotlinx.serialization.json)
+        }
+        jvmMain.dependencies {
+            api(libs.okhttp) // StunApiClient's constructor exposes OkHttpClient to callers
+            api(libs.kwik)    // PeerQuicClient's constructor exposes kwik types to callers
+        }
+        jvmTest {
+            // The throughput benchmark is shared with :app's on-device
+            // harness, so it lives outside both the shipped sources and
+            // either test tree.
+            kotlin.srcDir("src/benchmark/kotlin")
+            dependencies {
+                implementation(libs.junit.jupiter)
+                implementation(libs.okhttp.mockwebserver)
+                implementation(libs.kotlinx.coroutines.test)
+                // Test-only: generates a self-signed X.509 identity for the interop
+                // spike against the real Rust server. Production Android code uses
+                // AndroidKeyStore instead (see AndroidDeviceIdentity) — this
+                // never ships.
+                implementation(libs.bouncycastle.pkix)
+                implementation(libs.bouncycastle.prov)
+            }
+        }
+    }
 }
 
-// The throughput benchmark is shared with :app's on-device harness, so it lives
-// outside both the shipped sources and either test tree.
-sourceSets.test { kotlin.srcDir("src/benchmark/kotlin") }
+val jvmTestCompilation = kotlin.jvm().compilations.getByName("test")
 
-dependencies {
-    api(libs.okhttp) // StunApiClient's constructor exposes OkHttpClient to callers
-    api(libs.kwik)    // PeerQuicClient's constructor exposes kwik types to callers
-    implementation(libs.kotlinx.coroutines.core)
-    implementation(libs.kotlinx.serialization.json)
-
-    testImplementation(libs.junit.jupiter)
-    testImplementation(libs.okhttp.mockwebserver)
-    testImplementation(libs.kotlinx.coroutines.test)
-    // Test-only: generates a self-signed X.509 identity for the interop
-    // spike against the real Rust server. Production Android code uses
-    // AndroidKeyStore instead (see :app's AndroidDeviceIdentity) — this
-    // never ships.
-    testImplementation(libs.bouncycastle.pkix)
-    testImplementation(libs.bouncycastle.prov)
-}
-
-tasks.test {
+tasks.named<Test>("jvmTest") {
     useJUnitPlatform()
     // Interop tests spawn a real OS subprocess (the Rust swarm-serverd
     // binary) and hold live QUIC/UDP resources — qualitatively different
@@ -51,13 +72,26 @@ tasks.test {
     }
 }
 
+// The names this module had as a plain JVM project. CI, the docs and
+// `./gradlew test` use them.
+tasks.register("test") {
+    description = "Runs the unit tests."
+    group = "verification"
+    dependsOn("jvmTest")
+}
+tasks.register("compileKotlin") {
+    description = "Compiles the module for the JVM."
+    group = "build"
+    dependsOn("compileKotlinJvm")
+}
+
 tasks.register<Test>("throughputBench") {
     description = "Measures TCP, QUIC and proxied QUIC throughput against the swarm-p2p throughput_server " +
         "example (cargo build --release -p swarm-p2p --example throughput_server)."
     group = "verification"
     useJUnitPlatform()
-    testClassesDirs = sourceSets.test.get().output.classesDirs
-    classpath = sourceSets.test.get().runtimeClasspath
+    testClassesDirs = jvmTestCompilation.output.classesDirs
+    classpath = jvmTestCompilation.output.allOutputs + jvmTestCompilation.runtimeDependencyFiles
     filter {
         includeTestsMatching("*BenchmarkTest")
     }
@@ -74,8 +108,8 @@ tasks.register<Test>("interopTest") {
         "(cargo build --release -p swarm-server --bin swarm-serverd) — skips gracefully if absent."
     group = "verification"
     useJUnitPlatform()
-    testClassesDirs = sourceSets.test.get().output.classesDirs
-    classpath = sourceSets.test.get().runtimeClasspath
+    testClassesDirs = jvmTestCompilation.output.classesDirs
+    classpath = jvmTestCompilation.output.allOutputs + jvmTestCompilation.runtimeDependencyFiles
     filter {
         includeTestsMatching("*InteropTest")
     }

@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORY = (
     ROOT
-    / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt"
+    / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt"
 )
 DRIVER = Path(__file__).with_name("ProblemReportCategoryDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"

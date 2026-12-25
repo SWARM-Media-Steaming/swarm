@@ -6,7 +6,7 @@ and PlayerScreen.bs resume lookups).
 Issue #379 (an adversarial finding against #356) requires Roku watch state
 to survive a recode that changes a show's episode file fingerprint, the same
 guarantee Fire TV's WatchState.kt already provides via `stateFor` (see
-clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/watch/WatchState.kt).
+clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/watch/WatchState.kt).
 The delivered patch adds a showTitle/season/episode identity to
 Swarm.Registry's watch-state records and a fallback scan in GetWatchState.
 

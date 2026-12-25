@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-BROWSE_ALL = APP / "data/BrowseAllShelf.kt"
+BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
 ACTIVITY = APP / "MainActivity.kt"
 DRIVER = Path(__file__).with_name("NestedGenreCatalogDeltaDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
@@ -197,7 +197,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

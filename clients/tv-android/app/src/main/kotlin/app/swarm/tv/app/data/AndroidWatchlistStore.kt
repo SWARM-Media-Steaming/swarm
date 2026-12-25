@@ -2,22 +2,11 @@
 package app.swarm.tv.app.data
 
 import android.content.Context
-import app.swarm.tv.core.catalog.MergedEntry
-import app.swarm.tv.core.catalog.ShowGroup
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val WATCHLIST_PREFS_NAME = "swarm_watchlist"
 private const val KEY_ITEMS = "items"
-
-object WatchlistKeys {
-    /** A fingerprint is stable when the same movie is available from multiple servers. */
-    fun movie(entry: MergedEntry): String = "movie:${entry.entry.fingerprint}"
-
-    /** Shows are client-side groups, so their normalized canonical display title is their identity. */
-    fun show(show: ShowGroup): String = "show:${show.show.trim().lowercase(Locale.ROOT)}"
-}
 
 class AndroidWatchlistStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(WATCHLIST_PREFS_NAME, Context.MODE_PRIVATE)

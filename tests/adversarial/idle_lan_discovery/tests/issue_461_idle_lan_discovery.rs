@@ -31,17 +31,94 @@
 //! Retries were 10 minutes apart with "nothing is paired through it" —
 //! `LinkPolicy::dormant_retry` on an unused unreachable managed link.
 
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::time::Duration;
-use swarm_server::lan;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use swarm_media::roots::MediaRoot;
+use swarm_server::lan::{self, SERVICE_TYPE};
 use swarm_server::link::LinkPolicy;
+use swarm_server::{ServerConfig, ServerCore, TokenStoreMode};
 
-// Items 4 and 5 above, and the stopped state, are checked in
-// apps/server/src/lan.rs: resolving a record over mDNS needs a host that may
-// send multicast, which test machines do not reliably allow.
+static FIXTURE: AtomicU64 = AtomicU64::new(0);
+static MDNS_LOCK: Mutex<()> = Mutex::new(());
 
 /// RFC 6762 / mdns-sd `DNS_HOST_TTL`: A and SRV records last two minutes.
 const MDNS_HOST_TTL: Duration = Duration::from_secs(120);
+
+struct Fixture {
+    base: PathBuf,
+    core: Option<Arc<ServerCore>>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.core.take();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn test_config(bind: SocketAddr, data_dir: PathBuf, media_root: PathBuf) -> ServerConfig {
+    ServerConfig {
+        media_roots: vec![MediaRoot {
+            label: "local".into(),
+            path: media_root,
+            asset_type: Default::default(),
+        }],
+        scan_options: Default::default(),
+        data_dir,
+        bind,
+        http_media_bind: "127.0.0.1:0".parse().unwrap(),
+        http_media_tls_bind: None,
+        allowed_fingerprints: vec![],
+        token_store_mode: TokenStoreMode::FileOnly,
+        managed_rendezvous_url: None,
+    }
+}
+
+async fn start_core(tag: &str, bind: SocketAddr) -> Fixture {
+    let n = FIXTURE.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!(
+        "swarm-adv-461-{tag}-{}-{n}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let media_root = base.join("media");
+    std::fs::create_dir_all(&media_root).unwrap();
+    let data_dir = base.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let core = ServerCore::start(test_config(bind, data_dir, media_root))
+        .await
+        .unwrap();
+    Fixture {
+        base,
+        core: Some(core),
+    }
+}
+
+fn browse_resolved(fingerprint: &str, timeout: Duration) -> Option<mdns_sd::ResolvedService> {
+    let daemon = ServiceDaemon::new().expect("mDNS browser daemon");
+    let rx = daemon.browse(SERVICE_TYPE).expect("browse _swarm-peer._udp");
+    let deadline = Instant::now() + timeout;
+    let mut found = None;
+    while Instant::now() < deadline {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(wait.min(Duration::from_millis(250))) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                if info.get_property_val_str("fingerprint") == Some(fingerprint) {
+                    found = Some(*info);
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+    let _ = daemon.shutdown();
+    found
+}
 
 fn repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -182,4 +259,104 @@ fn last_announce_must_not_advance_when_reannounce_sends_nothing() {
         ),
         _ => panic!("supervise_once must assign last_announce around the reannounce() call"),
     }
+}
+
+/// A running server bound on a real interface is findable by a browser that
+/// was not listening at process start — the TV-after-a-week case, without
+/// waiting a week. Restarting the server is not required.
+#[tokio::test]
+async fn running_lan_server_is_found_by_a_late_joining_browser_without_restart() {
+    let _guard = MDNS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let local = swarm_p2p::local_addr::detect_local_ipv4();
+    assert!(
+        !local.is_loopback() && !local.is_unspecified(),
+        "this host has no LAN IPv4 to advertise; #461 cannot be exercised here"
+    );
+
+    let fx = start_core("late-join", "0.0.0.0:0".parse().unwrap()).await;
+    let core = fx.core.as_ref().unwrap();
+    let fingerprint = core.identity.fingerprint.clone();
+    let listen = core.listen_addr;
+
+    // Pause long enough that the initial unsolicited burst (RFC 6762: two
+    // packets, one second apart) is over. A TV that opens the app later
+    // must still resolve the service from a live responder / later
+    // announcement, not from having caught startup.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let resolved = browse_resolved(&fingerprint, Duration::from_secs(8)).unwrap_or_else(|| {
+        panic!("late-joining browser did not resolve fingerprint {fingerprint} without a server restart")
+    });
+
+    assert_eq!(
+        resolved.get_property_val_str("fingerprint"),
+        Some(fingerprint.as_str())
+    );
+    assert_eq!(
+        resolved.get_property_val_str("name"),
+        Some("SWARM Media Server")
+    );
+    assert_eq!(
+        resolved.get_property_val_str("peer_port"),
+        Some(listen.port().to_string()).as_deref()
+    );
+    assert_eq!(resolved.get_port(), listen.port());
+    assert!(
+        resolved
+            .get_addresses_v4()
+            .iter()
+            .any(|ip| IpAddr::V4(*ip) == local || !ip.is_loopback()),
+        "advertised addresses {:?} must be reachable from the LAN, not loopback",
+        resolved.get_addresses_v4()
+    );
+    assert!(
+        !resolved.get_fullname().is_empty()
+            && resolved.get_fullname().contains(&fingerprint[..12]),
+        "instance name must stay tied to the certificate fingerprint so a reannounce replaces the same record"
+    );
+}
+
+/// Dropping the running server (goodbye / unregister) must make a fresh
+/// browser stop resolving it. If this failed, a restart would not be what
+/// brought the TV back — leftover cache would.
+#[tokio::test]
+async fn stopping_the_server_withdraws_the_advertisement() {
+    let _guard = MDNS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let local = swarm_p2p::local_addr::detect_local_ipv4();
+    assert!(
+        !local.is_loopback() && !local.is_unspecified(),
+        "this host has no LAN IPv4 to advertise"
+    );
+
+    let mut fx = start_core("withdraw", "0.0.0.0:0".parse().unwrap()).await;
+    let fingerprint = fx.core.as_ref().unwrap().identity.fingerprint.clone();
+    assert!(
+        browse_resolved(&fingerprint, Duration::from_secs(8)).is_some(),
+        "precondition: the live server must be discoverable before we stop it"
+    );
+
+    fx.core.take();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert!(
+        browse_resolved(&fingerprint, Duration::from_secs(3)).is_none(),
+        "after the process is gone the TV must not keep resolving this instance as a live server"
+    );
+}
+
+/// Loopback servers must not appear on the LAN. The idle-reannounce path
+/// must not undo that (a None advertisement stays None).
+#[tokio::test]
+async fn loopback_listener_is_not_discoverable_on_the_lan() {
+    let _guard = MDNS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = start_core("loopback", "127.0.0.1:0".parse().unwrap()).await;
+    let fingerprint = fx.core.as_ref().unwrap().identity.fingerprint.clone();
+    assert_eq!(
+        fx.core.as_ref().unwrap().listen_addr.ip(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    );
+    assert!(
+        browse_resolved(&fingerprint, Duration::from_secs(3)).is_none(),
+        "a loopback-only core must not publish _swarm-peer._udp, even after the idle reannounce supervisor runs"
+    );
 }

@@ -13,7 +13,13 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const root = path.resolve(__dirname, '../..');
-const { CookieJar, JSDOM } = require('./ui_jsdom');
+// jsdom belongs to apps/server/ui/test; install its locked set on first use.
+const uiTests = path.join(root, 'apps/server/ui/test');
+const jsdomDir = path.join(uiTests, 'node_modules/jsdom');
+if (!fs.existsSync(path.join(jsdomDir, 'package.json'))) {
+  execFileSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: uiTests, stdio: 'inherit' });
+}
+const { CookieJar, JSDOM } = require(jsdomDir);
 
 const staticDir = path.join(root, 'apps/stun-server/static');
 const account = '/api/v1';

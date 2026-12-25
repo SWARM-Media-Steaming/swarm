@@ -33,6 +33,7 @@ use swarm_media::roots::{MediaRoot, MediaRootAssetType};
 use swarm_media::scan::ScanProgressEvent;
 use swarm_media::store::EntryRecord;
 use swarm_media::scrape::{BulkScrapeReport, ScrapeConfig, ScrapeIssue, ScrapeProgressEvent};
+use swarm_server::router_port::{RouterPortSettings, RouterPortState};
 use swarm_server::{
     ai, reorganize, ScanState, ServerConfig, ServerCore, ServerError, ServerStatus, TokenStoreMode,
 };
@@ -473,6 +474,7 @@ impl AppState {
                     core.set_account_token(account.credential().await);
                 }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
+                core.set_router_port(router_port_settings(&settings));
                 // Issue #598: artwork is always cached (the old opt-out toggle
                 // is gone), including on installs that had turned it off.
                 core.set_artwork_disk_cache_enabled(true);
@@ -1482,6 +1484,8 @@ struct SettingsView {
     has_tmdb_key: bool,
     has_opensubtitles_key: bool,
     streaming_upload_budget_enabled: bool,
+    router_port_automatic: bool,
+    router_port_manual: Option<u16>,
     local_transcription_enabled: bool,
     local_credits_detection_enabled: bool,
     transcription_pause_while_streaming: bool,
@@ -1547,6 +1551,8 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         has_tmdb_key: settings.tmdb_api_key.is_some(),
         has_opensubtitles_key: settings.opensubtitles_api_key.is_some(),
         streaming_upload_budget_enabled: settings.streaming_upload_budget_enabled,
+        router_port_automatic: settings.router_port_automatic,
+        router_port_manual: settings.router_port_manual,
         local_transcription_enabled: settings.local_transcription_enabled,
         local_credits_detection_enabled: settings.local_credits_detection_enabled,
         transcription_pause_while_streaming: settings.transcription_pause_while_streaming,
@@ -1802,11 +1808,12 @@ async fn pending_update<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    let exiting = app.clone();
     let stable = app
         .updater_builder()
         // Windows launches the installer before exiting. Keep Tauri running
         // normally if the installer fails to launch.
-        .on_before_exit(|| {})
+        .on_before_exit(move || close_router_port_before_exit(&exiting))
         .version_comparator(release_is_newer)
         .build()
         .map_err(|e| e.to_string())?
@@ -2009,8 +2016,9 @@ async fn release_update<R: tauri::Runtime>(
         "https://github.com/{GITHUB_REPO}/releases/download/{tag}/latest.json"
     ))
     .map_err(|e| e.to_string())?;
+    let exiting = app.clone();
     app.updater_builder()
-        .on_before_exit(|| {})
+        .on_before_exit(move || close_router_port_before_exit(&exiting))
         .endpoints(vec![endpoint])
         .map_err(|e| e.to_string())?
         .version_comparator(move |current, release| release.version == version && version >= current)
@@ -2795,6 +2803,94 @@ async fn set_streaming_upload_budget_enabled<R: tauri::Runtime>(
         core.set_streaming_upload_budget_enabled(enabled);
     }
     Ok(())
+}
+
+fn router_port_settings(settings: &settings::Settings) -> RouterPortSettings {
+    RouterPortSettings {
+        automatic: settings.router_port_automatic,
+        manual_port: settings.router_port_manual.filter(|port| *port != 0),
+    }
+}
+
+/// Saves one of the home router settings and applies it to the running server.
+async fn update_router_port<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    change: impl FnOnce(&mut settings::Settings),
+) -> Result<(), String> {
+    let dir = app_data_dir(app)?;
+    let _settings_write = settings::write_lock().await;
+    let mut settings = settings::load(&dir);
+    change(&mut settings);
+    settings::save(&dir, &settings).map_err(|e| e.to_string())?;
+    if let Some(core) = state.core.get() {
+        core.set_router_port(router_port_settings(&settings));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_router_port_automatic<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    update_router_port(&app, &state, |settings| settings.router_port_automatic = enabled).await
+}
+
+/// `port` is the external port the user forwarded by hand; none clears it.
+#[tauri::command]
+async fn set_router_port_manual<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    port: Option<u32>,
+) -> Result<(), String> {
+    let port = match port.map(u16::try_from) {
+        None => None,
+        Some(Ok(port @ 1..)) => Some(port),
+        Some(_) => return Err("Enter a port number from 1 to 65535.".to_string()),
+    };
+    update_router_port(&app, &state, |settings| settings.router_port_manual = port).await
+}
+
+#[derive(serde::Serialize)]
+struct RouterPortStatus {
+    state: RouterPortState,
+    /// The port on this computer a forward has to lead to.
+    port: u16,
+}
+
+/// Whether devices away from home can connect through the home router, polled
+/// by the Remote access section.
+#[tauri::command]
+async fn get_router_port_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<RouterPortStatus, String> {
+    let core = state.core(&app).await?;
+    Ok(RouterPortStatus {
+        state: core.router_port_state(),
+        port: core.listen_addr.port(),
+    })
+}
+
+/// How long quitting may wait for the router. Without an answer the port closes
+/// by itself when its lease ends.
+const ROUTER_GOODBYE: Duration = Duration::from_secs(3);
+
+/// Closes the port on the home router because the app is about to exit.
+fn close_router_port_before_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(core) = app.state::<AppState>().core.get().cloned() else {
+        return;
+    };
+    // On its own thread, because the updater calls this from an async task,
+    // which must not block on another one.
+    let goodbye = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(async {
+            let _ = tokio::time::timeout(ROUTER_GOODBYE, core.close_router_port()).await;
+        });
+    });
+    let _ = goodbye.join();
 }
 
 #[tauri::command]
@@ -6177,6 +6273,9 @@ fn main() {
             set_opensubtitles_api_key,
             download_subtitle,
             set_streaming_upload_budget_enabled,
+            set_router_port_automatic,
+            set_router_port_manual,
+            get_router_port_status,
             mark_tour_seen,
             set_auto_library_watch_enabled,
             set_comprehensive_check,
@@ -6278,11 +6377,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build SWARM Server");
 
-    app.run(|app, event| {
+    app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
-            show_main_window(app);
-        }
+        tauri::RunEvent::Reopen { .. } => show_main_window(app),
+        // Also delivered for a restart.
+        tauri::RunEvent::Exit => close_router_port_before_exit(app),
+        _ => {}
     });
 }
 

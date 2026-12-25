@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "adversarial-security-issue-711-router-answers"
+description = "Security review of issue #711: what a hostile device on the home network can do with its UPnP answers."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+swarm-p2p = { path = "../../../../crates/swarm-p2p" }
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

@@ -260,6 +260,20 @@ const INFO_TOPICS = {
     icon: "bi-globe2", title: "Remote access",
     body: "Lets your approved devices reach this server when they're away from home. Video still goes straight from this server to the device. Devices at home work without it.",
   },
+  "router-port": {
+    icon: "bi-router-fill", title: "Set up my router automatically",
+    body:
+      "Asks your router to open one port to this server, so your devices can connect directly from networks that would otherwise block them. Only devices you approved can use it.\n\n" +
+      "Turn the switch off to close the port. It also closes when you quit SWARM Server.",
+  },
+  "router-port-by-hand": {
+    icon: "bi-router-fill", title: "Open the port yourself",
+    // The port number comes from the running server (swarm.js).
+    body: () =>
+      `In your router's settings, find "Port forwarding" and add a rule that sends UDP port ${routerPortNumber} to port ${routerPortNumber} on this computer. Then enter ${routerPortNumber} here. If you picked a different outside port, enter that one.\n\n` +
+      "If you have two routers, add the rule on both. If your internet provider shares one address between homes, this can't work until they give you your own public address.\n\n" +
+      "Only devices you approved can use the port. To undo this, clear the number here and delete the rule on your router.",
+  },
 };
 
 function openInfoModal(topicId) {
@@ -268,7 +282,7 @@ function openInfoModal(topicId) {
   if (!topic || !backdrop) return;
   document.getElementById("infoModalIcon").className = `bi ${topic.icon}`;
   document.getElementById("infoModalTitle").textContent = topic.title;
-  document.getElementById("infoModalBody").textContent = topic.body;
+  document.getElementById("infoModalBody").textContent = typeof topic.body === "function" ? topic.body() : topic.body;
   const links = topic.links || (topic.link ? [{ href: topic.link, label: topic.linkLabel || "Learn more" }] : []);
   const linksEl = document.getElementById("infoModalLinks");
   linksEl.replaceChildren(...links.map(item => {

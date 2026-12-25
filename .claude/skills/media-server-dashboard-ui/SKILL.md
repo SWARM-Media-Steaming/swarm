@@ -164,7 +164,8 @@ Kotlin side too rather than letting one app silently drift off-palette.
   `body` to one or two sentences (this exists specifically so the default
   view can stay concise); only set `link`/`linkLabel` when there's a real
   external resource worth reading further (a protocol, a standard, a
-  third-party service) — most topics don't need one. Its `link` opens via
+  third-party service) — most topics don't need one. `body` may be a function
+  when the text needs a live value (`router-port-by-hand` names the server's port). Its `link` opens via
   `open_external_url` (below), not a bare `<a target="_blank">` — see
   that entry before wiring up any other external link in this UI.
 - **External links must go through `open_external_url`, never a bare

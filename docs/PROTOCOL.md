@@ -65,12 +65,19 @@ UDP datagram `b"bind"` → JSON reply `{"ip": "<observed ip>", "port": <observed
 
 ## Connection establishment (initiator I → responder R)
 
-1. Both sides gather candidates: `lan` (local interface addrs), `reflexive` (from the reflector, socket kept open), `forwarded` (UPnP/NAT-PMP-mapped or manually forwarded port — server role only).
+1. Both sides gather candidates: `lan` (local interface addrs), `reflexive` (from the reflector, socket kept open), `forwarded` (one UDP port open on the server's router — server role only, see below).
 2. I sends `signal{Offer {punch_id, candidates, cert_fingerprint}}`; R replies `signal{Answer {...}}`.
-3. If R has a `forwarded` candidate, I connects directly — no punching.
-4. Otherwise simultaneous hole punch: both sides send `PUNCH_MAGIC` (`b"swarm-punch-v1"`) to every remote candidate, LAN first, 20 attempts × 200 ms, while listening on the reflector socket. First received magic → reply and report `signal{Punched {punch_id, ok: true}}`. Both sides proceed only after mutual confirmation (so neither switches while the other still waits).
-5. QUIC handshake (TLS 1.3) over the punched 4-tuple. Both sides present their self-signed device certs; each verifies the peer's cert SHA-256 equals the pinned fingerprint. Any mismatch is fatal.
-6. On total failure: surface the diagnostics UX (NAT type, UDP reachability, guidance: enable UPnP, port-forward, same LAN). There is **no relay** by design.
+3. If the answer has a `forwarded` candidate, I dials QUIC straight to it **while also punching** (step 4), and uses whichever connects first. Not one after the other: R punches for about four seconds only, so waiting for a dead port to time out would cost the punch its chance. A `forwarded` address is never punched.
+4. Simultaneous hole punch: both sides send `PUNCH_MAGIC` (`b"swarm-punch-v1"`) to every remote candidate, LAN first, 20 attempts × 200 ms, while listening on the reflector socket. First received magic → reply and report `signal{Punched {punch_id, ok: true}}`. Both sides proceed only after mutual confirmation (so neither switches while the other still waits).
+5. QUIC handshake (TLS 1.3), over the punched 4-tuple or to the `forwarded` address. Both sides present their self-signed device certs; each verifies the peer's cert SHA-256 equals the pinned fingerprint. Any mismatch is fatal.
+6. On total failure: surface the diagnostics UX (NAT type, UDP reachability, guidance: enable UPnP, port-forward, same LAN). The server also notes a device its network blocked in its notifications, once a day per device. There is **no relay** by design.
+
+### The `forwarded` candidate
+
+- **Where it comes from.** While remote access is set up, SWARM Server asks the home router to open one external UDP port to its QUIC listener, trying PCP, then NAT-PMP, then UPnP IGD. The mapping has a one-hour lease and is renewed; it is made again after a router restart, an address change or sleep, and removed on exit, when the switch is off and when remote access is turned off. A removal the router refuses or does not answer is tried again until it works or the lease has run out. A router that ignores the lease counts as one that can't do this. Another external port is used when the preferred one is taken. A port the user forwarded by hand can be entered in Settings and is published the same way, with the public address the reflector saw.
+- **When it is left out.** Only a port believed to be reachable is published: the router's external address must be public and equal the address the reflector sees. A private or `100.64.0.0/10` address, or a mismatch, means a second router or a shared provider address. It is also left out for a peer whose certificate is not approved, and there is none in demo mode.
+- **Who may use it.** The port leads to the same listener as every other connection, so the same mutual pinning and approved-device list apply. These connections count as remote for upload limits and statistics, even when a router rewrites their source to its own home address.
+- **Compatibility.** `forwarded` has always been a valid candidate kind. An initiator that does not dial it directly punches it like any other address, which is harmless, and an answer without one is handled as before.
 
 Route memory: persist the last successful candidate per peer and try it first next time — preference changes, the trusted candidate set never widens (Drone rule).
 

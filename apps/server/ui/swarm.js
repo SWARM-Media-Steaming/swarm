@@ -245,6 +245,7 @@ async function refreshPlatformAccountStatus() {
 
 async function refreshSwarmLinkStatus() {
   void refreshPlatformAccountStatus();
+  void refreshRouterPortStatus();
   let status;
   try {
     status = await invoke("get_swarm_link_status");
@@ -308,9 +309,92 @@ async function refreshSwarmLinkStatus() {
   lastSwarmLinkState = state;
 }
 
+// ---- Home router port ------------------------------------------------------
+//
+// Whether the home router lets devices in from outside. Only ever this one
+// line: no toast or badge, because the server keeps trying by itself and most
+// devices connect without it.
+
+const ROUTER_PORT_STATUS = {
+  checking: { icon: "bi-arrow-repeat", text: "Checking your router…" },
+  working: { icon: "bi-check-circle-fill", text: "Your router is set up. Devices can connect directly." },
+  unsupported: { icon: "bi-exclamation-triangle", text: "Your router doesn't allow automatic setup. Some mobile networks may not be able to connect.", help: true },
+  blocked: { icon: "bi-exclamation-triangle", text: "Your internet provider or a second router is blocking direct connections. Some mobile networks may not be able to connect.", help: true },
+  off: { icon: "bi-info-circle", text: "Automatic router setup is off." },
+};
+
+let routerPortNumber = 8543;
+let lastRouterPortState = null;
+
+async function refreshRouterPortStatus() {
+  let status;
+  try {
+    status = await invoke("get_router_port_status");
+  } catch {
+    return; // Background poll, like the link status above.
+  }
+  if (status && status.port) routerPortNumber = status.port;
+  const state = status && status.state;
+  if (state === lastRouterPortState) return; // Keeps a focused help link in place.
+  lastRouterPortState = state;
+  // Without remote access there is nothing to report ("unused").
+  const line = ROUTER_PORT_STATUS[state];
+  const box = document.getElementById("routerPortStatus");
+  box.classList.toggle("d-none", !line);
+  box.innerHTML = line
+    ? `<i class="bi ${line.icon}"></i> ${esc(line.text)}${line.help ? ` <button type="button" class="text-button" data-info="router-port-by-hand">Open the port yourself</button>` : ""}`
+    : "";
+}
+
+async function loadRouterPortSettings() {
+  try {
+    const settings = await invoke("get_settings");
+    document.getElementById("routerPortCheck").checked = settings.router_port_automatic;
+    document.getElementById("routerPortManualInput").value = settings.router_port_manual ?? "";
+  } catch (err) {
+    showToast(String(err), "error");
+  }
+}
+
+document.getElementById("routerPortCheck").addEventListener("change", async (event) => {
+  const check = event.currentTarget;
+  const enabled = check.checked;
+  check.disabled = true;
+  try {
+    await invoke("set_router_port_automatic", { enabled });
+    await refreshRouterPortStatus();
+  } catch (err) {
+    check.checked = !enabled;
+    showToast(String(err), "error");
+  } finally {
+    check.disabled = false;
+  }
+});
+
+document.getElementById("saveRouterPortManualBtn").addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  const text = document.getElementById("routerPortManualInput").value.trim();
+  const port = text === "" ? null : Number(text);
+  if (port !== null && !(/^\d+$/.test(text) && port >= 1 && port <= 65535)) {
+    showToast("Enter a port number from 1 to 65535.", "error");
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await invoke("set_router_port_manual", { port });
+    showToast(port === null ? "Port number cleared." : `Port ${port} saved.`, "success");
+    await refreshRouterPortStatus();
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 async function refreshSwarm() {
   await refreshSwarmLinkStatus();
   void loadMyDevices();
+  void loadRouterPortSettings();
   const content = document.getElementById("swarmContent");
   let link;
   try {

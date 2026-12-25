@@ -129,10 +129,9 @@ pub struct NetworkReport {
 #[serde(rename_all = "snake_case")]
 pub enum ProxyState {
     Ok,
-    /// It had stopped and is back. URLs handed out before still work.
-    Restored,
-    /// Another app may have had its port, so port and secret are new. URLs
-    /// handed out before open nothing: ask for every one again.
+    /// It had stopped and is back. Another app may have had its port meanwhile,
+    /// so port and secret are new. URLs handed out before open nothing: ask for
+    /// every one again.
     Moved,
     /// It is not running. Check again, which moves it.
     Failed,
@@ -441,7 +440,6 @@ impl Client {
     pub async fn network_changed(&self) -> NetworkReport {
         let proxy = match self.proxy.check().await {
             Ok(ProxyCheck::Healthy) => ProxyState::Ok,
-            Ok(ProxyCheck::Restored) => ProxyState::Restored,
             Ok(ProxyCheck::Moved) => ProxyState::Moved,
             Err(_) => ProxyState::Failed,
         };

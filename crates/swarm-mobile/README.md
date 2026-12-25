@@ -29,9 +29,10 @@ callback, on a thread of the library's own. Each ends with exactly one `result`
 or `error`, whatever happens to it. A panic inside the library ends as an
 `internal` error.
 
-A server keeps its proxy URLs for as long as the client runs, through
-reconnects, network changes and the app being suspended. The exception is
-`"proxy": "moved"` from `swarm_network_changed`.
+A server keeps its proxy URLs through reconnects and network changes. They
+change when the proxy itself had stopped, which is what iOS does to it when it
+suspends the app. `swarm_network_changed` then answers `"proxy": "moved"`, and
+the app has to ask for every URL again.
 
 | Error code | Meaning |
 |---|---|
@@ -50,11 +51,12 @@ reconnects, network changes and the app being suspended. The exception is
 - The proxy listens on `127.0.0.1` and refuses any request without a random
   secret, new for each client. The secret is part of the URL, so do not log URLs.
 - While the app is suspended, another app can take the proxy's port, and a player
-  that goes on would send it the secret. So after a return to the foreground,
-  keep players paused until `swarm_network_changed` has answered. If another app
-  has the port by then, the proxy moves and gets a new secret, and the old one
-  opens nothing. An app that took the port and let go of it again cannot be
-  noticed.
+  that goes on would send it the secret. That app can let go of the port again
+  without a trace, so a proxy that had stopped always comes back with a new port
+  and a new secret, and the old one opens nothing.
+- After a return to the foreground, keep players paused until
+  `swarm_network_changed` has answered. A player that goes on before that may be
+  talking to the other app.
 - The service URL must be `https`, except for a service on the local network.
 - The library writes no logs and no files. Error messages are fixed text.
 

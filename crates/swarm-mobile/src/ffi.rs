@@ -480,14 +480,14 @@ pub unsafe extern "C" fn swarm_check_network(
 /// Call this when the network changed or the app returned to the foreground.
 /// Checks the proxy, signaling and every connection, and restores what died.
 /// After a return to the foreground, keep players paused until it has answered:
-/// another app may have the proxy's port by then, and a player would send it
-/// the secret in its URL.
+/// iOS may have closed the proxy, and another app may have its port by then.
 ///
 /// Answers `{"result": {"proxy": "ok", "servers": [{"server_id": "...",
 /// "route": "lan"}]}}`, with an `error` in place of `route` for a server that
-/// could not be restored. `proxy` is `"ok"`, `"restored"`, `"moved"` (another
-/// app may have had its port: every earlier URL is refused, so ask for each one
-/// again) or `"failed"` (it is not running: call this again).
+/// could not be restored. `proxy` is `"ok"`, `"moved"` (it had stopped, and is
+/// back with a new port and secret: every earlier URL is refused, so ask for
+/// each one again) or `"failed"` (it is not running: call this again). Expect
+/// `"moved"` whenever iOS has suspended the app.
 #[no_mangle]
 pub extern "C" fn swarm_network_changed(
     client: u64,

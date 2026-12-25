@@ -24,9 +24,10 @@ Only what the library settles. Fill in the rest when the app is started.
   a Java runtime. That leaves `quinn`, which the server already uses this way.
 - **iOS closes sockets while an app is suspended**, the proxy's listener and the QUIC socket
   included. Call `swarm_network_changed` on every return to the foreground and on every
-  `NWPathMonitor` change. It gets the proxy back on its old port, so a player's URL still works,
-  unless it answers `"moved"`: another app had the port, and every URL is new. Keep players
-  paused until it has answered, or they may send that app the secret in their URL.
+  `NWPathMonitor` change. If the proxy had died it answers `"moved"`: port and secret are new, so
+  give every player a new URL and seek it back to where it was. The proxy never comes back under
+  its old URL, because another app may have held the port meanwhile and been sent the secret.
+  Keep players paused until it has answered, or they may talk to that app.
 - **The proxy is not private by being on `127.0.0.1`.** Other apps can reach it, which is why
   every URL has a secret in it.
 - **LAN addresses are refused until the user allows local network access**

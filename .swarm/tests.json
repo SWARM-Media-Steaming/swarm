@@ -4398,6 +4398,41 @@
         "servers": []
       },
       "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/security/issue_709_media_session/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.MediaSessionSecretTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-709-media-session-secret",
+      "name": "Adversarial security: issue #709 the playing song's media session does not give other apps the local proxy's secret",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/security/issue_709_media_session/init.gradle",
+          "tests/adversarial/security/issue_709_media_session/src/MediaSessionSecretTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     }
   ]
 }

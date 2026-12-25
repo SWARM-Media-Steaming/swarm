@@ -351,9 +351,11 @@ pub unsafe extern "C" fn swarm_open_signaling(
 ) -> u64 {
     launch(client, callback, context, |session, receiver| {
         let config: SessionConfig = unsafe { read_json(session_json) }?;
+        // Now and not in the background, so that the app's next call finds it.
+        let opened = session.client.begin_signaling(config)?;
         Ok(async move {
             let emit = |event| receiver.send(json!({ "event": event }).to_string(), Vec::new());
-            Err(session.client.run_signaling(config, emit).await)
+            Err(opened.run(emit).await)
         })
     })
 }
@@ -361,7 +363,7 @@ pub unsafe extern "C" fn swarm_open_signaling(
 /// Connects to a server. `target_json`: `{"server_id": "...", "fingerprint":
 /// "<pinned SHA-256 in hex>", "lan_address": "192.168.1.5:8543",
 /// "allow_punch": true}`. `lan_address` may be left out. With `allow_punch`,
-/// signaling must be open.
+/// signaling must have been opened. It need not be connected yet.
 ///
 /// Answers `{"result": {"server_id": "...", "route": "lan"}}`, or
 /// `"forwarded"` or `"punched"`. If the server is already connected this checks

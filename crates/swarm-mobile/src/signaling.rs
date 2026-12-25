@@ -7,7 +7,7 @@ use crate::network::ServiceUrl;
 use futures_util::FutureExt;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use swarm_connect::{initiate_connection, InitiatedRoute, PunchConnectError};
 use swarm_core::capability::CapabilityProfile;
@@ -79,7 +79,7 @@ pub struct Signaling {
     /// Where messages for the attempt under way go.
     attempt: Mutex<Option<mpsc::UnboundedSender<SignalMessage>>>,
     /// The service reports errors without saying which offer they are about,
-    /// so only one offer is outstanding at a time.
+    /// so only one offer is outstanding at a time (see also [`Attempt`]).
     turn: tokio::sync::Mutex<()>,
     reconnect: Notify,
     stop: CancellationToken,
@@ -115,17 +115,6 @@ impl Signaling {
 
     pub fn stop(&self) {
         self.stop.cancel();
-    }
-
-    /// Runs until [`Self::stop`], or until the service refuses this device.
-    /// Returns why it ended.
-    pub async fn run(&self, emit: impl Fn(SignalingEvent)) -> Failure {
-        // Also when this future is dropped, so nobody waits for a session
-        // that no longer has anyone to open it.
-        let _closed = OnDrop(|| self.close(Failure::CANCELLED));
-        let reason = self.keep_open(emit).await;
-        self.close(reason);
-        reason
     }
 
     fn close(&self, reason: Failure) {
@@ -269,7 +258,10 @@ impl Signaling {
             let reflectors = reflectors.unwrap_or_default();
             let (sender, mut inbound) = mpsc::unbounded_channel();
             *self.attempt() = Some(sender);
-            let _ended = OnDrop(|| self.end_attempt());
+            let mut attempt = Attempt {
+                signaling: self,
+                finished: false,
+            };
             let dialed = initiate_connection(
                 &client,
                 &mut inbound,
@@ -279,6 +271,7 @@ impl Signaling {
                 &target.fingerprint,
             )
             .await;
+            attempt.finished = true;
             let failure = match dialed {
                 Ok((connection, InitiatedRoute::Forwarded)) => {
                     return Ok((connection, Route::Forwarded));
@@ -301,11 +294,42 @@ impl Signaling {
     }
 }
 
-struct OnDrop<F: FnMut()>(F);
+/// A session that connection attempts already wait for. Dropping this closes
+/// it, also before it ever ran, so nobody waits for a session that no longer
+/// has anyone to open it.
+pub(crate) struct OpenSession(pub(crate) Arc<Signaling>);
 
-impl<F: FnMut()> Drop for OnDrop<F> {
+impl OpenSession {
+    /// Runs until [`Signaling::stop`], or until the service refuses this
+    /// device. Returns why it ended.
+    pub(crate) async fn run(self, emit: impl Fn(SignalingEvent)) -> Failure {
+        let reason = self.0.keep_open(emit).await;
+        self.0.close(reason);
+        reason
+    }
+}
+
+impl Drop for OpenSession {
     fn drop(&mut self) {
-        (self.0)();
+        self.0.close(Failure::CANCELLED);
+    }
+}
+
+/// One attempt's hold on the session.
+struct Attempt<'a> {
+    signaling: &'a Signaling,
+    finished: bool,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        self.signaling.end_attempt();
+        // The app gave up half way. An error about that offer may still be on
+        // its way, and the next attempt would take it for its own. It cannot
+        // follow to another session.
+        if !self.finished {
+            self.signaling.reconnect();
+        }
     }
 }
 

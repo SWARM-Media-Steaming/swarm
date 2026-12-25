@@ -15,7 +15,8 @@ use swarm_mobile::client::{Client, Identity, ProxyState, Route, Target};
 use swarm_mobile::error::ErrorCode;
 use swarm_mobile::network::{NetworkCheck, NetworkStatus};
 use swarm_mobile::signaling::{SessionConfig, SignalingEvent, SignalingState};
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
 /// A phone with its own identity, allowed in by `home`.
@@ -459,6 +460,70 @@ async fn signaling_reports_why_it_is_down() {
         ErrorCode::NotAuthorized,
         "a server of someone else's"
     );
+    service.finish().await;
+}
+
+/// The service as seen from far away: whatever it sends arrives `delay` later.
+/// Returns its URL.
+async fn far_away(service: &Service, delay: Duration) -> String {
+    let address = service.url.strip_prefix("http://").unwrap().to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((phone, _)) = listener.accept().await {
+            let (mut from_phone, mut to_phone) = phone.into_split();
+            let service = TcpStream::connect(&address).await.unwrap();
+            let (mut from_service, mut to_service) = service.into_split();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut from_phone, &mut to_service).await;
+            });
+            tokio::spawn(async move {
+                let mut buffer = [0; 4096];
+                while let Ok(read @ 1..) = from_service.read(&mut buffer).await {
+                    tokio::time::sleep(delay).await;
+                    if to_phone.write_all(&buffer[..read]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn an_abandoned_attempts_error_is_not_the_next_ones() {
+    let service = Service::start(true).await;
+    let home = Home::start(1).await;
+    let server = service.add_server(&home.identity.fingerprint).await;
+    let (client, identity) = phone(&home);
+    let account = service.add_phone(&server, &identity.fingerprint).await;
+    home.go_online(&service, &server, Answer::Punch).await;
+    let delay = Duration::from_millis(400);
+    let config = SessionConfig {
+        service_url: far_away(&service, delay).await,
+        ..session(&service, &account)
+    };
+    let mut events = open_signaling(&client, config);
+    let connected = |event| {
+        let SignalingEvent::Signaling(state) = event else {
+            return false;
+        };
+        matches!(state, SignalingState::Connected { .. })
+    };
+    while !connected(events.recv().await.unwrap()) {}
+
+    let target = |server_id: &str| Target {
+        server_id: server_id.into(),
+        lan_address: None,
+        allow_punch: true,
+        ..on_lan(&home)
+    };
+    // The service refuses this one, but the app does not wait to hear it.
+    let abandoned = tokio::time::timeout(delay / 2, client.connect(target("elsewhere"))).await;
+    assert!(abandoned.is_err(), "{abandoned:?}");
+    let next = client.connect(target(&server.device_id)).await;
+    assert_eq!(next.map(|next| next.route), Ok(Route::Punched));
     service.finish().await;
 }
 

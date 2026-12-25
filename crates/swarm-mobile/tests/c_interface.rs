@@ -312,6 +312,53 @@ fn every_operation_ends_once_however_it_is_stopped() {
 }
 
 #[test]
+fn calls_take_effect_in_the_order_they_were_made() {
+    let (_udp, tcp) = silence();
+    let session = text(json!({
+        "service_url": format!("http://{}", tcp.local_addr().unwrap()),
+        "token": "token",
+        "device_id": "device",
+    }));
+    let target = text(json!({
+        "server_id": "home",
+        "fingerprint": "0".repeat(64),
+        "allow_punch": true,
+    }));
+    let inbox = Inbox::new();
+    let endings = |count: usize| {
+        let ends =
+            std::iter::repeat_with(|| inbox.next()).filter(|c| c.json.get("event").is_none());
+        let mut ends: Vec<_> = ends
+            .take(count)
+            .map(|call| (call.operation, code(&call.json).to_owned()))
+            .collect();
+        ends.sort_unstable();
+        ends
+    };
+    let cancelled = |operations: &[u64]| -> Vec<_> {
+        let ends = operations.iter().map(|o| (*o, "cancelled".to_owned()));
+        ends.collect()
+    };
+    // Whether background work overtakes a call is up to the scheduler, so this
+    // takes a few rounds to notice.
+    for round in 0..100 {
+        let (client, _) = start();
+        let open = || unsafe {
+            swarm_open_signaling(client, session.as_ptr(), Some(record), inbox.context())
+        };
+        let sessions: Vec<u64> = std::iter::repeat_with(open).take(10).collect();
+        let connect =
+            unsafe { swarm_connect(client, target.as_ptr(), Some(record), inbox.context()) };
+        let (last, replaced) = sessions.split_last().unwrap();
+        // The last session stays, and the connection attempt waits for it.
+        assert_eq!(endings(9), cancelled(replaced), "round {round}");
+        swarm_stop(client);
+        assert_eq!(endings(2), cancelled(&[*last, connect]), "round {round}");
+    }
+    inbox.assert_quiet();
+}
+
+#[test]
 fn a_client_can_be_stopped_from_inside_its_own_callback() {
     unsafe extern "C" fn stop(
         context: *mut c_void,

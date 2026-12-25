@@ -3,7 +3,7 @@
 
 use crate::error::Failure;
 use crate::network::{self, NetworkCheck, NetworkStatus, ServiceUrl};
-use crate::signaling::{SessionConfig, Signaling, SignalingEvent};
+use crate::signaling::{OpenSession, SessionConfig, Signaling, SignalingEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -225,14 +225,20 @@ impl Client {
         config: SessionConfig,
         emit: impl Fn(SignalingEvent),
     ) -> Failure {
-        let signaling = match Signaling::new(config, self.has_network) {
-            Ok(signaling) => Arc::new(signaling),
-            Err(failure) => return failure,
-        };
+        match self.begin_signaling(config) {
+            Ok(session) => session.run(emit).await,
+            Err(failure) => failure,
+        }
+    }
+
+    /// The part of [`Self::run_signaling`] that takes no time. From here on
+    /// [`Self::connect`] waits for this session, and an earlier one is over.
+    pub(crate) fn begin_signaling(&self, config: SessionConfig) -> Result<OpenSession, Failure> {
+        let signaling = Arc::new(Signaling::new(config, self.has_network)?);
         if let Some(previous) = lock(&self.signaling).replace(Arc::clone(&signaling)) {
             previous.stop();
         }
-        signaling.run(emit).await
+        Ok(OpenSession(signaling))
     }
 
     /// Connects to a server, or confirms the connection it already has. Calling

@@ -50,6 +50,19 @@ impl Inbox {
         call.json
     }
 
+    /// The next `count` operations to end, in the order they were started, and
+    /// the error code of each.
+    fn endings(&self, count: usize) -> Vec<(u64, String)> {
+        let calls = std::iter::repeat_with(|| self.next());
+        let ends = calls.filter(|call| call.json.get("event").is_none());
+        let mut ends: Vec<_> = ends
+            .take(count)
+            .map(|call| (call.operation, code(&call.json).to_owned()))
+            .collect();
+        ends.sort_unstable();
+        ends
+    }
+
     fn assert_quiet(&self) {
         let more = self
             .calls
@@ -104,6 +117,11 @@ fn start() -> (u64, Identity) {
 
 fn code(outcome: &Value) -> &str {
     outcome["error"]["code"].as_str().unwrap_or("none")
+}
+
+fn cancelled(operations: &[u64]) -> Vec<(u64, String)> {
+    let ends = operations.iter().map(|o| (*o, "cancelled".to_owned()));
+    ends.collect()
 }
 
 /// Somewhere that takes packets, or a TCP connection, and never answers.
@@ -261,52 +279,56 @@ fn every_operation_ends_once_however_it_is_stopped() {
         "lan_address": udp.local_addr().unwrap(),
         "allow_punch": false,
     }));
+    let away = text(json!({
+        "server_id": "away",
+        "fingerprint": "0".repeat(64),
+        "allow_punch": true,
+    }));
     let session = text(json!({
         "service_url": format!("http://{}", tcp.local_addr().unwrap()),
         "token": "token",
         "device_id": "device",
     }));
     let inbox = Inbox::new();
-    let begin = |client| {
-        let connecting = json!({"event": {"type": "signaling", "state": "connecting"}});
-        unsafe {
-            let signaling =
-                swarm_open_signaling(client, session.as_ptr(), Some(record), inbox.context());
-            assert_eq!(inbox.end_of(signaling), connecting);
-            [
-                signaling,
-                swarm_connect(client, target.as_ptr(), Some(record), inbox.context()),
-            ]
-        }
+    let open = |client| unsafe {
+        swarm_open_signaling(client, session.as_ptr(), Some(record), inbox.context())
     };
-    let assert_cancelled = |operations: [u64; 2]| {
-        let mut ended = [inbox.next(), inbox.next()].map(|call| {
-            assert_eq!(code(&call.json), "cancelled", "{}", call.json);
-            call.operation
-        });
-        ended.sort_unstable();
-        assert_eq!(ended, operations);
+    let connect = |client, target: &CString| unsafe {
+        swarm_connect(client, target.as_ptr(), Some(record), inbox.context())
     };
 
     let (client, _) = start();
-    let operations = begin(client);
+    let operations = [open(client), connect(client, &target)];
+    let running = json!({"event": {"type": "signaling", "state": "connecting"}});
+    assert_eq!(inbox.next().json, running);
     for operation in [operations, operations].concat() {
         swarm_cancel(client, operation);
     }
-    assert_cancelled(operations);
+    assert_eq!(inbox.endings(2), cancelled(&operations));
 
     // Disconnecting is another way to give up on a connection attempt.
-    let [signaling, connect] = begin(client);
+    let (signaling, attempt) = (open(client), connect(client, &target));
     unsafe { swarm_disconnect(client, c"home".as_ptr()) };
-    assert_eq!(code(&inbox.end_of(connect)), "cancelled");
+    assert_eq!(inbox.endings(1), cancelled(&[attempt]));
     swarm_stop(client);
-    assert_eq!(code(&inbox.end_of(signaling)), "cancelled");
+    assert_eq!(inbox.endings(1), cancelled(&[signaling]));
 
-    for _ in 0..20 {
+    // An attempt that waits for signaling must not take the end of it for a
+    // fault. With this many operations, one that hears of the stop late has
+    // time to notice.
+    for round in 0..20 {
         let (client, _) = start();
-        let operations = begin(client);
+        let replaced = open(client);
+        let wait = || connect(client, &away);
+        let mut operations: Vec<u64> = std::iter::repeat_with(wait).take(500).collect();
+        operations.extend([open(client), wait()]);
+        assert_eq!(inbox.endings(1), cancelled(&[replaced]), "round {round}");
         swarm_stop(client);
-        assert_cancelled(operations);
+        let endings = inbox.endings(operations.len());
+        let (ended, mut codes): (Vec<_>, Vec<_>) = endings.into_iter().unzip();
+        codes.dedup();
+        assert_eq!(codes, ["cancelled"], "round {round}");
+        assert_eq!(ended, operations, "round {round}");
     }
     inbox.assert_quiet();
 }
@@ -325,20 +347,6 @@ fn calls_take_effect_in_the_order_they_were_made() {
         "allow_punch": true,
     }));
     let inbox = Inbox::new();
-    let endings = |count: usize| {
-        let ends =
-            std::iter::repeat_with(|| inbox.next()).filter(|c| c.json.get("event").is_none());
-        let mut ends: Vec<_> = ends
-            .take(count)
-            .map(|call| (call.operation, code(&call.json).to_owned()))
-            .collect();
-        ends.sort_unstable();
-        ends
-    };
-    let cancelled = |operations: &[u64]| -> Vec<_> {
-        let ends = operations.iter().map(|o| (*o, "cancelled".to_owned()));
-        ends.collect()
-    };
     // Whether background work overtakes a call is up to the scheduler, so this
     // takes a few rounds to notice.
     for round in 0..100 {
@@ -349,11 +357,13 @@ fn calls_take_effect_in_the_order_they_were_made() {
         let sessions: Vec<u64> = std::iter::repeat_with(open).take(10).collect();
         let connect =
             unsafe { swarm_connect(client, target.as_ptr(), Some(record), inbox.context()) };
-        let (last, replaced) = sessions.split_last().unwrap();
-        // The last session stays, and the connection attempt waits for it.
-        assert_eq!(endings(9), cancelled(replaced), "round {round}");
+        let last = open();
+        // The last session stays, and the connection attempt waits for it, also
+        // when it was waiting for an earlier one.
+        assert_eq!(inbox.endings(10), cancelled(&sessions), "round {round}");
         swarm_stop(client);
-        assert_eq!(endings(2), cancelled(&[*last, connect]), "round {round}");
+        let endings = inbox.endings(2);
+        assert_eq!(endings, cancelled(&[connect, last]), "round {round}");
     }
     inbox.assert_quiet();
 }

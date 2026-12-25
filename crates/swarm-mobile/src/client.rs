@@ -321,13 +321,27 @@ impl Client {
         if !target.allow_punch {
             return Err(Failure::SERVER_OFFLINE);
         }
-        let signaling = lock(&self.signaling)
-            .clone()
-            .ok_or(Failure::SIGNALING_NOT_OPEN)?;
-        let (connection, route) = signaling.dial(&self.identity, target).await?;
+        let (connection, route) = self.dial_through_service(target).await?;
         match self.confirm(&connection, FIRST_ANSWER_TIMEOUT).await {
             Ok(()) => Ok((connection, route)),
             Err(failure) => Err(failure.unwrap_or(Failure::NETWORK_BLOCKED)),
+        }
+    }
+
+    async fn dial_through_service(
+        &self,
+        target: &Target,
+    ) -> Result<(quinn::Connection, Route), Failure> {
+        let current = || lock(&self.signaling).clone();
+        let mut signaling = current().ok_or(Failure::SIGNALING_NOT_OPEN)?;
+        loop {
+            let dialed = signaling.dial(&self.identity, target).await;
+            // The app may have opened another session in place of this one.
+            let newer = current().filter(|newer| !Arc::ptr_eq(newer, &signaling));
+            match (&dialed, newer) {
+                (Err(Failure::SIGNALING_NOT_OPEN), Some(newer)) => signaling = newer,
+                _ => return dialed,
+            }
         }
     }
 

@@ -53,7 +53,11 @@ pub type SwarmCallback = Option<
 
 struct Session {
     client: Client,
+    /// Cancels one operation.
     operations: Mutex<HashMap<u64, CancellationToken>>,
+    /// Cancels all of them. Not the parent of the tokens above: a parent
+    /// cancels its children one by one, and an operation that comes late would
+    /// see others end, such as signaling, before it hears why.
     stop: CancellationToken,
 }
 
@@ -259,20 +263,26 @@ where
             Ok(started) => started,
             Err(failure) => return reply.finish(Err(failure)),
         };
-        // A child of a token that is already cancelled starts out cancelled,
-        // which covers a client stopped since it was looked up.
-        let cancel = session.stop.child_token();
+        let cancel = CancellationToken::new();
         lock(&session.operations).insert(operation, cancel.clone());
         runtime.spawn(async move {
             let outcome = tokio::select! {
                 biased;
+                _ = session.stop.cancelled() => Err(Failure::CANCELLED),
                 _ = cancel.cancelled() => Err(Failure::CANCELLED),
                 outcome = AssertUnwindSafe(work).catch_unwind() => {
                     outcome.unwrap_or(Err(Failure::PANICKED))
                 }
             };
             lock(&session.operations).remove(&operation);
-            reply.finish(outcome);
+            // The client can also stop while this polls the work, which then
+            // finds its connections closed and reports that.
+            let stopped = session.stop.is_cancelled();
+            reply.finish(if stopped {
+                Err(Failure::CANCELLED)
+            } else {
+                outcome
+            });
         });
     }));
     operation
@@ -337,7 +347,8 @@ pub extern "C" fn swarm_stop(client: u64) {
 /// the `error`, trying again shortly), and `{"type": "presence", "device_id":
 /// "...", "online": true, ...}` for each server and device.
 ///
-/// It runs until it is cancelled, replaced by another call, or refused. After
+/// It runs until it is cancelled, replaced by another call, or refused. A
+/// connection attempt under way moves on to the session that replaced it. After
 /// `not_authorized` the token is no longer valid.
 ///
 /// # Safety

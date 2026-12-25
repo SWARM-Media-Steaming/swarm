@@ -1456,7 +1456,7 @@ function manageRow(entry) {
         ${entry.kind !== "track" ? `
         <section class="metadata-editor-section metadata-editor-column">
           <h2><i class="bi bi-badge-cc"></i>Subtitles</h2>
-          <p class="muted compact-help">Find a subtitle for this exact ${entry.kind === "episode" ? "episode" : "movie"} and store it for TV playback.</p>
+          <p class="muted compact-help">Find a subtitle for this exact ${entry.kind === "episode" ? "episode" : "movie"} and store it for playback.</p>
           <label class="metadata-field">
             <span>Language</span>
             <select id="subtitleLanguageSelect">

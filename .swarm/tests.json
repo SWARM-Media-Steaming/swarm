@@ -4516,6 +4516,38 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue-734/Cargo.toml",
+        "--test",
+        "move_twin_port"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-734-move-twin-port",
+      "name": "Adversarial: issue #734 the old computer can still find the new one after a move when its own TCP port was busy",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue-734/Cargo.toml",
+          "tests/adversarial/issue-734/Cargo.lock",
+          "tests/adversarial/issue-734/tests/move_twin_port.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -18,7 +18,7 @@ async fn approve_lan_pairing_rejects_an_unknown_code() {
         .await
         .expect_err("a code with no pending TV must be rejected");
     assert!(
-        err.to_string().contains("No pending LAN TV"),
+        err.to_string().contains("No pending LAN device"),
         "expected the real invalid-code message, got: {err}"
     );
 }

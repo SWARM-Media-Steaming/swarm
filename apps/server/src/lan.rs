@@ -54,11 +54,11 @@ pub struct LanPairingApproval {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LanPairingError {
-    #[error("No pending LAN TV uses that code, or the code has expired.")]
+    #[error("No pending LAN device uses that code, or the code has expired.")]
     InvalidCode,
-    #[error("More than one testing TV is waiting for code 00000000; use automated pairing or leave only one testing TV pending.")]
+    #[error("More than one testing device is waiting for code 00000000; use automated pairing or leave only one testing device pending.")]
     AmbiguousTestingCode,
-    #[error("Could not save the LAN TV approval: {0}")]
+    #[error("Could not save the LAN device approval: {0}")]
     Database(#[from] sqlx::Error),
 }
 
@@ -619,9 +619,9 @@ fn multicast_loopback_check() {
         tracing::warn!(
             %error,
             lan = %lan_v4,
-            "mDNS multicast probe did not loop back: TVs on this network likely cannot see this \
+            "mDNS multicast probe did not loop back: devices on this network likely cannot see this \
              server's announcements. A full-tunnel VPN capturing multicast (224.0.0.251) is the \
-             usual cause — entering the server's IP on the TV still works."
+             usual cause — entering the server's IP on the device still works."
         );
     }
 }

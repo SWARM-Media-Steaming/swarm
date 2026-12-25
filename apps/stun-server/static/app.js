@@ -98,11 +98,13 @@ const KEY_MARK = `<svg class="key-mark" viewBox="0 0 24 24" width="16" height="1
 function signInMethods(u) {
   return [u.has_password ? "Password" : "", ...u.providers.map((p) => PROVIDER_NAMES[p]), u.passkeys ? "Passkey" : ""].filter(Boolean).join(", ");
 }
-const DEVICE_TYPES = { server: "Media server", client: "TV / client", both: "Server + client" };
+const DEVICE_TYPES = { server: "Media server", client: "Client device", both: "Server + client" };
 
-const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android", "android-tv": "Android TV", firetv: "Fire TV", roku: "Roku", ios: "iOS", test: "Test" };
+const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android phone or tablet", "android-tv": "Fire TV", firetv: "Fire TV", roku: "Roku", ios: "iPhone or iPad", test: "Test" };
 function platform(value) {
-  return PLATFORMS[String(value || "").toLowerCase()] || value || "";
+  const key = String(value || "").toLowerCase();
+  if (key.startsWith("firetv")) return "Fire TV";
+  return Object.hasOwn(PLATFORMS, key) ? PLATFORMS[key] : value || "";
 }
 
 function deviceIcon(type) {
@@ -604,10 +606,10 @@ async function renderDashboard() {
   $("#dash-stats").innerHTML = `
     <div class="stat gold"><b>${servers.length}</b><span>Media servers</span></div>
     <div class="stat"><b>${online}<span class="subtle"> / ${devices.length}</span></b><span>Devices online</span></div>
-    <div class="stat"><b>${lanTvs}</b><span>TVs on home networks</span></div>
+    <div class="stat"><b>${lanTvs}</b><span>Devices on home networks</span></div>
     <div class="stat"><b>${swarms.length}</b><span>Swarms</span></div>`;
 
-  // Servers first, each with its home-network TVs nested; then clients.
+  // Servers first, each with its home-network devices nested; then clients.
   const ordered = [...servers, ...devices.filter((d) => d.device_type === "client")];
   $("#dash-devices").innerHTML = ordered.length ? ordered.map((d) => `
     <div class="item">
@@ -620,7 +622,7 @@ async function renderDashboard() {
       <button type="button" class="button small danger" data-revoke="${esc(d.device_id)}" data-name="${esc(d.name)}">Sign out</button>
       ${d.lan_clients.length ? `<div class="nested">${d.lan_clients.map((c) => `
         <div class="nested-row"><span class="dot${c.last_seen_at && Date.now() - new Date(c.last_seen_at) < 600000 ? " on" : ""}"></span>
-          <b>${esc(c.name)}</b><span>${esc(c.platform)} · home network</span><span class="subtle">last connected ${esc(ago(c.last_seen_at))}</span></div>`).join("")}</div>` : ""}
+          <b>${esc(c.name)}</b><span>${esc(platform(c.platform))} · home network</span><span class="subtle">last connected ${esc(ago(c.last_seen_at))}</span></div>`).join("")}</div>` : ""}
     </div>`).join("")
     : `<div class="empty">No devices yet. <a class="text-link" href="https://swarm-media.tv/#downloads">Install the media server</a> and sign in from the app.</div>`;
 
@@ -632,7 +634,7 @@ async function renderDashboard() {
         <div class="item-meta">${plural(s.device_count, "device")} · created ${esc(new Date(s.created_at).toLocaleDateString())}</div>
       </div>
       ${s.managed
-        ? `<span class="subtle hide-sm" title="Add TVs from the SWARM app on that computer">Managed in app</span>`
+        ? `<span class="subtle hide-sm" title="Add devices from the SWARM app on that computer">Managed in app</span>`
         : `<div class="row-actions">
             <button type="button" class="button small secondary" data-code="${esc(s.id)}" data-name="${esc(s.name)}">Join code</button>
             <button type="button" class="button small danger" data-delete-swarm="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Delete ${esc(s.name)}">✕</button>
@@ -767,7 +769,7 @@ function renderPlatformServers(servers) {
       await renderAccount();
     }));
     $("[data-remove]", card).addEventListener("click", run(async () => {
-      if (!await confirmAction(`Remove ${server.name}?`, "It leaves your account. Its existing TV pairings stay in place.", "Remove server")) return;
+      if (!await confirmAction(`Remove ${server.name}?`, "It leaves your account. Its existing device pairings stay in place.", "Remove server")) return;
       await api(path, { method: "DELETE" });
       await renderAccount();
     }));
@@ -916,7 +918,7 @@ function adminOverview() {
       <div class="stat"><b>${o.active_users_7d}</b><span>Active this week</span><small>${o.new_users_7d} new</small></div>
       <div class="stat"><b>${o.media_servers}</b><span>Media servers</span><small>${o.signed_in_desktops} signed-in apps</small></div>
       <div class="stat"><b>${o.devices_online}<span class="subtle"> / ${o.devices}</span></b><span>Devices online</span><small>${o.clients} clients · ${o.demo_devices} demo (${o.demo_devices_online} online)</small></div>
-      <div class="stat"><b>${o.lan_clients}</b><span>Home-network TVs</span><small>reported by servers</small></div>
+      <div class="stat"><b>${o.lan_clients}</b><span>Home-network devices</span><small>reported by servers</small></div>
       <div class="stat"><b>${o.swarms}</b><span>Swarms</span><small>${o.managed_swarms} from media servers</small></div>
     </div>
     <div class="charts">
@@ -1116,17 +1118,17 @@ function adminDevices() {
       <td>${date(d.created_at)}</td>
       <td>${when(d.last_seen_at)}</td>
       <td><div class="row-actions">
-        ${d.lan_clients.length ? `<button type="button" class="button small ghost" data-expand="lan-${esc(d.id)}" aria-expanded="false">${plural(d.lan_clients.length, "home TV")}</button>` : ""}
+        ${d.lan_clients.length ? `<button type="button" class="button small ghost" data-expand="lan-${esc(d.id)}" aria-expanded="false">${plural(d.lan_clients.length, "home device")}</button>` : ""}
         ${d.revoked ? `<span class="pill red">Revoked</span>` : `<button type="button" class="button small danger" data-device-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Revoke</button>`}
       </div></td>
     </tr>${d.lan_clients.map((c) => `<tr class="sub" data-parent="lan-${esc(d.id)}" hidden>
-      <td>↳ ${esc(c.name)}</td><td><span class="pill">${esc(c.transport === "http" ? "HTTP client" : "TV app")}</span></td>
-      <td class="cell-sub">${esc(c.platform)}</td><td class="cell-sub">home network of ${esc(d.name)}</td>
+      <td>↳ ${esc(c.name)}</td><td><span class="pill">${esc(c.transport === "http" ? "HTTP client" : "SWARM app")}</span></td>
+      <td class="cell-sub">${esc(platform(c.platform))}</td><td class="cell-sub">home network of ${esc(d.name)}</td>
       <td>${date(c.paired_at)}</td><td>${when(c.last_seen_at)}</td><td class="cell-sub">reported ${esc(ago(c.reported_at))}</td></tr>`).join("")}`,
   });
   const pills = `<div class="switch" role="group" aria-label="Filter devices">${Object.entries(filters).map(([k, v]) =>
     `<button type="button" data-device-filter="${k}" aria-pressed="${k === deviceFilter}">${v}</button>`).join("")}</div>`;
-  $("#admin-body").innerHTML = `<div class="panel">${searchBox("devices", "Search devices, owners, TVs", rerender, pills)}${table}</div>`;
+  $("#admin-body").innerHTML = `<div class="panel">${searchBox("devices", "Search devices and owners", rerender, pills)}${table}</div>`;
   for (const b of $$("[data-device-filter]")) b.addEventListener("click", () => { deviceFilter = b.dataset.deviceFilter; rerender(); });
   wireTable("devices", rerender);
 }
@@ -1278,7 +1280,7 @@ async function openUserDrawer(userId) {
         <div class="item-meta">${plural(s.members.length, "member")} · ${s.online} online · created ${esc(new Date(s.created_at).toLocaleDateString())}</div></div><span></span></div>`).join("") || `<div class="empty">None</div>`}</div></section>
       <section><h3>Devices (${detail.devices.length})</h3><div class="list">${detail.devices.map((d) => `
         <div class="item">${deviceIcon(d.device_type)}<div><div class="item-title">${status(d.online)} ${esc(d.name)} ${deviceTypeCell(d)}</div>
-        <div class="item-meta">${esc(platform(d.platform))} · last connected ${esc(ago(d.last_seen_at))}${d.lan_clients.length ? ` · ${plural(d.lan_clients.length, "home TV")}` : ""}</div></div>
+        <div class="item-meta">${esc(platform(d.platform))} · last connected ${esc(ago(d.last_seen_at))}${d.lan_clients.length ? ` · ${plural(d.lan_clients.length, "home device")}` : ""}</div></div>
         <button type="button" class="button small danger" data-device-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Revoke</button></div>`).join("") || `<div class="empty">None</div>`}</div></section>
       <section><h3>Signed-in media server apps (${detail.desktops.length})</h3><div class="list">${detail.desktops.map((s) => `
         <div class="item">${deviceIcon("server")}<div><div class="item-title">${esc(s.device_name)}</div>

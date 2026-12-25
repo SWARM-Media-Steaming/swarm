@@ -31,7 +31,7 @@ const TOUR_STEPS = [
     target: "#tabBtn-swarm",
     icon: "bi-diagram-3",
     title: "My Devices",
-    body: "Add a TV by entering the code it shows, and see every device that can watch.",
+    body: "Add a device by entering the code it shows, and see every device that can watch.",
   },
   {
     target: "#tabBtn-settings",
@@ -49,7 +49,7 @@ const TOUR_STEPS = [
     target: "#tabBtn-notifications",
     icon: "bi-bell-fill",
     title: "Notifications",
-    body: "Problems from this server and your TVs show up here, with a red count when there's something new.",
+    body: "Problems from this server and your devices show up here, with a red count when there's something new.",
   },
   {
     target: "#tabBtn-ai",

@@ -19,6 +19,11 @@ async function request(path, method = "GET", body) {
   return response.status === 204 ? null : response.json();
 }
 
+const PLATFORM_NAMES = { android: "Android phone or tablet", ios: "iPhone or iPad", "android-tv": "Fire TV", roku: "Roku" };
+function platformName(value) {
+  return Object.hasOwn(PLATFORM_NAMES, value) ? PLATFORM_NAMES[value] : value;
+}
+
 function addRow(parent, ...values) {
   const row = document.createElement("tr");
   for (const value of values) {
@@ -118,10 +123,10 @@ async function showMetrics() {
     const platforms = metrics.device_platforms ?? [];
     devicePlatforms.replaceChildren();
     document.getElementById("emptyDevicePlatforms").hidden = platforms.length > 0;
-    for (const row of platforms) addRow(devicePlatforms, row.platform, row.total);
+    for (const row of platforms) addRow(devicePlatforms, platformName(row.platform), row.total);
     const deviceVersions = document.getElementById("deviceVersions");
     deviceVersions.replaceChildren();
-    for (const row of metrics.device_versions ?? []) addRow(deviceVersions, row.platform, row.app_version, row.total);
+    for (const row of metrics.device_versions ?? []) addRow(deviceVersions, platformName(row.platform), row.app_version, row.total);
     const population = document.getElementById("population");
     population.replaceChildren();
     for (const row of metrics.population_trend ?? []) addRow(population, utcDate(row.day), row.accounts, row.servers, row.devices);

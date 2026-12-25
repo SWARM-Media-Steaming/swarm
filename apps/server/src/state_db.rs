@@ -183,7 +183,7 @@ impl StateDb {
                 client_key: key("quic", &fp),
                 name,
                 transport: "quic".into(),
-                platform: "SWARM TV app".into(),
+                platform: "SWARM app".into(),
                 paired_at,
                 last_seen_at,
             })

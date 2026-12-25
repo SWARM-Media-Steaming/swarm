@@ -5558,9 +5558,9 @@ async fn approve_lan_pairing<R: tauri::Runtime>(
         .library
         .record_server_notification(
             "success",
-            "TV approved over LAN",
+            "Device approved over LAN",
             &format!(
-                "{} was approved. The TV will connect automatically.",
+                "{} was approved. It will connect automatically.",
                 approval.name
             ),
         )

@@ -1755,6 +1755,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "quinn",
+ "rand 0.8.7",
  "rcgen",
  "rustls",
  "rustls-pki-types",

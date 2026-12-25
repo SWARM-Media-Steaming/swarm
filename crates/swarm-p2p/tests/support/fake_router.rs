@@ -45,6 +45,10 @@ pub struct State {
     /// UPnP opens the port but the answer never arrives.
     pub upnp_loses_answers: bool,
     pub upnp_only_permanent: bool,
+    /// UPnP opens the port, but forever.
+    pub upnp_ignores_leases: bool,
+    /// UPnP cannot say who has a port, and answers with an error.
+    pub upnp_lookups_fail: bool,
     pub mappings: Vec<Mapping>,
     pub asked: Vec<Asked>,
     /// Every packet and connection, of any kind.
@@ -73,6 +77,8 @@ impl FakeRouter {
             upnp: behavior("upnp"),
             upnp_loses_answers: false,
             upnp_only_permanent: false,
+            upnp_ignores_leases: false,
+            upnp_lookups_fail: false,
             mappings: Vec::new(),
             asked: Vec::new(),
             contacts: 0,
@@ -114,13 +120,14 @@ impl FakeRouter {
         self.state().mappings.clear();
     }
 
-    /// Another device on the network owns `external_port`.
+    /// Somebody made a rule that sends `external_port` to `client`, to the
+    /// same port number there that SWARM uses.
     pub fn occupy(&self, external_port: u16, client: Ipv4Addr, description: &str) -> Mapping {
         let mapping = Mapping {
             protocol: "UDP",
             external_port,
             client,
-            internal_port: 9999,
+            internal_port: 8543,
             description: description.into(),
             lease: 0,
             nonce: None,
@@ -356,6 +363,7 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
             "<NewExternalIPAddress>{}</NewExternalIPAddress>",
             state.external_ip
         )),
+        "GetSpecificPortMappingEntry" if state.upnp_lookups_fail => soap_error(501),
         "GetSpecificPortMappingEntry" => {
             let wanted = port("NewExternalPort");
             match state.mappings.iter().find(|m| m.external_port == wanted) {
@@ -373,7 +381,7 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
                 "UDP" => "UDP",
                 _ => "TCP",
             };
-            let mapping = Mapping {
+            let mut mapping = Mapping {
                 protocol,
                 external_port: port("NewExternalPort"),
                 client: argument("NewInternalClient").unwrap().parse().unwrap(),
@@ -393,6 +401,9 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
             if state.upnp_only_permanent && mapping.lease != 0 {
                 return soap_error(725);
             }
+            if state.upnp_ignores_leases {
+                mapping.lease = 0;
+            }
             // Like many real routers, silently replaces what was there.
             state
                 .mappings
@@ -403,6 +414,7 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
             }
             done(String::new())
         }
+        "DeletePortMapping" if state.upnp == Behavior::Refuses => soap_error(606),
         "DeletePortMapping" => {
             let wanted = port("NewExternalPort");
             state.mappings.retain(|m| m.external_port != wanted);

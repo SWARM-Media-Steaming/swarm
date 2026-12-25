@@ -56,14 +56,69 @@ async fn never_touches_a_mapping_that_belongs_to_someone_else() {
         assert_eq!(fake.state().mappings, [theirs], "{method}");
     }
 
-    // Our port was lost and a neighbor took it: it is theirs now.
+    // Made by hand for this computer and named after the app. Only a missing
+    // end tells it apart, because SWARM always asks for one.
     let fake = FakeRouter::start(PUBLIC, &["upnp"]).await;
+    let by_hand = fake.occupy(PORT, fake.router().client, "SWARM Server");
+    let mut before = mapper();
+    let port = before.open(&fake.router(), PORT, LEASE).await.unwrap();
+    assert_ne!(port.external.port(), PORT);
+    assert!(before.close().await);
+    assert_eq!(fake.state().mappings, [by_hand]);
+
+    // Our port was lost and somebody took it: it is theirs now.
+    for client in [NEIGHBOR, fake.router().client] {
+        fake.restart();
+        let mut mapper = mapper();
+        mapper.open(&fake.router(), PORT, LEASE).await.unwrap();
+        fake.restart();
+        let theirs = fake.occupy(PORT, client, "SWARM Server");
+        assert!(mapper.close().await);
+        assert_eq!(fake.state().mappings, [theirs]);
+    }
+}
+
+#[tokio::test]
+async fn a_port_the_router_did_not_close_is_not_forgotten() {
+    for (method, hiccup) in [
+        ("pcp", "refuses"),
+        ("nat-pmp", "refuses"),
+        ("upnp", "refuses"),
+        ("upnp", "cannot look it up"),
+    ] {
+        let case = format!("{method} {hiccup}");
+        let fake = FakeRouter::start(PUBLIC, &[method]).await;
+        let router = fake.router();
+        let mut mapper = mapper();
+        mapper.open(&router, PORT, LEASE).await.unwrap();
+
+        let answers = |behavior| match (method, hiccup) {
+            ("pcp", _) => fake.state().pcp = behavior,
+            ("nat-pmp", _) => fake.state().nat_pmp = behavior,
+            (_, "refuses") => fake.state().upnp = behavior,
+            _ => fake.state().upnp_lookups_fail = behavior != Behavior::Works,
+        };
+        answers(Behavior::Refuses);
+        assert!(mapper.open(&router, PORT, LEASE).await.is_err(), "{case}");
+        assert!(!mapper.close().await, "{case}: said it was closed");
+        assert_eq!(fake.open_ports(), [PORT], "{case}");
+
+        answers(Behavior::Works);
+        assert!(mapper.close().await, "{case}");
+        assert!(fake.open_ports().is_empty(), "{case}: left open");
+    }
+
+    // Another method took over in the meantime: only its port stays open.
+    let fake = FakeRouter::start(PUBLIC, &["pcp", "upnp"]).await;
+    let router = fake.router();
     let mut mapper = mapper();
-    mapper.open(&fake.router(), PORT, LEASE).await.unwrap();
-    fake.restart();
-    let theirs = fake.occupy(PORT, NEIGHBOR, "game console");
-    mapper.close().await;
-    assert_eq!(fake.state().mappings, [theirs]);
+    mapper.open(&router, PORT, LEASE).await.unwrap();
+    fake.state().pcp = Behavior::Refuses;
+    let port = mapper.open(&router, PORT, LEASE).await.unwrap();
+    assert_ne!(port.external.port(), PORT);
+    fake.state().pcp = Behavior::Works;
+    assert_eq!(mapper.open(&router, PORT, LEASE).await, Ok(port));
+    assert_eq!(fake.open_ports(), [port.external.port()]);
 }
 
 #[tokio::test]
@@ -72,6 +127,7 @@ async fn reports_a_router_that_cannot_help_without_hanging() {
         ("no router", MapError::NoAnswer),
         ("refusal", MapError::Refused),
         ("only permanent mappings", MapError::Refused),
+        ("permanent mappings without saying so", MapError::Refused),
     ];
     for (case, expected) in cases {
         let fake = FakeRouter::start(PUBLIC, &[]).await;
@@ -80,9 +136,10 @@ async fn reports_a_router_that_cannot_help_without_hanging() {
             state.pcp = Behavior::Refuses;
             state.nat_pmp = Behavior::Refuses;
             state.upnp = Behavior::Refuses;
-            if case == "only permanent mappings" {
+            if case.contains("permanent") {
                 state.upnp = Behavior::Works;
-                state.upnp_only_permanent = true;
+                state.upnp_only_permanent = case.starts_with("only");
+                state.upnp_ignores_leases = !state.upnp_only_permanent;
             }
         }
         let mut mapper = mapper();

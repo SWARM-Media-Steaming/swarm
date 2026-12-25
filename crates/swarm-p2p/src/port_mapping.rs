@@ -6,18 +6,20 @@
 //!
 //! - **UDP only, one port.** [`PortMapper`] is built for a single internal port
 //!   and no function takes a protocol, so nothing else can be opened by mistake.
-//! - **Limited lease.** A router that only offers permanent mappings counts as
-//!   one that does not support this: a crash would leave the port open forever.
+//! - **Limited lease.** A router that only makes permanent mappings, whether it
+//!   says so or not, counts as one that does not support this: a crash would
+//!   leave the port open forever.
 //! - **Other people's mappings are left alone.** PCP mappings are tied to a
 //!   nonce and NAT-PMP mappings to our own internal port, so the router keeps
 //!   them apart. UPnP does not, so the entry is looked up before every change,
-//!   and an entry that is not ours means "taken".
+//!   and an entry that is not ours means "taken". One without an end was made by
+//!   hand, whatever its name, because we only ask for limited ones.
+//! - **Nothing is left behind.** What may be open is recorded *before* asking
+//!   for it, and forgotten only when the router confirmed it is gone or its
+//!   lease has run out. So `close` works after a half-finished `open` was
+//!   dropped, and can be repeated after the router refused or failed.
 //! - **Nothing hangs.** Every request has a deadline of
 //!   [`Router::call_timeout`].
-//!
-//! [`PortMapper::open`] and [`PortMapper::close`] record what may be open
-//! *before* asking for it, so dropping a half-finished `open` and calling
-//! `close` still removes the mapping.
 //!
 //! PCP and NAT-PMP are written out here because the messages are a few fixed
 //! bytes and the available crates only talk to port 5351, which a test cannot
@@ -28,6 +30,7 @@ use igd_next::aio::{tokio::Tokio, Gateway, Provider};
 use igd_next::{AddPortError, GatewayIpVersion, PortMappingProtocol, SearchOptions};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::ops::Range;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, Instant};
@@ -117,34 +120,51 @@ enum Method {
     Upnp,
 }
 
-/// What may be open on a router because of us.
-struct Held {
-    router: Router,
-    external_port: u16,
-    via: Via,
-}
-
+/// How to reach the router with one of the methods.
+#[derive(Clone)]
 enum Via {
     Pcp(SocketAddrV4),
     NatPmp(SocketAddrV4),
     Upnp(Box<Gateway<Tokio>>),
 }
 
-impl Held {
-    fn method(&self) -> Method {
-        match self.via {
-            Via::Pcp(_) => Method::Pcp,
-            Via::NatPmp(_) => Method::NatPmp,
-            Via::Upnp(_) => Method::Upnp,
+impl Via {
+    async fn find(method: Method, router: &Router) -> Result<Self, MapError> {
+        let mapping_server = router.mapping_server.ok_or(MapError::NoAnswer);
+        match method {
+            Method::Pcp => mapping_server.map(Self::Pcp),
+            Method::NatPmp => mapping_server.map(Self::NatPmp),
+            Method::Upnp => Ok(Self::Upnp(Box::new(find_upnp_gateway(router).await?))),
         }
     }
+
+    fn method(&self) -> Method {
+        match self {
+            Self::Pcp(_) => Method::Pcp,
+            Self::NatPmp(_) => Method::NatPmp,
+            Self::Upnp(_) => Method::Upnp,
+        }
+    }
+}
+
+/// A mapping that may be open on a router because of us.
+struct Held {
+    router: Router,
+    external_port: u16,
+    via: Via,
+    /// When the router has dropped it by itself. This clock may stand still
+    /// while the computer sleeps, which only means trying to close it longer.
+    until: Instant,
+    /// Whether the router was seen to have it, with an end.
+    confirmed: bool,
 }
 
 /// Keeps one UDP port of this computer open on the router.
 pub struct PortMapper {
     internal_port: u16,
     nonce: [u8; 12],
-    held: Option<Held>,
+    /// The last one is in use. The others could not be closed yet.
+    held: Vec<Held>,
 }
 
 impl PortMapper {
@@ -155,7 +175,7 @@ impl PortMapper {
         Self {
             internal_port,
             nonce,
-            held: None,
+            held: Vec::new(),
         }
     }
 
@@ -168,20 +188,26 @@ impl PortMapper {
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
         let mut preferred = preferred;
-        if let Some(held) = &self.held {
-            if held.router == *router {
-                preferred = held.external_port;
-                if let Ok(port) = self.attempt(held.method(), router, preferred, lease).await {
-                    return Ok(port);
-                }
+        let current = self.held.last().filter(|held| held.router == *router);
+        if let Some((via, port)) = current.map(|held| (held.via.clone(), held.external_port)) {
+            preferred = port;
+            // Leftovers go first: closing one with NAT-PMP closes everything
+            // that leads to our port, which the renewal then opens again.
+            self.close_some(0..self.held.len() - 1).await;
+            if let Ok(port) = self.attempt(via, router, preferred, lease).await {
+                return Ok(port);
             }
-            // Moved to another network, or the renewal failed. Whatever is still
-            // open must not outlive this attempt when another method takes over.
-            self.close().await;
         }
+        // Moved to another network, or the renewal failed. Whatever is still
+        // open must not outlive this attempt when another method takes over.
+        self.close().await;
         let mut outcome = MapError::NoAnswer;
         for method in [Method::Pcp, Method::NatPmp, Method::Upnp] {
-            match self.attempt(method, router, preferred, lease).await {
+            let answer = match Via::find(method, router).await {
+                Ok(via) => self.attempt(via, router, preferred, lease).await,
+                Err(error) => Err(error),
+            };
+            match answer {
                 Ok(port) => return Ok(port),
                 Err(MapError::Refused) => outcome = MapError::Refused,
                 Err(MapError::NoAnswer) => {}
@@ -193,61 +219,77 @@ impl PortMapper {
     }
 
     /// Closes the port again. Leaves a mapping alone that is no longer ours.
-    pub async fn close(&mut self) {
-        let Some(held) = &self.held else { return };
-        match &held.via {
+    /// False when the router did not do it, so it should be tried again.
+    pub async fn close(&mut self) -> bool {
+        self.close_some(0..self.held.len()).await;
+        self.held.is_empty()
+    }
+
+    /// Newest first, because the older ones have failed to close before.
+    async fn close_some(&mut self, which: Range<usize>) {
+        for index in which.rev() {
+            let held = &self.held[index];
+            // Without a single answer, the router most likely has no PCP.
+            let unheard = held.via.method() == Method::Pcp && !held.confirmed;
+            if held.until <= Instant::now() || self.closes(held).await || unheard {
+                self.held.remove(index);
+            }
+        }
+    }
+
+    /// Asks the router to close `held`. True once nothing of ours is there.
+    async fn closes(&self, held: &Held) -> bool {
+        let router = &held.router;
+        let answer = match &held.via {
             Via::Pcp(server) => {
                 let request = pcp_map_request(
-                    held.router.client,
+                    router.client,
                     &self.nonce,
                     self.internal_port,
                     0,
                     Duration::ZERO,
                 );
-                let _ = exchange(&held.router, *server, &request, |reply| {
+                exchange(router, *server, &request, |reply| {
                     parse_pcp_map(reply, &self.nonce, self.internal_port)
                 })
-                .await;
+                .await
             }
             Via::NatPmp(server) => {
                 let request = nat_pmp_map_request(self.internal_port, 0, Duration::ZERO);
-                let _ = exchange(&held.router, *server, &request, |reply| {
+                exchange(router, *server, &request, |reply| {
                     parse_nat_pmp_map(reply, self.internal_port)
                 })
-                .await;
+                .await
             }
             Via::Upnp(gateway) => {
-                let entry = self
-                    .upnp_entry(&held.router, gateway, held.external_port)
-                    .await;
-                if entry == Entry::Ours {
-                    let _ = held
-                        .router
-                        .bounded(gateway.remove_port(PortMappingProtocol::UDP, held.external_port))
-                        .await;
-                }
+                let port = held.external_port;
+                return match self.upnp_entry(router, gateway, port).await {
+                    Entry::Free | Entry::Taken => true,
+                    Entry::Unclear => false,
+                    Entry::Ours { .. } => {
+                        let remove = gateway.remove_port(PortMappingProtocol::UDP, port);
+                        matches!(router.bounded(remove).await, Ok(Ok(())))
+                    }
+                };
             }
-        }
-        self.held = None;
+        };
+        answer.is_ok_and(|port| port.lease.is_zero())
     }
 
     async fn attempt(
         &mut self,
-        method: Method,
+        via: Via,
         router: &Router,
         external_port: u16,
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
-        match (method, router.mapping_server) {
-            (Method::Pcp, Some(server)) => {
-                self.open_pcp(router, server, external_port, lease).await
-            }
-            (Method::NatPmp, Some(server)) => {
+        match via {
+            Via::Pcp(server) => self.open_pcp(router, server, external_port, lease).await,
+            Via::NatPmp(server) => {
                 self.open_nat_pmp(router, server, external_port, lease)
                     .await
             }
-            (Method::Upnp, _) => self.open_upnp(router, external_port, lease).await,
-            (_, None) => Err(MapError::NoAnswer),
+            Via::Upnp(gateway) => self.open_upnp(router, gateway, external_port, lease).await,
         }
     }
 
@@ -258,11 +300,7 @@ impl PortMapper {
         external_port: u16,
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
-        self.held = Some(Held {
-            router: router.clone(),
-            external_port,
-            via: Via::Pcp(server),
-        });
+        let was_open = self.expect(router, external_port, Via::Pcp(server), lease);
         let request = pcp_map_request(
             router.client,
             &self.nonce,
@@ -273,8 +311,9 @@ impl PortMapper {
         let answer = exchange(router, server, &request, |reply| {
             parse_pcp_map(reply, &self.nonce, self.internal_port)
         })
-        .await;
-        self.settle(answer)
+        .await
+        .and_then(granted);
+        self.settle(was_open, answer)
     }
 
     async fn open_nat_pmp(
@@ -285,50 +324,76 @@ impl PortMapper {
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
         let external_ip = exchange(router, server, &[0, 0], parse_nat_pmp_address).await?;
-        self.held = Some(Held {
-            router: router.clone(),
-            external_port,
-            via: Via::NatPmp(server),
-        });
+        let was_open = self.expect(router, external_port, Via::NatPmp(server), lease);
         let request = nat_pmp_map_request(self.internal_port, external_port, lease);
         let answer = exchange(router, server, &request, |reply| {
             parse_nat_pmp_map(reply, self.internal_port)
         })
         .await
-        .map(|(port, lease)| OpenPort {
-            external: SocketAddrV4::new(external_ip, port),
-            lease,
+        .and_then(granted)
+        .map(|port| OpenPort {
+            external: SocketAddrV4::new(external_ip, port.external.port()),
+            ..port
         });
-        self.settle(answer)
+        self.settle(was_open, answer)
     }
 
-    /// Records the port the router really opened, or that it opened none.
-    fn settle(&mut self, answer: Result<OpenPort, MapError>) -> Result<OpenPort, MapError> {
-        match answer {
-            Ok(port) => {
-                if let Some(held) = &mut self.held {
-                    held.external_port = port.external.port();
-                }
+    /// Records that a mapping may be open from now on, as the newest one.
+    /// Returns whether it may have been open already.
+    fn expect(&mut self, router: &Router, external_port: u16, via: Via, lease: Duration) -> bool {
+        let method = via.method();
+        let known = self.held.iter().position(|held| {
+            held.router == *router
+                && held.via.method() == method
+                // The others have one mapping for our internal port.
+                && (method != Method::Upnp || held.external_port == external_port)
+        });
+        let known = known.map(|index| self.held.remove(index));
+        self.held.push(Held {
+            router: router.clone(),
+            external_port,
+            via,
+            until: Instant::now() + lease,
+            confirmed: known.as_ref().is_some_and(|held| held.confirmed),
+        });
+        known.is_some()
+    }
+
+    /// Records what a PCP or NAT-PMP router did with the newest mapping.
+    /// Refusing to renew one does not close it.
+    fn settle(
+        &mut self,
+        was_open: bool,
+        answer: Result<OpenPort, MapError>,
+    ) -> Result<OpenPort, MapError> {
+        match (answer, self.held.last_mut()) {
+            (Ok(port), Some(held)) => {
+                held.external_port = port.external.port();
+                held.until = Instant::now() + port.lease;
+                held.confirmed = true;
             }
-            Err(MapError::Refused) => self.held = None,
-            Err(MapError::NoAnswer) => {}
+            (Err(MapError::Refused), _) if !was_open => {
+                self.held.pop();
+            }
+            _ => {}
         }
         answer
+    }
+
+    /// Sets whether the router was seen to have the newest mapping, with an end.
+    fn confirm(&mut self, confirmed: bool) {
+        if let Some(held) = self.held.last_mut() {
+            held.confirmed = confirmed;
+        }
     }
 
     async fn open_upnp(
         &mut self,
         router: &Router,
+        gateway: Box<Gateway<Tokio>>,
         external_port: u16,
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
-        let gateway = match &self.held {
-            Some(Held {
-                via: Via::Upnp(gateway),
-                ..
-            }) => gateway.clone(),
-            _ => Box::new(find_upnp_gateway(router).await?),
-        };
         let IpAddr::V4(external_ip) = router
             .bounded(gateway.get_external_ip())
             .await?
@@ -340,14 +405,15 @@ impl PortMapper {
         let lease_secs = lease.as_secs() as u32;
         for port in self.candidate_ports(external_port) {
             let entry = self.upnp_entry(router, &gateway, port).await;
-            if entry == Entry::Taken {
-                continue;
-            }
-            self.held = Some(Held {
-                router: router.clone(),
-                external_port: port,
-                via: Via::Upnp(gateway.clone()),
-            });
+            let was_open = match entry {
+                Entry::Free => false,
+                Entry::Ours { .. } => true,
+                Entry::Taken => continue,
+                // It may be our own, so do not open another one next to it.
+                Entry::Unclear => return Err(MapError::NoAnswer),
+            };
+            self.expect(router, port, Via::Upnp(gateway.clone()), lease);
+            self.confirm(entry == Entry::Ours { limited: true });
             let add = || {
                 gateway.add_port(
                     PortMappingProtocol::UDP,
@@ -358,7 +424,7 @@ impl PortMapper {
                 )
             };
             let mut added = router.bounded(add()).await?;
-            if entry == Entry::Ours && matches!(added, Err(AddPortError::PortInUse)) {
+            if was_open && matches!(added, Err(AddPortError::PortInUse)) {
                 // Some routers refuse to renew an entry in place.
                 let _ = router
                     .bounded(gateway.remove_port(PortMappingProtocol::UDP, port))
@@ -367,16 +433,25 @@ impl PortMapper {
             }
             match added {
                 Ok(()) => {
+                    let entry = self.upnp_entry(router, &gateway, port).await;
+                    if entry == (Entry::Ours { limited: false }) {
+                        // It ignored the lease. The caller closes the port.
+                        return Err(MapError::Refused);
+                    }
+                    self.confirm(entry == Entry::Ours { limited: true });
                     return Ok(OpenPort {
                         external: SocketAddrV4::new(external_ip, port),
                         lease,
-                    })
+                    });
                 }
-                Err(AddPortError::PortInUse) => self.held = None,
                 Err(AddPortError::RequestError(_)) => return Err(MapError::NoAnswer),
-                Err(_) => {
-                    self.held = None;
-                    return Err(MapError::Refused);
+                Err(error) => {
+                    if !was_open {
+                        self.held.pop();
+                    }
+                    if !matches!(error, AddPortError::PortInUse) {
+                        return Err(MapError::Refused);
+                    }
                 }
             }
         }
@@ -398,12 +473,12 @@ impl PortMapper {
         ports.into_iter()
     }
 
-    /// Who has `port` on the router now. Anything unclear counts as taken.
+    /// Who has `port` on the router now.
     async fn upnp_entry(&self, router: &Router, gateway: &Gateway<Tokio>, port: u16) -> Entry {
         let service = &gateway.service_type;
         let safe = |c: char| c.is_ascii_alphanumeric() || ":-_.".contains(c);
         if !service.chars().all(safe) {
-            return Entry::Taken;
+            return Entry::Unclear;
         }
         let action = format!("\"{service}#GetSpecificPortMappingEntry\"");
         let body = format!(
@@ -420,25 +495,32 @@ impl PortMapper {
             .bounded(Tokio::send_async(&url, &action, &body))
             .await
         else {
-            return Entry::Taken;
+            return Entry::Unclear;
         };
         // 714 is "no such entry"; some routers answer 713 instead.
         if let Some(code) = xml_text(&reply, "errorCode") {
             return match code {
                 "713" | "714" => Entry::Free,
-                _ => Entry::Taken,
+                _ => Entry::Unclear,
             };
         }
         let points_at_us = xml_text(&reply, "NewInternalClient")
             == Some(router.client.to_string().as_str())
             && xml_text(&reply, "NewInternalPort") == Some(self.internal_port.to_string().as_str());
-        let we_opened_it = self
-            .held
-            .as_ref()
-            .is_some_and(|held| held.method() == Method::Upnp && held.external_port == port);
+        let held = self.held.iter().find(|held| {
+            held.via.method() == Method::Upnp
+                && held.router == *router
+                && held.external_port == port
+        });
         let named_by_us = xml_text(&reply, "NewPortMappingDescription") == Some(DESCRIPTION);
-        if points_at_us && (we_opened_it || named_by_us) {
-            Entry::Ours
+        let limited = xml_text(&reply, "NewLeaseDuration")
+            .and_then(|secs| secs.parse::<u32>().ok())
+            .is_some_and(|secs| secs > 0);
+        // Without an end it is only ours if the router just made it so. Once
+        // ours was seen to have one, somebody has put this in its place.
+        let may_be_endless = held.is_some_and(|held| !held.confirmed);
+        if points_at_us && (held.is_some() || named_by_us) && (limited || may_be_endless) {
+            Entry::Ours { limited }
         } else {
             Entry::Taken
         }
@@ -448,8 +530,13 @@ impl PortMapper {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Entry {
     Free,
-    Ours,
+    Ours {
+        /// Whether the router ends it by itself.
+        limited: bool,
+    },
     Taken,
+    /// The router did not say.
+    Unclear,
 }
 
 async fn find_upnp_gateway(router: &Router) -> Result<Gateway<Tokio>, MapError> {
@@ -558,10 +645,13 @@ fn parse_pcp_map(
     }
     let external_ip: [u8; 16] = reply[44..60].try_into().ok()?;
     let external_ip = std::net::Ipv6Addr::from(external_ip).to_ipv4_mapped();
-    Some(match external_ip {
-        Some(ip) => granted(ip, be16(reply, 42), be32(reply, 4)),
-        None => Err(MapError::Refused),
-    })
+    let lease = Duration::from_secs(be32(reply, 4).into());
+    // The answer to a removal need not carry an address.
+    let external_ip = external_ip.or(lease.is_zero().then_some(Ipv4Addr::UNSPECIFIED));
+    Some(external_ip.ok_or(MapError::Refused).map(|ip| OpenPort {
+        external: SocketAddrV4::new(ip, be16(reply, 42)),
+        lease,
+    }))
 }
 
 fn nat_pmp_map_request(internal_port: u16, external_port: u16, lease: Duration) -> [u8; 12] {
@@ -584,10 +674,8 @@ fn parse_nat_pmp_address(reply: &[u8]) -> Option<Result<Ipv4Addr, MapError>> {
     Some(Ok(ip.into()))
 }
 
-fn parse_nat_pmp_map(
-    reply: &[u8],
-    internal_port: u16,
-) -> Option<Result<(u16, Duration), MapError>> {
+/// The answer does not say the external address, so that is left unspecified.
+fn parse_nat_pmp_map(reply: &[u8], internal_port: u16) -> Option<Result<OpenPort, MapError>> {
     if reply.len() < 8 || reply[0] != 0 || reply[1] != ANSWER | 1 {
         return None;
     }
@@ -597,21 +685,18 @@ fn parse_nat_pmp_map(
     if reply.len() < 16 || be16(reply, 8) != internal_port {
         return None;
     }
-    Some(
-        granted(Ipv4Addr::UNSPECIFIED, be16(reply, 10), be32(reply, 12))
-            .map(|port| (port.external.port(), port.lease)),
-    )
+    Some(Ok(OpenPort {
+        external: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, be16(reply, 10)),
+        lease: Duration::from_secs(be32(reply, 12).into()),
+    }))
 }
 
 /// A grant without a port or a lifetime is the answer to a removal.
-fn granted(ip: Ipv4Addr, port: u16, lease_secs: u32) -> Result<OpenPort, MapError> {
-    if port == 0 || lease_secs == 0 {
+fn granted(port: OpenPort) -> Result<OpenPort, MapError> {
+    if port.external.port() == 0 || port.lease.is_zero() {
         return Err(MapError::Refused);
     }
-    Ok(OpenPort {
-        external: SocketAddrV4::new(ip, port),
-        lease: Duration::from_secs(lease_secs.into()),
-    })
+    Ok(port)
 }
 
 fn be16(bytes: &[u8], at: usize) -> u16 {

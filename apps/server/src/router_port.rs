@@ -31,6 +31,10 @@ const TICK: Duration = Duration::from_secs(30);
 /// Failed renewals in a row before a router that did work counts as one that
 /// does not: enough for it to restart.
 const RENEWAL_GRACE: u32 = 10;
+/// How often, and how soon after each other, closing the port is tried when the
+/// app exits. There is no later for it then, except the end of the lease.
+const GOODBYE_TRIES: u32 = 5;
+const GOODBYE_PAUSE: Duration = Duration::from_millis(200);
 
 /// What the user is told in Remote access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -304,7 +308,20 @@ impl Keeper {
                     _ => RouterPortState::Unused,
                 };
                 self.show(state, None);
-                self.close().await;
+                let mut closed = self.close().await;
+                if goal == Goal::Exit {
+                    for _again in 1..GOODBYE_TRIES {
+                        if closed {
+                            break;
+                        }
+                        tokio::time::sleep(GOODBYE_PAUSE).await;
+                        closed = self.close().await;
+                    }
+                }
+                if !closed {
+                    // Devices may still come in through the router.
+                    return Some(self.policy.recheck);
+                }
                 (self.on_router)(None);
                 None
             }
@@ -332,12 +349,17 @@ impl Keeper {
                 };
                 if previous != goal {
                     self.show(shown(RouterPortState::Checking), None);
-                    self.close().await;
                 }
+                // The one opened automatically. Asks nothing once it is gone.
+                let closed = self.close().await;
                 self.find_router().await;
                 let (state, forwarded, delay) = self.trust_manual_port(reflector, port).await;
                 self.show(shown(state), forwarded);
-                Some(delay)
+                Some(if closed {
+                    delay
+                } else {
+                    delay.min(self.policy.recheck)
+                })
             }
         }
     }
@@ -355,10 +377,12 @@ impl Keeper {
         });
     }
 
-    async fn close(&mut self) {
-        self.mapper.close().await;
+    /// False when the router has not closed the port, so it has to be tried
+    /// again.
+    async fn close(&mut self) -> bool {
         self.verified = None;
         self.misses = 0;
+        self.mapper.close().await
     }
 
     async fn open_automatically(

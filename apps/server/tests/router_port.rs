@@ -142,6 +142,34 @@ async fn the_port_is_open_exactly_while_remote_access_needs_it() {
 }
 
 #[tokio::test]
+async fn closing_is_tried_again_until_the_router_does_it() {
+    for (what, state) in [
+        ("switched off", RouterPortState::Off),
+        ("the app exits", RouterPortState::Unused),
+    ] {
+        let setup = Setup::new(HOME, &["pcp"]).await;
+        setup.port.configure(ON);
+        setup.open(what).await;
+        setup.router.state().pcp = Behavior::Refuses;
+        let router_recovers = async {
+            setup.eventually(what, |s| s.port.state() == state).await;
+            let contacts = setup.router.state().contacts;
+            let refused = |s: &Setup| s.router.state().contacts > contacts;
+            setup.eventually("closing was refused", refused).await;
+            assert_eq!(setup.router.open_ports(), [PORT], "{what}");
+            setup.router.state().pcp = Behavior::Works;
+        };
+        if state == RouterPortState::Off {
+            setup.port.configure(OFF);
+            router_recovers.await;
+        } else {
+            tokio::join!(setup.port.shutdown(), router_recovers);
+        }
+        setup.closed(what, state).await;
+    }
+}
+
+#[tokio::test]
 async fn a_port_that_leads_nowhere_is_closed_and_explained() {
     let cases = [
         ("no router answers", HOME, None, "unsupported"),

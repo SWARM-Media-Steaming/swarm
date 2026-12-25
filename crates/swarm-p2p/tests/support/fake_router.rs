@@ -49,6 +49,9 @@ pub struct State {
     pub upnp_ignores_leases: bool,
     /// UPnP cannot say who has a port, and answers with an error.
     pub upnp_lookups_fail: bool,
+    /// UPnP answers are full of namespaces, and of elements that inherit them.
+    pub upnp_bloats_description: bool,
+    pub upnp_bloats_replies: bool,
     pub mappings: Vec<Mapping>,
     pub asked: Vec<Asked>,
     /// Every packet and connection, of any kind.
@@ -79,6 +82,8 @@ impl FakeRouter {
             upnp_only_permanent: false,
             upnp_ignores_leases: false,
             upnp_lookups_fail: false,
+            upnp_bloats_description: false,
+            upnp_bloats_replies: false,
             mappings: Vec::new(),
             asked: Vec::new(),
             contacts: 0,
@@ -315,10 +320,9 @@ async fn serve_http(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             break;
         }
     }
-    let body = if request.starts_with("GET /root.xml") {
+    let is_description = request.starts_with("GET /root.xml");
+    let mut body = if is_description {
         ROOT_XML.to_string()
-    } else if request.starts_with("GET /scpd.xml") {
-        SCPD_XML.to_string()
     } else {
         let answer = answer_soap(&mut state.lock().unwrap(), &request);
         match answer {
@@ -329,6 +333,16 @@ async fn serve_http(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             }
         }
     };
+    let bloats = {
+        let state = state.lock().unwrap();
+        match is_description {
+            true => state.upnp_bloats_description,
+            false => state.upnp_bloats_replies,
+        }
+    };
+    if bloats {
+        body = bloat(&body);
+    }
     let status = if body.contains("UPnPError") {
         "500 Internal Server Error"
     } else {
@@ -433,6 +447,16 @@ fn soap_error(code: u16) -> Option<String> {
     ))
 }
 
+/// The same answer with 1000 namespaces on its first element and 1000 more
+/// elements in it. Still under 20 KB.
+fn bloat(answer: &str) -> String {
+    let (start, rest) = answer.split_once("xmlns").unwrap();
+    let (rest, end) = rest.rsplit_once("</").unwrap();
+    let namespaces: String = (0..1000).map(|i| format!("xmlns:n{i:x}=\"u\" ")).collect();
+    let elements = "<a/>".repeat(1000);
+    format!("{start}{namespaces}xmlns{rest}{elements}</{end}")
+}
+
 const ROOT_XML: &str = r#"<?xml version="1.0"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0"><device>
 <deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType>
@@ -442,22 +466,3 @@ const ROOT_XML: &str = r#"<?xml version="1.0"?>
 <serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId>
 <controlURL>/control</controlURL><eventSubURL>/event</eventSubURL><SCPDURL>/scpd.xml</SCPDURL>
 </service></serviceList></device></deviceList></device></deviceList></device></root>"#;
-
-const SCPD_XML: &str = r#"<?xml version="1.0"?>
-<scpd xmlns="urn:schemas-upnp-org:service-1-0"><actionList>
-<action><name>AddPortMapping</name><argumentList>
-<argument><name>NewRemoteHost</name><direction>in</direction></argument>
-<argument><name>NewExternalPort</name><direction>in</direction></argument>
-<argument><name>NewProtocol</name><direction>in</direction></argument>
-<argument><name>NewInternalPort</name><direction>in</direction></argument>
-<argument><name>NewInternalClient</name><direction>in</direction></argument>
-<argument><name>NewEnabled</name><direction>in</direction></argument>
-<argument><name>NewPortMappingDescription</name><direction>in</direction></argument>
-<argument><name>NewLeaseDuration</name><direction>in</direction></argument>
-</argumentList></action>
-<action><name>DeletePortMapping</name><argumentList>
-<argument><name>NewRemoteHost</name><direction>in</direction></argument>
-<argument><name>NewExternalPort</name><direction>in</direction></argument>
-<argument><name>NewProtocol</name><direction>in</direction></argument>
-</argumentList></action>
-</actionList></scpd>"#;

@@ -384,6 +384,32 @@ async fn assert_serves(connection: &quinn::Connection) {
     assert_eq!(thumbprint.entry_count, 0); // empty media root
 }
 
+/// Returns once the server has begun a handshake that nobody will finish.
+async fn start_a_handshake(server: SocketAddr, device: &DeviceIdentity, fingerprint: &str) {
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dial = swarm_p2p::endpoint::connect(relay.local_addr().unwrap(), device, fingerprint);
+    let cut_off = async {
+        let mut packet = [0u8; 1500];
+        let mut dialer = None;
+        loop {
+            let (len, from) = relay.recv_from(&mut packet).await.unwrap();
+            let to = if from != server {
+                dialer = Some(from);
+                server
+            } else if packet[0] >> 4 == 0b1111 {
+                dialer.unwrap() // a Retry: it has to prove its address first
+            } else {
+                return;
+            };
+            relay.send_to(&packet[..len], to).await.unwrap();
+        }
+    };
+    tokio::select! {
+        _ = dial => panic!("connected without an answer"),
+        _ = cut_off => {}
+    }
+}
+
 #[tokio::test]
 async fn registering_with_stun_leaves_the_server_ready_to_accept_a_punched_connection() {
     let mut linked = Linked::new("punch", false).await;
@@ -419,6 +445,14 @@ async fn a_device_connects_through_the_router_when_punching_is_impossible() {
         assert_serves(&dial.await.unwrap()).await;
     });
     futures_util::future::join_all(burst).await;
+
+    // As many as can be under way at once, all stuck.
+    let stuck = (0..64).map(|_| start_a_handshake(forwarded, &linked.client, &server));
+    futures_util::future::join_all(stuck).await;
+    let dial = swarm_p2p::endpoint::connect(forwarded, &linked.client, &server);
+    let dial = tokio::time::timeout(Duration::from_secs(6), dial).await;
+    let late = dial.expect("kept out by stuck handshakes").unwrap();
+    assert_serves(&late).await;
 
     // The same door is shut for a device nobody approved.
     let stranger_dir = tempfile::tempdir().unwrap();

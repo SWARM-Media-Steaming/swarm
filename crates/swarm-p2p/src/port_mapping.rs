@@ -20,20 +20,25 @@
 //!   dropped, and can be repeated after the router refused or failed.
 //! - **Nothing hangs.** Every request has a deadline of
 //!   [`Router::call_timeout`].
+//! - **An answer cannot do harm.** Every one has a size limit, and one to the
+//!   UPnP search counts only if it leads to the router itself (see `upnp`).
 //!
 //! PCP and NAT-PMP are written out here because the messages are a few fixed
 //! bytes and the available crates only talk to port 5351, which a test cannot
-//! use for a fake router. UPnP (SSDP, XML and SOAP) comes from `igd-next`.
+//! use for a fake router. UPnP calls (XML and SOAP) come from `igd-next`.
+
+mod upnp;
 
 use crate::local_addr::detect_local_ipv4;
-use igd_next::aio::{tokio::Tokio, Gateway, Provider};
-use igd_next::{AddPortError, GatewayIpVersion, PortMappingProtocol, SearchOptions};
+use igd_next::aio::{Gateway, Provider};
+use igd_next::{AddPortError, PortMappingProtocol};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::ops::Range;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, Instant};
+use upnp::{find_gateway, xml_text, Guarded};
 
 /// Where a router listens for PCP and NAT-PMP.
 const MAPPING_SERVER_PORT: u16 = 5351;
@@ -54,8 +59,8 @@ pub struct Router {
     pub mapping_server: Option<SocketAddrV4>,
     /// Where to send UPnP discovery.
     pub discovery: SocketAddrV4,
-    /// Addresses UPnP may use besides the one that answered discovery. Only a
-    /// router simulated on loopback needs this.
+    /// The only addresses UPnP may use, which are the router's own. Any device
+    /// on the home network can answer discovery.
     pub trusted: Vec<IpAddr>,
     /// The longest a single request may take.
     pub call_timeout: Duration,
@@ -83,7 +88,7 @@ impl Router {
             client,
             mapping_server: gateway.map(|ip| SocketAddrV4::new(ip, MAPPING_SERVER_PORT)),
             discovery: UPNP_DISCOVERY,
-            trusted: Vec::new(),
+            trusted: gateway.into_iter().map(IpAddr::V4).collect(),
             call_timeout: CALL_TIMEOUT,
         })
     }
@@ -125,7 +130,7 @@ enum Method {
 enum Via {
     Pcp(SocketAddrV4),
     NatPmp(SocketAddrV4),
-    Upnp(Box<Gateway<Tokio>>),
+    Upnp(Box<Gateway<Guarded>>),
 }
 
 impl Via {
@@ -134,7 +139,7 @@ impl Via {
         match method {
             Method::Pcp => mapping_server.map(Self::Pcp),
             Method::NatPmp => mapping_server.map(Self::NatPmp),
-            Method::Upnp => Ok(Self::Upnp(Box::new(find_upnp_gateway(router).await?))),
+            Method::Upnp => Ok(Self::Upnp(Box::new(find_gateway(router).await?))),
         }
     }
 
@@ -390,7 +395,7 @@ impl PortMapper {
     async fn open_upnp(
         &mut self,
         router: &Router,
-        gateway: Box<Gateway<Tokio>>,
+        gateway: Box<Gateway<Guarded>>,
         external_port: u16,
         lease: Duration,
     ) -> Result<OpenPort, MapError> {
@@ -474,12 +479,8 @@ impl PortMapper {
     }
 
     /// Who has `port` on the router now.
-    async fn upnp_entry(&self, router: &Router, gateway: &Gateway<Tokio>, port: u16) -> Entry {
+    async fn upnp_entry(&self, router: &Router, gateway: &Gateway<Guarded>, port: u16) -> Entry {
         let service = &gateway.service_type;
-        let safe = |c: char| c.is_ascii_alphanumeric() || ":-_.".contains(c);
-        if !service.chars().all(safe) {
-            return Entry::Unclear;
-        }
         let action = format!("\"{service}#GetSpecificPortMappingEntry\"");
         let body = format!(
             "<?xml version=\"1.0\"?>\
@@ -492,7 +493,7 @@ impl PortMapper {
         );
         let url = gateway.to_string();
         let Ok(Ok(reply)) = router
-            .bounded(Tokio::send_async(&url, &action, &body))
+            .bounded(Guarded::send_async(&url, &action, &body))
             .await
         else {
             return Entry::Unclear;
@@ -537,29 +538,6 @@ enum Entry {
     Taken,
     /// The router did not say.
     Unclear,
-}
-
-async fn find_upnp_gateway(router: &Router) -> Result<Gateway<Tokio>, MapError> {
-    let mut options = SearchOptions::default();
-    options.bind_addr = SocketAddr::from((router.client, 0));
-    options.broadcast_address = SocketAddr::V4(router.discovery);
-    options.timeout = Some(router.call_timeout);
-    options.single_search_timeout = Some(router.call_timeout);
-    options.gateway_ip_version = GatewayIpVersion::V4;
-    options.allowed_gateway_ips = router.trusted.clone();
-    igd_next::aio::tokio::search_gateway(options)
-        .await
-        .map_err(|_| MapError::NoAnswer)
-}
-
-/// The text of the first `<name>` element, for the flat answers UPnP gives.
-fn xml_text<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = xml.split_once(&format!("<{name}"))?;
-    let (attributes, rest) = rest.split_once('>')?;
-    if attributes.ends_with('/') {
-        return Some("");
-    }
-    rest.split_once("</").map(|(text, _)| text.trim())
 }
 
 /// Sends `request` and waits for the answer `parse` recognizes, repeating it a

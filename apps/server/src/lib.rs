@@ -7,6 +7,7 @@ pub mod ai;
 pub mod backup;
 pub mod demo_mode;
 mod bandwidth;
+mod handshake_gate;
 mod http_media;
 pub mod lan;
 pub mod link;
@@ -50,9 +51,10 @@ use swarm_media::transcode::TranscodeConfig;
 use swarm_p2p::identity::DeviceIdentity;
 use swarm_p2p::pin::AllowedPeers;
 use swarm_stun_client::{SignalingClient, StunClient, TokenStore};
-use tokio::sync::{broadcast, mpsc, watch, Notify, Semaphore};
+use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::sync::Mutex;
 
+use crate::handshake_gate::{Entry, HandshakeGate};
 use crate::link::{is_transient_address, AddressWatch, LinkPolicy, SwarmLinkState, SwarmLinkStatus};
 use crate::my_devices::ApprovalWatch;
 use crate::punch_connect::{respond_to_punch_offer, PunchConnectError, ReceivedOffer};
@@ -159,13 +161,8 @@ pub struct DeleteAssetReport {
 
 /// Longest a single attempt to open the signaling WebSocket may take.
 const SIGNALING_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// Handshakes from outside the home network that may be under way at once. The
-/// router can forward the main listener's port to the internet, where anyone
-/// can send it packets. Devices at home are never counted.
-const MAX_OUTSIDE_HANDSHAKES: usize = 64;
-/// With more than this many under way, a caller first has to prove its address
-/// is real, which costs it a round trip and this server no memory.
-const TRUSTING_OUTSIDE_HANDSHAKES: usize = 8;
+/// Longest a handshake from outside the home network may take, when nobody else
+/// needs its place earlier (see [`handshake_gate`]).
 const OUTSIDE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a device's direct connection must stay open before its hole punch
 /// is abandoned. Until then it may still prefer the punched one.
@@ -404,7 +401,7 @@ async fn settled_directly(mut arrivals: broadcast::Receiver<Arrival>, fingerprin
 /// server is stopped a new connection is refused, and a connection already
 /// open is closed the moment it stops. Strangers on the internet can reach
 /// this listener through the router's port, so their handshakes are limited in
-/// number and time.
+/// number and time. Devices at home are never counted.
 async fn gated_accept_loop(
     endpoint: quinn::Endpoint,
     service: Arc<MediaService>,
@@ -412,25 +409,27 @@ async fn gated_accept_loop(
     approvals: ApprovalWatch,
     arrivals: broadcast::Sender<Arrival>,
 ) {
-    let slots = Arc::new(Semaphore::new(MAX_OUTSIDE_HANDSHAKES));
+    let mut gate = HandshakeGate::default();
     while let Some(incoming) = endpoint.accept().await {
         if !*serving.borrow() {
             incoming.refuse();
             continue;
         }
-        let slot = if service.is_lan_peer(incoming.remote_address().ip()) {
+        let ip = incoming.remote_address().ip();
+        let place = if service.is_lan_peer(ip) {
             None
         } else {
-            let under_way = MAX_OUTSIDE_HANDSHAKES - slots.available_permits();
-            if under_way >= TRUSTING_OUTSIDE_HANDSHAKES && incoming.may_retry() {
-                let _ = incoming.retry();
-                continue;
+            match gate.enter(ip, !incoming.may_retry(), std::time::Instant::now()) {
+                Entry::Enter(place) => Some(place),
+                Entry::ProveAddress => {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                Entry::Wait => {
+                    incoming.ignore();
+                    continue;
+                }
             }
-            let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
-                incoming.ignore();
-                continue;
-            };
-            Some(slot)
         };
         let service = Arc::clone(&service);
         let serving = serving.clone();
@@ -438,12 +437,15 @@ async fn gated_accept_loop(
         let arrivals = arrivals.clone();
         tokio::spawn(async move {
             let handshake = async {
-                if slot.is_some() {
-                    tokio::time::timeout(OUTSIDE_HANDSHAKE_TIMEOUT, incoming)
-                        .await
-                        .unwrap_or(Err(quinn::ConnectionError::TimedOut))
-                } else {
-                    incoming.await
+                let Some(place) = place else {
+                    return incoming.await;
+                };
+                tokio::select! {
+                    finished = incoming => finished,
+                    _ = place => Err(quinn::ConnectionError::TimedOut),
+                    _ = tokio::time::sleep(OUTSIDE_HANDSHAKE_TIMEOUT) => {
+                        Err(quinn::ConnectionError::TimedOut)
+                    }
                 }
             };
             let connection = match handshake.await {
@@ -454,7 +456,6 @@ async fn gated_accept_loop(
                     return;
                 }
             };
-            drop(slot);
             Arrival::announce(&connection, &arrivals);
             serve_until_stopped(connection, service, serving, approvals).await;
         });

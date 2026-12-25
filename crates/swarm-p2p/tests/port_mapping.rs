@@ -4,7 +4,9 @@
 mod fake_router;
 
 use fake_router::{Behavior, FakeRouter};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 use swarm_p2p::port_mapping::{MapError, PortMapper};
 
@@ -13,6 +15,26 @@ const NEIGHBOR: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 50);
 const PORT: u16 = 8543;
 const LEASE: Duration = Duration::from_secs(3600);
 const METHODS: [&str; 3] = ["pcp", "nat-pmp", "upnp"];
+
+/// Knows how much memory the tests hold, and the most they ever held.
+struct Counting;
+static HELD: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let held = HELD.fetch_add(layout.size(), Relaxed) + layout.size();
+        PEAK.fetch_max(held, Relaxed);
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        HELD.fetch_sub(layout.size(), Relaxed);
+        System.dealloc(memory, layout)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 fn mapper() -> PortMapper {
     PortMapper::new(PORT, *b"twelve bytes")
@@ -125,13 +147,18 @@ async fn a_port_the_router_did_not_close_is_not_forgotten() {
 async fn reports_a_router_that_cannot_help_without_hanging() {
     let cases = [
         ("no router", MapError::NoAnswer),
+        ("only an answer from another device", MapError::NoAnswer),
         ("refusal", MapError::Refused),
         ("only permanent mappings", MapError::Refused),
         ("permanent mappings without saying so", MapError::Refused),
     ];
     for (case, expected) in cases {
         let fake = FakeRouter::start(PUBLIC, &[]).await;
-        if case != "no router" {
+        let mut router = fake.router();
+        if case.contains("another device") {
+            fake.state().upnp = Behavior::Works;
+            router.trusted = vec![NEIGHBOR.into()];
+        } else if case != "no router" {
             let mut state = fake.state();
             state.pcp = Behavior::Refuses;
             state.nat_pmp = Behavior::Refuses;
@@ -143,7 +170,6 @@ async fn reports_a_router_that_cannot_help_without_hanging() {
             }
         }
         let mut mapper = mapper();
-        let router = fake.router();
         let open = mapper.open(&router, PORT, LEASE);
         let result = tokio::time::timeout(Duration::from_secs(5), open).await;
         assert_eq!(result.expect("hung"), Err(expected), "{case}");
@@ -173,4 +199,22 @@ async fn closes_a_port_the_router_opened_without_answering() {
     }
     interrupted.close().await;
     assert!(fake.open_ports().is_empty(), "left open after exit");
+}
+
+#[tokio::test]
+async fn a_small_answer_cannot_use_up_the_memory() {
+    for bloated in ["description", "replies"] {
+        let fake = FakeRouter::start(PUBLIC, &["upnp"]).await;
+        fake.state().upnp_bloats_description = bloated == "description";
+        fake.state().upnp_bloats_replies = bloated == "replies";
+        let before = HELD.load(Relaxed);
+        PEAK.store(before, Relaxed);
+        let mut mapper = mapper();
+        let opened = mapper.open(&fake.router(), PORT, LEASE).await;
+        let used = PEAK.load(Relaxed).saturating_sub(before) / 1_000_000;
+        assert!(used < 32, "{bloated}: 20 KB took {used} MB");
+        // The description is only searched for what is needed, so it still works.
+        assert_eq!(opened.is_ok(), bloated == "description");
+        assert_eq!(fake.open_ports().is_empty(), opened.is_err());
+    }
 }

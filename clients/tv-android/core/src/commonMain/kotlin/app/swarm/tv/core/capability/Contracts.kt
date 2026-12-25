@@ -28,5 +28,19 @@ data class CapabilityProfile(
             maxBitrate = 12_000_000,
             hdr = false,
         )
+
+        /**
+         * What every Android phone and tablet can decode, per the platform's
+         * supported media formats. AC-3 is missing on purpose: many phones
+         * have no decoder for it.
+         */
+        fun phoneBaseline() = CapabilityProfile(
+            containers = listOf("mp4", "hls"),
+            videoCodecs = listOf("h264:high"),
+            audioCodecs = listOf("aac", "mp3"),
+            maxWidth = 1280,
+            maxHeight = 720,
+            maxBitrate = 8_000_000,
+        )
     }
 }

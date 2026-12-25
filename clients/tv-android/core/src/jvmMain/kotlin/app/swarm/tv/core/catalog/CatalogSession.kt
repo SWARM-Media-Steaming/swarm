@@ -18,6 +18,7 @@ package app.swarm.tv.core.catalog
 
 import app.swarm.tv.core.client.SignalingClient
 import app.swarm.tv.core.capability.CapabilityProfile
+import app.swarm.tv.core.connect.ConnectionAttempt
 import app.swarm.tv.core.peer.ByteRange
 import app.swarm.tv.core.peer.CatalogManifest
 import app.swarm.tv.core.peer.CatalogThumbprint
@@ -37,6 +38,9 @@ import app.swarm.tv.core.signal.SignalMessage
 import app.swarm.tv.core.transport.PeerConnection
 import app.swarm.tv.core.transport.PeerQuicClient
 import app.swarm.tv.core.transport.PeerResponse
+import app.swarm.tv.core.transport.PeerQuicError
+import app.swarm.tv.core.transport.PunchConnectError
+import app.swarm.tv.core.transport.PunchStep
 import app.swarm.tv.core.transport.connectToServer
 import app.swarm.tv.core.transport.initiatePunchConnection
 import java.net.InetSocketAddress
@@ -183,6 +187,25 @@ private const val PREVIEW_PREPARATION_TIMEOUT_MS = 15_000L
  * from starting. */
 private const val PLAYBACK_STOP_TIMEOUT_MS = 5_000L
 
+private fun ConnectionAttempt.after(step: PunchStep): ConnectionAttempt = when (step) {
+    PunchStep.REFLECTOR_ANSWERED -> copy(reflectorAnswered = true)
+    PunchStep.REFLECTOR_SILENT -> copy(reflectorAnswered = false)
+    PunchStep.OFFER_ANSWERED -> copy(offerAnswered = true)
+}
+
+private fun ConnectionAttempt.after(failure: Throwable): ConnectionAttempt = when (failure) {
+    is PunchConnectError.AnswerTimeout -> copy(offerAnswered = false)
+    is PunchConnectError.SignalingClosed -> copy(signalingAvailable = false)
+    is PunchConnectError.PeerError -> when (failure.code) {
+        "peer_offline" -> copy(listedOffline = true)
+        "not_swarm_mates", "unauthorized", "revoked" -> copy(refusedByService = true)
+        else -> this
+    }
+    // The certificate this device approved is gone, so only adding the server again helps.
+    is PunchConnectError.FingerprintMismatch, is PeerQuicError.Refused -> copy(refusedByServer = true)
+    else -> this
+}
+
 internal typealias DirectConnector = (
     SwarmDevice,
     X509Certificate,
@@ -224,11 +247,16 @@ class CatalogSession internal constructor(
     /** Decoded once per process; persistent storage supplies the cold-start copy. */
     private val manifests = ConcurrentHashMap<String, CatalogManifest>()
     private val routeMemory = RouteMemory()
+    /** How far the last attempt to reach each server got. Only failures are kept. */
+    private val attempts = ConcurrentHashMap<String, ConnectionAttempt>()
     /** A punch attempt reads the shared signaling session's inbound messages,
      * so servers being loaded at the same time must take turns. */
     private val punchLock = Mutex()
     /** Which devices already have a [ReconnectingConnection] registered with [proxy] — see [connectionFor]'s doc comment on why that registration must happen at most once per device, never repeated on a reconnect. */
     private val proxyRegisteredDevices = ConcurrentHashMap.newKeySet<String>()
+    /** Each server as a caller last named it. A device that moves between networks reaches the same
+     * server at another address, and a reconnect for the proxy must use the current one. */
+    private val latestDevices = ConcurrentHashMap<String, SwarmDevice>()
 
     /**
      * Set once a signaling session is available (typically right after
@@ -293,12 +321,34 @@ class CatalogSession internal constructor(
         routeMemory.record(deviceId, ConnectionRoute.DIRECT)
     }
 
+    /** What the last failed attempt to reach this server found out, or null if it was reached. */
+    fun lastAttempt(deviceId: String): ConnectionAttempt? = attempts[deviceId]
+
+    /** How this session last reached a server, or null if it hasn't. */
+    fun route(deviceId: String): ConnectionRoute? =
+        routeMemory.preferred(deviceId)?.takeIf { connections.containsKey(deviceId) }
+
+    /**
+     * Close every connection because the network they were made on is gone.
+     * Each server is dialed again, trying the direct route first, the next
+     * time something needs it.
+     */
+    fun dropConnections() {
+        for ((deviceId, connection) in connections.entries.toList()) {
+            routeMemory.forget(deviceId)
+            evictConnection(deviceId, connection)
+        }
+        attempts.clear()
+    }
+
     /** Close this TV's connection to one server. Every other server is unaffected. */
     fun disconnect(deviceId: String) {
         connections.remove(deviceId)?.let(::closeConnection)
         disconnectedDevices.remove(deviceId)
         connectionLocks.remove(deviceId)
+        attempts.remove(deviceId)
         routeMemory.forget(deviceId)
+        latestDevices.remove(deviceId)
         if (proxyRegisteredDevices.remove(deviceId)) proxy.unregister(deviceId)
     }
 
@@ -681,6 +731,7 @@ class CatalogSession internal constructor(
             if (connection != null) {
                 val fetch = fetchCurrentManifest(device.deviceId, connection, cached)
                 manifest = fetch.getOrNull()
+                if (manifest != null) attempts.remove(device.deviceId)
                 failure = fetch.exceptionOrNull() ?: failure
             }
         }
@@ -712,6 +763,7 @@ class CatalogSession internal constructor(
             }
             result
         }.getOrElse { return ChangePoll() }
+        attempts.remove(device.deviceId)
 
         if (outcome.unsupported) return ChangePoll(supported = false)
         val delta = outcome.manifest ?: return ChangePoll()
@@ -786,7 +838,10 @@ class CatalogSession internal constructor(
                 response.body.readBytes()
                 response.header.status == 200
             }.getOrDefault(false)
-            if (reachable) return true
+            if (reachable) {
+                attempts.remove(device.deviceId)
+                return true
+            }
             evictConnection(device.deviceId, connection)
         }
         return false
@@ -811,17 +866,23 @@ class CatalogSession internal constructor(
         }
 
     private suspend fun connectionForLocked(device: SwarmDevice, clientCertificate: X509Certificate, clientKey: PrivateKey): PeerConnection? {
+        latestDevices[device.deviceId] = device
         connections[device.deviceId]?.let { return it }
 
         // Failures here fail open (device just ends up in Result.unreachable)
         // by design, but that previously made a real bug — a NoSuchMethodError
         // from an API-33-only call — indistinguishable from an ordinary
         // network timeout. Logging beats a second silent-failure debugging session.
+        var attempt = ConnectionAttempt()
         suspend fun tryDirect(): PeerConnection? =
             runCatching { directConnector(device, clientCertificate, clientKey) }
-                .onFailure { it.printStackTrace() }
+                .onFailure {
+                    if (it is PeerQuicError.Refused) attempt = attempt.copy(refusedByServer = true)
+                    it.printStackTrace()
+                }
                 .getOrNull()
         suspend fun tryPunch(): PeerConnection? = punchLock.withLock {
+            attempt = attempt.copy(signalingAvailable = punchFallback != null)
             punchFallback?.let { fallback ->
                 // Whatever an earlier attempt left behind (an error frame about
                 // another server, say) must not decide this one.
@@ -836,8 +897,9 @@ class CatalogSession internal constructor(
                         clientCertificate = clientCertificate,
                         clientKey = clientKey,
                         expectedFingerprint = device.certFingerprint,
+                        onStep = { step -> attempt = attempt.after(step) },
                     )
-                }.getOrNull()
+                }.onFailure { attempt = attempt.after(it) }.getOrNull()
             }
         }
 
@@ -850,7 +912,10 @@ class CatalogSession internal constructor(
             tryPunch()?.let { it to ConnectionRoute.PUNCH } ?: (tryDirect()?.let { it to ConnectionRoute.DIRECT })
         } else {
             tryDirect()?.let { it to ConnectionRoute.DIRECT } ?: (tryPunch()?.let { it to ConnectionRoute.PUNCH })
-        } ?: return null
+        } ?: run {
+            attempts[device.deviceId] = attempt
+            return null
+        }
 
         routeMemory.record(device.deviceId, route)
         connections[device.deviceId] = connection
@@ -874,6 +939,7 @@ class CatalogSession internal constructor(
         clientCertificate: X509Certificate,
         clientKey: PrivateKey,
     ) {
+        latestDevices[device.deviceId] = device
         if (proxyRegisteredDevices.add(device.deviceId)) {
             proxy.register(device.deviceId, ReconnectingConnection(device, clientCertificate, clientKey))
         }
@@ -917,7 +983,7 @@ class CatalogSession internal constructor(
          * loopback proxy already contains as a recoverable 503.
          */
         private fun connectionForBlocking(): PeerConnection? = try {
-            runBlocking { connectionFor(device, clientCertificate, clientKey) }
+            runBlocking { connectionFor(latestDevices[device.deviceId] ?: device, clientCertificate, clientKey) }
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw IOException("server reconnect interrupted", error)
@@ -1105,6 +1171,7 @@ class CatalogSession internal constructor(
      * already have installed a healthy replacement for this server. */
     private fun evictConnection(serverId: String, failed: PeerConnection) {
         if (connections.remove(serverId, failed)) disconnectedDevices.add(serverId)
+        if (failed.refused) attempts[serverId] = ConnectionAttempt(refusedByServer = true)
         closeConnection(failed)
     }
 
@@ -1130,6 +1197,7 @@ class CatalogSession internal constructor(
         connections.values.forEach(::closeConnection)
         connections.clear()
         disconnectedDevices.clear()
+        attempts.clear()
         connectionLocks.clear()
         manifests.clear()
     }

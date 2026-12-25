@@ -51,6 +51,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import tech.kwik.core.ConnectionListener
+import tech.kwik.core.ConnectionTerminatedEvent
 import tech.kwik.core.DatagramSocketFactory
 import tech.kwik.core.QuicClientConnection
 import tech.kwik.core.QuicStream
@@ -161,10 +163,27 @@ sealed class PeerQuicError(message: String) : IOException(message) {
     data object NoServerCertificate : PeerQuicError("server presented no certificate")
     data class FingerprintMismatch(val expected: String, val actual: String) :
         PeerQuicError("server certificate fingerprint mismatch: expected $expected, got $actual")
+    data object Refused : PeerQuicError("the server does not accept this device's certificate")
     data object TruncatedHeader : PeerQuicError("connection closed before a full response header line was read")
     data object HeaderTooLong : PeerQuicError("response header line exceeded $MAX_HEADER_LINE_BYTES bytes")
     data class TruncatedBody(val gotBytes: Long, val expectedBytes: Long) :
         PeerQuicError("body truncated at $gotBytes/$expectedBytes bytes")
+}
+
+/** QUIC transport error codes 0x100-0x1ff carry a TLS alert (RFC 9001, section 4.8). */
+private val CRYPTO_ERRORS = 0x100L..0x1ffL
+
+/** Remembers whether the peer ended the connection with a TLS alert. */
+private class ConnectionEnding : ConnectionListener {
+    @Volatile
+    var refused = false
+        private set
+
+    override fun disconnected(event: ConnectionTerminatedEvent) {
+        if (event.closedByPeer() && event.hasTransportError() && event.transportErrorCode() in CRYPTO_ERRORS) {
+            refused = true
+        }
+    }
 }
 
 /** A response header plus a stream bounded to exactly `header.len` bytes. */
@@ -177,6 +196,9 @@ class PeerResponse(val header: PeerResponseHeader, val body: InputStream)
  * be tested against a fake, with no live QUIC connection required.
  */
 interface PeerConnection {
+    /** The peer ended this connection because it doesn't accept our certificate. */
+    val refused: Boolean get() = false
+
     fun request(
         path: String,
         range: ByteRange? = null,
@@ -187,7 +209,17 @@ interface PeerConnection {
     ): PeerResponse
 }
 
-class PeerQuicClient private constructor(private val connection: QuicClientConnection) : PeerConnection, AutoCloseable {
+class PeerQuicClient private constructor(
+    private val connection: QuicClientConnection,
+    private val ending: ConnectionEnding,
+) : PeerConnection, AutoCloseable {
+
+    /**
+     * With TLS 1.3 the client finishes its handshake before the server has
+     * looked at the client certificate. A server that then rejects it closes
+     * the connection with a TLS alert, so this is only known afterwards.
+     */
+    override val refused: Boolean get() = ending.refused
 
     companion object {
         /**
@@ -241,7 +273,13 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
                 builder.defaultStreamReceiveBufferSize(streamWindowBytes)
             }
             val connection = builder.build()
-            connection.connect()
+            val ending = ConnectionEnding()
+            connection.setConnectionListener(ending)
+            try {
+                connection.connect()
+            } catch (error: IOException) {
+                throw if (ending.refused) PeerQuicError.Refused else error
+            }
 
             val presented = connection.serverCertificateChain.firstOrNull()
             if (presented == null) {
@@ -253,7 +291,7 @@ class PeerQuicClient private constructor(private val connection: QuicClientConne
                 connection.close()
                 throw PeerQuicError.FingerprintMismatch(expected = expectedServerFingerprint, actual = actual)
             }
-            return PeerQuicClient(connection)
+            return PeerQuicClient(connection, ending)
         }
 
         private fun sha256Hex(bytes: ByteArray): String =

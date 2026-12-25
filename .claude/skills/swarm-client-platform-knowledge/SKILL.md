@@ -1,26 +1,30 @@
 ---
 name: swarm-client-platform-knowledge
-description: Use when building, changing, or reasoning about any SWARM TV client (clients/tv-android today, clients/tv-roku, or a future platform) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules that must hold on any 10-foot platform, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
+description: Use when building, changing, or reasoning about any SWARM client app (clients/tv-android, clients/tv-roku, the phone and tablet app in clients/mobile, or a future platform) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules for TV and touch screens, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
 ---
 
 # SWARM client platform knowledge
 
-SWARM ships one product experience across multiple TV platforms. This skill is the
+SWARM ships one product experience across TVs, phones and tablets. This skill is the
 portable spec that makes each new platform client faster to build than the last one — it
 captures what a client must *do* (features, protocol, UX contract, state model) separately
 from how any one platform happens to implement it. `clients/tv-android` (Fire TV, Kotlin +
 Compose for TV) is the original, most complete client and the source every reference file
 here was distilled from. `clients/tv-roku` (Roku, BrightScript + SceneGraph) is the second.
+`clients/mobile` (Android phones and tablets, Compose Multiplatform, laid out so iOS can
+share it) is the third. It reuses Fire TV's `:core` module and
+`clients/tv-android/android-shared`, so a change to either affects both apps: run both
+apps' tests.
 
 **This skill is a living document.** Every time a client platform teaches the project
 something new — a platform limitation, a workaround, an API quirk discovered the hard way,
 a UX rule that turned out to matter — update the relevant reference file here, not just the
-one client's own code comments. The whole point is that the *third* client (and the
-fourth) should never have to rediscover something the first two already learned.
+one client's own code comments. The whole point is that the next client should
+never have to rediscover something the earlier ones already learned.
 
 For the companion rule that changes here must be cross-checked against every client, see
-[[swarm-cross-client-parity]]. That skill owns the day-to-day "did I just make Fire TV and
-Roku diverge" discipline; this skill owns the reference material both skills point at.
+[[swarm-cross-client-parity]]. That skill owns the day-to-day "did I just make the clients
+diverge" discipline; this skill owns the reference material both skills point at.
 
 ## How to use this during a task
 
@@ -48,15 +52,15 @@ Roku diverge" discipline; this skill owns the reference material both skills poi
   contract: every endpoint, payload shape, status code, retry policy, and timeout a client
   must implement, independent of whether the transport underneath is QUIC or plain HTTPS.
 - **`references/ux-rules.md`** — the palette, focus/D-pad rules, loading/error/empty-state
-  conventions, and layout rules that must hold on any TV platform, generalized from
+  conventions, layout rules, and what changes on a touch screen, generalized from
   Fire TV's own `tv-client-ui-conventions` skill (that skill stays the authority for
   Compose-specific implementation detail; this file is the platform-neutral version of the
   same rules).
 - **`references/state-model.md`** — the "screens are states" navigation model, the
   fingerprint-vs-entry-key identity rules, watch-state/watchlist/like semantics, kid-mode
   enforcement, and the playback-session-reservation discipline every client must reproduce.
-- **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`** —
-  per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
+- **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`**,
+  **`references/platform-notes/android-mobile.md`** — per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
   constraints, workarounds, and lessons learned. Add a new file here for each future
   platform (Apple TV, Android TV/Google TV, LG webOS, Samsung Tizen, …).
 

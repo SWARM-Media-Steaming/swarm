@@ -120,6 +120,26 @@ fun sanitizeAndBoundRecentLogs(raw: String, maxChars: Int = MAX_RECENT_LOG_CHARS
     return "<older log output truncated>\n$firstCompleteLine"
 }
 
+private val LOOPBACK_URL = Regex("https?://(?:127\\.0\\.0\\.1|localhost)[^\\s\"']*")
+private val IPV4_ADDRESS = Regex("(?<![\\d.])\\d{1,3}(?:\\.\\d{1,3}){3}(?![\\d.])")
+private val IPV6_ADDRESS = Regex(
+    "(?<![\\w:])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|" +
+        "(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)(?![\\w:])",
+)
+
+/**
+ * Removes network addresses and tokens, including the loopback proxy's URLs,
+ * whose path carries this launch's secret. The last step before a report from
+ * a phone leaves the device, whatever part of the app wrote the text.
+ */
+fun redactForReport(text: String): String =
+    sanitizeAndBoundRecentLogs(
+        text.replace(LOOPBACK_URL, "<local playback address>")
+            .replace(IPV4_ADDRESS, "<address>")
+            .replace(IPV6_ADDRESS, "<address>"),
+        maxChars = Int.MAX_VALUE,
+    )
+
 fun StringBuilder.field(name: String, value: Any) {
     append(name)
     append('=')

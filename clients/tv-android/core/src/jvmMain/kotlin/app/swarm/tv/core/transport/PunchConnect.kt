@@ -36,6 +36,9 @@ sealed class PunchConnectError(message: String) : Exception(message) {
     data object NoCandidates : PunchConnectError("no usable candidates to punch toward")
 }
 
+/** What a punch attempt learns on the way, for explaining one that fails. */
+enum class PunchStep { REFLECTOR_ANSWERED, REFLECTOR_SILENT, OFFER_ANSWERED }
+
 /**
  * The "I" (initiator) role: offers, waits for an answer pinned to
  * [expectedFingerprint], punches to the answered candidates, confirms
@@ -52,17 +55,21 @@ suspend fun initiatePunchConnection(
     clientCertificate: X509Certificate,
     clientKey: PrivateKey,
     expectedFingerprint: String,
+    onStep: (PunchStep) -> Unit = {},
 ): PeerQuicClient {
     val socket = DatagramSocket(0)
     val punchId = randomPunchId()
     var succeeded = false
     try {
         val candidates = gatherCandidates(socket, reflectorAddr)
+        val reflected = candidates.any { it.kind == CandidateKind.REFLEXIVE }
+        onStep(if (reflected) PunchStep.REFLECTOR_ANSWERED else PunchStep.REFLECTOR_SILENT)
         signaling.sendSignal(peerDeviceId, SignalPayload.Offer(punchId, candidates, ownFingerprint))
 
         val answer = awaitSignalPayload(signalRx, peerDeviceId, ANSWER_TIMEOUT_MS, PunchConnectError.AnswerTimeout) { payload ->
             (payload as? SignalPayload.Answer)?.takeIf { it.punchId == punchId }
         }
+        onStep(PunchStep.OFFER_ANSWERED)
         if (answer.certFingerprint != expectedFingerprint) {
             throw PunchConnectError.FingerprintMismatch(expectedFingerprint, answer.certFingerprint)
         }

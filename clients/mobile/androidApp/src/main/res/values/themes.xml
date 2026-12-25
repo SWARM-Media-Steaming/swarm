@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What shows for the moment before the first frame, and nothing else. -->
+<resources>
+    <color name="swarm_background">#101828</color>
+    <style name="Theme.Swarm" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/swarm_background</item>
+        <item name="android:colorBackground">@color/swarm_background</item>
+    </style>
+</resources>

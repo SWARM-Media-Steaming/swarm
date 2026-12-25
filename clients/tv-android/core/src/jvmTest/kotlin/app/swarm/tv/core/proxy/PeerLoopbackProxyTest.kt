@@ -71,6 +71,25 @@ class PeerLoopbackProxyTest {
     }
 
     @Test
+    fun `a proxy with a secret serves only URLs that carry it`() {
+        PeerLoopbackProxy.start(secret = "0a1b2c").use { guarded ->
+            guarded.register("server-1", FakePeerConnection { _, _, _ -> bodyResponse(200, "art".toByteArray()) })
+            val base = "http://127.0.0.1:${guarded.port}"
+            val cases = mapOf(
+                guarded.urlFor("server-1", "/art/key/poster?v=1") to 200,
+                "$base/server-1/art/key/poster?v=1" to 404,
+                "$base/0a1b2d/server-1/art/key/poster" to 404,
+                "$base/0a1b2c0/server-1/art/key/poster" to 404,
+                "$base/0a1b2c" to 404,
+                "$base/" to 404,
+            )
+            for ((url, status) in cases) {
+                http.newCall(Request.Builder().url(url).build()).execute().use { assertEquals(status, it.code, url) }
+            }
+        }
+    }
+
+    @Test
     fun `full body request returns 200 with correct headers and bytes`() {
         val payload = "hello swarm".toByteArray()
         val fake = FakePeerConnection { _, _, _ -> bodyResponse(200, payload, contentType = "video/x-matroska", etag = "fp123") }

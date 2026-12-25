@@ -76,6 +76,39 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 
+  # The phone and tablet app. Built and tested here, but not published: that
+  # happens by hand on Google Play.
+  test-mobile:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: clients/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          # As in test-android.
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test the app and its screens
+        run: ./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest
+      - name: Build a small media server to test against
+        run: cargo build --locked -p swarm-p2p --example test_peer
+      - name: Load a library and media from it
+        run: ./gradlew :core:interopTest --tests '*TestPeerInteropTest'
+        env:
+          SWARM_TEST_PEER: ${{ github.workspace }}/target/debug/examples/test_peer
+      - name: Compile the shared code for iPhone and iPad
+        run: ./gradlew :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64
+      - name: Build the App Bundle and check it for 16 KB page support
+        run: ./gradlew :androidApp:checkPageSize
+
   test-roku:
     runs-on: ubuntu-latest
     defaults:
@@ -119,7 +152,7 @@ jobs:
   # -------------------------------------------------------------- release ----
   # Nothing is published from main unless every test above passed.
   release:
-    needs: [test-rust, test-android, test-roku, test-desktop-portability]
+    needs: [test-rust, test-android, test-mobile, test-roku, test-desktop-portability]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -137,7 +170,7 @@ jobs:
   # assignee, labelled ci-failure). PR failures are the author's to fix and are
   # skipped.
   report-failure:
-    needs: [test-rust, test-android, test-roku, test-desktop-portability, release]
+    needs: [test-rust, test-android, test-mobile, test-roku, test-desktop-portability, release]
     if: failure() && github.run_attempt > 1 && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:

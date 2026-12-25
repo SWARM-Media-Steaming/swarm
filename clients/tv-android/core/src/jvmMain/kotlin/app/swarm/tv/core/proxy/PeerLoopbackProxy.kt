@@ -21,6 +21,11 @@
  * loopback round-trip is sub-millisecond, so per-request connection setup
  * isn't a real cost, and every real client (ExoPlayer included) copes fine
  * with non-persistent HTTP/1.1 connections.
+ *
+ * Other apps on the same device can reach 127.0.0.1 too. A caller that passes
+ * a secret to [PeerLoopbackProxy.start] gets URLs carrying it, and a request
+ * without it is answered 404 like any unknown path. The mobile app does this;
+ * the secret changes on every launch, so it must never be part of a cache key.
  */
 package app.swarm.tv.core.proxy
 
@@ -37,6 +42,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -48,6 +54,7 @@ private const val COPY_BUFFER_BYTES = 64 * 1024
 class PeerLoopbackProxy private constructor(
     private val serverSocket: ServerSocket,
     private val executor: ExecutorService,
+    private val secret: String?,
 ) : AutoCloseable {
     private val connections = ConcurrentHashMap<String, PeerConnection>()
     // HLS opens a fresh loopback request for every segment. Reuse one copy
@@ -58,7 +65,8 @@ class PeerLoopbackProxy private constructor(
     val port: Int get() = serverSocket.localPort
 
     companion object {
-        fun start(): PeerLoopbackProxy {
+        fun start(secret: String? = null): PeerLoopbackProxy {
+            require(secret == null || (secret.isNotEmpty() && secret.all { it in 'a'..'z' || it in '0'..'9' }))
             // Bind the literal IPv4 loopback, not InetAddress.getLoopbackAddress()
             // — on this project's real Fire TV hardware that resolved to the
             // IPv6 loopback (::1), a socket urlFor()'s hardcoded "127.0.0.1"
@@ -68,7 +76,7 @@ class PeerLoopbackProxy private constructor(
             val executor = Executors.newCachedThreadPool { runnable ->
                 Thread(runnable, "swarm-peer-proxy").apply { isDaemon = true }
             }
-            val proxy = PeerLoopbackProxy(serverSocket, executor)
+            val proxy = PeerLoopbackProxy(serverSocket, executor, secret)
             val acceptThread = Thread(proxy::acceptLoop, "swarm-peer-proxy-accept")
             acceptThread.isDaemon = true
             acceptThread.start()
@@ -88,7 +96,7 @@ class PeerLoopbackProxy private constructor(
 
     /** The URL to hand a media player for `peerPath` (e.g. `/media/<entryKey>`) on `serverId`. */
     fun urlFor(serverId: String, peerPath: String): String =
-        "http://127.0.0.1:$port/$serverId$peerPath"
+        "http://127.0.0.1:$port/${secret?.let { "$it/" }.orEmpty()}$serverId$peerPath"
 
     override fun close() {
         runCatching { serverSocket.close() }
@@ -135,13 +143,27 @@ class PeerLoopbackProxy private constructor(
         }
     }
 
+    /** The request target after the secret segment, or null if that segment is wrong. */
+    private fun withoutSecret(target: String): String? {
+        val expected = secret ?: return target
+        val end = target.indexOf('/', 1)
+        if (!target.startsWith("/") || end < 0) return null
+        val given = target.substring(1, end)
+        // Compares every byte, so the time taken says nothing about how close a guess was.
+        return target.substring(end).takeIf { MessageDigest.isEqual(given.toByteArray(), expected.toByteArray()) }
+    }
+
     private fun serve(requestLine: String, headers: Map<String, String>, output: OutputStream) {
         val parts = requestLine.split(' ')
         if (parts.size < 2 || parts[0] != "GET") {
             writeStatusOnly(output, 405, "Method Not Allowed")
             return
         }
-        val requestTarget = parts[1]
+        val requestTarget = withoutSecret(parts[1])
+        if (requestTarget == null) {
+            writeStatusOnly(output, 404, "Not Found")
+            return
+        }
         val fullPath = requestTarget.substringBefore('?')
         val query = requestTarget.substringAfter('?', missingDelimiterValue = "").takeIf { it.isNotEmpty() }
         val firstSlash = fullPath.indexOf('/', 1)

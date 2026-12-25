@@ -410,12 +410,13 @@
   </div>
 
   <div data-audience="engineer">
-    <h3>Three apps, three distribution models</h3>
+    <h3>The apps and where they run</h3>
     <table class="grid">
       <tr><th>App</th><th>Where it runs</th><th>Stack</th><th>Source</th></tr>
       <tr><td><strong>STUN server</strong></td><td>Hosted (Oracle Cloud free tier; Docker + Caddy on&nbsp;:443)</td><td>Rust, Axum, utoipa/Swagger, SQLite</td><td><code>apps/stun-server</code></td></tr>
       <tr><td><strong>Media server</strong></td><td>The user's macOS / Linux / Windows machine</td><td>Tauri (Rust core + web UI), FFmpeg/ffprobe runtime, whisper.cpp</td><td><code>apps/server</code></td></tr>
       <tr><td><strong>TV client</strong></td><td>Fire TV (first target), Amazon Appstore</td><td>Kotlin, Compose for TV, Media3/ExoPlayer, kwik (QUIC)</td><td><code>clients/tv-android</code></td></tr>
+      <tr><td><strong>Phone and tablet client</strong></td><td>Android phones and tablets (not published yet)</td><td>Kotlin Multiplatform, Compose Multiplatform, Media3/ExoPlayer, kwik (QUIC)</td><td><code>clients/mobile</code></td></tr>
     </table>
 
     <h3>Three planes</h3>
@@ -536,7 +537,8 @@ crates/swarm-media/        library scan/store/delta-sync, tags, ffprobe, scraper
 crates/swarm-stun-client/  device-side STUN registration + WSS session
 apps/stun-server/          the hosted rendezvous service
 apps/server/               Tauri desktop media server (owns ServerCore + web dashboard)
-clients/tv-android/        Fire TV client — Gradle multi-module (:core pure-JVM, :app Android)
+clients/tv-android/        Fire TV client — Gradle multi-module (:core shared Kotlin, :app Android)
+clients/mobile/            Android phone and tablet client, shares :core with Fire TV
 openapi/                   generated OpenAPI + generated Kotlin client (CI gate)
 deploy/stun-server/        Docker + Compose + Caddy for the hosted STUN server
 tests/integration/         docker-composed multi-node + simulated-NAT harness

@@ -1,6 +1,6 @@
 ---
 name: swarm-verify-before-commit
-description: Use before every commit in this repo (Rust workspace and/or the Kotlin tv-android client) - the verification sequence that's been run before each of this project's commits, catching real bugs every time it surfaced a first-try failure.
+description: Use before every commit in this repo (Rust workspace and/or the Kotlin Fire TV and phone/tablet clients) - the verification sequence that's been run before each of this project's commits, catching real bugs every time it surfaced a first-try failure.
 ---
 
 # Verifying a change before committing (Rust + Kotlin)
@@ -63,7 +63,8 @@ export ANDROID_HOME=~/Library/Android/sdk        # only needed for :app tasks
 
 1. `./gradlew :core:compileKotlin` first — fastest signal.
 2. `./gradlew :core:test` — the fast suite (no subprocess, no Rust
-   toolchain needed). Every fixture/unit test lives here.
+   toolchain needed). Every fixture/unit test lives here. To run only some,
+   use `:core:jvmTest --tests '*Name*'`.
 3. `./gradlew :core:interopTest` — only if you touched anything that talks
    to a real Rust process (signaling, reflector, punch, QUIC, `CatalogSession`).
    Needs the applicable release binary built first (see above). Legacy tests
@@ -89,6 +90,29 @@ export ANDROID_HOME=~/Library/Android/sdk        # only needed for :app tasks
    toolchain combination (AGP 8.7.3 / Kotlin 2.0.21,
    `IncompatibleClassChangeError` in stock lint detectors, unrelated to
    your code). `compileDebugKotlin`/`assembleDebug` are the real signal.
+
+Anything in `:core` or `android-shared` is also part of the phone and tablet app, which
+compiles it with a newer Kotlin and for iOS. Run the next section as well.
+
+## Phone and tablet changes (`clients/mobile`)
+
+Same `JAVA_HOME` and `ANDROID_HOME` as above, from `clients/mobile`:
+
+1. `./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest` — the shared rules,
+   and the real screens on fakes (Robolectric, no device needed).
+2. `./gradlew :shared:compileKotlinIosArm64` after any change to common code. It is what
+   catches a `java.*` or `android.*` call that slipped in.
+3. `./gradlew :androidApp:checkPageSize` after touching the manifest, a dependency or the
+   build. It builds the release App Bundle, which also runs release lint, and fails on a
+   native library Google Play would refuse.
+4. The real connection code, against a small Rust server:
+   ```bash
+   cargo build -p swarm-p2p --example test_peer   # from the repo root
+   cd clients/mobile && ./gradlew :core:interopTest --tests '*TestPeerInteropTest'
+   ```
+   Without the first command these tests skip. A skip proves nothing.
+
+If you changed `:core` or `android-shared`, also run the Fire TV steps above.
 
 ## Roku changes (`clients/tv-roku`)
 

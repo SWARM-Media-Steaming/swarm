@@ -130,7 +130,10 @@ Episodes that have a following episode show Up next when playback enters a credi
   *widening* one only fully reflects after the next full catalog resync, because the
   unfiltered manifest isn't retained once filtered. Reproduce this rather than "fixing" it
   silently on a new platform — if a platform fixes it, that's a real behavior change and
-  needs a parity decision, not an accidental one.
+  needs a parity decision, not an accidental one. **Decided for the phone and tablet app
+  (#709):** widening takes effect at once there. It keeps the unfiltered library in one
+  private field of `Library`, and every screen, search and queue is built from the filtered
+  view. The TV clients keep the behavior above until someone changes them on purpose.
 
 ## Playback session & negotiation discipline
 

@@ -15,6 +15,7 @@ import app.swarm.tv.core.signal.ReflectorResponse
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.Dispatchers
@@ -78,4 +79,20 @@ suspend fun reflexiveAddr(socket: DatagramSocket, reflectorAddr: InetSocketAddre
             throw ReflectorError.Decode(e.message ?: "malformed response")
         }
         InetSocketAddress(parsed.ip, parsed.port)
+    }
+
+/**
+ * The public port each of [ports] on [reflectorHost] sees for one socket of
+ * ours, skipping those that don't answer. More than one distinct value means
+ * the network picks a new mapping per destination.
+ */
+suspend fun observedPublicPorts(reflectorHost: InetAddress, ports: List<Int>): List<Int> =
+    DatagramSocket(0).use { socket ->
+        ports.distinct().mapNotNull { port ->
+            try {
+                reflexiveAddr(socket, InetSocketAddress(reflectorHost, port)).port
+            } catch (e: ReflectorError) {
+                null
+            }
+        }
     }

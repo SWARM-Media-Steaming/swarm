@@ -7,6 +7,7 @@ package app.swarm.tv.app.data
 
 import app.swarm.tv.core.rest.DeviceType
 import app.swarm.tv.core.rest.SwarmDevice
+import kotlinx.serialization.Serializable
 
 fun normalizeFingerprint(fingerprint: String): String = fingerprint.trim().lowercase()
 
@@ -14,6 +15,7 @@ fun SwarmDevice.isMediaServer(): Boolean =
     deviceType == DeviceType.SERVER || deviceType == DeviceType.BOTH
 
 /** A server, and the approved-device lists ([swarmIds]) that led this TV to it. */
+@Serializable
 data class RosterServer(val device: SwarmDevice, val swarmIds: Set<String>) {
     val fingerprint: String get() = normalizeFingerprint(device.certFingerprint)
 }

@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "adversarial-issue-734-move-twin-port"
+description = "Adversarial UAT for issue #734: after a move, the old computer can still find the new one running the server."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+axum = "0.8"
+serde_json = "1"
+swarm-media = { path = "../../../crates/swarm-media" }
+swarm-server = { path = "../../../apps/server", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+# Same as the repository workspace, so the shared build folder reuses the
+# workspace's already-built dependencies instead of rebuilding them.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

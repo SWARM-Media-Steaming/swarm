@@ -24,6 +24,11 @@ on fakes, on Robolectric and against a small Rust server. **It has not been run
 on a real phone or tablet yet**, so read "Complete" there as "built and covered
 by those tests". See [its platform notes](platform-notes/android-mobile.md).
 
+The iPhone and iPad app will get its own column when it exists. Its reference is the Android
+column, not Fire TV: it must match the Android app as closely as possible, and every
+difference needs a row in the deviation table with a reason iOS forces. See the
+[mobile parity rule](../../../rules/mobile-parity.md).
+
 ## Core connectivity
 
 | Feature | Fire TV | Roku | Android | Notes |

@@ -6,6 +6,10 @@ networking library, `crates/swarm-mobile`: the media server's own Rust connectio
 small C interface, built as `SwarmMobile.xcframework`. Start with that crate's README for the
 interface, error codes, build and App Store notes.
 
+**The Android phone and tablet app is the reference.** The iPhone and iPad app must match it as
+closely as possible, by using the same shared screens and rules. See the
+[mobile parity rule](../../../../rules/mobile-parity.md).
+
 ## Portable-concept ↔ platform-primitive map
 
 Only what the library settles. Fill in the rest when the app is started.

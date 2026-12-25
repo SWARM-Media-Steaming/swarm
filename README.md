@@ -48,6 +48,28 @@ The apps:
 | **TV client** (`clients/tv-android`) | Fire TV (first), Amazon Appstore | Kotlin, Compose for TV, Media3/ExoPlayer |
 | **Phone and tablet client** (`clients/mobile`) | Android phones and tablets (not published yet) | Kotlin Multiplatform, Compose Multiplatform, Media3/ExoPlayer |
 
+## TL;DR — put the SWARM app on your phone
+
+**Android** (phone or tablet). You need [Android Studio](https://developer.android.com/studio), JDK 17
+and a USB cable.
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. Then turn on
+   **USB debugging** under **Developer options**.
+2. Plug the phone into your computer and accept the prompt on the phone.
+3. Build and install the app:
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk" JAVA_HOME=/opt/homebrew/opt/openjdk@17
+   cd clients/mobile
+   ./gradlew :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
+   ```
+4. Open **SWARM** on the phone and pick your server, or tap **Get a code**. Enter the code it shows in
+   SWARM Server on your computer, under **My Devices → Approve a device**.
+
+**iPhone and iPad**: the app is not built yet ([#740](https://github.com/SWARM-Media-Steaming/swarm/issues/740)),
+so there is nothing to install. You can get your Mac ready now.
+
+Full steps, updates and fixes: [Install SWARM on a phone](docs/mobile-install/README.md).
+
 ## TL;DR — run the automated test suites
 
 Five scripts close the loop at different levels — from no-hardware backend

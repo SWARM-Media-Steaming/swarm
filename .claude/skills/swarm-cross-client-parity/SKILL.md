@@ -42,6 +42,13 @@ why)?":
 tablet app. Editing them changes both at once, which is usually what you want, but check
 the behavior and run the tests on both sides.
 
+**iPhone and Android phones are held to a stricter rule: they are one app.** The iPhone and
+iPad app must be as close as possible to the Android phone and tablet app, which is its
+reference. Between those two, outcome 1 below (ported together) is the default, usually by
+writing the change once in `clients/mobile/shared/src/commonMain`. A deviation needs a reason
+the platform forces, not a preference. The full rule is
+[mobile-parity.md](../../rules/mobile-parity.md).
+
 A change that is purely internal to one client's implementation (refactor with no
 observable behavior difference, a platform-specific performance fix, a dependency bump with
 no behavior change) does **not** require this check — but if you're unsure whether a change
@@ -80,7 +87,11 @@ prevent. Recording it is not optional busywork.
 
 - [ ] Did I identify every client this repo currently supports? (Check
       `clients/` — don't rely on memory; a new client can have been added since you last
-      looked. Today: Fire TV, Roku, and Android phones and tablets.)
+      looked. Today: Fire TV, Roku, and Android phones and tablets. The iPhone and iPad
+      app is next, from the same `clients/mobile` code.)
+- [ ] If this touched the phone and tablet app: is it in shared code, do both the Android
+      and the iPhone app have it, and is every difference between them forced by the
+      platform and recorded?
 - [ ] For each *other* client, which of the four outcomes applies to this change?
 - [ ] If "ported together" or "tracked as a gap": is `feature-inventory.md` updated in this
       same change?

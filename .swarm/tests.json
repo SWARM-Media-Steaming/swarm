@@ -4170,6 +4170,107 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_calls_in_order",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-calls-in-order",
+      "name": "Adversarial: issue #710 an app that opens signaling and then connects at once reaches the server",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_calls_in_order.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_abandoned_attempt",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-abandoned-attempt",
+      "name": "Adversarial: issue #710 the error of an abandoned connection attempt does not fail the next one",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_abandoned_attempt.rs",
+          "crates/swarm-mobile/src/signaling.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_closed_forwarded_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-closed-forwarded-port",
+      "name": "Adversarial: issue #710 a forwarded port that does not answer leaves time to punch",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_closed_forwarded_port.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

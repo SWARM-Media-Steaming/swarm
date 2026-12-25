@@ -1082,6 +1082,12 @@ pub struct Settings {
     /// below for the brand-new-install default, which deliberately differs.
     #[serde(default = "default_streaming_upload_budget_enabled")]
     pub streaming_upload_budget_enabled: bool,
+    /// Open the port devices away from home connect to on the home router.
+    #[serde(default = "default_router_port_automatic")]
+    pub router_port_automatic: bool,
+    /// The port number the user forwarded on the router by hand, if any.
+    #[serde(default)]
+    pub router_port_manual: Option<u16>,
     // Issue #598: the artwork disk cache is always on, so the old
     // `artwork_disk_cache_enabled` preference is gone. A settings.json that
     // still carries it (including `false`) loads fine; serde ignores the
@@ -1173,6 +1179,10 @@ fn default_local_credits_detection_enabled() -> bool {
     true
 }
 
+fn default_router_port_automatic() -> bool {
+    true
+}
+
 fn default_streaming_upload_budget_enabled() -> bool {
     true
 }
@@ -1222,6 +1232,8 @@ impl Default for Settings {
             tmdb_api_key: None,
             opensubtitles_api_key: None,
             streaming_upload_budget_enabled: false,
+            router_port_automatic: default_router_port_automatic(),
+            router_port_manual: None,
             local_transcription_enabled: false,
             local_credits_detection_enabled: default_local_credits_detection_enabled(),
             transcription_pause_while_streaming: true,
@@ -1327,6 +1339,7 @@ mod tests {
         .unwrap();
         let loaded = load(&dir);
         assert!(loaded.streaming_upload_budget_enabled);
+        assert!(loaded.router_port_automatic);
         assert!(!loaded.tour_seen, "an install from before the tour sees it once");
         assert!(!loaded.local_transcription_enabled);
         assert!(loaded.local_credits_detection_enabled);

@@ -258,6 +258,7 @@ impl Old {
                 }],
                 "tmdb_api_key": API_KEY,
                 "example_setting": 42,
+                "router_port_manual": 41000,
             })
             .to_string(),
         );
@@ -599,6 +600,8 @@ async fn a_fresh_computer_takes_over_as_the_same_server() {
         (&API_KEY.into(), &42.into())
     );
     assert!(!settings.contains(SHARE_PASSWORD) && !settings.contains("reconnect_url"));
+    // The router still sends that port to the old computer.
+    assert!(parsed.get("router_port_manual").is_none());
 
     // Same server: identity, paired devices, history, and paths that work here.
     let core = new.start(&mounted).await;

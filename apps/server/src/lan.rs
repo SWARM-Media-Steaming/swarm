@@ -54,11 +54,11 @@ pub struct LanPairingApproval {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LanPairingError {
-    #[error("No pending LAN TV uses that code, or the code has expired.")]
+    #[error("No pending LAN device uses that code, or the code has expired.")]
     InvalidCode,
-    #[error("More than one testing TV is waiting for code 00000000; use automated pairing or leave only one testing TV pending.")]
+    #[error("More than one testing device is waiting for code 00000000; use automated pairing or leave only one testing device pending.")]
     AmbiguousTestingCode,
-    #[error("Could not save the LAN TV approval: {0}")]
+    #[error("Could not save the LAN device approval: {0}")]
     Database(#[from] sqlx::Error),
 }
 
@@ -521,6 +521,9 @@ fn advertise(params: AdvertiseParams) -> Option<Advertisement> {
     let daemon = ServiceDaemon::new()
         .map_err(|err| tracing::warn!(%err, "could not start mDNS advertiser"))
         .ok()?;
+    // Unit tests must not announce fixture servers on the developer's network.
+    #[cfg(test)]
+    daemon.disable_interface(mdns_sd::IfKind::All).ok()?;
     let info = build_service_info(&params, swarm_p2p::local_addr::detect_local_ipv4())
         .map_err(|err| tracing::warn!(%err, "could not build mDNS advertisement"))
         .ok()?;
@@ -619,9 +622,9 @@ fn multicast_loopback_check() {
         tracing::warn!(
             %error,
             lan = %lan_v4,
-            "mDNS multicast probe did not loop back: TVs on this network likely cannot see this \
+            "mDNS multicast probe did not loop back: devices on this network likely cannot see this \
              server's announcements. A full-tunnel VPN capturing multicast (224.0.0.251) is the \
-             usual cause — entering the server's IP on the TV still works."
+             usual cause — entering the server's IP on the device still works."
         );
     }
 }
@@ -994,6 +997,52 @@ mod tests {
             http_media_port: 8546,
             http_media_tls_port: Some(8547),
         }
+    }
+
+    /// The supervisor's periodic re-announce (#461) and the stopped state,
+    /// on a real running service. Seeing the record from another device needs
+    /// a network that carries multicast, so that is not asserted here.
+    #[tokio::test]
+    async fn only_a_running_lan_server_is_announced_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "swarm-lan-announce-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(StateDb::open(&dir).await.unwrap());
+        for (label, peer_addr, advertised) in [
+            ("reachable from the LAN", "0.0.0.0:0", true),
+            ("loopback only", "127.0.0.1:0", false),
+        ] {
+            let (_serving, serving) = tokio::sync::watch::channel(true);
+            let service = LanService::start(
+                Claim {
+                    fingerprint: "cd".repeat(32),
+                    claimed_at_ms: 0,
+                },
+                peer_addr.parse().unwrap(),
+                AllowedPeers::new(),
+                Arc::clone(&db),
+                8546,
+                None,
+                serving,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(service.reannounce().is_some(), advertised, "{label}: idle");
+            service.suspend();
+            assert!(service.reannounce().is_none(), "{label}: stopped");
+            service.resume();
+            assert_eq!(
+                service.reannounce().is_some(),
+                advertised,
+                "{label}: resumed"
+            );
+        }
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

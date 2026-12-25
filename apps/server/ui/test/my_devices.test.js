@@ -22,6 +22,7 @@ let devices = [
   { id: "http:cc", name: "Den Roku", approvals: ["http"], online: false, last_seen_at: null, last_connected_at: 1700000000 },
 ];
 const removed = [];
+let pendingPlatform = "";
 
 function invokeStub(command, args) {
   switch (command) {
@@ -54,6 +55,11 @@ function invokeStub(command, args) {
       removed.push(args.id);
       devices = devices.filter((d) => d.id !== args.id);
       return null;
+    case "approve_lan_pairing":
+    case "approve_http_media_pairing":
+      throw "no such local code";
+    case "lookup_tv_activation":
+      return { activation_id: "act", device_name: "Pocket", platform: pendingPlatform, expires_at: "2026-01-02T03:04:05Z" };
     case "notification_count":
     case "client_error_count":
       return 0;
@@ -130,6 +136,28 @@ async function main() {
   await tick();
   expect(list().textContent.includes("Den Roku"), "A failed removal must leave the device listed.");
   expect([...document.querySelectorAll(".toast-message")].some((el) => el.textContent.includes("can't be reached")), "Expected a failed removal to say why.");
+
+  // The kind of device asking to be approved, in words; anything unknown is
+  // shown as it came, as text.
+  const kinds = [
+    ["android", "Android phone or tablet"],
+    ["ios", "iPhone or iPad"],
+    ["android-tv", "Fire TV"],
+    ["firetv-api25", "Fire TV"],
+    ["roku", "Roku"],
+    ["constructor", "constructor"],
+    ['<img id="injected" src=x>', '<img id="injected" src=x>'],
+  ];
+  for (const [platform, shown] of kinds) {
+    pendingPlatform = platform;
+    document.getElementById("approveTvCode").value = "12345678";
+    document.getElementById("approveTvBtn").click();
+    await tick();
+    const card = document.getElementById("approveTvStatus");
+    const line = card.querySelector(".muted")?.textContent || "";
+    expect(line.startsWith(`${shown} · `), `Platform ${platform}: expected "${shown}", got "${line}".`);
+    expect(!card.querySelector("#injected"), "A pending device's platform was parsed as HTML.");
+  }
 
   serviceReachable = false;
   devices = [];

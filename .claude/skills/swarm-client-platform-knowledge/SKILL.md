@@ -1,6 +1,6 @@
 ---
 name: swarm-client-platform-knowledge
-description: Use when building, changing, or reasoning about any SWARM client app (clients/tv-android, clients/tv-roku, the phone and tablet app in clients/mobile, or a future platform) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules for TV and touch screens, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
+description: Use when building, changing, or reasoning about any SWARM client app (clients/tv-android, clients/tv-roku, the phone and tablet app in clients/mobile, or a future platform such as the iPhone and iPad app that crates/swarm-mobile is for) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules for TV and touch screens, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
 ---
 
 # SWARM client platform knowledge
@@ -60,7 +60,9 @@ diverge" discipline; this skill owns the reference material both skills point at
   fingerprint-vs-entry-key identity rules, watch-state/watchlist/like semantics, kid-mode
   enforcement, and the playback-session-reservation discipline every client must reproduce.
 - **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`**,
-  **`references/platform-notes/android-mobile.md`** — per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
+  **`references/platform-notes/android-mobile.md`**,
+  **`references/platform-notes/ios.md`** (only its networking library exists so far) —
+  per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
   constraints, workarounds, and lessons learned. Add a new file here for each future
   platform (Apple TV, Android TV/Google TV, LG webOS, Samsung Tizen, …).
 

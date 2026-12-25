@@ -62,23 +62,21 @@ impl ApprovalWatch {
         Self { allowed, changed }
     }
 
-    /// Resolves once the device behind `connection` is no longer approved.
-    /// Never resolves for a connection admitted by a short-lived testing
-    /// grant, which governs admission only.
+    /// Resolves once the device behind `connection` is not approved, at once
+    /// if it already is not: TLS looked at the allowed set part-way through the
+    /// handshake, and the device may have been removed since. A connection
+    /// admitted by a short-lived testing grant is not watched afterwards, as
+    /// the grant governs admission only.
     pub(crate) async fn withdrawn(mut self, connection: &quinn::Connection) {
-        let fingerprint = swarm_p2p::endpoint::peer_fingerprint(connection)
-            .filter(|fingerprint| self.allowed.is_approved(fingerprint));
-        if let Some(fingerprint) = fingerprint {
-            if !self.allowed.contains(&fingerprint) {
-                return;
-            }
-            while self.changed.changed().await.is_ok() {
-                if !self.allowed.contains(&fingerprint) {
-                    return;
-                }
+        let Some(fingerprint) = swarm_p2p::endpoint::peer_fingerprint(connection) else {
+            return;
+        };
+        let watched = self.allowed.is_approved(&fingerprint);
+        while self.allowed.contains(&fingerprint) {
+            if !watched || self.changed.changed().await.is_err() {
+                std::future::pending::<()>().await;
             }
         }
-        std::future::pending::<()>().await;
     }
 }
 
@@ -306,6 +304,33 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].name, "Attic TV");
         assert_eq!(left[0].approvals, [Approval::Network]);
+    }
+
+    #[tokio::test]
+    async fn a_device_removed_as_its_handshake_finished_is_not_served() {
+        let base = tempfile::tempdir().unwrap();
+        let server = ensure_identity(&base.path().join("server")).unwrap();
+        let tv = ensure_identity(&base.path().join("tv")).unwrap();
+        let allowed = AllowedPeers::new();
+        allowed.insert(&tv.fingerprint);
+        let listener =
+            swarm_p2p::endpoint::listen("127.0.0.1:0".parse().unwrap(), &server, allowed.clone())
+                .unwrap();
+        let (dialled, accepted) = tokio::join!(
+            swarm_p2p::endpoint::connect(listener.local_addr().unwrap(), &tv, &server.fingerprint),
+            async { listener.accept().await.unwrap().await.unwrap() },
+        );
+        let _dialled = dialled.unwrap();
+
+        // Removed after TLS let it in and before anything watched it.
+        allowed.revoke(&tv.fingerprint);
+        let (_changes, changed) = watch::channel(0);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ApprovalWatch::new(allowed, changed).withdrawn(&accepted),
+        )
+        .await
+        .expect("the connection is to be closed");
     }
 
     #[tokio::test]

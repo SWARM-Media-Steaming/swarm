@@ -72,4 +72,5 @@ Publishing is done by hand. CI builds the App Bundle only to check it.
 
 Everything in `shared/src/commonMain` already compiles for iPhone and iPad. An iOS app
 needs an `iosMain` that implements `Platform` (connections over QUIC, discovery, Keychain,
-players), an app project, and CI on a Mac.
+players), an app project, and CI on a Mac. The connections are ready as a library:
+[`crates/swarm-mobile`](../../crates/swarm-mobile/README.md).

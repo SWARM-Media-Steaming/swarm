@@ -31,6 +31,7 @@ gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plu
 swarm-core = { workspace = true }
 swarm-p2p = { path = "../../crates/swarm-p2p" }
 swarm-media = { path = "../../crates/swarm-media" }
+swarm-connect = { path = "../../crates/swarm-connect" }
 swarm-stun-client = { path = "../../crates/swarm-stun-client" }
 serde = { workspace = true }
 serde_json = { workspace = true }

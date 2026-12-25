@@ -39,7 +39,7 @@ redacted.
 | Copied | Left behind |
 | --- | --- |
 | Library and state databases, as consistent snapshots | Movies, shows and music |
-| Settings, API keys, secrets, swarm link | Share passwords (removed even from a share address somebody typed one into) |
+| Settings, API keys, secrets, swarm link | Share passwords (removed even from a share address somebody typed one into), a router port forwarded by hand (the router still sends it to the old computer) |
 | Server certificate and key, HTTP certificate authority | The account sign-in; the destination keeps its own |
 | Artwork, Whisper models, downloaded subtitles | Logs, transcodes, migration leftovers |
 

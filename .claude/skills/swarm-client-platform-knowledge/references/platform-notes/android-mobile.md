@@ -20,8 +20,8 @@ battery use.
 | `clients/mobile/androidApp` | Activity, manifest, packaging | mobile |
 
 An iOS app adds an `iosMain` that implements `platform/Platform.kt`, and a transport: kwik
-is JVM only, so QUIC needs another library there. Everything in `commonMain` already
-compiles for iOS, and CI checks it.
+is JVM only, so QUIC comes from `crates/swarm-mobile` there (see [iOS](ios.md)).
+Everything in `commonMain` already compiles for iOS, and CI checks it.
 
 ## Portable-concept ↔ platform-primitive map
 

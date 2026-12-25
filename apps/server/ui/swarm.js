@@ -1,11 +1,11 @@
-// ---- My Devices tab: approving TVs, the approved list, remote access --------
+// ---- My Devices tab: approving devices, the approved list, remote access --------
 //
-// Each media server decides for itself which TVs may use it. Everything here
-// is about this server only: approving or removing a TV changes nothing on any
-// other server the TV uses. Codes are shown by the TV and typed in here; this
+// Each media server decides for itself which devices may use it. Everything here
+// is about this server only: approving or removing a device changes nothing on any
+// other server the device uses. Codes are shown by the device and typed in here; this
 // app never creates one.
 
-// "SWARM" also reaches a TV at home, so it covers "Home network".
+// "SWARM" also reaches a device at home, so it covers "Home network".
 function deviceReach(device) {
   return device.approvals.includes("swarm") ? "Anywhere" : "Home network";
 }
@@ -17,6 +17,17 @@ function deviceLastSeen(device) {
   ];
   const latest = Math.max(...times.filter(Number.isFinite), 0);
   return latest ? new Date(latest).toLocaleString() : "Not yet";
+}
+
+// The kind of device asking to be approved, in words. A value this app does not
+// know is shown as it came; the caller escapes it.
+function deviceTypeName(platform) {
+  const value = String(platform || "");
+  if (value === "android") return "Android phone or tablet";
+  if (value === "ios") return "iPhone or iPad";
+  if (value === "android-tv" || value.startsWith("firetv")) return "Fire TV";
+  if (value === "roku") return "Roku";
+  return value;
 }
 
 let myDevicesRequest = 0;
@@ -46,7 +57,7 @@ async function loadMyDevices() {
       <td>${esc(deviceLastSeen(device))}</td>
       <td><button class="danger-button compact" data-remove-device="${index}" aria-label="Remove ${esc(device.name)}"><i class="bi bi-x-lg"></i>Remove</button></td>
     </tr>`).join("")}</tbody>
-  </table>` : `${note}<p class="muted">No devices yet. Approve a TV above to add it.</p>`;
+  </table>` : `${note}<p class="muted">No devices yet. Approve a device above to add it.</p>`;
   list.querySelectorAll("[data-remove-device]").forEach(btn => {
     btn.addEventListener("click", () => removeMyDevice(devices[Number(btn.dataset.removeDevice)], btn));
   });
@@ -73,7 +84,7 @@ document.getElementById("refreshMyDevicesBtn").addEventListener("click", async (
   await loadMyDevices();
 });
 
-// Approve TV is a single code box for every pairing path: LAN pairing and
+// Approving a device is a single code box for every pairing path: LAN pairing and
 // plain-HTTP pairing are both fast, fully local checks (no network round
 // trip), so they're tried first and only fall through to the SWARM
 // activation lookup (which hits the STUN service) if the code isn't a
@@ -84,13 +95,13 @@ document.getElementById("approveTvBtn").addEventListener("click", async () => {
   const code = input.value.replace(/\D/g, "");
   const status = document.getElementById("approveTvStatus");
   if (code.length !== 8) {
-    showToast("Enter the 8-digit code shown on the TV.", "error");
+    showToast("Enter the 8-digit code shown on your device.", "error");
     return;
   }
   try {
     const pairing = await invoke("approve_lan_pairing", { code });
     input.value = "";
-    showToast(`${pairing.name} was approved. The TV will connect automatically.`, "success");
+    showToast(`${pairing.name} was approved. It will connect automatically.`, "success");
     await loadMyDevices();
     return;
   } catch (_lanErr) {
@@ -110,8 +121,8 @@ document.getElementById("approveTvBtn").addEventListener("click", async () => {
     status.classList.remove("d-none");
     status.innerHTML = `<div class="note">
       <strong>${esc(pending.device_name)}</strong><br>
-      <span class="muted">${esc(pending.platform)} · expires ${esc(new Date(pending.expires_at).toLocaleTimeString())}</span>
-      <button id="confirmTvBtn" class="primary-button confirm-tv-button"><i class="bi bi-check-lg"></i>Approve this TV</button>
+      <span class="muted">${esc(deviceTypeName(pending.platform))} · expires ${esc(new Date(pending.expires_at).toLocaleTimeString())}</span>
+      <button id="confirmTvBtn" class="primary-button confirm-tv-button"><i class="bi bi-check-lg"></i>Approve this device</button>
     </div>`;
     document.getElementById("confirmTvBtn").addEventListener("click", async () => {
       try {
@@ -131,7 +142,7 @@ document.getElementById("approveTvBtn").addEventListener("click", async () => {
 
 // ---- Remote access status --------------------------------------------------
 //
-// The server keeps a link to the SWARM service so TVs paired through SWARM can
+// The server keeps a link to the SWARM service so devices paired through SWARM can
 // reach it from outside the home network. The backend retries that link on its
 // own; this only decides what to tell the person, and the rule is: say nothing
 // unless something they use is affected. A LAN-only server, or one with a
@@ -185,7 +196,7 @@ function swarmLinkStatusHtml(status) {
   if (status.state === "unreachable" && status.needs_attention) {
     return `<div class="link-status link-status-warn">
       <strong><i class="bi bi-exclamation-triangle-fill"></i>Remote access is offline</strong>
-      <p>${esc(joinNames(dependents))} can't connect from outside your network until it's back. TVs at home still work. This keeps retrying on its own.</p>
+      <p>${esc(joinNames(dependents))} can't connect from outside your network until it's back. Devices at home still work. This keeps retrying on its own.</p>
       <div class="row action-row">
         <button id="retrySwarmLinkBtn" class="primary-button compact"><i class="bi bi-arrow-repeat"></i>Try again now</button>
       </div>
@@ -234,6 +245,7 @@ async function refreshPlatformAccountStatus() {
 
 async function refreshSwarmLinkStatus() {
   void refreshPlatformAccountStatus();
+  void refreshRouterPortStatus();
   let status;
   try {
     status = await invoke("get_swarm_link_status");
@@ -297,9 +309,92 @@ async function refreshSwarmLinkStatus() {
   lastSwarmLinkState = state;
 }
 
+// ---- Home router port ------------------------------------------------------
+//
+// Whether the home router lets devices in from outside. Only ever this one
+// line: no toast or badge, because the server keeps trying by itself and most
+// devices connect without it.
+
+const ROUTER_PORT_STATUS = {
+  checking: { icon: "bi-arrow-repeat", text: "Checking your router…" },
+  working: { icon: "bi-check-circle-fill", text: "Your router is set up. Devices can connect directly." },
+  unsupported: { icon: "bi-exclamation-triangle", text: "Your router doesn't allow automatic setup. Some mobile networks may not be able to connect.", help: true },
+  blocked: { icon: "bi-exclamation-triangle", text: "Your internet provider or a second router is blocking direct connections. Some mobile networks may not be able to connect.", help: true },
+  off: { icon: "bi-info-circle", text: "Automatic router setup is off." },
+};
+
+let routerPortNumber = 8543;
+let lastRouterPortState = null;
+
+async function refreshRouterPortStatus() {
+  let status;
+  try {
+    status = await invoke("get_router_port_status");
+  } catch {
+    return; // Background poll, like the link status above.
+  }
+  if (status && status.port) routerPortNumber = status.port;
+  const state = status && status.state;
+  if (state === lastRouterPortState) return; // Keeps a focused help link in place.
+  lastRouterPortState = state;
+  // Without remote access there is nothing to report ("unused").
+  const line = ROUTER_PORT_STATUS[state];
+  const box = document.getElementById("routerPortStatus");
+  box.classList.toggle("d-none", !line);
+  box.innerHTML = line
+    ? `<i class="bi ${line.icon}"></i> ${esc(line.text)}${line.help ? ` <button type="button" class="text-button" data-info="router-port-by-hand">Open the port yourself</button>` : ""}`
+    : "";
+}
+
+async function loadRouterPortSettings() {
+  try {
+    const settings = await invoke("get_settings");
+    document.getElementById("routerPortCheck").checked = settings.router_port_automatic;
+    document.getElementById("routerPortManualInput").value = settings.router_port_manual ?? "";
+  } catch (err) {
+    showToast(String(err), "error");
+  }
+}
+
+document.getElementById("routerPortCheck").addEventListener("change", async (event) => {
+  const check = event.currentTarget;
+  const enabled = check.checked;
+  check.disabled = true;
+  try {
+    await invoke("set_router_port_automatic", { enabled });
+    await refreshRouterPortStatus();
+  } catch (err) {
+    check.checked = !enabled;
+    showToast(String(err), "error");
+  } finally {
+    check.disabled = false;
+  }
+});
+
+document.getElementById("saveRouterPortManualBtn").addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  const text = document.getElementById("routerPortManualInput").value.trim();
+  const port = text === "" ? null : Number(text);
+  if (port !== null && !(/^\d+$/.test(text) && port >= 1 && port <= 65535)) {
+    showToast("Enter a port number from 1 to 65535.", "error");
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await invoke("set_router_port_manual", { port });
+    showToast(port === null ? "Port number cleared." : `Port ${port} saved.`, "success");
+    await refreshRouterPortStatus();
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 async function refreshSwarm() {
   await refreshSwarmLinkStatus();
   void loadMyDevices();
+  void loadRouterPortSettings();
   const content = document.getElementById("swarmContent");
   let link;
   try {

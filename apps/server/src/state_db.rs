@@ -118,6 +118,10 @@ impl StateDb {
                 name TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS blocked_device_notice (
+                fingerprint TEXT PRIMARY KEY,
+                noted_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS managed_swarm_identity (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 base_url TEXT NOT NULL,
@@ -149,6 +153,24 @@ impl StateDb {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Whether the user may be told now that this device could not connect.
+    /// True at most once a day for each device, also across restarts.
+    pub async fn claim_blocked_notice(&self, fingerprint: &str) -> sqlx::Result<bool> {
+        const DAY: i64 = 24 * 60 * 60;
+        // A time in the future means the clock was set back since.
+        let claimed = sqlx::query(
+            "INSERT INTO blocked_device_notice (fingerprint, noted_at) VALUES (?, ?) \
+             ON CONFLICT(fingerprint) DO UPDATE SET noted_at = excluded.noted_at \
+             WHERE noted_at <= excluded.noted_at - ? OR noted_at > excluded.noted_at",
+        )
+        .bind(fingerprint)
+        .bind(now())
+        .bind(DAY)
+        .execute(&self.pool)
+        .await?;
+        Ok(claimed.rows_affected() > 0)
     }
 
     /// Record that an HTTP-paired device just made a request, and what it
@@ -183,7 +205,7 @@ impl StateDb {
                 client_key: key("quic", &fp),
                 name,
                 transport: "quic".into(),
-                platform: "SWARM TV app".into(),
+                platform: "SWARM app".into(),
                 paired_at,
                 last_seen_at,
             })

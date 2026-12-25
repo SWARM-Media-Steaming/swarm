@@ -91,7 +91,7 @@ backend change.
 
 1. Each media server keeps its own list of approved devices (a **swarm** in the code). Servers are independent of one another; a TV can use several and shows them as one library.
 2. The TV shows an 8-digit code and the server's owner approves it. The TV registers — submitting its metadata and its self-signed certificate fingerprint — and receives an access token (stored encrypted on-device).
-3. A server and its approved devices find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. No relay exists; media flows only device-to-device.
+3. A server and its approved devices find each other via STUN presence, exchange hole-punch candidates over WSS signaling, punch, and connect **directly** over QUIC with mutually pinned certificates. The server can also open one port on the home router (on by default, with a switch under Remote access) so devices can connect without punching. No relay exists; media flows only device-to-device.
 
 On the same LAN, STUN is optional: the media server advertises itself over mDNS, the TV client lists it automatically, and a short-lived six-digit code establishes certificate trust the first time. Later LAN connections reuse that persisted trust and go directly over QUIC.
 4. Clients merge the catalogs of every server that approved them (keyed on content fingerprints, so the same file on two servers is one entry with two sources) and pick the best source at play time. Direct play when the client can decode the file; otherwise the server transcodes to HLS with an adaptive bitrate ladder.
@@ -102,9 +102,11 @@ Full protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md). Whole-system, audience-swit
 
 ```
 crates/swarm-core/         shared contracts (REST/WSS/peer), fingerprint, entry keys — no I/O
-crates/swarm-p2p/          QUIC + pinning, identity certs, reflector client, hole punch, UPnP, loopback proxy
+crates/swarm-p2p/          QUIC + pinning, identity certs, reflector client, hole punch, router port mapping (PCP, NAT-PMP, UPnP), loopback proxy
 crates/swarm-media/        library scan/store/delta-sync, tags, ffprobe, scrapers, HLS transcode
 crates/swarm-stun-client/  device-side STUN registration + WSS session
+crates/swarm-connect/      signaling + hole punch into one "connect to this device" flow, for server and iOS
+crates/swarm-mobile/       the connection code as an iOS library behind a C interface; see its own README
 apps/stun-server/          the hosted rendezvous service
 apps/server/               Tauri desktop media server
 clients/tv-android/        Fire TV client — Gradle multi-module (:core, :app); see its own README

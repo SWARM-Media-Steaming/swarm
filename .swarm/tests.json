@@ -3018,37 +3018,6 @@
       "command": [
         "node",
         "--test",
-        "--test-name-pattern=operator dashboard includes the platform",
-        "tests/adversarial/issue_583_portals.test.js"
-      ],
-      "disruptive": false,
-      "enabled": true,
-      "id": "adversarial-583-admin-device-platform",
-      "name": "Issue #583 operator dashboard shows TV device platform distribution",
-      "origin": "adversarial",
-      "requirements": {
-        "credentials": [],
-        "devices": [],
-        "executables": [
-          "node",
-          "cargo",
-          "npm",
-          "docker"
-        ],
-        "files": [
-          "tests/adversarial/issue_583_portals.test.js",
-          "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/package-lock.json"
-        ],
-        "mounts": [],
-        "servers": []
-      },
-      "timeoutSeconds": 1800
-    },
-    {
-      "command": [
-        "node",
-        "--test",
         "--test-name-pattern=operator dashboard reports peak connections",
         "tests/adversarial/issue_583_portals.test.js"
       ],
@@ -4433,6 +4402,383 @@
         "servers": []
       },
       "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_calls_in_order",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-calls-in-order",
+      "name": "Adversarial: issue #710 an app that opens signaling and then connects at once reaches the server",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_calls_in_order.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_abandoned_attempt",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-abandoned-attempt",
+      "name": "Adversarial: issue #710 the error of an abandoned connection attempt does not fail the next one",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_abandoned_attempt.rs",
+          "crates/swarm-mobile/src/signaling.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_closed_forwarded_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-closed-forwarded-port",
+      "name": "Adversarial: issue #710 a forwarded port that does not answer leaves time to punch",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_closed_forwarded_port.rs",
+          "crates/swarm-connect/src/lib.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_stopped_client",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-stopped-client",
+      "name": "Adversarial: issue #710 stopping a client cancels an attempt that waits for signaling",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_stopped_client.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/signaling.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+        "--test",
+        "taken_over_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-710-taken-over-port",
+      "name": "Adversarial security: issue #710 a proxy secret that another app was sent opens nothing",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.lock",
+          "tests/adversarial/security/issue_710_proxy_secret/tests/taken_over_port.rs",
+          "crates/swarm-p2p/src/proxy.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+        "--test",
+        "released_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-710-released-port",
+      "name": "Adversarial security: issue #710 a proxy secret opens nothing for an app that took the port and let go of it",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.lock",
+          "tests/adversarial/security/issue_710_proxy_secret/tests/released_port.rs",
+          "crates/swarm-p2p/src/proxy.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue-711/Cargo.toml",
+        "--test",
+        "router_mappings",
+        "--",
+        "--exact",
+        "the_port_closes_even_when_the_router_had_a_hiccup",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-711-port-closes-after-router-hiccup",
+      "name": "Adversarial: issue #711 the router port closes with the switch even after a failed renewal or lookup",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue-711/Cargo.toml",
+          "tests/adversarial/issue-711/Cargo.lock",
+          "tests/adversarial/issue-711/tests/router_mappings.rs",
+          "crates/swarm-p2p/tests/support/fake_router.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue-711/Cargo.toml",
+        "--test",
+        "router_mappings",
+        "--",
+        "--exact",
+        "a_permanent_rule_the_user_made_by_hand_survives",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-711-hand-made-rule-survives",
+      "name": "Adversarial: issue #711 a permanent router rule the user made by hand is never replaced or deleted",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue-711/Cargo.toml",
+          "tests/adversarial/issue-711/Cargo.lock",
+          "tests/adversarial/issue-711/tests/router_mappings.rs",
+          "crates/swarm-p2p/tests/support/fake_router.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_711_router_answers/Cargo.toml",
+        "--test",
+        "hostile_answers",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-711-hostile-router-answers",
+      "name": "Adversarial security: issue #711 a small hostile answer to the router search cannot use up the server's memory",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_711_router_answers/Cargo.toml",
+          "tests/adversarial/security/issue_711_router_answers/Cargo.lock",
+          "tests/adversarial/security/issue_711_router_answers/tests/hostile_answers.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_711_removed_device/Cargo.toml",
+        "--test",
+        "removed_device_return",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-711-removed-device-stays-out",
+      "name": "Adversarial security: issue #711 a device the owner removed cannot come back through the opened port with an old session",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_711_removed_device/Cargo.toml",
+          "tests/adversarial/security/issue_711_removed_device/Cargo.lock",
+          "tests/adversarial/security/issue_711_removed_device/tests/removed_device_return.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_712_platform_names.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-712-platform-names",
+      "name": "Adversarial: issue #712 phones, tablets and Fire TV named correctly on the account site, operator dashboard and statistics",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_712_platform_names.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/package-lock.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

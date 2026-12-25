@@ -7,14 +7,39 @@ const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { runInContext } = require('node:vm');
 // jsdom belongs to apps/server/ui/test, which a fresh checkout has not installed
-// yet. Install that locked dependency set on first use.
-const uiTests = require('node:path').resolve(__dirname, '../../apps/server/ui/test');
-const jsdomDir = require('node:path').join(uiTests, 'node_modules/jsdom');
-if (!require('node:fs').existsSync(require('node:path').join(jsdomDir, 'package.json'))) {
-  require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-    { cwd: uiTests, stdio: 'inherit' });
+// yet. Suites can start at the same moment, and `npm ci` run twice in one folder
+// corrupts it, so install into a private folder and rename the finished set into
+// place. The suites with this block must keep it the same.
+function loadJsdom() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const uiTests = path.resolve(__dirname, '../../apps/server/ui/test');
+  const modules = path.join(uiTests, 'node_modules');
+  const installed = () => fs.existsSync(path.join(modules, 'jsdom/package.json'));
+  if (!installed()) {
+    // Ignored by git through the `node_modules/` rule, even if a run is killed.
+    const parent = path.join(uiTests, 'node_modules.install/node_modules');
+    fs.mkdirSync(parent, { recursive: true });
+    const staging = fs.mkdtempSync(parent + path.sep);
+    try {
+      for (const file of ['package.json', 'package-lock.json']) {
+        fs.copyFileSync(path.join(uiTests, file), path.join(staging, file));
+      }
+      require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
+        { cwd: staging, stdio: 'inherit' });
+      try {
+        fs.renameSync(path.join(staging, 'node_modules'), modules);
+      } catch (error) {
+        // Another suite finished first; its set is the same locked one.
+        if (!['EEXIST', 'ENOTEMPTY'].includes(error.code) || !installed()) throw error;
+      }
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+  return require(path.join(modules, 'jsdom'));
 }
-const { JSDOM } = require(jsdomDir);
+const { JSDOM } = loadJsdom();
 
 const ui = path.resolve(__dirname, '../../apps/server/ui');
 const enabledStatus = { phase: 'analyzing', message: 'Finding end credits in Fixture Episode', analyzing: 1 };

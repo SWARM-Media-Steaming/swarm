@@ -32,7 +32,7 @@ const PROBE_TARGET: &str = "8.8.8.8:80";
 /// address on one of these is never what a LAN peer should dial.
 const TUNNEL_PREFIXES: &[&str] = &["utun", "tun", "tap", "ppp", "wg"];
 
-fn is_tunnel_interface(name: &str) -> bool {
+pub fn is_tunnel_interface(name: &str) -> bool {
     TUNNEL_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -88,6 +88,22 @@ pub fn detect_local_ipv4() -> IpAddr {
 /// self-reported connect metadata.
 pub fn detect_local_addr(port: u16) -> SocketAddr {
     SocketAddr::new(detect_local_ipv4(), port)
+}
+
+/// Whether `ip` can be reached from the internet at all. False for home
+/// addresses, for the `100.64.0.0/10` range an internet provider shares
+/// between customers, and for everything else that is never routed publicly.
+pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || a == 0
+        || a >= 240
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19)))
 }
 
 #[cfg(test)]

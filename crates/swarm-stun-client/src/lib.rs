@@ -8,16 +8,18 @@
 //!   with a permission-restricted file fallback).
 //! - [`machine_id`] — stable per-install identity submitted at registration.
 //!
-//! Planned (Phase 4 remainder): the actual hole-punch mechanics (reflector
-//! client, `PUNCH_MAGIC` exchange, UPnP) on top of `signaling`'s candidate
-//! relay, and capped-backoff reconnect matching the recovered
-//! `mux_client.py`'s shape.
+//! The first and third sit behind the default features `rest` and
+//! `token-store`, so a client that needs only signaling does not carry them.
+//! Hole punching on top of `signaling` is in `swarm-connect`.
 
+#[cfg(feature = "rest")]
 pub mod client;
 pub mod machine_id;
 pub mod signaling;
+#[cfg(feature = "token-store")]
 pub mod token_store;
 
+#[cfg(feature = "rest")]
 pub use client::{StunClient, StunClientError};
 /// Device-side 256-bit opaque value for managed swarm IDs and owner claims.
 pub fn random_token() -> String {
@@ -27,6 +29,7 @@ pub fn random_token() -> String {
     hex::encode(bytes)
 }
 pub use signaling::{KeepAlive, SignalingClient, SignalingError};
+#[cfg(feature = "token-store")]
 pub use token_store::{TokenStore, TokenStoreError};
 
 pub use swarm_core as core;

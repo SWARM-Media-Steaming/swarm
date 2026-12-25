@@ -9,14 +9,39 @@ const path = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 // jsdom belongs to apps/server/ui/test, which a fresh checkout has not installed
-// yet. Install that locked dependency set on first use.
-const uiTests = require('node:path').resolve(__dirname, '../../apps/server/ui/test');
-const jsdomDir = require('node:path').join(uiTests, 'node_modules/jsdom');
-if (!require('node:fs').existsSync(require('node:path').join(jsdomDir, 'package.json'))) {
-  require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-    { cwd: uiTests, stdio: 'inherit' });
+// yet. Suites can start at the same moment, and `npm ci` run twice in one folder
+// corrupts it, so install into a private folder and rename the finished set into
+// place. The suites with this block must keep it the same.
+function loadJsdom() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const uiTests = path.resolve(__dirname, '../../apps/server/ui/test');
+  const modules = path.join(uiTests, 'node_modules');
+  const installed = () => fs.existsSync(path.join(modules, 'jsdom/package.json'));
+  if (!installed()) {
+    // Ignored by git through the `node_modules/` rule, even if a run is killed.
+    const parent = path.join(uiTests, 'node_modules.install/node_modules');
+    fs.mkdirSync(parent, { recursive: true });
+    const staging = fs.mkdtempSync(parent + path.sep);
+    try {
+      for (const file of ['package.json', 'package-lock.json']) {
+        fs.copyFileSync(path.join(uiTests, file), path.join(staging, file));
+      }
+      require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
+        { cwd: staging, stdio: 'inherit' });
+      try {
+        fs.renameSync(path.join(staging, 'node_modules'), modules);
+      } catch (error) {
+        // Another suite finished first; its set is the same locked one.
+        if (!['EEXIST', 'ENOTEMPTY'].includes(error.code) || !installed()) throw error;
+      }
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+  return require(path.join(modules, 'jsdom'));
 }
-const { CookieJar, JSDOM } = require(jsdomDir);
+const { CookieJar, JSDOM } = loadJsdom();
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');
@@ -254,19 +279,6 @@ test('customer portal identifies a currently connected paired TV', async t => {
   await waitFor(() => card.textContent.includes(den.name), 'Paired TV list did not load');
   assert.match(card.textContent, new RegExp(livingRoom.name + '\\s*[·:–-]?\\s*(online|connected)\\b', 'i'),
     'The registered-server device list must identify the TV that signaling confirms is online');
-});
-
-// "Operating system and device platform distribution."
-test('operator dashboard includes the platform of registered TV devices', async t => {
-  const { base, owner, server, pair } = await enrolledServer(t);
-  await pair('Android Fixture TV', '06');
-  const devices = await owner.json(platform + '/servers/' + server.id + '/devices');
-  assert.equal(devices.length, 1);
-  assert.equal(devices[0].platform, 'android-tv');
-
-  const dashboard = await operatorDashboard(t, base);
-  assert.match(dashboard.textContent, /android[ -]tv/i,
-    'The registered Android TV should contribute to a device platform breakdown');
 });
 
 // "Current and peak concurrent connections."

@@ -4,8 +4,10 @@
 //!
 //! A URL is `http://127.0.0.1:{port}/{secret}/{server id}{peer path}`. The
 //! listener is on `127.0.0.1` only, but other apps on the device can still
-//! reach that, so a request without the random per-launch secret is refused
-//! before anything about it is looked at.
+//! reach that, so a request without the random secret is refused before
+//! anything about it is looked at. The secret is new for each launch, and again
+//! whenever another app was listening where a player may have sent it
+//! ([`LoopbackProxy::check`]).
 //!
 //! One `GET` per socket (`Connection: close`). Bodies are copied chunk by
 //! chunk, never held whole, and the peer stream is stopped as soon as the
@@ -34,8 +36,6 @@ const COPY_CHUNK_BYTES: usize = 64 * 1024;
 /// sockets open must not be able to use them all.
 const MAX_CONNECTIONS: usize = 128;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-const REBIND_ATTEMPTS: u32 = 5;
-const REBIND_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Where a server id leads right now.
 pub enum Route {
@@ -56,12 +56,29 @@ pub enum ProxyCheck {
     Healthy,
     /// The listener had died and is back on the same port: URLs still work.
     Restored,
-    /// Something else took the port, so every URL has to be asked for again.
+    /// Another app may have been listening on the port, and so may know the
+    /// secret. Both are new: every URL has to be asked for again.
     Moved,
 }
 
-struct Shared<R> {
+/// What a URL starts with. Behind one lock, so that no URL ever sends the new
+/// secret to a port that another app has.
+struct Address {
+    /// Zero while there is none, after a move that failed.
+    port: u16,
     secret: String,
+}
+
+/// Who answers on the proxy's port.
+enum Holder {
+    Us,
+    Nobody,
+    /// Or perhaps nobody: whatever is not certain counts as this.
+    SomeoneElse,
+}
+
+struct Shared<R> {
+    address: Mutex<Address>,
     routes: Arc<R>,
     slots: Arc<Semaphore>,
     /// Our own health checks in flight, by the port they connect from.
@@ -70,14 +87,9 @@ struct Shared<R> {
     stop: watch::Receiver<()>,
 }
 
-struct Listening {
-    port: u16,
-    accept: JoinHandle<()>,
-}
-
 pub struct LoopbackProxy<R: PeerRoutes> {
     shared: Arc<Shared<R>>,
-    listening: Mutex<Listening>,
+    accept: Mutex<Option<JoinHandle<()>>>,
     checking: tokio::sync::Mutex<()>,
     _stop: watch::Sender<()>,
 }
@@ -85,27 +97,26 @@ pub struct LoopbackProxy<R: PeerRoutes> {
 impl<R: PeerRoutes> LoopbackProxy<R> {
     /// Must be called from within a Tokio runtime.
     pub fn start(routes: Arc<R>) -> io::Result<Self> {
-        let mut secret = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut secret);
         let (stop_tx, stop) = watch::channel(());
         let shared = Arc::new(Shared {
-            secret: hex::encode(secret),
+            address: Mutex::new(Address::fresh()),
             routes,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             probes: Mutex::new(Vec::new()),
             stop,
         });
-        let listening = Mutex::new(listen(Arc::clone(&shared), 0)?);
-        Ok(Self {
+        let proxy = Self {
             shared,
-            listening,
+            accept: Mutex::new(None),
             checking: tokio::sync::Mutex::new(()),
             _stop: stop_tx,
-        })
+        };
+        proxy.listen_elsewhere()?;
+        Ok(proxy)
     }
 
     pub fn port(&self) -> u16 {
-        self.listening.lock().unwrap().port
+        self.shared.address.lock().unwrap().port
     }
 
     /// The URL a player opens for `path` on `server_id`, or `None` when either
@@ -114,8 +125,7 @@ impl<R: PeerRoutes> LoopbackProxy<R> {
         if !is_url_safe_id(server_id) || !is_request_path(path) {
             return None;
         }
-        let secret = &self.shared.secret;
-        let port = self.port();
+        let Address { port, secret } = &*self.shared.address.lock().unwrap();
         Some(format!(
             "http://127.0.0.1:{port}/{secret}/{server_id}{path}"
         ))
@@ -123,57 +133,105 @@ impl<R: PeerRoutes> LoopbackProxy<R> {
 
     /// Makes sure the listener still accepts connections, and restarts it if
     /// not: iOS closes the sockets of an app it suspends.
+    ///
+    /// Another app can get the port meanwhile, and then the secret too, from a
+    /// player that goes on with its URL. If one holds the port now, the old
+    /// secret opens nothing from here on. One that has already let go of it
+    /// leaves no trace, so check before a player goes on.
     pub async fn check(&self) -> io::Result<ProxyCheck> {
         let _one_at_a_time = self.checking.lock().await;
         let port = self.port();
-        if self.accepts_connections(port).await {
-            return Ok(ProxyCheck::Healthy);
-        }
-        self.listening.lock().unwrap().accept.abort();
-        for attempt in 0..REBIND_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(REBIND_INTERVAL).await;
+        match self.holder(port).await {
+            Holder::Us => return Ok(ProxyCheck::Healthy),
+            Holder::Nobody => {
+                // With our own listener gone for certain, only another app can
+                // be in the way.
+                let dead = self.accept.lock().unwrap().take();
+                if let Some(dead) = dead {
+                    dead.abort();
+                    let _ = dead.await;
+                }
+                if let Ok(listener) = listen(port) {
+                    self.accept_from(listener);
+                    return Ok(ProxyCheck::Restored);
+                }
             }
-            if let Ok(listening) = listen(Arc::clone(&self.shared), port) {
-                *self.listening.lock().unwrap() = listening;
-                return Ok(ProxyCheck::Restored);
-            }
+            // The port may still be free for us: on Apple's systems a listener
+            // on every address does not prevent that. But that one would get
+            // the connections again the next time ours is closed.
+            Holder::SomeoneElse => {}
         }
-        *self.listening.lock().unwrap() = listen(Arc::clone(&self.shared), 0)?;
+        self.listen_elsewhere()?;
         Ok(ProxyCheck::Moved)
     }
 
-    /// Connects to ourselves and waits for the accept loop to say it saw that
+    /// Takes a new port and a new secret.
+    fn listen_elsewhere(&self) -> io::Result<()> {
+        let listener = {
+            let mut address = self.shared.address.lock().unwrap();
+            // First, so that the old secret is also gone if the rest fails.
+            *address = Address::fresh();
+            let listener = listen(0)?;
+            address.port = listener.local_addr()?.port();
+            listener
+        };
+        self.accept_from(listener);
+        Ok(())
+    }
+
+    fn accept_from(&self, listener: TcpListener) {
+        let accept = tokio::spawn(accept_loop(listener, Arc::clone(&self.shared)));
+        if let Some(previous) = self.accept.lock().unwrap().replace(accept) {
+            previous.abort();
+        }
+    }
+
+    /// Connects to `port` and waits for our accept loop to say it saw that
     /// exact connection. Nothing is sent: if the port now belongs to another
     /// app, it must not be handed the secret.
-    async fn accepts_connections(&self, port: u16) -> bool {
+    async fn holder(&self, port: u16) -> Holder {
+        if port == 0 {
+            return Holder::SomeoneElse;
+        }
         let (seen_tx, seen) = oneshot::channel();
         let connect = async {
             let socket = TcpSocket::new_v4()?;
             socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
             let from = socket.local_addr()?;
             self.shared.probes.lock().unwrap().push((from, seen_tx));
-            let stream = socket
+            let _stream = socket
                 .connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
                 .await?;
-            let _ = seen.await;
-            drop(stream);
-            Ok::<_, io::Error>(from)
+            Ok::<_, io::Error>(seen.await.is_ok())
         };
-        let answered = matches!(
-            tokio::time::timeout(PROBE_TIMEOUT, connect).await,
-            Ok(Ok(_))
-        );
+        let connected = tokio::time::timeout(PROBE_TIMEOUT, connect).await;
         // One check runs at a time, so whatever is left is this one's.
-        let unanswered = !std::mem::take(&mut *self.shared.probes.lock().unwrap()).is_empty();
-        answered && !unanswered
+        self.shared.probes.lock().unwrap().clear();
+        match connected {
+            Ok(Ok(true)) => Holder::Us,
+            // The one answer that another app's listener cannot give.
+            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => Holder::Nobody,
+            _ => Holder::SomeoneElse,
+        }
     }
 }
 
 impl<R: PeerRoutes> Drop for LoopbackProxy<R> {
     fn drop(&mut self) {
-        if let Ok(listening) = self.listening.get_mut() {
-            listening.accept.abort();
+        if let Ok(Some(accept)) = self.accept.get_mut() {
+            accept.abort();
+        }
+    }
+}
+
+impl Address {
+    /// No port yet, and a secret that nobody has been sent.
+    fn fresh() -> Self {
+        let mut secret = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut secret);
+        Self {
+            port: 0,
+            secret: hex::encode(secret),
         }
     }
 }
@@ -191,17 +249,13 @@ fn is_request_path(path: &str) -> bool {
     path.starts_with('/') && path.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
 }
 
-fn listen<R: PeerRoutes>(shared: Arc<Shared<R>>, port: u16) -> io::Result<Listening> {
+fn listen(port: u16) -> io::Result<TcpListener> {
     // The literal IPv4 loopback, as in the URL: "localhost" can be ::1.
     let socket = TcpSocket::new_v4()?;
     #[cfg(not(windows))]
     socket.set_reuseaddr(true)?;
     socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    let listener = socket.listen(128)?;
-    Ok(Listening {
-        port: listener.local_addr()?.port(),
-        accept: tokio::spawn(accept_loop(listener, shared)),
-    })
+    socket.listen(128)
 }
 
 async fn accept_loop<R: PeerRoutes>(listener: TcpListener, shared: Arc<Shared<R>>) {
@@ -289,7 +343,9 @@ async fn respond<R: PeerRoutes>(
     let mut request_line = lines.next().unwrap_or_default().split(' ');
     let method = request_line.next().unwrap_or_default();
     let target = request_line.next().unwrap_or_default();
-    let Some(target) = after_secret(target, &shared.secret) else {
+    // The secret of this moment, not of when the player connected.
+    let admitted = after_secret(target, &shared.address.lock().unwrap().secret);
+    let Some(target) = admitted else {
         return write_status(writer, 403).await;
     };
     if method != "GET" {
@@ -779,27 +835,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dead_listener_comes_back_on_its_port() {
-        let (proxy, _seen) = proxy().await;
-        let url = proxy.url("home", "/file").unwrap();
-        assert_eq!(proxy.check().await.unwrap(), ProxyCheck::Healthy);
-
-        let kill = || proxy.listening.lock().unwrap().accept.abort();
-        kill();
-        assert_eq!(proxy.check().await.unwrap(), ProxyCheck::Restored);
-        assert_eq!(proxy.url("home", "/file").unwrap(), url);
-        assert_eq!(proxy.check().await.unwrap(), ProxyCheck::Healthy);
-
-        kill();
-        while TcpStream::connect(("127.0.0.1", proxy.port()))
-            .await
-            .is_ok()
-        {
-            tokio::task::yield_now().await;
+    async fn a_dead_listener_comes_back_unless_another_app_got_its_port() {
+        use ProxyCheck::{Healthy, Moved, Restored};
+        // Where another app listens, and whether it did so all along.
+        let mut cases = vec![
+            ("nobody", None, Restored),
+            ("once it is free", Some((Ipv4Addr::LOCALHOST, false)), Moved),
+        ];
+        // Only Apple's systems allow this next to our own listener.
+        if cfg!(target_vendor = "apple") {
+            let early = Some((Ipv4Addr::UNSPECIFIED, true));
+            cases.push(("on every address, in advance", early, Moved));
         }
-        let _other_app = std::net::TcpListener::bind(("127.0.0.1", proxy.port())).unwrap();
-        assert_eq!(proxy.check().await.unwrap(), ProxyCheck::Moved);
-        assert_ne!(proxy.url("home", "/file").unwrap(), url);
-        assert_eq!(proxy.check().await.unwrap(), ProxyCheck::Healthy);
+        for (case, other_app, expected) in cases {
+            let (proxy, _seen) = proxy().await;
+            assert_eq!(proxy.check().await.unwrap(), Healthy, "{case}");
+            let (port, known) = (proxy.port(), target(&proxy, "home", "/file"));
+            let url = proxy.url("home", "/file");
+
+            let listen = |(address, _)| std::net::TcpListener::bind((address, port)).unwrap();
+            let early = other_app.filter(|(_, early)| *early).map(listen);
+            let is_closed = || {
+                let accept = proxy.accept.lock().unwrap();
+                let accept = accept.as_ref().unwrap();
+                accept.abort();
+                accept.is_finished()
+            };
+            while !is_closed() {
+                tokio::task::yield_now().await;
+            }
+            let _other_app = early.or_else(|| other_app.map(listen));
+
+            assert_eq!(proxy.check().await.unwrap(), expected, "{case}");
+            let kept = proxy.url("home", "/file") == url;
+            assert_eq!(kept, expected == Restored, "{case}");
+            // The other app may have been sent the old URL.
+            let known_opens = if kept { "200" } else { "403" };
+            let current = target(&proxy, "home", "/file");
+            for (target, status) in [(known, known_opens), (current, "200")] {
+                let request = format!("GET {target} HTTP/1.1\r\n\r\n");
+                let (head, _) = exchange(proxy.port(), request).await;
+                assert_eq!(head.split(' ').nth(1), Some(status), "{case}");
+            }
+            assert_eq!(proxy.check().await.unwrap(), Healthy, "{case}");
+        }
     }
 }

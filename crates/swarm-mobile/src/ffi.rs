@@ -435,7 +435,8 @@ pub unsafe extern "C" fn swarm_request(
 
 /// The URL a player opens for `path` on a server:
 /// `{"result": {"url": "http://127.0.0.1:..."}}`. It holds a secret, so do not
-/// log or store it. It is valid until the client stops. Free the string with
+/// log or store it. It is valid until the client stops or
+/// swarm_network_changed answers `"moved"`. Free the string with
 /// swarm_string_free.
 ///
 /// # Safety
@@ -478,11 +479,15 @@ pub unsafe extern "C" fn swarm_check_network(
 
 /// Call this when the network changed or the app returned to the foreground.
 /// Checks the proxy, signaling and every connection, and restores what died.
+/// After a return to the foreground, keep players paused until it has answered:
+/// another app may have the proxy's port by then, and a player would send it
+/// the secret in its URL.
 ///
 /// Answers `{"result": {"proxy": "ok", "servers": [{"server_id": "...",
 /// "route": "lan"}]}}`, with an `error` in place of `route` for a server that
-/// could not be restored. `proxy` is `"ok"`, `"restored"`, `"moved"` (its port
-/// was taken: ask for every URL again) or `"failed"`.
+/// could not be restored. `proxy` is `"ok"`, `"restored"`, `"moved"` (another
+/// app may have had its port: every earlier URL is refused, so ask for each one
+/// again) or `"failed"` (it is not running: call this again).
 #[no_mangle]
 pub extern "C" fn swarm_network_changed(
     client: u64,

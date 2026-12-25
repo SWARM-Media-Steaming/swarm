@@ -49,6 +49,12 @@ reconnects, network changes and the app being suspended. The exception is
 
 - The proxy listens on `127.0.0.1` and refuses any request without a random
   secret, new for each client. The secret is part of the URL, so do not log URLs.
+- While the app is suspended, another app can take the proxy's port, and a player
+  that goes on would send it the secret. So after a return to the foreground,
+  keep players paused until `swarm_network_changed` has answered. If another app
+  has the port by then, the proxy moves and gets a new secret, and the old one
+  opens nothing. An app that took the port and let go of it again cannot be
+  noticed.
 - The service URL must be `https`, except for a service on the local network.
 - The library writes no logs and no files. Error messages are fixed text.
 

@@ -131,8 +131,10 @@ pub enum ProxyState {
     Ok,
     /// It had stopped and is back. URLs handed out before still work.
     Restored,
-    /// Its port was taken. Ask for every URL again.
+    /// Another app may have had its port, so port and secret are new. URLs
+    /// handed out before open nothing: ask for every one again.
     Moved,
+    /// It is not running. Check again, which moves it.
     Failed,
 }
 

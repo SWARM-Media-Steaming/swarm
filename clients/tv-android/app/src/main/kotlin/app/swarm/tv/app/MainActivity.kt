@@ -254,7 +254,10 @@ class MainActivity : ComponentActivity() {
                                     disconnectedServerStore,
                                     catalogCache,
                                     BuildConfig.SWARM_RENDEZVOUS_URL,
-                                    AndroidProblemReportDiagnostics(applicationContext),
+                                    AndroidProblemReportDiagnostics(
+                                        applicationContext,
+                                        "${BuildConfig.APPLICATION_ID} ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE}",
+                                    ),
                                     playbackCapabilities = resolvedStartup.capabilities,
                                     testingModeAvailable = BuildConfig.TESTING_HOOKS,
                                     initialTestingToken = initialTestingToken,

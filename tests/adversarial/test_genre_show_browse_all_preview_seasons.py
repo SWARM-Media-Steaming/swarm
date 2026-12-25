@@ -24,10 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
+# Shelf and search rules are shared with the phone and tablet app since #709.
+SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-BROWSE_ALL = APP / "data/BrowseAllShelf.kt"
-GROUPING = CORE / "src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
+GROUPING = CORE / "src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
 DRIVER = Path(__file__).with_name("GenreShowBrowseAllPreviewSeasonsDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
 
@@ -62,12 +64,16 @@ def assert_genre_shelf_drops_empty_preview_groups() -> None:
     if not genre_block:
         fail("CatalogScreen is missing showGenreShelves")
     body = genre_block.group("body")
+    if "genreShelvesForShows(filtered)" not in body:
+        fail("genre show shelves are not built from the filtered catalog")
+    shared = SHELVES.read_text()
+    body = function_body(shared, "genreShelvesForShows")
     if "groupEpisodesByShowSeason" not in body:
         fail("genre show shelves are not grouped from matching episodes")
     if "previewSeasons(it).isNotEmpty()" not in body:
         fail("genre show shelves no longer drop groups with empty previewSeasons")
 
-    shelves = function_body(catalog, "topGenreShelves")
+    shelves = function_body(shared, "topGenreShelves")
     if "it.entry.genres.contains(genre)" not in shelves:
         fail("genre shelves no longer key rows by the genre string shown as the row title")
 
@@ -142,7 +148,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

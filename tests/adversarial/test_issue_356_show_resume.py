@@ -24,13 +24,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
-WATCH = CORE / "src/main/kotlin/app/swarm/tv/core/watch/WatchState.kt"
+WATCH = CORE / "src/commonMain/kotlin/app/swarm/tv/core/watch/WatchState.kt"
 STORE = APP / "data/AndroidWatchStateStore.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
 PLAYER = APP / "ui/screens/PlayerScreen.kt"
 LIFECYCLE = APP / "PlaybackLifecycle.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
-SEASON = APP / "ui/screens/SeasonScreen.kt"
+# Shared with the phone and tablet app since #709.
+PLAYBACK_RULES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/PlaybackRules.kt"
+SEASON_RULES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/SeasonRules.kt"
+SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 ACTIVITY = APP / "MainActivity.kt"
 DRIVER = Path(__file__).with_name("ShowResumeDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
@@ -117,7 +120,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]
@@ -203,7 +206,8 @@ def assert_foreground_loss_flushes_progress() -> None:
             "progress snapshot must run before the player is paused on background")
 
     player = read(PLAYER)
-    require("PERIODIC_POSITION_SAVE_MS = 15_000L" in player,
+    require("delay(PERIODIC_POSITION_SAVE_MS)" in player
+            and "PERIODIC_POSITION_SAVE_MS = 15_000L" in read(PLAYBACK_RULES),
             "active playback must still heartbeat progress every 15s")
     require("PausePlayerWhenAppBackgrounded(player)" in player, "the player screen must hook the background snapshot")
     require("onPositionUpdate(positionSecs, durationSecs)" in function_body(
@@ -217,10 +221,10 @@ def assert_foreground_loss_flushes_progress() -> None:
 
 
 def assert_resume_surfaces_use_identity() -> None:
-    season = read(SEASON)
-    resume_at = season.find("internal fun resumeEpisode(")
+    season = read(SEASON_RULES)
+    resume_at = season.find("fun resumeEpisode(")
     require(resume_at != -1, "season list must expose resumeEpisode")
-    resume = season[resume_at : season.find("\nprivate fun ", resume_at)]
+    resume = season[resume_at : season.find("\nfun ", resume_at)]
     require("watchStates.stateFor(episode.entry)" in resume,
             "season Resume must resolve progress by fingerprint then show/season/episode")
     require("saved.watched" in resume and "saved.positionSecs <= 0.0" in resume,
@@ -228,7 +232,7 @@ def assert_resume_surfaces_use_identity() -> None:
     require("maxByOrNull { it.second.updatedAt }" in resume,
             "season Resume must pick the most recently touched unfinished episode")
 
-    catalog = read(CATALOG)
+    catalog = read(SHELVES)
     require("private const val MAX_CONTINUE_WATCHING = 6" in catalog,
             "Continue Watching must stay capped at 6")
     require("watchStates.stateFor(entry.entry)" in catalog,

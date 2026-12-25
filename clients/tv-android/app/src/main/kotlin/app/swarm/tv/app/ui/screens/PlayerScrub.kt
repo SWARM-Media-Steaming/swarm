@@ -61,7 +61,6 @@ import app.swarm.tv.app.ui.theme.SwarmText
 import app.swarm.tv.core.peer.PlaybackMode
 import java.io.Closeable
 import java.net.URI
-import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -132,26 +131,6 @@ internal fun shouldApplySeekStep(
     repeatCount == 0 ||
         lastAppliedEventTimeMs == null ||
         eventTimeMs - lastAppliedEventTimeMs >= SCRUB_REPEAT_INTERVAL_MS
-
-/** "1:02:03" for an hour or more, "2:03" below it. Negative/unknown is 0:00. */
-internal fun formatPlaybackClock(positionMs: Long): String {
-    val totalSecs = positionMs.coerceAtLeast(0L) / 1000L
-    val hours = totalSecs / 3600L
-    val minutes = (totalSecs % 3600L) / 60L
-    val seconds = totalSecs % 60L
-    return if (hours > 0L) {
-        String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.ROOT, "%d:%02d", minutes, seconds)
-    }
-}
-
-/** Where [positionMs] sits on a [durationMs]-long timeline, 0..1, or null when
- * the duration is unknown. */
-internal fun scrubProgressFraction(positionMs: Long, durationMs: Long?): Float? {
-    if (durationMs == null || durationMs <= 0L) return null
-    return (positionMs.coerceIn(0L, durationMs).toDouble() / durationMs.toDouble()).toFloat()
-}
 
 internal fun scrubPreviewBucketMs(positionMs: Long): Long {
     val position = positionMs.coerceAtLeast(0L)

@@ -19,6 +19,11 @@ clients/tv-android/**/bin/
 clients/tv-android/local.properties
 clients/tv-android/*/gen/
 clients/tv-android/app/upload.keystore
+clients/mobile/.gradle/
+clients/mobile/.kotlin/
+clients/mobile/**/build/
+clients/mobile/local.properties
+clients/mobile/androidApp/upload.keystore
 *.p12
 *.keystore
 # Apple Developer ID signing material: private key + CSR for the SWARM Server

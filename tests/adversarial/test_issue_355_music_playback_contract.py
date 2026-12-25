@@ -24,7 +24,7 @@ SERVE = ROOT / "crates/swarm-media/src/serve.rs"
 ROOTS = ROOT / "crates/swarm-media/src/roots.rs"
 CATALOG_SESSION = (
     ROOT
-    / "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt"
+    / "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt"
 )
 HTTP_MEDIA = ROOT / "apps/server/src/http_media.rs"
 

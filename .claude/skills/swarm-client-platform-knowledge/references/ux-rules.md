@@ -1,9 +1,12 @@
-# UX rules that must hold on any TV platform
+# UX rules that must hold on any SWARM client
 
 Generalized from Fire TV's `tv-client-ui-conventions` skill, which stays the authority for
 Compose-specific implementation detail. This file is the platform-neutral version: what
 must be true regardless of whether the platform is Compose for TV, SceneGraph, or
 something future.
+
+Everything here is written for a TV and a remote. A phone or tablet follows the same
+rules, except where [Touch screens](#touch-screens-phones-and-tablets) says otherwise.
 
 ## Shared palette — one visual identity across every SWARM surface
 
@@ -190,6 +193,37 @@ video and music at once and saves the position; a hover preview just stops. It s
 paused when the screen returns, and only a press of play resumes. Anything that would
 start by itself (next-episode countdown, a stream still being prepared) must wait too.
 A device with no HDMI output is never treated as disconnected.
+
+## Touch screens (phones and tablets)
+
+The palette, the wording of messages, loading, empty and error states, and Kid Mode are
+the same as on a TV. These replace the focus, Back and 10-foot layout rules:
+
+- **Buttons are white at rest and gold while pressed.** Cyan has no focus to show, so it
+  marks what is selected (the current tab, a chosen season or filter) and plain text links.
+- **Everything that can be tapped is at least 48 dp** each way, including icons drawn
+  smaller than that. Icon buttons carry a spoken label, and a state such as "liked" is
+  spoken as well as drawn.
+- **Text follows the system text size, up to twice as large.** Let rows wrap and pages
+  scroll. Two exceptions keep their size because there is nowhere for them to grow: the
+  navigation labels (at most 1.3 times) and a number drawn inside an icon.
+- **Navigation is at the bottom on a phone and along the side from 600 dp wide.** Decide
+  by the width of the window, not the kind of device: split screen makes a tablet narrow.
+  Grids add columns with width instead of stretching their cards.
+- **Keep content clear of cutouts, system bars and the keyboard.** Only the video picture
+  and backdrops go edge to edge.
+- **Turning the device must never restart playback or lose the place in a list.**
+- **System Back always goes one step up** and leaves the app from the first tab. Do not
+  confirm. Overlays may also have a visible close or cancel button, since not everyone
+  uses the gesture.
+- **Search filters while typing.** The submit-only rule protects D-pad focus.
+- **Video controls appear on a tap and hide after 4 seconds**, or later when the viewer's
+  accessibility settings ask for more time. They stay while paused. Never put an action
+  behind a gesture alone: every one has a button.
+- **Every failure offers Try again and a way back**, with the reason in one sentence (see
+  `core/connect/ConnectionFailure.kt` for connection reasons). A spinner always ends.
+- **Video stops when the app leaves the screen** and keeps its place. Music plays on, with
+  controls on the lock screen, and pauses when headphones are unplugged.
 
 ## Porting to another TV client
 

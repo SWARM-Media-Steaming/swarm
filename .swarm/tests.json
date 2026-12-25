@@ -512,7 +512,7 @@
           "tests/adversarial/SearchZeroSeasonDriver.kt",
           "clients/tv-android/gradlew",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -625,14 +625,14 @@
           "tests/adversarial/BrowseAllCategoryTitleDriver.kt",
           "clients/tv-android/gradlew",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/BrowseAllHeader.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/MovieShelfScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/ShowShelfScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/ArtistShelfScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -661,14 +661,14 @@
           "tests/adversarial/BrowseAllCategoryTitleBoundariesDriver.kt",
           "clients/tv-android/gradlew",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/BrowseAllHeader.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/MovieShelfScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/ShowShelfScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/ArtistShelfScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -695,7 +695,7 @@
         "files": [
           "tests/adversarial/test_problem_report_categories.py",
           "tests/adversarial/ProblemReportCategoryDriver.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt"
         ],
         "mounts": [],
         "servers": []
@@ -762,7 +762,7 @@
           "tests/adversarial/music_playback_404/tests/issue_355_music_playback.rs",
           "crates/swarm-media/src/serve.rs",
           "crates/swarm-media/src/roots.rs",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt",
           "crates/swarm-media/src/store.rs",
           "apps/server/src/gui.rs"
         ],
@@ -791,7 +791,7 @@
           "tests/adversarial/test_issue_355_music_playback_contract.py",
           "crates/swarm-media/src/serve.rs",
           "crates/swarm-media/src/roots.rs",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/catalog/CatalogSession.kt",
           "apps/server/src/http_media.rs"
         ],
         "mounts": [],
@@ -820,7 +820,7 @@
           "tests/adversarial/test_issue_356_show_resume.py",
           "tests/adversarial/ShowResumeDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/watch/WatchState.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/watch/WatchState.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/AndroidWatchStateStore.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackLifecycle.kt",
@@ -957,7 +957,7 @@
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/PlayerScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1132,10 +1132,10 @@
           "tests/adversarial/test_genre_show_browse_all_preview_seasons.py",
           "tests/adversarial/GenreShowBrowseAllPreviewSeasonsDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1163,10 +1163,10 @@
           "tests/adversarial/test_issue_369_nested_genre_catalog_delta.py",
           "tests/adversarial/NestedGenreCatalogDeltaDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1194,11 +1194,11 @@
           "tests/adversarial/test_issue_397_genre_card_open_scope.py",
           "tests/adversarial/GenreCardOpenScopeDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1224,7 +1224,7 @@
         "files": [
           "tests/adversarial/test_issue_372_frozen_uat_problem_report_sent.py",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/ProblemReportCategory.kt",
           "clients/tv-android/app/src/androidTest/kotlin/app/swarm/tv/app/uat/MovieProblemReportUatTest.kt",
           "clients/tv-android/app/src/androidTest/kotlin/app/swarm/tv/app/uat/UatTestBase.kt"
         ],
@@ -1439,7 +1439,7 @@
           "clients/tv-android/gradlew",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1467,9 +1467,9 @@
           "tests/adversarial/test_issue_398_genre_scoped_playback_queue.py",
           "tests/adversarial/GenreScopedPlaybackQueueDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1495,7 +1495,7 @@
         "files": [
           "tests/adversarial/test_issue_398_genre_scope_player_lifecycle.py",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
         ],
         "mounts": [],
         "servers": []
@@ -1751,7 +1751,7 @@
           "tests/adversarial/test_issue_421_blank_genre_shelf_guard.py",
           "tests/adversarial/BlankGenreShelfGuardDriver.kt",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt"
         ],
@@ -2352,8 +2352,8 @@
           "tests/adversarial/test_issue_495_episode_pane_entry_focus.py",
           "tests/adversarial/Issue495TwoPaneFocusDriver.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SeasonScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/watch/WatchState.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt",
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/watch/WatchState.kt"
         ],
         "mounts": [],
         "servers": []
@@ -2412,7 +2412,7 @@
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/AlbumScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/BrowsePane.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SeasonScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -2443,7 +2443,7 @@
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SeasonScreen.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/BrowsePane.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/AlbumScreen.kt",
-          "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+          "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
         "mounts": [],
         "servers": []
@@ -4139,6 +4139,269 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.HomeOnlyServerReasonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-home-only-server-reason",
+      "name": "Adversarial: issue #709 a home-only server that is off is not called \"no longer allowed\"",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ReportPrivacyTest.a problem report*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-report-has-no-addresses",
+      "name": "Adversarial: issue #709 problem reports carry no IP addresses or tokens",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ReportPrivacyTest.an answer from the service*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-tokens-not-logged",
+      "name": "Adversarial: issue #709 an unreadable service answer does not log its tokens",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ShelfNamedGenreTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-shelf-named-genre",
+      "name": "Adversarial: issue #709 a genre named like a shelf does not crash the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.VideoLimitsTest.leaving the app*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-position-without-length",
+      "name": "Adversarial: issue #709 leaving the app keeps the place in a video of unknown length",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.VideoLimitsTest.leaving Wi-Fi*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-mobile-data-while-preparing",
+      "name": "Adversarial: issue #709 leaving Wi-Fi while a video is preparing still limits its size",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/security/issue_709_media_session/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.MediaSessionSecretTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-709-media-session-secret",
+      "name": "Adversarial security: issue #709 the playing song's media session does not give other apps the local proxy's secret",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/security/issue_709_media_session/init.gradle",
+          "tests/adversarial/security/issue_709_media_session/src/MediaSessionSecretTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     },
     {
       "command": [

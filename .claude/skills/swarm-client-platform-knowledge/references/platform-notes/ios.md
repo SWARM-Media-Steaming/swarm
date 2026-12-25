@@ -1,9 +1,10 @@
 # Platform notes — iPhone and iPad (iOS)
 
-There is no app yet. What exists is its networking library, `crates/swarm-mobile`: the media
-server's own Rust connection code behind a small C interface, built as
-`SwarmMobile.xcframework`. Start with that crate's README for the interface, error codes, build
-and App Store notes.
+There is no app yet. Its screens and rules are already shared code in `clients/mobile/shared`
+(see [Android phones and tablets](android-mobile.md)). The other part that exists is its
+networking library, `crates/swarm-mobile`: the media server's own Rust connection code behind a
+small C interface, built as `SwarmMobile.xcframework`. Start with that crate's README for the
+interface, error codes, build and App Store notes.
 
 ## Portable-concept ↔ platform-primitive map
 

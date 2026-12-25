@@ -41,7 +41,7 @@ SEASON_SCREEN = (
     ROOT
     / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SeasonScreen.kt"
 )
-CORE_SRC = ROOT / "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core"
+CORE_SRC = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core"
 CORE_FILES = [
     CORE_SRC / "capability/Contracts.kt",
     CORE_SRC / "peer/Contracts.kt",
@@ -82,12 +82,31 @@ def function_body(source: str, signature: str) -> str:
     return source[start : match_braces(source, brace, "{", "}") + 1]
 
 
-def extract_pure_helpers(source: str) -> str:
-    marker = "internal fun resumeEpisode("
-    start = source.find(marker)
+# Season rules live in :core so the phone and tablet app shares them (#709);
+# the labels only Fire TV shows are still in SeasonScreen.kt.
+SHARED_SCREENS = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens"
+
+
+def season_helpers(season_screen: str) -> str:
+    rules = (SHARED_SCREENS / "SeasonRules.kt").read_text()
+    start = rules.find("fun resumeEpisode(")
     if start == -1:
-        fail("SeasonScreen.kt is missing `internal fun resumeEpisode(`")
-    tail = source[start:].replace("\nprivate fun ", "\ninternal fun ")
+        fail("SeasonRules.kt is missing `fun resumeEpisode(`")
+    own_start = season_screen.find("private fun seasonKey(")
+    if own_start == -1:
+        fail("SeasonScreen.kt is missing `private fun seasonKey(`")
+    shelves = (SHARED_SCREENS / "CatalogShelves.kt").read_text()
+    progress_start = shelves.find("fun WatchState.progressFraction(")
+    if progress_start == -1:
+        fail("CatalogShelves.kt is missing `fun WatchState.progressFraction(`")
+    progress = shelves[progress_start : shelves.find("\n\n", progress_start)]
+    helpers = "\n\n".join([rules[start:], season_screen[own_start:], progress])
+    # Widen file-private pure helpers so the driver in the same package can exercise them directly.
+    return helpers.replace("\nprivate fun ", "\ninternal fun ")
+
+
+def extract_pure_helpers(source: str) -> str:
+    tail = season_helpers(source)
     return (
         "package app.swarm.tv.app.ui.screens\n\n"
         "import app.swarm.tv.core.catalog.CatalogGrouping\n"

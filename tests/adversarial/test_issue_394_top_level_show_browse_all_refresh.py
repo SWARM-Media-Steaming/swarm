@@ -35,9 +35,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
+# Shelf and search rules are shared with the phone and tablet app since #709.
+SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-GROUPING = CORE / "src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+GROUPING = CORE / "src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
 DRIVER = Path(__file__).with_name("TopLevelShowBrowseAllRefreshDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
 
@@ -87,7 +89,9 @@ def assert_catalog_screen_top_level_grid_uses_browsable_shows() -> None:
     if not match:
         fail("CatalogScreen is missing the top-level `val shows` grid")
     body = match.group("body")
-    if "CatalogGrouping.browsableShows(filtered)" not in body:
+    if "showsByRating(filtered)" not in body or "CatalogGrouping.browsableShows(entries)" not in function_body(
+        SHELVES.read_text(), "showsByRating"
+    ):
         fail(
             "CatalogScreen's top-level Shows grid no longer routes through "
             "CatalogGrouping.browsableShows; it can drift from the refresh path again"
@@ -165,7 +169,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

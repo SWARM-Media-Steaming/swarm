@@ -1,8 +1,16 @@
 # SWARM TV client (Fire TV) — Phase 3
 
 Native Kotlin, single-activity Jetpack Compose for TV (`androidx.tv:tv-material`),
-minSdk 25 (Fire OS 6+, 2018+ devices). Gradle multi-module: `:core` (pure
-Kotlin/JVM, no Android dependency) and `:app` (the Android application).
+minSdk 25 (Fire OS 6+, 2018+ devices). Gradle multi-module: `:core` (Kotlin
+Multiplatform, no Android dependency) and `:app` (the Android application).
+
+Two parts are shared with the [phone and tablet app](../mobile/README.md), so test
+both apps after changing them:
+
+- `core/`: `src/commonMain` holds the wire contracts, catalog rules and other code
+  that must also compile for iOS. `src/jvmMain` holds networking (OkHttp, kwik).
+- `android-shared/`: Android code both apps compile, such as discovery, the
+  Keystore key and the capability probe. It is a source folder, not a module.
 
 ## Build
 

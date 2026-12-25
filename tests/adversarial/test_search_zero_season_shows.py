@@ -19,7 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_SCREEN = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt"
-GROUPING = ROOT / "clients/tv-android/core/src/main/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
+# Shelf and search rules are shared with the phone and tablet app since #709.
+SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
+GROUPING = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
 DRIVER = Path(__file__).resolve().parent / "SearchZeroSeasonDriver.kt"
 GRADLEW = ROOT / "clients/tv-android/gradlew"
 
@@ -29,8 +31,18 @@ def fail(msg: str) -> None:
     sys.exit(1)
 
 
+def function_text(source: str, name: str) -> str:
+    start = source.find(f"fun {name}(")
+    if start == -1:
+        fail(f"missing {name}")
+    end = source.find("\n\n", start)
+    return source[start : end if end != -1 else len(source)]
+
+
 def assert_catalog_screen_hides_empty_preview_groups() -> None:
     text = CATALOG_SCREEN.read_text()
+    shelves = SHELVES.read_text()
+    grouping = GROUPING.read_text()
     # Search-derived show shelf: group then drop groups with no preview seasons.
     shows_block = re.search(
         r"val shows = remember\(filtered\) \{(?P<body>.*?)\n                        \}",
@@ -40,9 +52,14 @@ def assert_catalog_screen_hides_empty_preview_groups() -> None:
     if not shows_block:
         fail("CatalogScreen is missing the search/browse `val shows` grouping block")
     body = shows_block.group("body")
-    if "groupEpisodesByShowSeason(filtered)" not in body:
+    if "showsByRating(filtered)" not in body:
         fail("search show cards are not grouped from the filtered catalog")
-    if "previewSeasons(it).isNotEmpty()" not in body:
+    if "CatalogGrouping.browsableShows(entries)" not in function_text(shelves, "showsByRating"):
+        fail("search show cards are not grouped from the filtered catalog")
+    browsable = function_text(grouping, "browsableShows")
+    if "groupEpisodesByShowSeason" not in browsable:
+        fail("search show cards are not grouped from the filtered catalog")
+    if "previewSeasons(it).isNotEmpty()" not in browsable:
         fail(
             "search show cards do not drop groups with empty previewSeasons "
             "(those render as '0 seasons')"
@@ -56,7 +73,9 @@ def assert_catalog_screen_hides_empty_preview_groups() -> None:
     if not genre_block:
         fail("CatalogScreen is missing showGenreShelves")
     gbody = genre_block.group("body")
-    if "previewSeasons(it).isNotEmpty()" not in gbody:
+    if "genreShelvesForShows(filtered)" not in gbody:
+        fail("genre show shelves are not built from the filtered catalog")
+    if "previewSeasons(it).isNotEmpty()" not in function_text(shelves, "genreShelvesForShows"):
         fail("genre show shelves still surface 0-season groups during search")
 
     # Card subtitle uses previewSeasons size — empty list is the "0 seasons" label.
@@ -70,7 +89,9 @@ def assert_catalog_screen_hides_empty_preview_groups() -> None:
 
     # Search match fields: a query can hit showTitle/title without hitting a
     # numbered episode, which is how 0-season groups appear after grouping.
-    if "e.showTitle" not in text or "appliedSearchQuery" not in text:
+    if "e.showTitle" not in function_text(shelves, "filterCatalog") or not re.search(
+        r"filterCatalog\([^)]*appliedSearchQuery\)", text
+    ):
         fail("catalog search no longer matches showTitle / applied query")
 
 
@@ -94,7 +115,7 @@ def compile_classpath() -> str:
         "-q",
     ]
     subprocess.run(cmd, check=True, cwd=ROOT)
-    classes = ROOT / "clients/tv-android/core/build/classes/kotlin/main"
+    classes = ROOT / "clients/tv-android/core/build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"kotlin classes missing at {classes}")
     jars: list[str] = [str(classes)]

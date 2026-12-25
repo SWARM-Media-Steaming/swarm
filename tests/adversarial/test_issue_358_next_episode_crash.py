@@ -100,7 +100,7 @@ def core_classpath() -> str:
         "-q",
     ]
     subprocess.run(cmd, check=True, cwd=ROOT)
-    classes = ROOT / "clients/tv-android/core/build/classes/kotlin/main"
+    classes = ROOT / "clients/tv-android/core/build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         abort(f"kotlin classes missing at {classes}")
     needed = [

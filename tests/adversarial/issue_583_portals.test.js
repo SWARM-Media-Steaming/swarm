@@ -8,15 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-// jsdom belongs to apps/server/ui/test, which a fresh checkout has not installed
-// yet. Install that locked dependency set on first use.
-const uiTests = require('node:path').resolve(__dirname, '../../apps/server/ui/test');
-const jsdomDir = require('node:path').join(uiTests, 'node_modules/jsdom');
-if (!require('node:fs').existsSync(require('node:path').join(jsdomDir, 'package.json'))) {
-  require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-    { cwd: uiTests, stdio: 'inherit' });
-}
-const { CookieJar, JSDOM } = require(jsdomDir);
+const { CookieJar, JSDOM } = require('./ui_jsdom');
 
 const root = path.resolve(__dirname, '../..');
 const staticDir = path.join(root, 'apps/stun-server/static');

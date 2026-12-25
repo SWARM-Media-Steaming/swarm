@@ -32,9 +32,10 @@ use swarm_stun_client::{SignalingClient, StunClient};
 async fn spawn_stun_server() -> String {
     let admin_url = std::env::var("SWARM_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
-    let (db, _scratch) = stun_server::db::connect_scratch_db(&admin_url, "swarm-punch-connect-stun")
-        .await
-        .unwrap();
+    let (db, _scratch) =
+        stun_server::db::connect_scratch_db(&admin_url, "swarm-punch-connect-stun")
+            .await
+            .unwrap();
     let config = StunConfig {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
@@ -281,6 +282,7 @@ async fn full_offer_answer_punch_confirm_and_quic_connect() {
             offer,
             &b_identity,
             b_allowed,
+            None,
         )
         .await
     };

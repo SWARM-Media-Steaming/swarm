@@ -1,6 +1,6 @@
 [package]
 name = "swarm-p2p"
-description = "Peer connectivity: QUIC endpoint with fingerprint pinning, device identity certs, reflector client, hole punching, UPnP, candidate ordering, loopback HTTP<->QUIC proxy."
+description = "Peer connectivity: QUIC endpoint with fingerprint pinning, device identity certs, reflector client, hole punching, router port mapping (PCP, NAT-PMP, UPnP), candidate ordering, loopback HTTP<->QUIC proxy."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,8 @@ time = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 if-addrs = { workspace = true }
+igd-next = { workspace = true }
+netdev = { workspace = true }
 
 [dev-dependencies]
 stun-server = { path = "../../apps/stun-server" }

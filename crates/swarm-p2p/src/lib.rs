@@ -13,6 +13,8 @@
 //! - [`reflector`] — reflexive (NAT-mapped) address discovery client, the
 //!   device half of `apps/stun-server`'s UDP reflector.
 //! - [`punch`] — the simultaneous `PUNCH_MAGIC` UDP hole-punch handshake.
+//! - [`port_mapping`] — opens the QUIC UDP port on the home router with PCP,
+//!   NAT-PMP or UPnP, renews it and closes it again.
 //! - [`http_tls`] — a second, independent CA (deliberately not `identity`'s
 //!   pinned QUIC leaf) that issues short-lived leaves for the plain-HTTPS
 //!   media surface HTTP-only clients (Roku) use instead of QUIC. See its
@@ -23,7 +25,7 @@
 //! (gather candidates, exchange `Offer`/`Answer`, punch, wait for mutual
 //! `Punched` confirmation, *then* dial `endpoint::connect`) — deliberately
 //! not in this crate itself, see `punch`'s doc comment — plus candidate
-//! ordering with persisted route promotion and UPnP/NAT-PMP. The loopback
+//! ordering with persisted route promotion. The loopback
 //! HTTP<->QUIC proxy landed on the Kotlin client's `:core/proxy`; see the
 //! recovered references in `docs/reference/` for background on the
 //! original protocol this one is modeled on.
@@ -33,6 +35,7 @@ pub mod http_tls;
 pub mod identity;
 pub mod local_addr;
 pub mod pin;
+pub mod port_mapping;
 pub mod punch;
 pub mod reflector;
 

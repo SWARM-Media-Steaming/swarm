@@ -7,6 +7,7 @@ pub mod ai;
 pub mod backup;
 pub mod demo_mode;
 mod bandwidth;
+mod handshake_gate;
 mod http_media;
 pub mod lan;
 pub mod link;
@@ -14,6 +15,7 @@ mod my_devices;
 mod platform;
 pub mod punch_connect;
 pub mod reorganize;
+pub mod router_port;
 pub mod server_move;
 mod state_db;
 mod subtitle_download;
@@ -49,12 +51,14 @@ use swarm_media::transcode::TranscodeConfig;
 use swarm_p2p::identity::DeviceIdentity;
 use swarm_p2p::pin::AllowedPeers;
 use swarm_stun_client::{SignalingClient, StunClient, TokenStore};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::sync::Mutex;
 
+use crate::handshake_gate::{Entry, HandshakeGate};
 use crate::link::{is_transient_address, AddressWatch, LinkPolicy, SwarmLinkState, SwarmLinkStatus};
 use crate::my_devices::ApprovalWatch;
-use crate::punch_connect::{respond_to_punch_offer, ReceivedOffer};
+use crate::punch_connect::{respond_to_punch_offer, PunchConnectError, ReceivedOffer};
+use crate::router_port::{RouterPort, RouterPortPolicy, RouterPortSettings, RouterPortState};
 use crate::transcode_activity::{TranscodeActivityMeter, TranscodeActivitySample};
 use crate::credits_detect::{CreditsDetectionManager, CreditsDetectionStatus};
 use crate::transcription::{TranscriptionManager, TranscriptionStatus};
@@ -157,6 +161,15 @@ pub struct DeleteAssetReport {
 
 /// Longest a single attempt to open the signaling WebSocket may take.
 const SIGNALING_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Longest a handshake from outside the home network may take, when nobody else
+/// needs its place earlier (see [`handshake_gate`]).
+const OUTSIDE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a device's direct connection must stay open before its hole punch
+/// is abandoned. Until then it may still prefer the punched one.
+const DIRECT_SETTLE: Duration = Duration::from_secs(1);
+/// How much longer than the hole punch a direct connection may take before
+/// the device counts as unable to connect.
+const DIRECT_GRACE: Duration = Duration::from_secs(3);
 /// Why no signaling session is opened while the server is stopped (signed
 /// out of SWARM; see [`ServerCore::stop_serving`]).
 const SERVER_STOPPED: &str = "the media server is stopped";
@@ -288,6 +301,10 @@ pub struct ServerCore {
     /// listener (QUIC, HTTP media, LAN activation), the remote link and the
     /// platform heartbeat watch it.
     serving: watch::Sender<bool>,
+    /// Keeps the QUIC port open on the home router.
+    router_port: RouterPort,
+    /// Announces every authenticated peer connection as it is made.
+    arrivals: broadcast::Sender<Arrival>,
     /// Bumped whenever a device may have lost its approval, so connections
     /// it already holds are re-checked (see [`my_devices::ApprovalWatch`]).
     approvals_changed: watch::Sender<u64>,
@@ -334,25 +351,104 @@ async fn stopped_serving(serving: &mut watch::Receiver<bool>) {
     }
 }
 
+/// A device that just connected and proved who it is.
+#[derive(Clone)]
+struct Arrival {
+    fingerprint: String,
+    connection: quinn::Connection,
+}
+
+impl Arrival {
+    fn announce(connection: &quinn::Connection, arrivals: &broadcast::Sender<Arrival>) {
+        if let Some(fingerprint) = swarm_p2p::endpoint::peer_fingerprint(connection) {
+            let connection = connection.clone();
+            // Nobody listening is normal: only a hole punch under way is
+            // interested.
+            let _ = arrivals.send(Arrival {
+                fingerprint,
+                connection,
+            });
+        }
+    }
+}
+
+/// The next connection from the device with this certificate.
+async fn next_arrival(
+    arrivals: &mut broadcast::Receiver<Arrival>,
+    fingerprint: &str,
+) -> quinn::Connection {
+    loop {
+        match arrivals.recv().await {
+            Ok(arrival) if arrival.fingerprint == fingerprint => return arrival.connection,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
+/// Resolves once the device has settled on a connection it made by itself.
+async fn settled_directly(mut arrivals: broadcast::Receiver<Arrival>, fingerprint: &str) {
+    loop {
+        let connection = next_arrival(&mut arrivals, fingerprint).await;
+        let closed = tokio::time::timeout(DIRECT_SETTLE, connection.closed()).await;
+        if closed.is_err() {
+            return;
+        }
+    }
+}
+
 /// [`swarm_media::serve::accept_loop`] with the serving switch: while the
 /// server is stopped a new connection is refused, and a connection already
-/// open is closed the moment it stops.
+/// open is closed the moment it stops. Strangers on the internet can reach
+/// this listener through the router's port, so their handshakes are limited in
+/// number and time. Devices at home are never counted.
 async fn gated_accept_loop(
     endpoint: quinn::Endpoint,
     service: Arc<MediaService>,
     serving: watch::Receiver<bool>,
     approvals: ApprovalWatch,
+    arrivals: broadcast::Sender<Arrival>,
 ) {
+    let mut gate = HandshakeGate::default();
     while let Some(incoming) = endpoint.accept().await {
         if !*serving.borrow() {
             incoming.refuse();
             continue;
         }
+        let ip = incoming.remote_address().ip();
+        let place = if service.is_lan_peer(ip) {
+            None
+        } else {
+            match gate.enter(ip, !incoming.may_retry(), std::time::Instant::now()) {
+                Entry::Enter(place) => Some(place),
+                Entry::ProveAddress => {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                Entry::Wait => {
+                    incoming.ignore();
+                    continue;
+                }
+            }
+        };
         let service = Arc::clone(&service);
         let serving = serving.clone();
         let approvals = approvals.clone();
+        let arrivals = arrivals.clone();
         tokio::spawn(async move {
-            let connection = match incoming.await {
+            let handshake = async {
+                let Some(place) = place else {
+                    return incoming.await;
+                };
+                tokio::select! {
+                    finished = incoming => finished,
+                    _ = place => Err(quinn::ConnectionError::TimedOut),
+                    _ = tokio::time::sleep(OUTSIDE_HANDSHAKE_TIMEOUT) => {
+                        Err(quinn::ConnectionError::TimedOut)
+                    }
+                }
+            };
+            let connection = match handshake.await {
                 Ok(connection) => connection,
                 Err(err) => {
                     tracing::debug!(error = %err, "connection handshake failed");
@@ -360,6 +456,7 @@ async fn gated_accept_loop(
                     return;
                 }
             };
+            Arrival::announce(&connection, &arrivals);
             serve_until_stopped(connection, service, serving, approvals).await;
         });
     }
@@ -478,7 +575,22 @@ impl ServerCore {
         local_credits_detection_enabled: bool,
         demo_mode: bool,
     ) -> Result<Arc<Self>, ServerError> {
-        Self::start_inner(config, local_credits_detection_enabled, demo_mode).await
+        Self::start_inner(
+            config,
+            local_credits_detection_enabled,
+            demo_mode,
+            RouterPortPolicy::default(),
+        )
+        .await
+    }
+
+    /// Starts with a simulated home router, for tests.
+    pub async fn start_with_router(
+        config: ServerConfig,
+        demo_mode: bool,
+        router: RouterPortPolicy,
+    ) -> Result<Arc<Self>, ServerError> {
+        Self::start_inner(config, true, demo_mode, router).await
     }
 
     /// Starts the credits worker with the saved preference before it can claim work.
@@ -486,13 +598,14 @@ impl ServerCore {
         config: ServerConfig,
         local_credits_detection_enabled: bool,
     ) -> Result<Arc<Self>, ServerError> {
-        Self::start_inner(config, local_credits_detection_enabled, false).await
+        Self::start_with_demo_mode(config, local_credits_detection_enabled, false).await
     }
 
     async fn start_inner(
         config: ServerConfig,
         local_credits_detection_enabled: bool,
         demo_mode: bool,
+        router_policy: RouterPortPolicy,
     ) -> Result<Arc<Self>, ServerError> {
         let demo_mode = demo_mode || demo_mode::env_enabled();
         // Background queues that compete with streaming never start in demo mode.
@@ -551,6 +664,7 @@ impl ServerCore {
         );
         let (serving, serving_rx) = watch::channel(true);
         let (approvals_changed, approvals_rx) = watch::channel(0);
+        let arrivals = broadcast::Sender::new(64);
         let endpoint = swarm_p2p::endpoint::listen(config.bind, &identity, allowed.clone())?;
         let listen_addr = endpoint.local_addr()?;
         let lan_service = lan::LanService::start(
@@ -611,6 +725,7 @@ impl ServerCore {
             Arc::clone(&service),
             serving_rx.clone(),
             ApprovalWatch::new(allowed.clone(), approvals_rx),
+            arrivals.clone(),
         ));
         tokio::spawn(bandwidth::run_periodic_probe(
             Arc::clone(&state_db),
@@ -638,6 +753,17 @@ impl ServerCore {
             _ => None,
         };
         let (link_status, link_status_rx) = watch::channel(SwarmLinkStatus::not_linked());
+        let router_port = {
+            let service = Arc::clone(&service);
+            RouterPort::start(
+                listen_addr.port(),
+                router_port_nonce(&config.data_dir, &identity)?,
+                router_policy,
+                serving_rx.clone(),
+                link_status_rx.clone(),
+                move |router| service.set_router_address(router),
+            )
+        };
         let http_media = http_media::start(
             Arc::clone(&service),
             Arc::clone(&state_db),
@@ -723,6 +849,8 @@ impl ServerCore {
             serving,
             demo_mode,
             demo_public_url: std::sync::OnceLock::new(),
+            router_port,
+            arrivals,
             approvals_changed,
             serving_hold: std::sync::Mutex::new(None),
         });
@@ -2023,6 +2151,7 @@ impl ServerCore {
         }
         self.signaling_alive.store(true, Ordering::SeqCst);
         self.update_link_status(|status| status.signaling = true);
+        self.router_port.set_reflector(Some(reflector_addr));
         Arc::clone(self).spawn_punch_dispatch_loop(signaling, signal_rx, reflector_addr, generation);
         Ok(())
     }
@@ -2094,24 +2223,38 @@ impl ServerCore {
                 else {
                     continue;
                 };
+                let device = cert_fingerprint.clone();
                 let offer = ReceivedOffer {
                     from: from.clone(),
                     punch_id,
                     candidates,
                     cert_fingerprint,
                 };
-                match respond_to_punch_offer(
-                    &signaling,
-                    &mut signal_rx,
-                    reflector_addr,
-                    offer,
-                    &self.identity,
-                    self.allowed.clone(),
-                )
-                .await
-                {
+                // Listening before the answer goes out: the device may dial
+                // the forwarded port the moment it has it.
+                let arrivals = self.arrivals.subscribe();
+                // Only an approved device needs to know about the open port.
+                let approved = self.allowed.contains(&device);
+                let forwarded = self.router_port.forwarded().filter(|_| approved);
+                let answered = tokio::select! {
+                    answered = respond_to_punch_offer(
+                        &signaling,
+                        &mut signal_rx,
+                        reflector_addr,
+                        offer,
+                        &self.identity,
+                        self.allowed.clone(),
+                        forwarded,
+                    ) => answered,
+                    _ = settled_directly(arrivals.resubscribe(), &device) => {
+                        tracing::info!(peer = %from, "device connected directly");
+                        continue;
+                    }
+                };
+                match answered {
                     Ok(connection) => {
                         tracing::info!(peer = %from, "hole-punched connection established");
+                        Arrival::announce(&connection, &self.arrivals);
                         tokio::spawn(serve_until_stopped(
                             connection,
                             Arc::clone(&self.service),
@@ -2123,12 +2266,79 @@ impl ServerCore {
                         ));
                     }
                     Err(err) => {
-                        self.service.record_quic_activity(QuicObservation::PunchFailed);
-                        tracing::debug!(peer = %from, %err, "hole-punch negotiation failed")
+                        tracing::debug!(peer = %from, %err, "hole-punch negotiation failed");
+                        self.spawn_punch_failure(device, err, arrivals);
                     }
                 }
             }
         });
+    }
+
+    /// Records a failed hole punch, unless the device gets through some other
+    /// way in the next moments: its direct connection may take longer.
+    fn spawn_punch_failure(
+        self: &Arc<Self>,
+        device: String,
+        error: PunchConnectError,
+        mut arrivals: broadcast::Receiver<Arrival>,
+    ) {
+        let core = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let arrival = next_arrival(&mut arrivals, &device);
+            if tokio::time::timeout(DIRECT_GRACE, arrival).await.is_ok() {
+                return;
+            }
+            let Some(core) = core.upgrade() else { return };
+            core.service.record_quic_activity(QuicObservation::PunchFailed);
+            if error.blocked_by_network() {
+                core.note_blocked_device(&device).await;
+            }
+        });
+    }
+
+    /// Tells the user, once a day for each device, that an approved device
+    /// away from home could not connect.
+    async fn note_blocked_device(&self, fingerprint: &str) {
+        if self.demo_mode || !self.allowed.contains(fingerprint) {
+            return;
+        }
+        let Some(name) = self.service.client_name(fingerprint) else {
+            return;
+        };
+        let noted = match self.state_db.claim_blocked_notice(fingerprint).await {
+            Ok(false) => return,
+            Ok(true) => {
+                let message = format!(
+                    "{name} couldn't connect from outside your home because its network \
+                     blocked the connection."
+                );
+                self.library
+                    .record_server_notification("warning", "A device couldn't connect", &message)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = noted {
+            tracing::warn!(%error, "could not save the blocked-device notification");
+        }
+    }
+
+    /// Applies the user's choice about the home router. The public demo server
+    /// never touches one.
+    pub fn set_router_port(&self, settings: RouterPortSettings) {
+        if !self.demo_mode {
+            self.router_port.configure(settings);
+        }
+    }
+
+    pub fn router_port_state(&self) -> RouterPortState {
+        self.router_port.state()
+    }
+
+    /// Takes back what this server changed outside this computer. Call it
+    /// before the app exits, with a time limit.
+    pub async fn close_router_port(&self) {
+        self.router_port.shutdown().await;
     }
 
     fn spawn_roster_sync_loop(self: Arc<Self>) {
@@ -2471,6 +2681,7 @@ impl ServerCore {
             tracing::info!(%address, "local network address changed");
             self.lan_service.refresh_advertisement();
             self.retire_signaling();
+            self.router_port.wake();
             *failures = 0;
         }
 
@@ -2547,6 +2758,7 @@ impl ServerCore {
         // Rebuilds `allowed` without the swarm roster now that no link exists.
         self.sync_roster().await?;
         self.note_not_linked();
+        self.router_port.set_reflector(None);
         self.update_link_status(|status| status.dependents.clear());
         self.link_wake.notify_one();
         token_cleanup.and(claim_cleanup)
@@ -2893,6 +3105,21 @@ async fn remove_entry_thumbnails(directory: &Path, entry_key: &str) -> std::io::
     Ok(removed)
 }
 
+/// Identifies this server's mapping to the router. The same on every start, so
+/// a mapping left behind by a crash is taken over again, and not guessable by
+/// another device on the network.
+fn router_port_nonce(data_dir: &Path, identity: &DeviceIdentity) -> std::io::Result<[u8; 12]> {
+    use sha2::{Digest, Sha256};
+    let machine_id = swarm_stun_client::machine_id::ensure_machine_id(data_dir)?;
+    let digest = Sha256::digest(format!(
+        "swarm-router-port/1:{machine_id}:{}",
+        identity.fingerprint
+    ));
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&digest[..12]);
+    Ok(nonce)
+}
+
 /// The reflector runs inside the STUN server process (`docs/PROTOCOL.md`),
 /// so its address is the STUN base URL's host plus whichever port
 /// `hello_ack` advertised as live — resolved via DNS since the host in a
@@ -2904,7 +3131,9 @@ async fn resolve_reflector_addr(base_url: &str, reflector_ports: &[u16]) -> Opti
         .or_else(|| base_url.strip_prefix("http://"))?;
     let host_and_port = without_scheme.split('/').next().unwrap_or(without_scheme);
     let host = host_and_port.split(':').next().unwrap_or(host_and_port);
-    tokio::net::lookup_host((host, port)).await.ok()?.next()
+    // Every socket that talks to the reflector is IPv4.
+    let mut found = tokio::net::lookup_host((host, port)).await.ok()?;
+    found.find(SocketAddr::is_ipv4)
 }
 
 /// Desktop-server transcode settings. The usable streaming budget is

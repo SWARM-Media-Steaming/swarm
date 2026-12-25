@@ -92,6 +92,8 @@ doesn't trust it fails at the handshake itself.
 **What this does and doesn't solve**: this gets a Roku client TLS-secured
 reach to a server it can already route to (same LAN, or a manually
 port-forwarded remote address) — a real improvement over plaintext HTTP.
+The port SWARM Server opens on the home router by itself (#711) does not help
+here: it leads only to the QUIC listener, and the HTTP ports are never opened.
 It does **not** yet solve *discovery/routing* to a server the client has no
 network path to at all (the genuinely off-LAN, no-port-forward case), which
 was scoped in planning as a TLS-passthrough relay through the hosted STUN

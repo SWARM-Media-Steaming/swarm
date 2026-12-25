@@ -4340,6 +4340,41 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+        "--test",
+        "released_port",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-710-released-port",
+      "name": "Adversarial security: issue #710 a proxy secret opens nothing for an app that took the port and let go of it",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.toml",
+          "tests/adversarial/security/issue_710_proxy_secret/Cargo.lock",
+          "tests/adversarial/security/issue_710_proxy_secret/tests/released_port.rs",
+          "crates/swarm-p2p/src/proxy.rs",
+          "crates/swarm-mobile/src/client.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

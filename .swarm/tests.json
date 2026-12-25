@@ -4170,6 +4170,36 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_712_platform_names.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-712-platform-names",
+      "name": "Adversarial: issue #712 phones, tablets and Fire TV named correctly on the account site, operator dashboard and statistics",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_712_platform_names.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/package-lock.json"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

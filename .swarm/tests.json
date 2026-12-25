@@ -4170,6 +4170,80 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue-711/Cargo.toml",
+        "--test",
+        "router_mappings",
+        "--",
+        "--exact",
+        "the_port_closes_even_when_the_router_had_a_hiccup",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-711-port-closes-after-router-hiccup",
+      "name": "Adversarial: issue #711 the router port closes with the switch even after a failed renewal or lookup",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue-711/Cargo.toml",
+          "tests/adversarial/issue-711/Cargo.lock",
+          "tests/adversarial/issue-711/tests/router_mappings.rs",
+          "crates/swarm-p2p/tests/support/fake_router.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue-711/Cargo.toml",
+        "--test",
+        "router_mappings",
+        "--",
+        "--exact",
+        "a_permanent_rule_the_user_made_by_hand_survives",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-711-hand-made-rule-survives",
+      "name": "Adversarial: issue #711 a permanent router rule the user made by hand is never replaced or deleted",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue-711/Cargo.toml",
+          "tests/adversarial/issue-711/Cargo.lock",
+          "tests/adversarial/issue-711/tests/router_mappings.rs",
+          "crates/swarm-p2p/tests/support/fake_router.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

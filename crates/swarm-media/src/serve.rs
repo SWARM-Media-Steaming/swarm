@@ -2374,7 +2374,7 @@ impl Drop for ActiveQuicConnection<'_> {
 /// Serve every request stream an already-established connection sends,
 /// spawning a task per stream, until the peer closes it. Split out from
 /// [`accept_loop`] so a connection that arrived some other way — a punched
-/// connection from `apps/server`'s `punch_connect`, say, rather than
+/// connection from `swarm-connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
 pub type PeerSeenHook = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 

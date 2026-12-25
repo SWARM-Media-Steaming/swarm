@@ -1,0 +1,35 @@
+[package]
+name = "swarm-mobile"
+description = "SWARM's connection code behind a small C interface, for the iPhone and iPad app: signaling, LAN, forwarded and hole-punched QUIC, and the loopback proxy a player reads through."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# scripts/build_ios_framework.sh asks for the static library itself. Listing
+# `staticlib` here would build one on every `cargo test --workspace`.
+
+[dependencies]
+swarm-core = { workspace = true }
+swarm-p2p = { path = "../swarm-p2p" }
+swarm-connect = { path = "../swarm-connect" }
+swarm-stun-client = { path = "../swarm-stun-client", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = "0.7"
+futures-util = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true }
+if-addrs = { workspace = true }
+rand = { workspace = true }
+url = "2"
+
+[dev-dependencies]
+axum = "0.8"
+cbindgen = { version = "0.29", default-features = false }
+reqwest = { workspace = true }
+stun-server = { path = "../../apps/stun-server" }
+swarm-media = { path = "../swarm-media" }
+swarm-stun-client = { path = "../swarm-stun-client", default-features = false, features = ["rest"] }
+tempfile = "3"

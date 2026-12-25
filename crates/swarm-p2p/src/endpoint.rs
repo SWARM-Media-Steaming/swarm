@@ -39,6 +39,8 @@ pub enum P2pError {
     Io(#[from] std::io::Error),
     #[error("connection failed: {0}")]
     Connect(#[from] quinn::ConnectionError),
+    #[error("the peer's certificate does not match the pinned fingerprint")]
+    FingerprintMismatch,
     #[error("stream write failed: {0}")]
     Write(#[from] quinn::WriteError),
     #[error("stream read failed: {0}")]
@@ -89,18 +91,46 @@ fn server_config(
 
 fn client_config(
     identity: &DeviceIdentity,
-    expected_fingerprint: &str,
+    verifier: Arc<PinnedServerVerifier>,
 ) -> Result<quinn::ClientConfig, P2pError> {
     let (chain, key) = identity_material(identity);
     let mut tls = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(PinnedServerVerifier::new(expected_fingerprint))
+        .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(chain, key)?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicClientConfig::try_from(tls).map_err(|e| P2pError::Quic(e.to_string()))?;
     let mut config = quinn::ClientConfig::new(Arc::new(quic));
     config.transport_config(peer_transport_config());
     Ok(config)
+}
+
+/// Check that `identity` can be used to dial a peer: the key parses and
+/// belongs to the certificate.
+pub fn check_identity(identity: &DeviceIdentity) -> Result<(), P2pError> {
+    client_config(identity, PinnedServerVerifier::new("")).map(|_| ())
+}
+
+async fn dial(
+    mut endpoint: quinn::Endpoint,
+    remote: SocketAddr,
+    identity: &DeviceIdentity,
+    expected_fingerprint: &str,
+) -> Result<quinn::Connection, P2pError> {
+    let verifier = PinnedServerVerifier::new(expected_fingerprint);
+    endpoint.set_default_client_config(client_config(identity, Arc::clone(&verifier))?);
+    // SNI is irrelevant under pinning but rustls requires a name; use a fixed one.
+    endpoint
+        .connect(remote, "swarm-peer")
+        .map_err(|e| P2pError::Quic(e.to_string()))?
+        .await
+        .map_err(|error| {
+            if verifier.refused_certificate() {
+                P2pError::FingerprintMismatch
+            } else {
+                P2pError::Connect(error)
+            }
+        })
 }
 
 /// Accepting endpoint for the server role: requires a client cert whose
@@ -128,14 +158,8 @@ pub async fn connect(
     } else {
         "[::]:0".parse().unwrap()
     };
-    let mut endpoint = quinn::Endpoint::client(bind)?;
-    endpoint.set_default_client_config(client_config(identity, expected_fingerprint)?);
-    // SNI is irrelevant under pinning but rustls requires a name; use a fixed one.
-    let connection = endpoint
-        .connect(remote, "swarm-peer")
-        .map_err(|e| P2pError::Quic(e.to_string()))?
-        .await?;
-    Ok(connection)
+    let endpoint = quinn::Endpoint::client(bind)?;
+    dial(endpoint, remote, identity, expected_fingerprint).await
 }
 
 /// Like [`listen`], but takes ownership of a socket the caller already used
@@ -164,18 +188,13 @@ pub async fn connect_on_socket(
     identity: &DeviceIdentity,
     expected_fingerprint: &str,
 ) -> Result<quinn::Connection, P2pError> {
-    let mut endpoint = quinn::Endpoint::new(
+    let endpoint = quinn::Endpoint::new(
         quinn::EndpointConfig::default(),
         None,
         socket,
         Arc::new(quinn::TokioRuntime),
     )?;
-    endpoint.set_default_client_config(client_config(identity, expected_fingerprint)?);
-    let connection = endpoint
-        .connect(remote, "swarm-peer")
-        .map_err(|e| P2pError::Quic(e.to_string()))?
-        .await?;
-    Ok(connection)
+    dial(endpoint, remote, identity, expected_fingerprint).await
 }
 
 /// Read one `\n`-terminated JSON line from a stream, bounded by

@@ -18,21 +18,20 @@
 //!   media surface HTTP-only clients (Roku) use instead of QUIC. See its
 //!   module doc comment.
 //!
-//! Planned (Phase 4 remainder): the orchestration that ties `punch`,
-//! `reflector`, `local_addr`, and `swarm-stun-client::signaling` together
-//! (gather candidates, exchange `Offer`/`Answer`, punch, wait for mutual
-//! `Punched` confirmation, *then* dial `endpoint::connect`) — deliberately
-//! not in this crate itself, see `punch`'s doc comment — plus candidate
-//! ordering with persisted route promotion and UPnP/NAT-PMP. The loopback
-//! HTTP<->QUIC proxy landed on the Kotlin client's `:core/proxy`; see the
-//! recovered references in `docs/reference/` for background on the
-//! original protocol this one is modeled on.
+//! - [`proxy`] — the loopback HTTP↔QUIC proxy a media player reads through
+//!   (the Rust port of the Fire TV client's `PeerLoopbackProxy.kt`).
+//!
+//! The flow that ties `punch`, `reflector` and `local_addr` to the signaling
+//! session lives one layer up, in `swarm-connect`. Not built yet: UPnP and
+//! NAT-PMP. See `docs/reference/` for background on the original protocol
+//! this one is modeled on.
 
 pub mod endpoint;
 pub mod http_tls;
 pub mod identity;
 pub mod local_addr;
 pub mod pin;
+pub mod proxy;
 pub mod punch;
 pub mod reflector;
 

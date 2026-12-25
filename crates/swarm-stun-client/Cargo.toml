@@ -5,15 +5,22 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["rest", "token-store"]
+# REST calls to the service.
+rest = ["dep:reqwest"]
+# Desktop credential storage. A phone app keeps its token in its own keychain.
+token-store = ["dep:keyring", "dep:tracing"]
+
 [dependencies]
 swarm-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tracing = { workspace = true }
-reqwest = { workspace = true }
-keyring = { workspace = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+tracing = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+keyring = { workspace = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"], optional = true }
 rand = { workspace = true }
 hex = { workspace = true }
 tokio-tungstenite = { workspace = true }

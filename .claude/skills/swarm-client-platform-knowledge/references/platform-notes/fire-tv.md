@@ -36,7 +36,9 @@ duplicate.
   doesn't need this layer; don't port it, port what it's translating *to* (the HTTP path
   space in http-client-contract.md) directly.
 - **QUIC + mTLS + hole-punch is Android/JVM-specific** (kwik). No other TV platform in this
-  product line has a usable QUIC stack. Treat the entire transport stack
+  product line has a usable QUIC stack. A platform that can link a native library does not
+  port this one: it uses `crates/swarm-mobile` (see `ios.md`). Otherwise treat the entire
+  transport stack
   (`transport/PeerQuicClient.kt`, `Punch.kt`, `PunchConnect.kt`, `Reflector.kt`) as
   Fire-TV-only implementation, not portable pattern — the *portable* thing is the
   `PeerRequest`/`PeerResponseHeader` JSON shape and path space it carries, which

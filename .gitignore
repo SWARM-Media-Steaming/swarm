@@ -44,3 +44,9 @@ nohup.out
 
 __pycache__/
 *.pyc
+# The iOS library is built by CI or scripts/build_ios_framework.sh (into
+# target/ios), never committed. The rest is what Xcode leaves in its test bundle.
+*.xcframework/
+*.xcframework.zip
+/crates/swarm-mobile/ios/smoke-test/.build/
+/crates/swarm-mobile/ios/smoke-test/.swiftpm/

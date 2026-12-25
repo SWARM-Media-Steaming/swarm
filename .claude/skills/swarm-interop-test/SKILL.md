@@ -17,6 +17,11 @@ Run the SWARM Axum router in process with `TcpListener("127.0.0.1:0")` and
 the same server core used by the GUI without needing to automate a Tauri
 window. Add `stun-server` as a dev dependency where required.
 
+For a client that needs a server which misbehaves (never answers an offer,
+answers with a dead address or another certificate), see
+`crates/swarm-mobile/tests/support`: the real service and `MediaService`, with
+the server's half of the hole punch under the test's control.
+
 Use real readiness, not fixed sleeps. A bound listener is ready before its task
 is spawned; for asynchronous registration, poll the API/state with a deadline.
 Keep task handles and abort them in teardown. Temporary identities, token

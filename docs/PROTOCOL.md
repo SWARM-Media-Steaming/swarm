@@ -67,8 +67,8 @@ UDP datagram `b"bind"` → JSON reply `{"ip": "<observed ip>", "port": <observed
 
 1. Both sides gather candidates: `lan` (local interface addrs), `reflexive` (from the reflector, socket kept open), `forwarded` (UPnP/NAT-PMP-mapped or manually forwarded port — server role only).
 2. I sends `signal{Offer {punch_id, candidates, cert_fingerprint}}`; R replies `signal{Answer {...}}`.
-3. If R has a `forwarded` candidate, I connects directly — no punching.
-4. Otherwise simultaneous hole punch: both sides send `PUNCH_MAGIC` (`b"swarm-punch-v1"`) to every remote candidate, LAN first, 20 attempts × 200 ms, while listening on the reflector socket. First received magic → reply and report `signal{Punched {punch_id, ok: true}}`. Both sides proceed only after mutual confirmation (so neither switches while the other still waits).
+3. If R has a `forwarded` candidate, I connects directly — no punching needed. R punches for only a few seconds, so I (`swarm-connect`) dials that address while it runs step 4: a forwarded port that turns out to be closed has then cost the punch nothing. If both work, I uses the forwarded one. A wrong certificate behind it ends the attempt.
+4. Simultaneous hole punch: both sides send `PUNCH_MAGIC` (`b"swarm-punch-v1"`) to every remote candidate, LAN first, 20 attempts × 200 ms, while listening on the reflector socket. First received magic → reply and report `signal{Punched {punch_id, ok: true}}`. Both sides proceed only after mutual confirmation (so neither switches while the other still waits).
 5. QUIC handshake (TLS 1.3) over the punched 4-tuple. Both sides present their self-signed device certs; each verifies the peer's cert SHA-256 equals the pinned fingerprint. Any mismatch is fatal.
 6. On total failure: surface the diagnostics UX (NAT type, UDP reachability, guidance: enable UPnP, port-forward, same LAN). There is **no relay** by design.
 

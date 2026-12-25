@@ -42,6 +42,12 @@ needs this first, in every fresh shell context.)
    cargo build --release -p stun-server --bin swarm-stun-server
    ```
 
+Changes to `swarm-core`, `swarm-p2p`, `swarm-connect`, `swarm-stun-client` or
+`swarm-mobile` also end up in the iOS library. On a Mac with Xcode, run
+`scripts/build_ios_framework.sh --smoke-test`. Without Xcode, the "iOS library"
+workflow does that on the pull request. Releases do not wait for it, so look at
+it yourself.
+
 The media server is GUI-owned; the supported desktop binary is
 `swarm-server-app`. Check it with
 `cargo check -p swarm-server --bin swarm-server-app`. Do not restore or build

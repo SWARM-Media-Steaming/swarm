@@ -1,6 +1,6 @@
 /**
  * Ties every hole-punch primitive together into one "connect to this peer"
- * flow, mirroring `apps/server/src/punch_connect.rs`'s
+ * flow, mirroring `crates/swarm-connect/src/lib.rs`'s
  * `initiate_punch_connection` (Rust) — but only the "I" (initiator) role.
  * The Fire TV client only ever dials out to servers, never accepts an
  * inbound connection, so it doesn't need the "R" (responder) role Rust's

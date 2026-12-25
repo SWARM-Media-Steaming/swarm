@@ -1,0 +1,97 @@
+# swarm-mobile
+
+SWARM's connection code as a library for a future iPhone and iPad app: device
+identity, signaling, connecting to a server (LAN, forwarded port or hole punch)
+and the local proxy a video player reads through. It is the media server's own
+Rust code (`swarm-p2p`, `swarm-connect`, `swarm-stun-client`) behind a few C
+functions, which Swift and Kotlin/Native can both call.
+
+## Interface
+
+The generated header `SwarmMobile.h` documents every function and its JSON.
+[`src/ffi.rs`](src/ffi.rs) is where it comes from.
+
+| Function | What it does |
+|---|---|
+| `swarm_identity_create` | A new certificate, key and fingerprint, for the app to keep in the Keychain |
+| `swarm_start`, `swarm_stop` | A client with that identity, and its proxy |
+| `swarm_open_signaling` | Stays connected to the SWARM service, and reports presence and connection state |
+| `swarm_connect`, `swarm_disconnect` | A server, over `lan`, `forwarded` or `punched` |
+| `swarm_request` | One small request, such as the catalog |
+| `swarm_proxy_url` | The URL a player opens for a path on a server |
+| `swarm_check_network` | `ok`, `udp_blocked` or `symmetric_nat` (a warning, not a failure) |
+| `swarm_network_changed` | Checks everything and restores what died. Call it when the network changes and when the app returns to the foreground |
+| `swarm_cancel` | Ends one operation early |
+| `swarm_string_free` | Frees a string that a function returned |
+
+Functions that take time return an operation number at once and report to a
+callback, on a thread of the library's own. Each ends with exactly one `result`
+or `error`, whatever happens to it. A panic inside the library ends as an
+`internal` error.
+
+A server keeps its proxy URLs for as long as the client runs, through
+reconnects, network changes and the app being suspended. The exception is
+`"proxy": "moved"` from `swarm_network_changed`.
+
+| Error code | Meaning |
+|---|---|
+| `offline` | No usable network |
+| `service_unreachable` | The SWARM service cannot be reached, or signaling was not opened |
+| `server_offline` | The server is offline or never answered |
+| `udp_blocked` | The reflector gave no answer |
+| `network_blocked` | The server answered but no path worked |
+| `not_authorized` | The server or service refused this device |
+| `identity_mismatch` | The server's certificate is not the pinned one. Never retry around this |
+| `cancelled` | Cancelled by the app |
+| `internal` | Anything else, such as input the library cannot use |
+
+## Security
+
+- The proxy listens on `127.0.0.1` and refuses any request without a random
+  secret, new for each client. The secret is part of the URL, so do not log URLs.
+- The service URL must be `https`, except for a service on the local network.
+- The library writes no logs and no files. Error messages are fixed text.
+
+## Building
+
+CI builds the framework when this crate or one below it changes, calls it on a
+simulator, and keeps it for 14 days as the `SwarmMobile` artifact of the
+[iOS library workflow](../../.github/workflows/ios-library.yml). On a Mac with
+Xcode:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+scripts/build_ios_framework.sh --smoke-test
+```
+
+The result is `target/ios/SwarmMobile.xcframework`, for iOS 16 and later. It is
+a static framework, so Kotlin/Native also has to link `iconv` (`-liconv`). Swift
+does that by itself. The framework is never committed.
+
+The tests need no Mac, but they do need Postgres, like the other tests that run
+the SWARM service (`SWARM_TEST_DATABASE_URL`):
+
+```sh
+cargo test -p swarm-mobile
+```
+
+For speed, see [throughput](../../docs/reference/tv-throughput.md).
+
+## App Store
+
+- `ThirdPartyLicenses.txt`, built next to the framework, is for the app to show.
+- The framework has a privacy manifest. The library collects nothing. Its one
+  "required reason" API is `fstat`, which the Rust standard library can call.
+  Choose *Embed & Sign* so that the manifest reaches the app, or copy its entry
+  into the app's own manifest.
+- Only public system APIs are used.
+- SWARM is GPL-3.0-or-later, and the App Store's terms add restrictions that the
+  GPL does not allow. Publishing there needs the agreement of everyone who holds
+  copyright in the code. That is a decision for before the first release.
+
+## Not done yet
+
+- Hole punching and the reflector are IPv4 only, as on the server and the Fire
+  TV. Apple reviews apps on a network that only has IPv6, where only a LAN
+  connection is certain to work.
+- Nothing here has run on a real iPhone.

@@ -104,6 +104,8 @@ crates/swarm-core/         shared contracts (REST/WSS/peer), fingerprint, entry 
 crates/swarm-p2p/          QUIC + pinning, identity certs, reflector client, hole punch, UPnP, loopback proxy
 crates/swarm-media/        library scan/store/delta-sync, tags, ffprobe, scrapers, HLS transcode
 crates/swarm-stun-client/  device-side STUN registration + WSS session
+crates/swarm-connect/      signaling + hole punch into one "connect to this device" flow, for server and iOS
+crates/swarm-mobile/       the connection code as an iOS library behind a C interface; see its own README
 apps/stun-server/          the hosted rendezvous service
 apps/server/               Tauri desktop media server
 clients/tv-android/        Fire TV client — Gradle multi-module (:core, :app); see its own README

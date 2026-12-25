@@ -32,7 +32,7 @@ const PROBE_TARGET: &str = "8.8.8.8:80";
 /// address on one of these is never what a LAN peer should dial.
 const TUNNEL_PREFIXES: &[&str] = &["utun", "tun", "tap", "ppp", "wg"];
 
-fn is_tunnel_interface(name: &str) -> bool {
+pub fn is_tunnel_interface(name: &str) -> bool {
     TUNNEL_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))

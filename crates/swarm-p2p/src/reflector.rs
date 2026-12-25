@@ -61,6 +61,48 @@ pub async fn reflexive_addr(
     Ok(SocketAddr::new(ip, response.port))
 }
 
+/// Asks several reflector ports for our address from the one `socket`, which
+/// is what shows a NAT that gives every destination its own public port.
+/// Returns one entry per reflector, `None` where nothing answered. Stops early
+/// once `enough` of them have answered.
+pub async fn reflexive_addrs(
+    socket: &UdpSocket,
+    reflectors: &[SocketAddr],
+    enough: usize,
+) -> Vec<Option<SocketAddr>> {
+    // UDP may drop a request or a reply, so ask again while waiting.
+    const RESEND_INTERVAL: Duration = Duration::from_millis(500);
+
+    let mut observed = vec![None; reflectors.len()];
+    let deadline = tokio::time::Instant::now() + REFLECTOR_TIMEOUT;
+    let mut resend = tokio::time::interval(RESEND_INTERVAL);
+    let mut buf = [0u8; 512];
+    while observed.iter().flatten().count() < enough.min(reflectors.len()) {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = resend.tick() => {
+                for (reflector, _) in reflectors.iter().zip(&observed).filter(|(_, seen)| seen.is_none()) {
+                    let _ = socket.send_to(REFLECTOR_BIND_REQUEST, reflector).await;
+                }
+            }
+            received = socket.recv_from(&mut buf) => {
+                // An ICMP error from one port must not hide the others.
+                let Ok((len, from)) = received else {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                };
+                let Some(index) = reflectors.iter().position(|reflector| *reflector == from) else {
+                    continue;
+                };
+                if let Ok(reply) = serde_json::from_slice::<ReflectorResponse>(&buf[..len]) {
+                    observed[index] = reply.ip.parse().ok().map(|ip| SocketAddr::new(ip, reply.port));
+                }
+            }
+        }
+    }
+    observed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -117,7 +117,7 @@ async function main() {
   signOut.click();
   await tick(60);
   expect(confirmPrompts.length === 1, "Sign out must ask before stopping the server.");
-  expect(/stops right away/.test(confirmPrompts[0] || "") && /TVs stops/.test(confirmPrompts[0] || ""),
+  expect(/stops right away/.test(confirmPrompts[0] || "") && /devices stops/.test(confirmPrompts[0] || ""),
     `The warning must say that playback stops; got: ${confirmPrompts[0]}`);
   expect(!invokeCalls.includes("account_sign_out"), "Declining the warning must not sign out.");
   expect(visible("dashView"), "Declining the warning must leave the dashboard.");

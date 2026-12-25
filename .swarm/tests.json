@@ -3018,37 +3018,6 @@
       "command": [
         "node",
         "--test",
-        "--test-name-pattern=operator dashboard includes the platform",
-        "tests/adversarial/issue_583_portals.test.js"
-      ],
-      "disruptive": false,
-      "enabled": true,
-      "id": "adversarial-583-admin-device-platform",
-      "name": "Issue #583 operator dashboard shows TV device platform distribution",
-      "origin": "adversarial",
-      "requirements": {
-        "credentials": [],
-        "devices": [],
-        "executables": [
-          "node",
-          "cargo",
-          "npm",
-          "docker"
-        ],
-        "files": [
-          "tests/adversarial/issue_583_portals.test.js",
-          "apps/stun-server/Cargo.toml",
-          "apps/server/ui/test/package-lock.json"
-        ],
-        "mounts": [],
-        "servers": []
-      },
-      "timeoutSeconds": 1800
-    },
-    {
-      "command": [
-        "node",
-        "--test",
         "--test-name-pattern=operator dashboard reports peak connections",
         "tests/adversarial/issue_583_portals.test.js"
       ],
@@ -4307,6 +4276,36 @@
           "tests/adversarial/security/issue_711_removed_device/Cargo.toml",
           "tests/adversarial/security/issue_711_removed_device/Cargo.lock",
           "tests/adversarial/security/issue_711_removed_device/tests/removed_device_return.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_712_platform_names.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-712-platform-names",
+      "name": "Adversarial: issue #712 phones, tablets and Fire TV named correctly on the account site, operator dashboard and statistics",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "cargo",
+          "npm",
+          "docker"
+        ],
+        "files": [
+          "tests/adversarial/issue_712_platform_names.test.js",
+          "apps/stun-server/Cargo.toml",
+          "apps/server/ui/test/package-lock.json"
         ],
         "mounts": [],
         "servers": []

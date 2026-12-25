@@ -162,7 +162,7 @@ async function main() {
   expect(visibleText().includes("Remote access is offline"), `Expected the plain headline, got: ${visibleText()}`);
   expect(visibleText().includes("Michael's TV and <i id=\"injected-name\">Den</i> can't connect from outside your network"), `Expected the affected devices by name (escaped), got: ${visibleText()}`);
   expect(!box().querySelector("#injected-name"), "A device name was parsed as HTML -- it must go through esc().");
-  expect(visibleText().includes("TVs at home still work"), "Expected the warning to say what still works.");
+  expect(visibleText().includes("Devices at home still work"), "Expected the warning to say what still works.");
   expect(warnings().filter((t) => t.includes("Remote access is offline")).length === 1, "Expected exactly one warning toast when the outage starts to matter.");
 
   // 3. Polling the same state must not repeat the toast.

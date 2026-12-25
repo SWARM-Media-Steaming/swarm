@@ -54,7 +54,7 @@
     <p class="eyebrow">YOUR PRIVATE MEDIA CLOUD</p>
     <h2>Welcome to SWARM</h2>
     <p class="tagline centered">Stream Whatever, Anywhere — Remote Media</p>
-    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to your TVs.</p>
+    <p class="muted">Choose the folder with your music and video. SWARM will scan it and can stream from it to your devices.</p>
     <p class="muted compact-help" data-macos-only>macOS may ask to allow folder access and local network access as part of this — each is a one-time prompt. Allow both so SWARM never has to ask again; you can review or redo either later under Settings &rarr; General.</p>
     <p class="muted compact-help d-none" data-mounted-share-help>To use a NAS, connect to its share in your operating system, then choose the mounted folder here.</p>
     <label for="onboardRootAssetType">Asset type</label>
@@ -182,7 +182,7 @@
 
   <div id="demoModeBanner" class="banner policy d-none" role="status">
     <i class="bi bi-info-circle banner-icon" aria-hidden="true"></i>
-    <span>Demo mode: TVs can browse and play only.</span>
+    <span>Demo mode: devices can browse and play only.</span>
   </div>
 
   <div id="libraryScanBanner" class="library-scan-banner d-none" role="status" aria-live="polite">
@@ -260,7 +260,7 @@
           </div>
         </div>
       </div>
-      <p class="muted compact-help">Videos your TV can already play are sent as they are. These settings only apply when a video has to be converted.</p>
+      <p class="muted compact-help">Videos your device can already play are sent as they are. These settings only apply when a video has to be converted.</p>
     </div>
 
     <div class="metrics-pair">
@@ -277,7 +277,7 @@
         <div class="setting-row">
           <div class="setting-copy">
             <div class="setting-name" id="uploadBudgetName">Limit streaming away from home</div>
-            <p class="setting-desc">Keeps streams to TVs outside your home within your internet upload speed. Streams at home are never limited.</p>
+            <p class="setting-desc">Keeps streams to devices outside your home within your internet upload speed. Streams at home are never limited.</p>
           </div>
           <div class="setting-control">
             <label class="checkbox-label setting-switch"><input type="checkbox" id="uploadBudgetEnabledCheck" aria-labelledby="uploadBudgetName"></label>
@@ -497,7 +497,7 @@
           <div class="setting-row">
             <div class="setting-copy">
               <div class="setting-name">Local network access</div>
-              <p class="setting-desc">Lets TVs on your home network find and connect to this server.</p>
+              <p class="setting-desc">Lets devices on your home network find and connect to this server.</p>
             </div>
             <div class="setting-control">
               <button id="grantLocalNetworkAccessBtn" class="secondary-button compact"><i class="bi bi-broadcast-pin"></i>Open macOS Settings</button>
@@ -510,7 +510,7 @@
     <div class="settings-section d-none" data-settings-section="backup" role="tabpanel">
       <div class="section">
         <h2><i class="bi bi-arrow-left-right heading-icon"></i>Move to another computer</h2>
-        <p class="muted compact-help">Your TVs keep working without being set up again. Media files stay where they are.</p>
+        <p class="muted compact-help">Your devices keep working without being set up again. Media files stay where they are.</p>
         <div class="setting-list">
           <div class="setting-row">
             <div class="setting-copy">
@@ -604,12 +604,12 @@
     </div>
     <div class="section">
       <div class="card-head">
-        <h2 class="info-trigger" data-info="approve-tv" tabindex="0" role="button">Approve a TV <i class="bi bi-info-circle info-affordance"></i></h2>
+        <h2 class="info-trigger" data-info="approve-tv" tabindex="0" role="button">Approve a device <i class="bi bi-info-circle info-affordance"></i></h2>
       </div>
-      <p class="muted">On the TV, choose <strong>Connect through SWARM</strong> or select this server under <strong>Servers on LAN</strong>. Enter the code shown there — the same box works either way.</p>
+      <p class="muted">Open SWARM on your phone, tablet or TV and choose this server, or choose <strong>Connect through SWARM</strong>. Enter the code it shows here.</p>
       <div class="row">
-        <input id="approveTvCode" inputmode="numeric" placeholder="8-digit TV code" maxlength="8">
-        <button id="approveTvBtn" class="primary-button"><i class="bi bi-shield-check"></i>Approve TV</button>
+        <input id="approveTvCode" inputmode="numeric" placeholder="8-digit code" maxlength="8">
+        <button id="approveTvBtn" class="primary-button"><i class="bi bi-shield-check"></i>Approve</button>
       </div>
       <div id="approveTvStatus" class="status-message d-none"></div>
     </div>
@@ -981,7 +981,7 @@
     <div id="notificationModalMeta" class="client-error-meta"></div>
     <div id="notificationModalBody" class="notification-modal-body"></div>
     <div id="notificationResolutionFields" class="d-none">
-      <label for="notificationResolutionComments">Note for the TV (optional)</label>
+      <label for="notificationResolutionComments">Note for the device (optional)</label>
       <textarea id="notificationResolutionComments" rows="4" placeholder="Say what you fixed, or what to try next."></textarea>
     </div>
     <div class="notification-modal-actions">

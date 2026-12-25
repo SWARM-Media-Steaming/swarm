@@ -726,7 +726,7 @@ async fn require_demo_member(
     let name = state
         .service
         .client_name(&hash)
-        .unwrap_or_else(|| "Demo TV".into());
+        .unwrap_or_else(|| "Demo device".into());
     request.extensions_mut().insert(AuthenticatedDevice {
         name,
         owner: hash.clone(),
@@ -744,7 +744,8 @@ fn platform_from_user_agent(user_agent: &str) -> &'static str {
     } else if ua.contains("aft") || ua.contains("fire tv") {
         "Fire TV"
     } else if ua.contains("android") {
-        "Android TV"
+        // Phones, tablets and TVs look alike here.
+        "Android"
     } else if ua.contains("tvos") || ua.contains("appletv") {
         "Apple TV"
     } else {

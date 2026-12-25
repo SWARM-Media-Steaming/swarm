@@ -187,7 +187,7 @@ Kotlin side too rather than letting one app silently drift off-palette.
   `open_external_url` invoke) for any new outbound link rather than a
   raw anchor tag.
 - `.row` — a flex row of inputs/buttons for an inline form (used for
-  "add a root", "Approve a TV", etc.).
+  "add a root", "Approve a device", etc.).
 - `.muted`, `.mono`, `.d-none`, `button.secondary`, `button.danger` —
   standing utility classes; reach for these before writing new CSS.
 - Icons are Bootstrap Icons (`<i class="bi bi-icon-name">`), always
@@ -323,7 +323,7 @@ delineation" once there was more than one entry — the fix is the same
 
 ## One code box, several pairing paths tried in sequence
 
-The My Devices tab's "Approve a TV" box (`approveTvCode`/`approveTvBtn` in
+The My Devices tab's "Approve a device" box (`approveTvCode`/`approveTvBtn` in
 `index.html`, the click handler in `swarm.js`) is shared across every
 device-pairing flow this app has, not one box per flow. Each flow is
 tried in turn — fully local, no-network-round-trip checks first

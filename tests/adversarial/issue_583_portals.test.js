@@ -256,6 +256,19 @@ test('customer portal identifies a currently connected paired TV', async t => {
     'The registered-server device list must identify the TV that signaling confirms is online');
 });
 
+// "Operating system and device platform distribution."
+test('operator dashboard includes the platform of registered TV devices', async t => {
+  const { base, owner, server, pair } = await enrolledServer(t);
+  await pair('Android Fixture TV', '06');
+  const devices = await owner.json(platform + '/servers/' + server.id + '/devices');
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].platform, 'android-tv');
+
+  const dashboard = await operatorDashboard(t, base);
+  assert.match(dashboard.textContent, /android[ -]tv/i,
+    'The registered Android TV should contribute to a device platform breakdown');
+});
+
 // "Current and peak concurrent connections."
 test('operator dashboard reports peak connections for overlapping sessions', async t => {
   const { base, owner, anonymous, server } = await enrolledServer(t);

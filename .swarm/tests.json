@@ -4271,6 +4271,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "tests/adversarial/issue_710_ios_library/Cargo.toml",
+        "--test",
+        "issue_710_stopped_client",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-710-stopped-client",
+      "name": "Adversarial: issue #710 stopping a client cancels an attempt that waits for signaling",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_710_ios_library/Cargo.toml",
+          "tests/adversarial/issue_710_ios_library/tests/support/mod.rs",
+          "tests/adversarial/issue_710_ios_library/tests/issue_710_stopped_client.rs",
+          "crates/swarm-mobile/src/ffi.rs",
+          "crates/swarm-mobile/src/signaling.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -213,6 +213,10 @@ impl Computer {
     }
 
     async fn start(&self, media: &Path) -> Arc<ServerCore> {
+        self.start_on(media, "127.0.0.1:0".parse().unwrap()).await
+    }
+
+    async fn start_on(&self, media: &Path, bind: SocketAddr) -> Arc<ServerCore> {
         let core = ServerCore::start(ServerConfig {
             media_roots: vec![MediaRoot {
                 label: "Movies".into(),
@@ -221,7 +225,7 @@ impl Computer {
             }],
             scan_options: Default::default(),
             data_dir: self.data.clone(),
-            bind: "127.0.0.1:0".parse().unwrap(),
+            bind,
             http_media_bind: "127.0.0.1:0".parse().unwrap(),
             http_media_tls_bind: None,
             allowed_fingerprints: vec![],
@@ -245,6 +249,10 @@ struct Old {
 
 impl Old {
     async fn start() -> Self {
+        Self::start_on("127.0.0.1:0".parse().unwrap()).await
+    }
+
+    async fn start_on(bind: SocketAddr) -> Self {
         let computer = Computer::new();
         let media = computer.tmp.path().join("Media Share");
         std::fs::create_dir(&media).unwrap();
@@ -288,7 +296,7 @@ impl Old {
             .await
             .unwrap();
         drop(state);
-        let core = computer.start(&media).await;
+        let core = computer.start_on(&media, bind).await;
         let entry = core.library.list().await.unwrap()[0].entry_key.clone();
         let fingerprint = core.library.get(&entry).await.unwrap().unwrap().fingerprint;
         core.library
@@ -495,7 +503,12 @@ fn mode(path: &Path) -> u32 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_computer_takes_over_as_the_same_server() {
-    let old = Old::start().await;
+    // Something else holds the old server's TCP port, so it has to answer
+    // "are you running?" on another one.
+    let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let old = Old::start_on(SocketAddr::new("127.0.0.1".parse().unwrap(), port)).await;
+    assert_ne!(old.core.pairing_port(), port);
     let new = Computer::fresh();
     let wire = Wire::default();
     let (sending, waiting) = begin(&old, &new, &wire, quick(), quick()).await;
@@ -552,7 +565,10 @@ async fn a_fresh_computer_takes_over_as_the_same_server() {
     assert!(!blocks_start(&new.data) && !journal::in_dir(&new.data).exists());
 
     // It remembers whom to ask before starting this server another time.
-    assert_eq!(journal::twin(&new.data).unwrap().peer.name, "Old computer");
+    let peer = journal::twin(&new.data).unwrap().peer;
+    assert_eq!(peer.name, "Old computer");
+    // The new computer will ask where the old one actually answers.
+    assert_eq!(peer.info_port, old.core.pairing_port());
 
     // It keeps its own sign-in, and nothing that should have stayed behind.
     assert_eq!(
@@ -1338,7 +1354,7 @@ impl Old {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_twin_is_noticed() {
     let old = Old::start().await;
-    let address = SocketAddr::new("127.0.0.1".parse().unwrap(), old.core.listen_addr.port());
+    let address = SocketAddr::new("127.0.0.1".parse().unwrap(), old.core.pairing_port());
     let wait = Duration::from_secs(2);
     let fingerprint = &old.core.identity.fingerprint;
     assert!(discovery::server_is_running(address, fingerprint, wait).await);

@@ -111,7 +111,7 @@ async fn run(
     let peer = Peer {
         name: peer_name,
         address: options.target.ip(),
-        info_port: options.core.listen_addr.port(),
+        info_port: options.core.pairing_port(),
         fingerprint: options.core.identity.fingerprint.clone(),
     };
     journal::expect_twin(&options.data_dir, &peer)?;
@@ -200,7 +200,7 @@ async fn copy(
             os: std::env::consts::OS.into(),
             fingerprint: options.core.identity.fingerprint.clone(),
             data_dir: options.data_dir.to_string_lossy().into_owned(),
-            info_port: options.core.listen_addr.port(),
+            info_port: options.core.pairing_port(),
             total_bytes: total,
             core_bytes,
         }))

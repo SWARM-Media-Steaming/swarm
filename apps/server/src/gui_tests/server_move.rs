@@ -369,7 +369,7 @@ async fn a_server_moves_to_a_fresh_computer_and_back() {
     );
 
     // Every real server answers on the same port; these two could not.
-    let port = new_core.listen_addr.port();
+    let port = new_core.pairing_port();
     let mut record: Value = serde_json::from_str(&read(&old, "move-out.json")).unwrap();
     record["peer"]["info_port"] = port.into();
     old.write("app.swarm.server/move-out.json", record);
@@ -391,7 +391,7 @@ async fn a_server_moves_to_a_fresh_computer_and_back() {
     // starts the server it still has a copy of.
     let aim = |machine: &Machine, core: &swarm_server::ServerCore| {
         let mut record: Value = serde_json::from_str(&read(machine, "move-peer.json")).unwrap();
-        record["info_port"] = core.listen_addr.port().into();
+        record["info_port"] = core.pairing_port().into();
         machine.write("app.swarm.server/move-peer.json", record);
     };
     aim(&new, &old_core);
@@ -614,7 +614,7 @@ async fn an_undecided_switch_keeps_the_server_off_until_the_user_chooses() {
     let twin_core = twin.core().await.unwrap();
     let peer = json!({
         "name": "Other computer", "address": "127.0.0.1",
-        "info_port": twin_core.listen_addr.port(),
+        "info_port": twin_core.pairing_port(),
         "fingerprint": twin_core.identity.fingerprint,
     });
     const OUT: &str = "app.swarm.server/move-out.json";

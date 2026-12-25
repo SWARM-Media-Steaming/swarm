@@ -129,6 +129,9 @@ android {
     // :app:installUatAndroidTest for the fast build instead.
     testBuildType = providers.gradleProperty("swarmTestBuildType").orElse("debug").get()
 
+    // Android code the phone and tablet app (clients/mobile) uses too.
+    sourceSets.getByName("main").kotlin.srcDir("../android-shared/src/main/kotlin")
+
     // The on-device throughput benchmark shares its measurements with the
     // JVM one in :core.
     sourceSets.getByName("androidTest").java.srcDir("../core/src/benchmark/kotlin")

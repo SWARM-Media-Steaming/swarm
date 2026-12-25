@@ -38,8 +38,9 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app"
 CORE = ROOT / "clients/tv-android/core"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
-CATALOG_SCREEN = APP / "ui/screens/CatalogScreen.kt"
-BROWSE_ALL = APP / "data/BrowseAllShelf.kt"
+# topGenreShelves is shared with the phone and tablet app since #709.
+CATALOG_SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
+BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
 DRIVER = Path(__file__).with_name("BlankGenreShelfGuardDriver.kt")
 GRADLEW = ROOT / "clients/tv-android/gradlew"
 
@@ -76,7 +77,7 @@ def assert_top_genre_shelves_drops_blank_keys_before_threshold() -> None:
     from the candidate set outright, not merely happening to produce an
     empty grouped list downstream (a coincidence that would break the
     moment any real content ever carried a blank genre tag)."""
-    source = CATALOG_SCREEN.read_text()
+    source = CATALOG_SHELVES.read_text()
     body = function_body(source, "topGenreShelves")
     if not re.search(r"\.filter\s*\{\s*\(genre,\s*_\)\s*->\s*genre\.isNotBlank\(\)\s*\}", body):
         fail("topGenreShelves does not filter out blank/whitespace-only genre keys before grouping")
@@ -122,7 +123,7 @@ def core_classpath() -> str:
     )
     if result.returncode:
         fail(f"core compilation failed:\n{result.stdout}\n{result.stderr}")
-    classes = CORE / "build/classes/kotlin/main"
+    classes = CORE / "build/classes/kotlin/jvm/main"
     if not classes.is_dir():
         fail(f"core classes missing at {classes}")
     jars = [str(classes)]

@@ -1,13 +1,14 @@
 ---
 name: swarm-cross-client-parity
-description: Use whenever you change any client application (clients/tv-android, clients/tv-roku, or a future client) - a feature, bug fix, UX change, API change, playback behavior, preference, or anything user-visible - or any server API/behavior a client depends on. Establishes the rule that every such change must be evaluated against every other supported client, not just the one you're touching. Maintain the client-parity checklist in this file and keep swarm-client-platform-knowledge's feature-inventory.md current together.
+description: Use whenever you change any client application (clients/tv-android, clients/tv-roku, clients/mobile, or a future client) - a feature, bug fix, UX change, API change, playback behavior, preference, or anything user-visible - or any server API/behavior a client depends on. Establishes the rule that every such change must be evaluated against every other supported client, not just the one you're touching. Maintain the client-parity checklist in this file and keep swarm-client-platform-knowledge's feature-inventory.md current together.
 ---
 
 # Cross-client parity
 
-SWARM ships the same product on multiple TV platforms. **Any change to one client, or to a
+SWARM ships the same product on TVs, phones and tablets. **Any change to one client, or to a
 server API/behavior a client depends on, must trigger an explicit check of every other
-supported client** — Fire TV, Roku, and whatever comes after — before the change is
+supported client** — Fire TV (`clients/tv-android`), Roku (`clients/tv-roku`), Android
+phones and tablets (`clients/mobile`), and whatever comes after — before the change is
 considered done. This is not "remember to port it eventually." It is a required step of
 the change itself, the same way updating a test is a required step of a code change.
 
@@ -35,6 +36,11 @@ why)?":
   semantics)
 - Any other **behavior change** a user could notice by using two different clients against
   the same server and comparing
+
+**Shared Android code counts as a change to two clients.** `clients/tv-android/core` and
+`clients/tv-android/android-shared` are compiled into both the Fire TV and the phone and
+tablet app. Editing them changes both at once, which is usually what you want, but check
+the behavior and run the tests on both sides.
 
 A change that is purely internal to one client's implementation (refactor with no
 observable behavior difference, a platform-specific performance fix, a dependency bump with
@@ -74,7 +80,7 @@ prevent. Recording it is not optional busywork.
 
 - [ ] Did I identify every client this repo currently supports? (Check
       `clients/` — don't rely on memory; a new client can have been added since you last
-      looked.)
+      looked. Today: Fire TV, Roku, and Android phones and tablets.)
 - [ ] For each *other* client, which of the four outcomes applies to this change?
 - [ ] If "ported together" or "tracked as a gap": is `feature-inventory.md` updated in this
       same change?

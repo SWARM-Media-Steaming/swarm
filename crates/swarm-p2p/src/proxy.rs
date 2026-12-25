@@ -810,7 +810,9 @@ mod tests {
         }
         for (case, address, in_advance, stays) in cases {
             let (proxy, _seen) = proxy().await;
-            assert_eq!(proxy.check().await.unwrap(), Healthy, "{case}");
+            // Nothing may connect before the other app has the port: Linux
+            // holds a port for a while after a connection on it closes. That a
+            // working listener is left alone is asserted at the end.
             let (port, known) = (proxy.port(), target(&proxy, "home", "/file"));
 
             let listen = || std::net::TcpListener::bind((address, port)).unwrap();

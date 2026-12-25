@@ -4170,6 +4170,234 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.HomeOnlyServerReasonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-home-only-server-reason",
+      "name": "Adversarial: issue #709 a home-only server that is off is not called \"no longer allowed\"",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ReportPrivacyTest.a problem report*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-report-has-no-addresses",
+      "name": "Adversarial: issue #709 problem reports carry no IP addresses or tokens",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ReportPrivacyTest.an answer from the service*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-tokens-not-logged",
+      "name": "Adversarial: issue #709 an unreadable service answer does not log its tokens",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ShelfNamedGenreTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-shelf-named-genre",
+      "name": "Adversarial: issue #709 a genre named like a shelf does not crash the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.VideoLimitsTest.leaving the app*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-position-without-length",
+      "name": "Adversarial: issue #709 leaving the app keeps the place in a video of unknown length",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.VideoLimitsTest.leaving Wi-Fi*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-mobile-data-while-preparing",
+      "name": "Adversarial: issue #709 leaving Wi-Fi while a video is preparing still limits its size",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     }
   ]
 }

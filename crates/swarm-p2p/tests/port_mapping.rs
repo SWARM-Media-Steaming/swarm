@@ -1,0 +1,119 @@
+//! Opening the QUIC port on a home router, against a simulated one.
+
+#[path = "support/fake_router.rs"]
+mod fake_router;
+
+use fake_router::{Behavior, FakeRouter};
+use std::net::Ipv4Addr;
+use std::time::Duration;
+use swarm_p2p::port_mapping::{MapError, PortMapper};
+
+const PUBLIC: Ipv4Addr = Ipv4Addr::new(5, 6, 7, 8);
+const NEIGHBOR: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 50);
+const PORT: u16 = 8543;
+const LEASE: Duration = Duration::from_secs(3600);
+const METHODS: [&str; 3] = ["pcp", "nat-pmp", "upnp"];
+
+fn mapper() -> PortMapper {
+    PortMapper::new(PORT, *b"twelve bytes")
+}
+
+#[tokio::test]
+async fn opens_renews_and_closes_only_the_quic_udp_port() {
+    for method in METHODS {
+        let fake = FakeRouter::start(PUBLIC, &[method]).await;
+        let mut mapper = mapper();
+        for round in ["open", "renew", "renew after a router restart"] {
+            if round.ends_with("restart") {
+                fake.restart();
+            }
+            let port = mapper.open(&fake.router(), PORT, LEASE).await;
+            let port = port.unwrap_or_else(|e| panic!("{method}: {round}: {e}"));
+            assert_eq!(port.external.to_string(), "5.6.7.8:8543", "{method}");
+            assert_eq!(port.lease, LEASE, "{method}: {round}");
+            assert_eq!(fake.open_ports(), [PORT], "{method}: {round}");
+        }
+        for asked in &fake.state().asked {
+            assert_eq!((asked.protocol, asked.internal_port), ("UDP", PORT));
+            assert!(asked.lease > 0, "{method} asked for a permanent mapping");
+        }
+        mapper.close().await;
+        assert!(fake.open_ports().is_empty(), "{method}: still open");
+    }
+}
+
+#[tokio::test]
+async fn never_touches_a_mapping_that_belongs_to_someone_else() {
+    for method in METHODS {
+        // Same name as ours, so only the address behind it tells them apart.
+        let fake = FakeRouter::start(PUBLIC, &[method]).await;
+        let theirs = fake.occupy(PORT, NEIGHBOR, "SWARM Server");
+        let mut mapper = mapper();
+        let port = mapper.open(&fake.router(), PORT, LEASE).await.unwrap();
+        assert_ne!(port.external.port(), PORT, "{method}");
+        assert!(fake.open_ports().contains(&port.external.port()));
+        mapper.close().await;
+        assert_eq!(fake.state().mappings, [theirs], "{method}");
+    }
+
+    // Our port was lost and a neighbor took it: it is theirs now.
+    let fake = FakeRouter::start(PUBLIC, &["upnp"]).await;
+    let mut mapper = mapper();
+    mapper.open(&fake.router(), PORT, LEASE).await.unwrap();
+    fake.restart();
+    let theirs = fake.occupy(PORT, NEIGHBOR, "game console");
+    mapper.close().await;
+    assert_eq!(fake.state().mappings, [theirs]);
+}
+
+#[tokio::test]
+async fn reports_a_router_that_cannot_help_without_hanging() {
+    let cases = [
+        ("no router", MapError::NoAnswer),
+        ("refusal", MapError::Refused),
+        ("only permanent mappings", MapError::Refused),
+    ];
+    for (case, expected) in cases {
+        let fake = FakeRouter::start(PUBLIC, &[]).await;
+        if case != "no router" {
+            let mut state = fake.state();
+            state.pcp = Behavior::Refuses;
+            state.nat_pmp = Behavior::Refuses;
+            state.upnp = Behavior::Refuses;
+            if case == "only permanent mappings" {
+                state.upnp = Behavior::Works;
+                state.upnp_only_permanent = true;
+            }
+        }
+        let mut mapper = mapper();
+        let router = fake.router();
+        let open = mapper.open(&router, PORT, LEASE);
+        let result = tokio::time::timeout(Duration::from_secs(5), open).await;
+        assert_eq!(result.expect("hung"), Err(expected), "{case}");
+        assert!(fake.open_ports().is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn closes_a_port_the_router_opened_without_answering() {
+    let fake = FakeRouter::start(PUBLIC, &["upnp"]).await;
+    fake.state().upnp_loses_answers = true;
+    let router = fake.router();
+
+    let mut gave_up = mapper();
+    assert!(gave_up.open(&router, PORT, LEASE).await.is_err());
+    assert!(fake.open_ports().is_empty(), "left open after giving up");
+
+    // The app exits while the request is still waiting for its answer.
+    let mut interrupted = mapper();
+    tokio::select! {
+        _ = interrupted.open(&router, PORT, LEASE) => panic!("must still be waiting"),
+        _ = async {
+            while fake.open_ports().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    interrupted.close().await;
+    assert!(fake.open_ports().is_empty(), "left open after exit");
+}

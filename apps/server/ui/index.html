@@ -624,6 +624,28 @@
       <h2 class="info-trigger" data-info="remote-access" tabindex="0" role="button">Remote access <i class="bi bi-info-circle info-affordance"></i></h2>
       <div id="swarmLinkStatus" class="d-none" role="status" aria-live="polite"></div>
       <div id="swarmContent">Loading…</div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-name info-trigger" id="routerPortName" data-info="router-port" tabindex="0" role="button">Set up my router automatically <i class="bi bi-info-circle info-affordance"></i></div>
+          <p class="setting-desc">Helps phones and TVs connect when you're away from home.</p>
+          <p id="routerPortStatus" class="setting-desc d-none" role="status" aria-live="polite"></p>
+        </div>
+        <div class="setting-control">
+          <label class="checkbox-label setting-switch"><input type="checkbox" id="routerPortCheck" aria-labelledby="routerPortName"></label>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-name info-trigger" id="routerPortManualName" data-info="router-port-by-hand" tabindex="0" role="button">Port you opened yourself <i class="bi bi-info-circle info-affordance"></i></div>
+          <p class="setting-desc">Only needed if automatic setup doesn't work. Leave it empty otherwise.</p>
+        </div>
+        <div class="setting-control">
+          <div class="api-key-entry">
+            <input id="routerPortManualInput" type="text" inputmode="numeric" maxlength="5" placeholder="Port number" autocomplete="off" aria-labelledby="routerPortManualName">
+            <button id="saveRouterPortManualBtn" class="secondary-button compact"><i class="bi bi-check-lg"></i>Save</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 

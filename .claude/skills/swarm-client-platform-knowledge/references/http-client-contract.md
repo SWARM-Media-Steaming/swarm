@@ -57,6 +57,14 @@ must treat this the same way — a stale/revoked token is not a retryable error.
 hole-punches. Skip this section entirely for such a platform; it is not a gap to fill in,
 it's out of scope by construction. (Roku still reads the roster for the demo, see above.)
 
+**Candidates in a server's `answer`.** `lan` and `reflexive` addresses are punched. A
+`forwarded` one is a port open on the server's router (#711): dial QUIC straight to it, with
+the same pinned certificate, **at the same time as punching**, and keep whichever connects
+first. Never wait for it to fail before punching, because the server punches for about four
+seconds only. It is absent when the router can't open a port or the server is older. The
+sequence is in `docs/PROTOCOL.md`; Fire TV's is `PunchConnect.kt`. It leads only to the QUIC
+listener, never to the HTTP ports, so it is no use to an HTTP-only client.
+
 The signaling service is shared with strangers on the public demo, so both ends bound it. The
 service caps a frame at 64 KiB, ignores then disconnects a session that sends more than 120
 frames per 10 s (disconnect at 3x), and holds at most 256 undelivered messages per session

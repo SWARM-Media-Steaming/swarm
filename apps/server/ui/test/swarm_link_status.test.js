@@ -29,8 +29,11 @@ const baseStatus = {
   dependents: [], needs_attention: false,
 };
 let linkStatus = { ...baseStatus };
+let routerPort = { state: "unused", port: 9543 };
+let routerCommandError = null;
+const routerCommands = [];
 
-function invokeStub(command) {
+function invokeStub(command, args) {
   invokeCalls.push(command);
   switch (command) {
     case "get_settings":
@@ -39,6 +42,8 @@ function invokeStub(command) {
         desktop_platform: "macos",
         has_tmdb_key: false,
         streaming_upload_budget_enabled: true,
+        router_port_automatic: true,
+        router_port_manual: 4100,
         tour_seen: true,
         local_transcription_enabled: false,
         transcription_pause_while_streaming: true,
@@ -47,6 +52,13 @@ function invokeStub(command) {
         mcp_access_token: null,
         auto_library_watch_enabled: true,
       };
+    case "get_router_port_status":
+      return routerPort;
+    case "set_router_port_automatic":
+    case "set_router_port_manual":
+      routerCommands.push([command, args]);
+      if (routerCommandError) throw new Error(routerCommandError);
+      return null;
     case "check_media_tools":
       return { ffmpeg: "available", ffprobe: true };
     case "get_swarm_link_status":
@@ -103,7 +115,7 @@ async function main() {
     pretendToBeVisual: true,
     beforeParse(window) {
       window.__TAURI__ = {
-        core: { invoke: (command, args) => Promise.resolve(invokeStub(command, args)) },
+        core: { invoke: async (command, args) => invokeStub(command, args) },
         event: { listen: () => Promise.resolve(() => {}) },
       };
       window.IntersectionObserver = FakeIntersectionObserver;
@@ -188,13 +200,61 @@ async function main() {
   expect(badge().classList.contains("d-none"), "Expected no badge when remote access is not set up.");
   expect(box().classList.contains("d-none"), "Expected no status block when remote access is not set up.");
 
+  // 8. The home router line. A router that can't be set up is explained once,
+  //    in place, and never pops up: most devices connect without it.
+  const line = () => document.getElementById("routerPortStatus");
+  const hidden = (el) => el.classList.contains("d-none");
+  const helpLink = () => line().querySelector("[data-info]");
+  const toastCount = () => document.querySelectorAll(".toast").length;
+  expect(hidden(line()), "Without remote access there is nothing to say about the router.");
+  const toastsBefore = toastCount();
+  for (const [state, needsHelp] of [["checking", false], ["working", false], ["unsupported", true], ["blocked", true], ["off", false]]) {
+    routerPort = { ...routerPort, state };
+    await refreshSwarmLinkStatus();
+    await tick();
+    expect(!hidden(line()) && line().textContent.trim() !== "", `Expected a status line for ${state}.`);
+    expect(!!helpLink() === needsHelp, `Unexpected help link for ${state}.`);
+    if (helpLink()) {
+      helpLink().click();
+      expect(document.getElementById("infoModalBody").textContent.includes("UDP port 9543"), `Expected the help for ${state} to name this server's port.`);
+      document.getElementById("infoModalClose").click();
+    }
+  }
+  expect(toastCount() === toastsBefore, "Router states must not pop up.");
+
+  // 9. The switch and the port opened by hand show what is saved and save changes.
+  document.getElementById("tabBtn-swarm").click();
+  await tick(60);
+  const check = document.getElementById("routerPortCheck");
+  const port = document.getElementById("routerPortManualInput");
+  expect(check.checked && port.value === "4100", "Expected the saved router settings to be shown.");
+  check.click();
+  await tick();
+  expect(!check.checked, "Expected the switch to stay off once saved.");
+  routerCommandError = "disk full";
+  check.click();
+  await tick();
+  expect(!check.checked, "Expected the switch to go back when saving failed.");
+  routerCommandError = null;
+  for (const text of ["5200", "", "0", "65536", "12a", "-1"]) {
+    port.value = text;
+    document.getElementById("saveRouterPortManualBtn").click();
+    await tick();
+  }
+  expect(JSON.stringify(routerCommands) === JSON.stringify([
+    ["set_router_port_automatic", { enabled: false }],
+    ["set_router_port_automatic", { enabled: true }],
+    ["set_router_port_manual", { port: 5200 }],
+    ["set_router_port_manual", { port: null }],
+  ]), `Unexpected router commands: ${JSON.stringify(routerCommands)}`);
+
   dom.window.close();
 
   if (failures.length > 0) {
     console.error("FAIL: swarm_link_status.test.js\n  " + failures.join("\n  "));
     process.exitCode = 1;
   } else {
-    console.log("PASS: swarm_link_status.test.js -- an unused outage is silent; an affecting one is named, escaped, toasted once, and clears on recovery.");
+    console.log("PASS: swarm_link_status.test.js -- an unused outage is silent; an affecting one is named, escaped, toasted once, and clears on recovery; the router line explains itself quietly.");
   }
 }
 

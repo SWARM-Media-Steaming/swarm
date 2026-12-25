@@ -7,8 +7,15 @@
 //! `spawn_punch_dispatch_loop` together can show: that registering with a
 //! STUN server really does leave a running server ready to accept a
 //! hole-punched connection with no further action.
+//!
+//! The same goes for a port that is open on the home router: the server puts it
+//! in its answer by itself, and accepts a device that dials it directly.
 
-use std::net::SocketAddr;
+#[path = "../../../crates/swarm-p2p/tests/support/fake_router.rs"]
+mod fake_router;
+
+use fake_router::FakeRouter;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use stun_server::config::Config as StunConfig;
@@ -19,12 +26,15 @@ use stun_server::security::BruteForceBlocker;
 use stun_server::state::AppState;
 use swarm_core::peer::{CatalogThumbprint, PeerRequest};
 use swarm_core::rest::{DeviceRegistration, DeviceType};
+use swarm_core::signal::{Candidate, CandidateKind, SignalMessage, SignalPayload};
 use swarm_media::roots::MediaRoot;
 use swarm_p2p::endpoint::{read_body, send_request};
-use swarm_p2p::identity::ensure_identity;
+use swarm_p2p::identity::{ensure_identity, DeviceIdentity};
 use swarm_server::punch_connect::initiate_punch_connection;
+use swarm_server::router_port::{RouterPortPolicy, RouterPortSettings, RouterPortState};
 use swarm_server::{ServerConfig, ServerCore, TokenStoreMode};
 use swarm_stun_client::{SignalingClient, StunClient};
+use tokio::sync::mpsc;
 
 async fn spawn_stun_server_with_reflector() -> (String, SocketAddr) {
     let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -185,7 +195,7 @@ impl Browser {
     }
 }
 
-async fn spawn_media_server(tag: &str) -> Arc<ServerCore> {
+async fn spawn_media_server(tag: &str, demo_mode: bool, router: &FakeRouter) -> Arc<ServerCore> {
     let base = std::env::temp_dir().join(format!("swarm-punch-core-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let media_root = base.join("media");
@@ -205,72 +215,160 @@ async fn spawn_media_server(tag: &str) -> Arc<ServerCore> {
         token_store_mode: TokenStoreMode::FileOnly,
         managed_rendezvous_url: None,
     };
-    let core = ServerCore::start(config).await.unwrap();
-    core
+    let found = router.router();
+    let policy = RouterPortPolicy {
+        find_router: Arc::new(move || Some(found.clone())),
+        // The reflector runs on this machine, so it sees everyone there.
+        reachable: |ip| ip.is_loopback(),
+        ..Default::default()
+    };
+    ServerCore::start_with_router(config, demo_mode, policy)
+        .await
+        .unwrap()
 }
 
-#[tokio::test]
-async fn registering_with_stun_leaves_the_server_ready_to_accept_a_punched_connection() {
-    let (stun_base, reflector_addr) = spawn_stun_server_with_reflector().await;
-    let browser = Browser::login_fresh_account(&stun_base, "punch-core@example.com").await;
-    let swarm_id = browser.create_swarm("Home").await;
+/// A server and a client in one swarm, both with a live signaling session.
+struct Linked {
+    server: Arc<ServerCore>,
+    server_device_id: String,
+    router: FakeRouter,
+    reflector_addr: SocketAddr,
+    client: DeviceIdentity,
+    signaling: SignalingClient,
+    signals: mpsc::UnboundedReceiver<SignalMessage>,
+}
 
-    let server = spawn_media_server("server").await;
-    let server_code = browser.create_code(&swarm_id).await;
-    server
-        .register_with_stun(&stun_base, &server_code, "Server")
+impl Linked {
+    async fn new(tag: &str, demo_mode: bool) -> Self {
+        let (stun_base, reflector_addr) = spawn_stun_server_with_reflector().await;
+        let browser = Browser::login_fresh_account(&stun_base, "punch-core@example.com").await;
+        let swarm_id = browser.create_swarm("Home").await;
+
+        let router = FakeRouter::start(Ipv4Addr::LOCALHOST, &["pcp"]).await;
+        let server = spawn_media_server(tag, demo_mode, &router).await;
+        let server_code = browser.create_code(&swarm_id).await;
+        server
+            .register_with_stun(&stun_base, &server_code, "Server")
+            .await
+            .unwrap();
+        let server_device_id = server.stun_link().await.unwrap().device_id;
+
+        // A plain client identity — not a ServerCore, just what a TV is: an
+        // identity, a REST registration, and a signaling session.
+        let base = std::env::temp_dir().join(format!(
+            "swarm-punch-core-client-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let client = ensure_identity(&base.join("client-id")).unwrap();
+        let client_code = browser.create_code(&swarm_id).await;
+        let client_registration = DeviceRegistration {
+            name: "Bedroom TV".into(),
+            device_type: DeviceType::Client,
+            machine_id: "machine-client".into(),
+            cert_fingerprint: client.fingerprint.clone(),
+            platform: "test".into(),
+            app_version: "0.1.0".into(),
+            metadata: Default::default(),
+        };
+        let client_reg = StunClient::new(&stun_base)
+            .register_device(&client_code, client_registration)
+            .await
+            .unwrap();
+
+        // The server's roster sync is on a 30s timer; force it so the freshly
+        // joined client is in AllowedPeers before the first connection.
+        server.resync().await.unwrap();
+
+        let (signaling, signals) = SignalingClient::connect(
+            &stun_base,
+            &client_reg.access_token,
+            &client_reg.device_id,
+            None,
+        )
         .await
         .unwrap();
-    let server_device_id = server.stun_link().await.unwrap().device_id;
+        Self {
+            server,
+            server_device_id,
+            router,
+            reflector_addr,
+            client,
+            signaling,
+            signals,
+        }
+    }
 
-    // A plain client identity — not a ServerCore, just what the Fire TV
-    // client's future Kotlin port will eventually be: an identity, a REST
-    // registration, and a signaling session.
-    let base = std::env::temp_dir().join(format!("swarm-punch-core-client-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let client_identity = ensure_identity(&base.join("client-id")).unwrap();
-    let client_code = browser.create_code(&swarm_id).await;
-    let client_registration = DeviceRegistration {
-        name: "Client".into(),
-        device_type: DeviceType::Client,
-        machine_id: "machine-client".into(),
-        cert_fingerprint: client_identity.fingerprint.clone(),
-        platform: "test".into(),
-        app_version: "0.1.0".into(),
-        metadata: Default::default(),
+    /// What a TV does. No test calls `respond_to_punch_offer`: the server is
+    /// expected to answer entirely on its own.
+    async fn connect(&mut self) -> quinn::Connection {
+        initiate_punch_connection(
+            &self.signaling,
+            &mut self.signals,
+            self.reflector_addr,
+            &self.server_device_id,
+            &self.client,
+            &self.server.identity.fingerprint,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Asks to connect from a network where no punched packet can arrive, and
+    /// returns the port the server says is open on its router.
+    async fn offer_from_a_closed_network(&mut self) -> Option<SocketAddr> {
+        let offer = SignalPayload::Offer {
+            punch_id: "closed-network".into(),
+            candidates: vec![Candidate {
+                kind: CandidateKind::Lan,
+                ip: "127.0.0.1".into(),
+                port: 9, // nobody there
+            }],
+            cert_fingerprint: self.client.fingerprint.clone(),
+        };
+        self.signaling
+            .send_signal(&self.server_device_id, offer)
+            .unwrap();
+        loop {
+            let SignalMessage::Signal { payload, .. } = self.signals.recv().await.unwrap() else {
+                continue;
+            };
+            let SignalPayload::Answer { candidates, .. } = payload else {
+                continue;
+            };
+            return candidates
+                .iter()
+                .find(|candidate| candidate.kind == CandidateKind::Forwarded)
+                .map(|candidate| {
+                    format!("{}:{}", candidate.ip, candidate.port)
+                        .parse()
+                        .unwrap()
+                });
+        }
+    }
+
+    async fn notifications(&self) -> Vec<String> {
+        let notifications = self.server.library.list_server_notifications().await;
+        let notifications = notifications.unwrap().into_iter();
+        notifications
+            .map(|notification| notification.message)
+            .collect()
+    }
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     };
-    let client_reg = StunClient::new(&stun_base)
-        .register_device(&client_code, client_registration)
-        .await
-        .unwrap();
+    let waited = tokio::time::timeout(Duration::from_secs(10), wait).await;
+    waited.unwrap_or_else(|_| panic!("never happened: {what}"));
+}
 
-    // The server's roster sync is on a 30s timer; force it so the freshly
-    // joined client is in AllowedPeers before the punch attempt below.
-    server.resync().await.unwrap();
-
-    let (client_signaling, mut client_rx) = SignalingClient::connect(
-        &stun_base,
-        &client_reg.access_token,
-        &client_reg.device_id,
-        None,
-    )
-    .await
-    .unwrap();
-
-    // No call to respond_to_punch_offer anywhere in this test — the server
-    // is expected to answer entirely on its own, exactly as it would for a
-    // real off-LAN Fire TV client.
-    let connection = initiate_punch_connection(
-        &client_signaling,
-        &mut client_rx,
-        reflector_addr,
-        &server_device_id,
-        &client_identity,
-        &server.identity.fingerprint,
-    )
-    .await
-    .unwrap();
-
+/// Proves `MediaService` answers on this connection, not just that the
+/// handshake finished.
+async fn assert_serves(connection: &quinn::Connection) {
     let request = PeerRequest {
         path: "/catalog/thumbprint".into(),
         range: None,
@@ -279,11 +377,109 @@ async fn registering_with_stun_leaves_the_server_ready_to_accept_a_punched_conne
         error_report: None,
         like: None,
     };
-    let (header, mut recv) = send_request(&connection, &request).await.unwrap();
+    let (header, mut recv) = send_request(connection, &request).await.unwrap();
     assert_eq!(header.status, 200);
     let body = read_body(&header, &mut recv).await.unwrap();
     let thumbprint: CatalogThumbprint = serde_json::from_slice(&body).unwrap();
-    assert_eq!(thumbprint.entry_count, 0); // empty media root — the point is that MediaService answered at all
+    assert_eq!(thumbprint.entry_count, 0); // empty media root
+}
 
+#[tokio::test]
+async fn registering_with_stun_leaves_the_server_ready_to_accept_a_punched_connection() {
+    let mut linked = Linked::new("punch", false).await;
+    let connection = linked.connect().await;
+    assert_serves(&connection).await;
     connection.close(0u32.into(), b"done");
+}
+
+#[tokio::test]
+async fn a_device_connects_through_the_router_when_punching_is_impossible() {
+    let mut linked = Linked::new("router", false).await;
+    linked.server.set_router_port(RouterPortSettings {
+        automatic: true,
+        manual_port: None,
+    });
+    eventually("the port was opened", || {
+        linked.server.router_port_state() == RouterPortState::Working
+    })
+    .await;
+    let forwarded = linked.offer_from_a_closed_network().await;
+    let forwarded = forwarded.expect("the open port is in the answer");
+    assert_eq!(linked.router.open_ports(), [forwarded.port()]);
+
+    let server = linked.server.identity.fingerprint.clone();
+    let connection = swarm_p2p::endpoint::connect(forwarded, &linked.client, &server)
+        .await
+        .unwrap();
+    assert_serves(&connection).await;
+
+    // More at once than are let in without first proving their address.
+    let burst = (0..20).map(|_| async {
+        let dial = swarm_p2p::endpoint::connect(forwarded, &linked.client, &server);
+        assert_serves(&dial.await.unwrap()).await;
+    });
+    futures_util::future::join_all(burst).await;
+
+    // The same door is shut for a device nobody approved.
+    let stranger_dir = tempfile::tempdir().unwrap();
+    let stranger = ensure_identity(stranger_dir.path()).unwrap();
+    let refused = match swarm_p2p::endpoint::connect(forwarded, &stranger, &server).await {
+        // The client side can finish first; the refusal follows at once.
+        Ok(connection) => connection.accept_bi().await.is_err(),
+        Err(_) => true,
+    };
+    assert!(refused, "an unapproved certificate was let in");
+
+    // Punching to that network never worked, but the device got in, so there is
+    // nothing to tell the user. Long enough for the punch to have given up.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_serves(&connection).await;
+    assert_eq!(linked.notifications().await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_dead_forwarded_port_still_ends_in_a_punched_connection() {
+    let mut linked = Linked::new("dead", false).await;
+    // Takes packets and never answers, like a forward to the wrong computer.
+    let dead = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    linked.server.set_router_port(RouterPortSettings {
+        automatic: true,
+        manual_port: Some(dead_port),
+    });
+    eventually("the port was published", || {
+        linked.server.router_port_state() == RouterPortState::Working
+    })
+    .await;
+    let connection = linked.connect().await;
+    assert_serves(&connection).await;
+    let mut packet = [0u8; 1500];
+    let tried = tokio::time::timeout(Duration::from_secs(1), dead.recv_from(&mut packet)).await;
+    assert!(tried.is_ok(), "the forwarded port was never tried");
+}
+
+#[tokio::test]
+async fn a_blocked_device_is_reported_once_a_day() {
+    let mut linked = Linked::new("blocked", false).await;
+    for _attempt in 0..2 {
+        assert_eq!(linked.offer_from_a_closed_network().await, None);
+        // The server punches for four seconds, then allows for a late arrival.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(
+            linked.notifications().await,
+            ["Bedroom TV couldn't connect from outside your home because its network blocked the connection."]
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_demo_server_never_touches_a_router() {
+    let mut linked = Linked::new("demo", true).await;
+    linked.server.set_router_port(RouterPortSettings {
+        automatic: true,
+        manual_port: Some(4000),
+    });
+    assert_eq!(linked.offer_from_a_closed_network().await, None);
+    assert_eq!(linked.server.router_port_state(), RouterPortState::Unused);
+    assert_eq!(linked.router.state().contacts, 0);
 }

@@ -4278,6 +4278,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_711_removed_device/Cargo.toml",
+        "--test",
+        "removed_device_return",
+        "--",
+        "--nocapture"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-711-removed-device-stays-out",
+      "name": "Adversarial security: issue #711 a device the owner removed cannot come back through the opened port with an old session",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_711_removed_device/Cargo.toml",
+          "tests/adversarial/security/issue_711_removed_device/Cargo.lock",
+          "tests/adversarial/security/issue_711_removed_device/tests/removed_device_return.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

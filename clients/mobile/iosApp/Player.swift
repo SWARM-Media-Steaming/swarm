@@ -58,7 +58,7 @@ final class Player: NSObject, IosPlayer {
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
     private var selected: String?
-    private var subtitleTask: URLSessionDataTask?
+    private var subtitleTask: Task<Void, Never>?
     private var cues = [Cue]()
     private var artworkTask: URLSessionDataTask?
     private var commands = [(MPRemoteCommand, Any)]()
@@ -435,20 +435,26 @@ final class Player: NSObject, IosPlayer {
         subtitleTask?.cancel()
         if let group = subtitleGroup { item?.select(nil, in: group) }
         if let id, let media, let text = media.subtitles.first(where: { $0.id == id })?.url, let url = URL(string: text) {
-            subtitleTask = PrivateSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-                guard let data else { return }
+            // The shared session also delivers pairing and service replies.
+            // Keep parsing off both its delegate queue and the main actor.
+            subtitleTask = Task.detached(priority: .userInitiated) { [weak self] in
+                guard let (data, _) = try? await PrivateSession.shared.data(from: url),
+                      !Task.isCancelled else { return }
                 let cues = Cue.parse(data)
-                DispatchQueue.main.async {
-                    guard let self, self.media === media, self.selected == id else { return }
-                    self.cues = cues
-                    self.progress()
-                }
+                await self?.showCaptions(cues)
             }
-            subtitleTask?.resume()
         } else if let id, let group = subtitleGroup, let index = Int(id.dropFirst("embedded-".count)),
                   group.options.indices.contains(index) {
             item?.select(group.options[index], in: group)
         }
         sendTracks()
+    }
+
+    @MainActor private func showCaptions(_ cues: [Cue]) {
+        // Changing tracks or stopping cancels the task, even if the same
+        // track has since been selected again.
+        guard !Task.isCancelled else { return }
+        self.cues = cues
+        progress()
     }
 }

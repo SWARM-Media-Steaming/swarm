@@ -109,13 +109,13 @@ jobs:
       - name: Test the player and the install script
         run: |
           scripts/tests/test_deploy_ios.sh
-          python3 -B clients/mobile/iosApp/Tests/Player/player_test.py
+          python3 -m pip install --target "$RUNNER_TEMP/video" imageio-ffmpeg==0.6.0
+          PYTHONPATH="$RUNNER_TEMP/video" python3 -B clients/mobile/iosApp/Tests/Player/player_test.py
       - name: Build and test the unsigned app on an iPhone simulator
         env:
           SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv
         run: |
           cargo build --locked -p swarm-p2p --example test_peer
-          python3 -m pip install --target "$RUNNER_TEMP/video" imageio-ffmpeg==0.6.0
           PYTHONPATH="$RUNNER_TEMP/video" python3 scripts/ci/ios_simulator.py
 
   throughput:

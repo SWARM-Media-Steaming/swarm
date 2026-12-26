@@ -12,9 +12,10 @@ import tempfile
 import threading
 import time
 import unittest
-import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import imageio_ffmpeg
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
@@ -40,10 +41,12 @@ class PlayerTest(unittest.TestCase):
         folder = Path(temporary.name)
         build(folder)
         cls.driver = str(folder / "driver")
-        with wave.open(str(folder / "segment.wav"), "wb") as out:
-            out.setparams((2, 2, 44_100, 0, "NONE", None))
-            out.writeframes(bytes(6 * 44_100 * 4))
-        subprocess.run(["afconvert", "-f", "adts", "-d", "aac", "segment.wav", "segment.aac"], cwd=folder, check=True)
+        # Some Macs have no AAC encoder in afconvert. Use the same FFmpeg as
+        # the simulator video fixture to generate six seconds of silence.
+        subprocess.run([
+            imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi",
+            "-i", "anullsrc=r=44100:cl=stereo", "-t", "6", "-c:a", "aac", "segment.aac",
+        ], cwd=folder, check=True)
         segment = (folder / "segment.aac").read_bytes()
         # 120 seconds of a title that is still being converted: no end marker.
         playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:EVENT\n" + "".join(
@@ -61,8 +64,12 @@ class PlayerTest(unittest.TestCase):
                     return
                 found = kind == "converted"
                 body = (segment if name.endswith("aac") else playlist.encode()) if found else b""
+                content_type = "audio/aac" if name.endswith("aac") else "application/vnd.apple.mpegurl"
+                if name.endswith(".vtt"):
+                    body = b"WEBVTT\n\n00:00.000 --> 02:00.000\n<i>First line</i>\n"
+                    content_type = "text/vtt"
                 self.send_response(200 if found else 404)
-                self.send_header("Content-Type", "audio/aac" if name.endswith("aac") else "application/vnd.apple.mpegurl")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -95,6 +102,10 @@ class PlayerTest(unittest.TestCase):
         progress = [e for e in heard if e["event"] == "progress"]
         self.assertGreaterEqual(progress[-1]["duration"], 100_000)
         self.assertLess(max(e["position"] for e in progress), 10_000)
+
+    def test_external_subtitles_appear_and_can_be_switched_off(self):
+        heard = self.hear("converted/index.m3u8", lambda e: e["event"] == "captions", 15, "captions")
+        self.assertEqual(heard[-1], {"event": "captions", "text": "First line", "cleared": True})
 
     def test_a_stream_that_cannot_go_on_says_why(self):
         cases = {

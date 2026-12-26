@@ -55,10 +55,33 @@ final class DeviceTests: XCTestCase {
     }
 
     func testWebVTTKeepsOnlyTimedCues() {
-        let data = Data("WEBVTT\r\n\r\nNOTE test\r\n\r\n1\r\n00:01.250 --> 00:03.000 align:center\r\n<i>Hello</i>\r\n".utf8)
-        let cues = Cue.parse(data)
-        XCTAssertEqual(cues.first?.text, "Hello")
-        XCTAssertEqual(cues.first?.start, 1.25)
-        XCTAssertEqual(cues.first?.end, 3)
+        let cases = [
+            "ordinary text": String(repeating: "word ", count: 40_000),
+            "unfinished tags": String(repeating: "<", count: 200_000),
+            "unfinished named tags": String(repeating: "<i", count: 100_000),
+        ]
+        for (label, text) in cases {
+            let file = """
+            WEBVTT
+
+            NOTE test
+
+            1
+            00:01.250 --> 00:03.000 align:center
+            <i>Hello</i> &lt;there&gt; &amp; friends
+
+            00:03.000 --> 00:04.000
+            \(text)
+            """
+            let data = Data(file.replacingOccurrences(of: "\n", with: "\r\n").utf8)
+            let start = ContinuousClock.now
+            let cues = Cue.parse(data)
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(20), label)
+            XCTAssertEqual(cues.count, 2, label)
+            XCTAssertEqual(cues.first?.text, "Hello <there> & friends", label)
+            XCTAssertEqual(cues.first?.start, 1.25, label)
+            XCTAssertEqual(cues.first?.end, 3, label)
+            XCTAssertTrue(cues.last?.text == text, label)
+        }
     }
 }

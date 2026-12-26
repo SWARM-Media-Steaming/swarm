@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 struct Cue {
     let start: Double
@@ -15,19 +15,24 @@ struct Cue {
             else { return nil }
             return hours * 3600 + minutes * 60 + seconds
         }
-        return lines.components(separatedBy: "\n\n").compactMap { block in
+        var cues = [Cue]()
+        for block in lines.components(separatedBy: "\n\n") {
+            if Task.isCancelled { return [] }
             let rows = block.split(separator: "\n")
-            guard let index = rows.firstIndex(where: { $0.contains("-->") }) else { return nil }
+            guard let index = rows.firstIndex(where: { $0.contains("-->") }) else { continue }
             let fields = rows[index].components(separatedBy: "-->")
             guard fields.count == 2, let start = time(fields[0].trimmingCharacters(in: .whitespaces)),
                   let end = time(String(fields[1].split(whereSeparator: \.isWhitespace).first ?? "")),
-                  start.isFinite, end.isFinite, end > start else { return nil }
+                  start.isFinite, end.isFinite, end > start else { continue }
+            // A new '<' ends the previous attempt, so unfinished tags cannot
+            // repeatedly scan the rest of the cue looking for a closing '>'.
             let text = rows.dropFirst(index + 1).joined(separator: "\n")
-                .replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "<[^<>]*>", with: "", options: .regularExpression)
                 .replacingOccurrences(of: "&lt;", with: "<")
                 .replacingOccurrences(of: "&gt;", with: ">")
                 .replacingOccurrences(of: "&amp;", with: "&")
-            return Cue(start: start, end: end, text: text)
+            cues.append(Cue(start: start, end: end, text: text))
         }
+        return cues
     }
 }

@@ -11,8 +11,11 @@ func say(_ event: String, _ more: [String: Any] = [:]) {
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: line) + Data("\n".utf8))
 }
 
-let player = Player(video: false)
-let media = IosMedia(id: "session", url: CommandLine.arguments[1])
+let video = CommandLine.arguments.dropFirst(2).first == "captions"
+let player = Player(video: video)
+let url = CommandLine.arguments[1]
+let track = IosTrack(id: "sidecar", label: "English", language: "en", selected: false, url: url + ".vtt")
+let media = IosMedia(id: "session", url: url, subtitle: video ? "en" : nil, subtitles: video ? [track] : [])
 
 final class Heard: IosEvents {
     override func progress(id: String, position: Int64, duration: Int64, playing: Bool, buffering: Bool) {
@@ -32,8 +35,19 @@ func call(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.Int
 
 let heard = Heard()
 player.attach(events: heard)
-player.load(media: media, position: 0, play: true)
+player.load(media: media, position: 0, play: !video)
 DispatchQueue.main.async {
+    if video {
+        player.subtitles(id: track.id)
+        let label = player.picture().subviews.compactMap { $0 as? UILabel }.first
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+            guard let text = label?.text else { return }
+            timer.invalidate()
+            player.subtitles(id: nil)
+            say("captions", ["text": text, "cleared": label?.text == nil])
+        }
+        return
+    }
     for order in CommandLine.arguments.dropFirst(2) {
         switch order {
         case "pause": player.pause()

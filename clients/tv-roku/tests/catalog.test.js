@@ -146,7 +146,9 @@ ${body}
 end sub
 `);
         const output = execFileSync(process.execPath, [brs, ...sources, main],
-            { encoding: "utf8", maxBuffer: 1 << 26 });
+            // Ordinary runs take a second. Work that grows with genres x titles
+            // takes minutes, and would freeze a TV.
+            { encoding: "utf8", maxBuffer: 1 << 26, timeout: 45_000 });
         const line = output.split("\n").find((text) => text.startsWith("RESULT "));
         assert.ok(line, `BrightScript printed no result:\n${output}`);
         return JSON.parse(line.slice("RESULT ".length));
@@ -187,6 +189,8 @@ test("the saved catalog is shown first and downloaded again only when the librar
         if not m.top.result.ok then result[scenario.name].keepsaved = m.top.result.keepSaved
         if scenario.name = "unchanged" then result.restored = summary(m.top.savedResult)
         if scenario.name = "first" then result.prepared = summary(m.top.result)
+        ' The page has shown the answer.
+        Swarm_CatalogStore_Opened()
     end for
     file = ReadAsciiFile("tmp:/catalog.json")
     result.saved = Instr(1, file, "alpha") > 0
@@ -255,7 +259,8 @@ test("a saved copy that cannot be trusted is no copy", () => {
         { label: "movie in a show", change: edit("doc.showGroups[0].members = [0]") },
         { label: "entry without its fields", change: edit("doc.entries[0] = {}") },
         { label: "entry field of the wrong type", change: edit("doc.entries[0].artwork_etag = 7") },
-        { label: "genre without a name", change: edit("doc.movieGenres = [{ count: 1 }]") },
+        { label: "genre without a name", change: edit("doc.movieGenres = [{ count: 1, titles: 1 }]") },
+        { label: "genre without its number of titles", change: edit(`doc.movieGenres = [{ genre: "Drama", count: 1 }]`) },
         { label: "old format", change: edit("doc.format = 0") },
         { label: "other server", server: "server-b" },
         { label: "Kid Mode turned on since", family: { kinds: { movie: true }, genres: {}, movie: 2, tv: 0 } },
@@ -304,6 +309,77 @@ test("sorted views keep ties in library order and put missing values last", () =
 
 const SCREEN = [...STORE, "source/CatalogCards.brs", "source/QuickAccess.brs", "source/Artwork.brs",
     "components/screens/BrowseScreen.brs"];
+
+test("a saved copy that stops the library from opening is not used again", () => {
+    // In a stopped launch the app crashes, or the viewer closes it, before the
+    // page has shown the server's answer.
+    const opened = { saved: true, requests: [], shown: LIBRARY.length };
+    const downloaded = { saved: false, requests: ["manifest"], shown: LIBRARY.length };
+    const launches = [
+        { label: "nothing saved", expected: downloaded },
+        { label: "saved copy", expected: opened },
+        { label: "stopped", stopped: true, expected: { ...opened, shown: 0 } },
+        { label: "after stopping", expected: downloaded },
+        { label: "saved again", expected: opened },
+        { label: "stopped once an update was saved", stopped: true, thumbprint: "two", expected: { saved: true, requests: ["manifest"], shown: 0 } },
+        { label: "saved update", thumbprint: "two", expected: opened },
+    ];
+    const results = run([...SCREEN, "components/tasks/CatalogTask.brs"], `
+    m.manifest = "${JSON.stringify(LIBRARY).replace(/"/g, '""')}"
+    result.launches = []
+    for each launch in ${literal(launches.map(({ stopped = false, thumbprint = "one" }) => ({ stopped, thumbprint })))}
+        m.requests = []
+        m.thumbprint = launch.thumbprint
+        m.top = FakeNode("BrowseScreen")
+        m.top.appState = FakeNode("AppState")
+        m.top.appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: launch.thumbprint, catalogCache: invalid, catalogTask: invalid })
+        m.top.screenData = {}
+        init_BrowseScreen()
+        maybePopulate()
+        screen = m.top
+        m.top = m.catalogTask
+        doRun_CatalogTask()
+        saved = m.top.savedResult <> invalid
+        m.top = screen
+        if not launch.stopped
+            onSavedCatalog()
+            onCatalogResult()
+        end if
+        result.launches.Push({ saved: saved, requests: m.requests, shown: m.entries.Count() })
+    end for`).launches;
+    launches.forEach(({ label, expected }, i) => assert.deepStrictEqual(results[i], expected, label));
+});
+
+test("genre shelves need six titles, and thousands of rare genres do not slow the page", () => {
+    const films = (count, genres, extra) => Array.from({ length: count }, () => ({ genres, ...extra }));
+    const library = [
+        ...films(6, ["Drama"]),
+        ...films(5, ["Five and an extra"]), ...films(1, ["Five and an extra"], { extra_type: "trailer" }),
+        ...films(3, ["Listed twice", "Listed twice"]),
+        ...films(3, ["Spelling"]), ...films(3, ["spelling"]),
+        ...Array.from({ length: 6 }, (_, i) => ({ kind: "episode", show_title: `Show ${i}`, season: 1, episode: 1, genres: ["Crime"] })),
+        ...Array.from({ length: 8 }, (_, i) => ({ kind: "episode", show_title: "Long show", season: 1, episode: i + 1, genres: ["One show"] })),
+        ...Array.from({ length: 60 }, (_, i) => ({
+            genres: Array.from({ length: 100 }, (_, j) => `rare ${String(i * 100 + j).padStart(4, "0")}`),
+        })),
+    ].map((entry, i) => movie(`m${i}`, entry));
+    const result = run(SCREEN, `
+    bundle = Swarm_CatalogStore_Prepare(${literal(library)}, invalid)
+    m.top = FakeNode("BrowseScreen")
+    m.top.appState = FakeNode("AppState")
+    m.top.appState.Append({ serverBaseUrl: "http://tv", authToken: "t" })
+    m.appState = m.top.appState
+    init_BrowseScreen()
+    useCatalogBundle(bundle)
+    for each name in ["movies", "shows"]
+        selectTab(name)
+        result[name] = []
+        for each id in m.extraOrder
+            result[name].Push(m.shelves[id].header.text)
+        end for
+    end for`);
+    assert.deepStrictEqual(result, { movies: ["Drama"], shows: ["Crime"] });
+});
 
 test("an updated library keeps the viewer on the same title", () => {
     const films = (keys) => keys.map((key, i) => movie(key, { community_rating: 9, added_at_ms: 1000 - i }));

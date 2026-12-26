@@ -58,6 +58,12 @@ only if the thumbprint differs. Forgetting the server or a lapsed demo deletes i
   such values and entries. A new trimmed field needs its type in `entryFields`.
 - A catalog that needed that is shown but never saved, because its thumbprint may be the
   real one and the gap would then look up to date. `Load` checks the fields again.
+- `Load` leaves a mark beside the copy (`catalog.json.opening`), and `BrowseScreen` removes
+  it once the page has shown the server's answer. A mark still there at the next launch
+  means the app hung, crashed or was closed first, so the copy is dropped and the library
+  downloads again. This is what recovers from a copy no check anticipated.
+- Never go through the library once per genre on the page: a catalog can list thousands.
+  `Prepare` counts the titles in each genre, and only a genre that fills a shelf is filtered.
 - When the thumbprint changed but the manifest gets no answer, the page shows the usual
   unreachable message. The saved copy stays on screen only if the server did answer.
 - Ask for gzip with `roUrlTransfer.EnableEncodings(true)`; it only unpacks a response

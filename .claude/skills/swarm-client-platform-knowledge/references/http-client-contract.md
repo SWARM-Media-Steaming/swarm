@@ -109,7 +109,8 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 **Saved copy.** A client may keep the catalog on disk and show it before asking. Compare
 its `thumbprint` with `/catalog/thumbprint` and download only when they differ. Key the
 copy by server fingerprint, Kid Mode rules and a format version, and never store the
-access token in it. Check field types first, and do not save a manifest that fails.
+access token in it. Check field types first, and do not save a manifest that fails. Drop a
+copy the app did not get past last time, so a bad one cannot block every launch.
 
 Movie extras carry `extra_type`, `extra_title`, and the owning movie's `parent_entry_key`.
 Use the parent key for the detail screen and exclude entries with `extra_type` from movie

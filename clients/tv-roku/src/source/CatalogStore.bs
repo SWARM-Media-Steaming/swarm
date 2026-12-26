@@ -11,6 +11,8 @@ namespace Swarm.CatalogStore
     const SavedPath = "cachefs:/catalog.json"
     ' Bump when the trimmed fields, the grouping or this layout changes.
     const FormatVersion = 1
+    ' Added to the copy's path for the mark that says it is being opened.
+    const OpeningSuffix = ".opening"
 
     ' Identifies the Kid Mode rules a catalog was filtered with.
     function FamilyKey(family as dynamic) as string
@@ -140,8 +142,8 @@ namespace Swarm.CatalogStore
             moviesTop: Swarm.CatalogGrouping.TopRatedMovies(kept, 21)
             showGroups: showGroups
             artistGroups: artistGroups
-            movieGenres: Swarm.CatalogGrouping.RankedGenres(kept, "movie")
-            showGenres: Swarm.CatalogGrouping.RankedGenres(kept, "episode")
+            movieGenres: Swarm.CatalogGrouping.WithTitleCounts(Swarm.CatalogGrouping.RankedGenres(kept, "movie"), kept)
+            showGenres: Swarm.CatalogGrouping.WithTitleCounts(Swarm.CatalogGrouping.RankedGenres(kept, "episode"), showGroups)
             musicGenres: Swarm.CatalogGrouping.RankedGenres(kept, "track")
             recentMovies: Swarm.CatalogGrouping.RecentMovies(kept, 21)
             recentShows: Swarm.CatalogGrouping.RecentShows(showGroups, 21)
@@ -180,12 +182,34 @@ namespace Swarm.CatalogStore
             recentArtists: positionsOf(bundle.recentArtists)
         }
         WriteAsciiFile(path, FormatJson(document))
+        ' A mark left by the copy this one replaces says nothing about it.
+        Opened(path)
         if not isSavedServer(bundle.server) then Forget(path)
     end sub
 
     ' The saved bundle for this server and these Kid Mode rules, or invalid.
+    ' The copy stays marked until Opened is called. If the mark is still there
+    ' at the next launch, the app stopped or was closed before the server's
+    ' answer could replace the copy. It is then dropped, so no copy can keep
+    ' the library from opening more than once, whatever is wrong with it.
     function Load(server as string, family as string, path = SavedPath as string) as dynamic
         if server = "" then return invalid
+        if ReadAsciiFile(path + OpeningSuffix) <> ""
+            Forget(path)
+            return invalid
+        end if
+        if not WriteAsciiFile(path + OpeningSuffix, "opening") then return invalid
+        bundle = readCopy(server, family, path)
+        if bundle = invalid then Opened(path)
+        return bundle
+    end function
+
+    ' The library got past the copy from Load, so it may be used again.
+    sub Opened(path = SavedPath as string)
+        DeleteFile(path + OpeningSuffix)
+    end sub
+
+    function readCopy(server as string, family as string, path as string) as dynamic
         text = ReadAsciiFile(path)
         if text = invalid or text = "" then return invalid
         saved = ParseJson(text)
@@ -205,7 +229,7 @@ namespace Swarm.CatalogStore
             if not isMap(e) then return invalid
             if not dropWrongTypes(e, fields) or not isComplete(e) then return invalid
         end for
-        if not isGenreList(saved.movieGenres) or not isGenreList(saved.showGenres) or not isGenreList(saved.musicGenres) then return invalid
+        if not isGenreList(saved.movieGenres, true) or not isGenreList(saved.showGenres, true) or not isGenreList(saved.musicGenres) then return invalid
         showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes", "episode")
         artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks", "track")
         if showGroups = invalid or artistGroups = invalid then return invalid
@@ -234,6 +258,7 @@ namespace Swarm.CatalogStore
 
     sub Forget(path = SavedPath as string)
         DeleteFile(path)
+        Opened(path)
     end sub
 
     function isSavedServer(server as string) as boolean
@@ -288,12 +313,14 @@ namespace Swarm.CatalogStore
         return found
     end function
 
-    ' Whether a value has the shape CatalogGrouping.RankedGenres returns.
-    function isGenreList(value as dynamic) as boolean
+    ' Whether a value has the shape CatalogGrouping.RankedGenres returns, and
+    ' WithTitleCounts when counted.
+    function isGenreList(value as dynamic, counted = false as boolean) as boolean
         if not isList(value) then return false
         for each ranked in value
             if not isMap(ranked) then return false
             if not isText(ranked.genre) or not isNumber(ranked.count) then return false
+            if counted and not isNumber(ranked.titles) then return false
         end for
         return true
     end function

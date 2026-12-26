@@ -179,7 +179,13 @@ sub onCatalogResult()
         print "BrowseScreen: result observer fired with invalid result -- ignoring"
         return
     end if
-    if not isCurrent(result, currentFamilyKey()) then return
+    if isCurrent(result, currentFamilyKey()) then showCatalogResult(result)
+    ' Last, so that a saved copy only counts as opened once the page has both
+    ' drawn it and moved on to the server's answer.
+    Swarm.CatalogStore.Opened()
+end sub
+
+sub showCatalogResult(result as object)
     releaseTaskField("result")
     if not result.ok
         if isOnShow() then showCatalogError(result)
@@ -532,12 +538,12 @@ end sub
 sub addGenreShelves()
     count = 0
     for each category in m.genres
-        if m.tab = "movies"
-            matches = Swarm.CatalogGrouping.TopRatedMovies(filterFlatMovies(category.genre), BrowseMaxShelfItems + 1)
-        else
-            matches = filterShowGroups(m.showGroups, category.genre)
-        end if
-        if matches.Count() >= 6
+        if category.titles >= 6
+            if m.tab = "movies"
+                matches = Swarm.CatalogGrouping.TopRatedMovies(filterFlatMovies(category.genre), BrowseMaxShelfItems + 1)
+            else
+                matches = filterShowGroups(m.showGroups, category.genre)
+            end if
             shelfId = "genreShelf" + count.ToStr()
             row = makeBrowseShelf(shelfId, category.genre)
             buildPortraitShelf(row, shelfId, matches, m.topKind, true)

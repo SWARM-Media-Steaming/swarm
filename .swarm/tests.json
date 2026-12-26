@@ -5118,6 +5118,69 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_discovery/test_discovery.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-hostile-discovery",
+      "name": "Adversarial security: issue #740 a hostile advertisement on the Wi-Fi cannot close the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_discovery/test_discovery.py",
+          "tests/adversarial/security/issue_740_discovery/driver.swift",
+          "tests/adversarial/security/issue_740_discovery/SwarmKit.swift",
+          "clients/mobile/iosApp/Bonjour.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_simulator/test_simulator.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-simulator-opens",
+      "name": "Adversarial security: issue #740 the documented simulator command ends with SWARM open and its identity in the Keychain",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "xcodebuild",
+          "cargo",
+          "java"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_simulator/test_simulator.py",
+          "scripts/deploy_ios.sh",
+          "scripts/build_ios_app.sh"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

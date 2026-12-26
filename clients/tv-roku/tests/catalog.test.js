@@ -25,12 +25,6 @@ function Swarm_Registry_WatchSnapshot()
     if m.watch = invalid then return {}
     return m.watch
 end function
-function Swarm_Registry_IndexByEpisode(entries)
-    return {}
-end function
-function Swarm_Registry_EpisodeIdentityKey(title, season, episode)
-    return title
-end function
 function Swarm_Registry_WatchlistSnapshot()
     return {}
 end function
@@ -134,6 +128,11 @@ function FakeNode(kind)
 end function
 `;
 
+// The pure Registry helpers the screens call, taken from the app itself: the
+// rest of Registry is stood in for above.
+const registryHelpers = () => fs.readFileSync(path.join(staging, "source/Registry.brs"), "utf8")
+    .match(/^function Swarm_Registry_(IndexByEpisode|EpisodeIdentityKey)\(.*?^end function/gms).join("\n");
+
 function run(files, body, helpers = "") {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
     try {
@@ -148,7 +147,8 @@ function run(files, body, helpers = "") {
             return copy;
         });
         const main = path.join(directory, "main.brs");
-        fs.writeFileSync(main, `${STUBS}${READ}${SUMMARY}${NODES}${helpers}
+        fs.writeFileSync(main, `${STUBS}${registryHelpers()}
+${READ}${SUMMARY}${NODES}${helpers}
 sub Main()
     m.family = invalid
     m.savedServer = "server-a"

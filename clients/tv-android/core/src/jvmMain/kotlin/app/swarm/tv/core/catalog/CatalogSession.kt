@@ -285,6 +285,8 @@ class CatalogSession internal constructor(
         val sessionId: String,
         val lyrics: app.swarm.tv.core.peer.TrackLyrics? = null,
         val subtitles: List<app.swarm.tv.core.peer.SubtitleTrack> = emptyList(),
+        /** The server was asked for this stream over the home network, see [PeerConnection.onHomeNetwork]. */
+        val onHomeNetwork: Boolean = false,
     )
 
     /**
@@ -420,6 +422,7 @@ class CatalogSession internal constructor(
             plan.sessionId,
             plan.lyrics,
             plan.subtitles.map { track -> track.copy(path = proxy.urlFor(device.deviceId, track.path)) },
+            connection.onHomeNetwork,
         )
     }
 

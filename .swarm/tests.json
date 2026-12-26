@@ -5522,6 +5522,53 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_779_fallback_release/Cargo.toml",
+        "--test",
+        "fallback_release"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-779-fallback-release",
+      "name": "Adversarial security: issue #779 the server drops the failed session before the Roku retries in H.264",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo",
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_779_fallback_release/Cargo.toml",
+          "tests/adversarial/security/issue_779_fallback_release/Cargo.lock",
+          "tests/adversarial/security/issue_779_fallback_release/tests/fallback_release.rs",
+          "tests/adversarial/security/issue_779_fallback_release/roku_driver.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "apps/server/src/http_media.rs",
+          "crates/swarm-media/src/serve.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -3,8 +3,12 @@
 # tools and the build replaced by ones that answer as they do on such a Mac.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-temporary_dir="$(mktemp -d)"
-trap 'rm -rf "$temporary_dir"' EXIT
+if [[ -n "${CHOMP_SCRATCH_DIR:-}" ]]; then
+    temporary_dir="$(mktemp -d "$CHOMP_SCRATCH_DIR/deploy.XXXXXXXX")"
+else
+    temporary_dir="$(mktemp -d)"
+    trap 'rm -rf "$temporary_dir"' EXIT
+fi
 mkdir -p "$temporary_dir/bin" "$temporary_dir/scripts" "$temporary_dir/clients/mobile/iosApp"
 cp "$root/scripts/deploy_ios.sh" "$temporary_dir/scripts/"
 
@@ -15,6 +19,10 @@ SCRIPT
 cat > "$temporary_dir/bin/xcrun" <<'SCRIPT'
 #!/usr/bin/env bash
 if [ "$1" = simctl ]; then
+    if [ "$FAKE_FAILURE" = "CoreSimulatorService connection refused" ]; then
+        echo "$FAKE_FAILURE" >&2
+        exit 1
+    fi
     echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [{"udid": "A", "name": "iPhone 17", "state": "Shutdown"}]}}'
 fi
 while [ $# -gt 0 ]; do
@@ -50,6 +58,7 @@ no_platform='xcodebuild: error: Unable to find a destination matching the provid
     { platform:iOS, id:A, name:Phone, error:iOS 26.1 is not installed. Please download and install the platform from Xcode > Settings > Components. }'
 expect "no iOS platform" "" "$no_platform" "Install the iOS platform"
 expect "no iOS platform for the simulator" --simulator "$no_platform" "Install the iOS platform"
+expect "simulator service unavailable" --simulator "CoreSimulatorService connection refused" "simulator service"
 expect "not signed in" "" 'error: No Account for Team "ABCDE12345".' "Apple account is signed in"
 expect "no Rust target" "" 'error[E0463]: cannot find crate for `core`
 error: could not run cargo rustc --locked' "both Rust iOS targets"

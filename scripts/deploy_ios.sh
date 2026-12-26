@@ -36,11 +36,13 @@ check_platform() {
 }
 tools="Check JDK 17, Android SDK 36 and both Rust iOS targets in the mobile install guide, or read $log."
 if [[ "$mode" == --simulator ]]; then
-    simulator=$(xcrun simctl list devices available --json | python3 -c '
+    devices=$(xcrun simctl list devices available --json 2>"$log") ||
+        fail "Check that Xcode can reach the iOS simulator service, then try again."
+    simulator=$(python3 -c '
 import json, sys
 phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
           if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")]
-print(next((d["udid"] for d in phones if d["state"] == "Booted"), phones[-1]["udid"] if phones else ""))')
+print(next((d["udid"] for d in phones if d["state"] == "Booted"), phones[-1]["udid"] if phones else ""))' <<<"$devices")
     [[ -n "$simulator" ]] || fail "Install an iOS simulator runtime in Xcode Settings under Components."
     # Signed with no identity. The Keychain refuses an app that isn't signed at all.
     if ! scripts/build_ios_app.sh -destination "platform=iOS Simulator,id=$simulator" \

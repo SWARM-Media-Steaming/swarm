@@ -33,11 +33,26 @@ if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
     exit 1
 fi
 
+# Homebrew's cargo and rustc can come first on PATH even when rustup has
+# both iOS targets. Resolve the active toolchain from this checkout.
+if ! command -v rustup >/dev/null && [[ -x "$HOME/.cargo/bin/rustup" ]]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+if ! cargo=$(rustup which cargo) || ! RUSTC=$(rustup which rustc) ||
+    ! targets=$(rustup target list --installed) ||
+    ! grep -qx aarch64-apple-ios <<<"$targets" ||
+    ! grep -qx aarch64-apple-ios-sim <<<"$targets"; then
+    echo "Install Rust with rustup and run rustup target add aarch64-apple-ios aarch64-apple-ios-sim." >&2
+    exit 1
+fi
+export RUSTC
+export PATH="$(dirname "$cargo"):$PATH"
+
 rm -rf "$out"
 mkdir -p "$out"
 export CARGO_TARGET_DIR="$PWD/target"
-cargo run --locked -p swarm-mobile --example generate_header -- "$out/$name.h"
-cargo run --locked -p swarm-mobile --example third_party_licenses > "$out/ThirdPartyLicenses.txt"
+"$cargo" run --locked -p swarm-mobile --example generate_header -- "$out/$name.h"
+"$cargo" run --locked -p swarm-mobile --example third_party_licenses > "$out/ThirdPartyLicenses.txt"
 
 # Read by both rustc and the C compiler that builds ring.
 export IPHONEOS_DEPLOYMENT_TARGET="$min_ios"
@@ -45,7 +60,7 @@ export IPHONEOS_DEPLOYMENT_TARGET="$min_ios"
 slices=()
 add_slice() {
     local target="$1" platform="$2" framework="$out/$1/$name.framework"
-    cargo rustc --locked --release -p swarm-mobile --lib --target "$target" --crate-type staticlib
+    "$cargo" rustc --locked --release -p swarm-mobile --lib --target "$target" --crate-type staticlib
     mkdir -p "$framework/Headers" "$framework/Modules"
     cp "target/$target/release/libswarm_mobile.a" "$framework/$name"
     cp "$out/$name.h" "$framework/Headers/"

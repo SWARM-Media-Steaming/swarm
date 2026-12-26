@@ -51,7 +51,7 @@ internal fun failureOf(code: String): ConnectionFailure = when (code) {
 }
 
 internal fun attemptFor(code: String) = when (failureOf(code)) {
-    ConnectionFailure.DEVICE_OFFLINE -> ConnectionAttempt()
+    ConnectionFailure.DEVICE_OFFLINE -> ConnectionAttempt(deviceOffline = true)
     ConnectionFailure.SERVICE_DOWN -> ConnectionAttempt(signalingAvailable = false)
     ConnectionFailure.NOT_APPROVED -> ConnectionAttempt(refusedByServer = true)
     ConnectionFailure.NETWORK_BLOCKED -> ConnectionAttempt(offerAnswered = true, reflectorAnswered = code != "udp_blocked")

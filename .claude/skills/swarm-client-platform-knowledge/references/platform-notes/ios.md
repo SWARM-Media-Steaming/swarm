@@ -58,6 +58,17 @@ The Xcode project builds for Apple silicon, iOS 16 and later.
   title, artist, artwork and playback state with the system.
 - Advertise MP4, HLS, H.264 High 4.1, AAC and MP3. MKV needs HLS. The shared
   mobile data setting further restricts the negotiated profile.
+- Anyone on the network can announce a server. Read its TXT record with
+  `CFNetServiceCreateDictionaryWithTXTData`. `NetService.dictionary` closes the
+  app on a key without a value.
+- iOS keeps the Keychain when the app is removed but deletes its settings, and
+  Kid Mode with them. A missing marker in the settings means a new installation,
+  which gets a new identity, so servers have to approve it again.
+- iOS stops an app built with the iOS 27 SDK at launch unless it uses scenes.
+  The app and its page belong to the process, because iOS can drop the scene
+  while music plays.
+- Sign simulator builds with the identity `-`. The Keychain refuses an app
+  built with `CODE_SIGNING_ALLOWED=NO`.
 - Local network denial can appear as Bonjour policy denied. Keep the service
   code available when configured. Use the generic iPhone or iPad name so no
   entitlement for a personal device name is needed.

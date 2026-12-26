@@ -16,7 +16,7 @@ struct Cue {
             return hours * 3600 + minutes * 60 + seconds
         }
         return lines.components(separatedBy: "\n\n").compactMap { block in
-            let rows = block.components(separatedBy: "\n")
+            let rows = block.split(separator: "\n")
             guard let index = rows.firstIndex(where: { $0.contains("-->") }) else { return nil }
             let fields = rows[index].components(separatedBy: "-->")
             guard fields.count == 2, let start = time(fields[0].trimmingCharacters(in: .whitespaces)),

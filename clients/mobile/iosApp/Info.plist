@@ -28,6 +28,21 @@
     <key>NSBonjourServices</key><array><string>_swarm-peer._udp</string></array>
     <key>UIBackgroundModes</key><array><string>audio</string></array>
     <key>UIUserInterfaceStyle</key><string>Dark</string>
+    <!-- iOS stops an app built with its newer SDKs at launch without scenes. -->
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key><string>SWARM</string>
+                    <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).Scene</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UILaunchStoryboardName</key><string>LaunchScreen</string>
     <key>UISupportedInterfaceOrientations</key>
     <array>

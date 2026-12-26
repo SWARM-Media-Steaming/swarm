@@ -1,8 +1,8 @@
 import XCTest
 
 final class OnboardingTests: XCTestCase {
-    private func element(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        let match = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    private func element(_ app: XCUIApplication, _ text: String, _ kind: XCUIElement.ElementType = .any) -> XCUIElement {
+        let match = app.descendants(matching: kind).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
         XCTAssertTrue(match.waitForExistence(timeout: 25))
         return match
     }
@@ -11,7 +11,8 @@ final class OnboardingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--fake-approval"]
         app.launch()
-        element(app, "Get a code").tap()
+        // A sentence above the button says the same.
+        element(app, "Get a code", .button).tap()
         _ = element(app, "1 2 3 4 5 6 7 8")
     }
 

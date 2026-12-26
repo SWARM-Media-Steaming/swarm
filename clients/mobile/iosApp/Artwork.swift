@@ -1,4 +1,5 @@
-// Run by build_ios_app.sh on the build Mac. The icon must be opaque.
+// Run by build_ios_app.sh on the build Mac. The icon must be opaque, and AppKit
+// only draws into an opaque bitmap with a spare byte for each pixel.
 import AppKit
 
 let source = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -7,7 +8,7 @@ let image = NSImage(contentsOf: source)!
 let size = 1024
 let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
                              bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
-                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32)!
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
 NSColor(srgbRed: 16 / 255, green: 24 / 255, blue: 40 / 255, alpha: 1).setFill()
 NSRect(x: 0, y: 0, width: CGFloat(size), height: CGFloat(size)).fill()

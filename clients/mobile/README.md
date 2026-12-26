@@ -73,7 +73,7 @@ Publishing is done by hand. CI builds the App Bundle only to check it.
 Follow the [install guide](../../docs/mobile-install/README.md) for Xcode 26 or
 later, Apple silicon and Rust targets. The app supports iOS and iPadOS 16 and
 later. Run `scripts/deploy_ios.sh` from the repository root, or add
-`--simulator` for an unsigned build. The script generates the icon and launch
+`--simulator` for a build that needs no Apple account. The script generates the icon and launch
 image from the Fire TV mascot and builds [SwarmMobile](../../crates/swarm-mobile/README.md)
 and the shared Kotlin framework. The same Gradle properties and environment
 variables above set the service, build number and version. Use a numeric

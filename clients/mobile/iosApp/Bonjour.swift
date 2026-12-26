@@ -1,6 +1,29 @@
+import CFNetwork
 import Foundation
 import Network
 import SwarmKit
+
+/// What a server says about itself. Anyone on the network can announce anything.
+struct Announcement {
+    let fingerprint: String
+    let peer: Int32
+    let pair: Int32
+    let name: String?
+
+    init?(_ record: Data) {
+        // NetService's own dictionary closes the app on a key without a value.
+        let fields = CFNetServiceCreateDictionaryWithTXTData(nil, record as CFData)?.takeRetainedValue() as NSDictionary?
+        func text(_ field: String) -> String? {
+            (fields?[field] as? Data).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard let fingerprint = text("fingerprint"), let peer = Int32(text("peer_port") ?? ""),
+              let pair = Int32(text("pair_port") ?? "") else { return nil }
+        self.fingerprint = fingerprint
+        self.peer = peer
+        self.pair = pair
+        name = text("name")
+    }
+}
 
 // Network.framework is used only for Bonjour and path notifications. The
 // pairing socket and the QUIC transport both belong to SwarmMobile.
@@ -54,13 +77,7 @@ final class Bonjour: NSObject, NetServiceDelegate {
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard services.values.contains(where: { $0 === sender }),
-              let data = sender.txtRecordData() else { return }
-        let record = NetService.dictionary(fromTXTRecord: data)
-        func text(_ field: String) -> String? {
-            record[field].flatMap { String(data: $0, encoding: .utf8) }
-        }
-        guard let pin = text("fingerprint"), let peer = Int32(text("peer_port") ?? ""),
-              let pair = Int32(text("pair_port") ?? "") else { return }
+              let server = sender.txtRecordData().flatMap(Announcement.init) else { return }
         let addresses = (sender.addresses ?? []).compactMap { data -> String? in
             guard data.count >= MemoryLayout<sockaddr>.size else { return nil }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -72,7 +89,8 @@ final class Bonjour: NSObject, NetServiceDelegate {
             return result == 0 ? String(cString: host) : nil
         }
         guard let address = addresses.first(where: { !$0.contains(":") }) ?? addresses.first else { return }
-        pins[sender] = pin
-        discovery?.found(name: text("name") ?? sender.name, host: address, peer: peer, pair: pair, fingerprint: pin)
+        pins[sender] = server.fingerprint
+        discovery?.found(name: server.name ?? sender.name, host: address, peer: server.peer, pair: server.pair,
+                         fingerprint: server.fingerprint)
     }
 }

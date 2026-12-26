@@ -75,7 +75,8 @@ simulator you only need the Mac.
 ### Update or renew
 
 Keep the same team and run the install script again from the updated source.
-It installs over the app, keeping your saved servers. With a free Apple
+It installs over the app, keeping your saved servers. If you remove the app
+first, your computer has to approve the device again. With a free Apple
 Account, the app works for **7 days**. With a paid Apple Developer Program
 membership, a development build normally works for **up to one year**,
 until its signing profile or certificate expires. Reinstall before it expires

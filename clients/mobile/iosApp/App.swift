@@ -4,14 +4,14 @@ import SwarmKit
 
 @main
 final class App: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
     private let monitor = NWPathMonitor()
     private var controller: IosApp?
+    private var page: UIViewController?
 
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        self.window = window
-        window.overrideUserInterfaceStyle = .dark
+    /// iOS can drop the scene while music plays and connect another one later,
+    /// so the app and its page belong to the process.
+    fileprivate func open() -> UIViewController {
+        if let page { return page }
         do {
             let bundle = Bundle.main
             let service = bundle.object(forInfoDictionaryKey: "SwarmService") as? String
@@ -34,8 +34,8 @@ final class App: UIResponder, UIApplicationDelegate {
                              fingerprint: native.fingerprint, version: version, serviceUrl: native.service)
             controller = app
             let view = app.controller()
+            page = view
             native.root = view
-            window.rootViewController = view
             let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(back(_:)))
             swipe.edges = .left
             view.view.addGestureRecognizer(swipe)
@@ -43,7 +43,7 @@ final class App: UIResponder, UIApplicationDelegate {
                 self?.controller?.networkChanged(online: path.status == .satisfied, mobile: path.usesInterfaceType(.cellular))
             }
             monitor.start(queue: .main)
-            app.foreground()
+            return view
         } catch {
             let page = UIViewController()
             let label = UILabel()
@@ -51,19 +51,40 @@ final class App: UIResponder, UIApplicationDelegate {
             label.numberOfLines = 0
             label.textAlignment = .center
             page.view = label
-            window.rootViewController = page
+            return page
         }
-        window.makeKeyAndVisible()
-        return true
     }
 
     @objc private func back(_ swipe: UIScreenEdgePanGestureRecognizer) {
         if swipe.state == .ended && swipe.translation(in: swipe.view).x > 40 { controller?.back() }
     }
 
-    func applicationDidEnterBackground(_ application: UIApplication) { controller?.background() }
-    func applicationWillEnterForeground(_ application: UIApplication) { controller?.foreground() }
+    fileprivate func foreground() { controller?.foreground() }
+    fileprivate func background() { controller?.background() }
     func applicationWillTerminate(_ application: UIApplication) { controller?.close() }
+}
+
+final class Scene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var app: App? { UIApplication.shared.delegate as? App }
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = app?.open()
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        window?.rootViewController = nil
+        window = nil
+    }
+
+    // Also sent when the app starts.
+    func sceneWillEnterForeground(_ scene: UIScene) { app?.foreground() }
+    func sceneDidEnterBackground(_ scene: UIScene) { app?.background() }
 }
 
 #if DEBUG

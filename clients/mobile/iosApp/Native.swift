@@ -114,12 +114,16 @@ class Native: NSObject, IosNative {
             self.service = nil
         }
         let identity: String
-        if let stored = try vault.read("identity") {
+        // Removing the app deletes its settings, Kid Mode among them, but not the
+        // Keychain. Servers must not trust a new installation because of the old one.
+        if let stored = try vault.read("identity"), defaults.bool(forKey: "installed") {
             identity = stored
         } else {
             guard let value = take(swarm_identity_create()) else { throw StartupError.unavailable }
             identity = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+            try vault.write("access", nil)
             try vault.write("identity", identity)
+            defaults.set(true, forKey: "installed")
         }
         guard let object = try JSONSerialization.jsonObject(with: Data(identity.utf8)) as? [String: Any],
               let pin = object["fingerprint"] as? String,

@@ -3,7 +3,6 @@ import json
 import subprocess
 
 
-
 def make_video(path):
     import imageio_ffmpeg
 
@@ -17,7 +16,7 @@ def make_video(path):
 def main():
     devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
     phones = [
-        device["udid"]
+        (device["deviceTypeIdentifier"], runtime)
         for runtime, available in devices["devices"].items()
         if ".iOS-" in runtime
         for device in available
@@ -26,6 +25,15 @@ def main():
     if not phones:
         raise SystemExit("Install an iOS simulator runtime in Xcode.")
     make_video("target/test.mp4")
+    # Its own iPhone, so the app is a new installation every time.
+    phone = subprocess.check_output(["xcrun", "simctl", "create", "SWARM test", *phones[-1]], text=True).strip()
+    try:
+        run_tests(phone)
+    finally:
+        subprocess.run(["xcrun", "simctl", "delete", phone], check=True)
+
+
+def run_tests(phone):
     with subprocess.Popen(
         ["target/debug/examples/test_peer", "--video", "target/test.mp4"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -34,8 +42,8 @@ def main():
             if peer.stdout.readline().strip() != "ready":
                 raise SystemExit("The simulator test server could not start.")
             subprocess.run([
-                "scripts/build_ios_app.sh", "-destination", f"platform=iOS Simulator,id={phones[-1]}",
-                "CODE_SIGNING_ALLOWED=NO", "-parallel-testing-enabled", "NO", "test",
+                "scripts/build_ios_app.sh", "-destination", f"platform=iOS Simulator,id={phone}",
+                "CODE_SIGN_IDENTITY=-", "-parallel-testing-enabled", "NO", "test",
             ], check=True)
         finally:
             peer.stdin.close()

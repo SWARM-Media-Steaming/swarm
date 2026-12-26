@@ -42,8 +42,9 @@ phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
           if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")]
 print(next((d["udid"] for d in phones if d["state"] == "Booted"), phones[-1]["udid"] if phones else ""))')
     [[ -n "$simulator" ]] || fail "Install an iOS simulator runtime in Xcode Settings under Components."
+    # Signed with no identity. The Keychain refuses an app that isn't signed at all.
     if ! scripts/build_ios_app.sh -destination "platform=iOS Simulator,id=$simulator" \
-        CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$log"; then
+        CODE_SIGN_IDENTITY=- build 2>&1 | tee "$log"; then
         check_platform
         fail "$tools"
     fi

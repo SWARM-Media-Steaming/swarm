@@ -5,10 +5,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Foreground service lands with the peer media proxy (loopback
-         HTTP<->QUIC bridge) in a later pass; declared now so the manifest
-         shape doesn't need revisiting for Appstore review twice. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <!-- Fire TV / Android TV compliance: this app is fully usable with only
          a D-pad remote, so a touchscreen must not be required. -->

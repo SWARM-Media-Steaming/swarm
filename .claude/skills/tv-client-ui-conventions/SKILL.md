@@ -378,6 +378,27 @@ reconnect. Anything that can start playback by itself (countdowns, pending
 negotiation via `holdPendingPlayback`) must be held too. Robolectric tests:
 `HdmiDisconnectPauseTest`.
 
+## Media session and remote media buttons
+
+Every video and song player is published with `PublishPlaybackSession`
+(`PlaybackSession.kt`); hover previews are not. Give it the same
+`PlaybackControls` the remote uses, so a voice command and a button press run
+one path. The session never carries an address (title, artist and cover bytes
+only), and is released when playback ends, the app loses the front or the player
+closes. While music is in the mini player, `MiniPlayerKeys` takes the media
+keys in `MainActivity.dispatchKeyEvent`; a full player screen reads them itself
+and must consume them, or the system passes them to the session a second time.
+Robolectric tests: `PlaybackSessionTest`.
+
+## Credits (Settings, About)
+
+The open-source list and demo credits are generated at build time by
+`buildSrc` (`CreditsTask`) from the variant's runtime classpath and
+`deploy/demo/content.yaml`. Never edit a list by hand. A new dependency with an
+unrecognised licence fails the build: add its text under `licenses/` and teach
+`Credits.kt` the licence. An MIT library also needs its copyright notice in
+`licenses/notices/<group>_<name>.txt`.
+
 ## Side-loaded subtitles
 
 Peer paths in `PlaybackPlan.subtitles` are not directly fetchable URLs.

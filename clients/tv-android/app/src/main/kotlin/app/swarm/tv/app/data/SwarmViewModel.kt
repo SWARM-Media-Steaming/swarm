@@ -341,6 +341,9 @@ sealed class UiState {
     ) : UiState()
 }
 
+private const val DEMO_RETRY_FIRST_MS = 1_000L
+private const val DEMO_RETRY_MAX_MS = 30_000L
+
 private fun connectionSetupDashboard(error: String? = null) = UiState.Dashboard(
     devices = emptyList(),
     connectionSetup = true,
@@ -946,8 +949,25 @@ class SwarmViewModel(
         localSession = false
     }
 
-    /** Called once the setup dashboard is visible. Its other actions work during the check. */
-    suspend fun checkDemoAvailability() {
+    /**
+     * Runs while the setup dashboard is in front: asks whether the demo is up,
+     * soon again at first and then less often, until it is, or this screen no
+     * longer needs to know. A TV still joining Wi-Fi or one slow reply must not
+     * hide the button for good. The screen's other actions work meanwhile.
+     */
+    suspend fun watchDemoAvailability() {
+        var wait = DEMO_RETRY_FIRST_MS
+        while (true) {
+            val dashboard = _state.value as? UiState.Dashboard ?: return
+            if (!dashboard.connectionSetup || dashboard.demoAvailable || cachedSwarms.isNotEmpty()) return
+            checkDemoAvailability()
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(DEMO_RETRY_MAX_MS)
+        }
+    }
+
+    /** One look at whether the demo server can be offered. */
+    private suspend fun checkDemoAvailability() {
         val dashboard = _state.value as? UiState.Dashboard ?: return
         if (!dashboard.connectionSetup || _testingMode.value != null || cachedSwarms.isNotEmpty()) return
         val url = activationServiceUrl()

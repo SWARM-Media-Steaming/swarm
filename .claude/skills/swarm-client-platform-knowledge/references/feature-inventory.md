@@ -148,6 +148,18 @@ with a reason iOS forces. See the
 
 ---
 
+## Store-review items (#769)
+
+Checked on every client when Fire TV was prepared for the Amazon Appstore.
+Only Fire TV (and Roku's demo button) changed; the other gaps are recorded here.
+
+| Feature | Fire TV | Roku | Android | iOS | Notes |
+|---|---|---|---|---|---|
+| Demo button survives a failed check | Complete: retries at 1, 2, 4, 8, 16, then every 30 s while the setup screen is in front; at once on return to the app or network | Complete: the same waits, and at once when the network link returns. Roku has no background state to return from | Not implemented (checked once when the page opens) | Not implemented (same shared code) | The button's arrival never moves focus. |
+| System media session (voice and system controls) | Complete: films, episodes, songs and the mini player; not previews | Not applicable: Roku OS sends transport commands to the app as key presses | Partial: music only (`MusicService`), not video | Partial: now-playing and remote commands in `Player.swift`; video behaviour not verified here | Never publishes a media address. |
+| Media buttons with the mini player | Complete | Partial: Play only; fast forward and rewind do nothing while docked | Not applicable (no remote; headset and lock-screen buttons use the music session) | Not applicable (same) | |
+| About page: version, privacy, support, licences, demo credits | Complete (Settings, About; generated at build time) | Not implemented | Not implemented | Partial: third-party licences listed; no demo credits | |
+
 ## Recorded intentional platform-specific deviations
 
 A deviation is only "intentional" once it has a row here with a reason. An

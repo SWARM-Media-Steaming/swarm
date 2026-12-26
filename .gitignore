@@ -12,8 +12,8 @@ Cargo.lock.orig
 /openapi/generated/
 apps/server/gen/
 node_modules/
-clients/tv-android/.gradle/
-clients/tv-android/.kotlin/
+clients/tv-android/**/.gradle/
+clients/tv-android/**/.kotlin/
 clients/tv-android/**/build/
 clients/tv-android/**/bin/
 clients/tv-android/local.properties

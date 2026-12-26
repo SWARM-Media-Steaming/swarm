@@ -1,4 +1,5 @@
 import "pkg:/source/Registry.bs"
+import "pkg:/source/Demo.bs"
 import "pkg:/source/Theme.bs"
 
 sub init()
@@ -18,6 +19,9 @@ sub init()
     m.demoError = m.top.findNode("demoError")
     m.demoButton = m.top.findNode("demoButton")
     m.demoAvailable = false
+    m.demoRetryTimer = m.top.findNode("demoRetryTimer")
+    m.demoRetryTimer.observeField("fire", "onDemoRetryTick")
+    m.availabilityTask = invalid
 
     m.mode = "list"
     m.buttons = []
@@ -33,7 +37,7 @@ sub onAppStateSet()
     if m.appState = invalid then return
     refreshConnectedState()
     startDiscovery()
-    checkDemoAvailability()
+    watchDemoAvailability()
 end sub
 
 sub onDashboardScreenData()
@@ -197,8 +201,29 @@ sub activateFocusedButton()
     end if
 end sub
 
-sub checkDemoAvailability()
+' A TV still joining the network, or one slow reply, must not hide the demo
+' button for good, so keep asking while this screen has no server.
+sub watchDemoAvailability()
     if m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "" then return
+    m.demoRetry = Swarm.Demo.NewRetry()
+    checkDemoAvailability()
+    m.demoRetryTimer.control = "start"
+end sub
+
+sub onDemoRetryTick()
+    connected = (m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "")
+    ' Gone once another screen replaces this one.
+    if connected or m.demoAvailable or m.top.getParent() = invalid
+        m.demoRetryTimer.control = "stop"
+        return
+    end if
+    linkUp = CreateObject("roDeviceInfo").GetLinkStatus()
+    if Swarm.Demo.RetryTick(m.demoRetry, linkUp) then checkDemoAvailability()
+end sub
+
+sub checkDemoAvailability()
+    ' One question at a time.
+    if m.availabilityTask <> invalid then return
     m.availabilityTask = CreateObject("roSGNode", "DemoTask")
     m.availabilityTask.operation = "availability"
     m.availabilityTask.observeField("demoResult", "onDemoAvailability")
@@ -206,9 +231,13 @@ sub checkDemoAvailability()
 end sub
 
 sub onDemoAvailability()
+    if m.availabilityTask = invalid then return
     result = m.availabilityTask.demoResult
     if result = invalid then return
+    m.availabilityTask = invalid
+    if result.available = m.demoAvailable then return
     m.demoAvailable = result.available
+    if m.demoAvailable then m.demoRetryTimer.control = "stop"
     rebuildButtons()
 end sub
 

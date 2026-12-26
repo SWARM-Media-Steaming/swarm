@@ -132,6 +132,9 @@ android {
     // Android code the phone and tablet app (clients/mobile) uses too.
     sourceSets.getByName("main").kotlin.srcDir("../android-shared/src/main/kotlin")
 
+    // The credit generator's plain Kotlin, so :app's tests cover it.
+    sourceSets.getByName("test").java.srcDir("../buildSrc/src/shared/kotlin")
+
     // The on-device throughput benchmark shares its measurements with the
     // JVM one in :core.
     sourceSets.getByName("androidTest").java.srcDir("../core/src/benchmark/kotlin")
@@ -176,6 +179,19 @@ android {
     }
 }
 
+// The open-source and demo credits under Settings, About: generated from what
+// each variant really ships and from the demo server's content list, so neither
+// is kept by hand. An unknown licence fails the build (buildSrc).
+androidComponents.onVariants { variant ->
+    val credits = tasks.register<CreditsTask>("generate${variant.name.replaceFirstChar(Char::uppercase)}Credits") {
+        demoContent.set(rootProject.file("../../deploy/demo/content.yaml"))
+        gplText.set(rootProject.file("../../LICENSE"))
+        licenceDir.set(rootProject.file("licenses"))
+        readFrom(project, variant.runtimeConfiguration)
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(credits, CreditsTask::outputDir)
+}
+
 // Room writes a JSON snapshot of the schema at each version here on every
 // build — the diffable history a migration-testing tool checks new
 // Migration objects against (see MigrationTest and data/db/Migrations.kt's
@@ -212,6 +228,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.common)
     implementation(libs.media3.hls)
+    implementation(libs.media3.session)
     implementation(libs.media3.ui)
 
     // Artwork over the same peer QUIC connection as media, via the loopback
@@ -247,8 +264,10 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation("org.yaml:snakeyaml:2.3")
     // Debug only: the test activity comes from compose.ui.test.manifest below.
     testDebugImplementation(libs.robolectric)
+    testDebugImplementation(libs.okhttp.mockwebserver)
     testDebugImplementation(libs.compose.ui.test.junit4)
     testDebugRuntimeOnly(libs.junit.vintage.engine)
 

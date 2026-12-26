@@ -13,6 +13,7 @@
         <field id="screenData" type="assocarray" onChange="onDashboardScreenData" />
     </interface>
     <children>
+        <Timer id="demoRetryTimer" duration="1" repeat="true" />
         <Label id="heading" translation="[120, 90]" text="SWARM" color="0x00C2FFFF" />
         <Label id="subheading" translation="[120, 150]" width="1200" color="0x9FB0C9FF" />
         <Group id="buttonList" translation="[120, 230]" />

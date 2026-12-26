@@ -357,6 +357,14 @@ jobs:
           badging="$("$tools/aapt" dump badging "$apk")"
           grep -E "^package|native-code" <<< "$badging"
           grep "native-code" <<< "$badging" | grep arm64-v8a | grep -q armeabi-v7a
+          # The app has no foreground service. A library's manifest can add the
+          # permission back, so this checks what actually shipped.
+          if "$tools/aapt" dump permissions "$apk" | grep -q 'android.permission.FOREGROUND_SERVICE'; then
+            echo "This APK asks for FOREGROUND_SERVICE, which it does not use." >&2
+            exit 1
+          fi
+          unzip -l "$apk" | grep -q 'assets/credits/open-source.txt'
+          unzip -l "$apk" | grep -q 'assets/credits/demo-credits.txt'
           if grep -q application-debuggable <<< "$badging"; then
             echo "This APK is debuggable." >&2
             exit 1

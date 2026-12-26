@@ -5181,6 +5181,36 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_captions/test_captions.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-hostile-captions",
+      "name": "Adversarial security: issue #740 a hostile subtitle file cannot tie up the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_captions/test_captions.py",
+          "tests/adversarial/security/issue_740_captions/driver.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ]
 }

@@ -104,7 +104,9 @@ class PlayerTest(unittest.TestCase):
         heard = self.hear("converted/index.m3u8", lambda e: False, 8)
         progress = [e for e in heard if e["event"] == "progress"]
         self.assertGreaterEqual(progress[-1]["duration"], 100_000)
-        self.assertLess(max(e["position"] for e in progress), 10_000)
+        positions = [e["position"] for e in progress]
+        # A CI machine's macOS is not ours, so a failure shows the whole path.
+        self.assertLess(max(positions), 10_000, positions)
 
     def test_external_subtitles_appear_and_can_be_switched_off(self):
         cases = {

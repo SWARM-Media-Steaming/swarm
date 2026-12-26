@@ -87,6 +87,7 @@ sub init()
     m.upNextTimer.ObserveField("fire", "onUpNextTick")
     m.skipTimer.ObserveField("fire", "onSkipTimeout")
 
+    m.retryPositionSecs = invalid
     m.populated = false
 end sub
 
@@ -115,12 +116,17 @@ sub maybePopulate()
 end sub
 
 sub negotiate()
+    m.widenedProfile = false
+    m.hasPlayed = false
+    m.playedToSecs = invalid
     m.playbackTask = CreateObject("roSGNode", "PlaybackTask")
     m.playbackTask.baseUrl = m.appState.serverBaseUrl
     m.playbackTask.authToken = m.appState.authToken
     m.playbackTask.entryKey = m.entry.entry_key
     m.playbackTask.startPositionSecs = m.resumePositionSecs
     m.playbackTask.operation = "negotiate"
+    failed = m.appState.h264OnlyTitles
+    m.playbackTask.h264Only = failed <> invalid and failed.DoesExist(titleKey())
     m.playbackTask.ObserveField("negotiateResult", "onNegotiateResult")
     m.playbackTask.control = "RUN"
 end sub
@@ -133,6 +139,11 @@ sub onNegotiateResult()
     end if
     if not result.ok
         if m.torndown then return
+        ' The server could not prepare the wider profile's stream.
+        if result.widened = true and result.status >= 500
+            retryWithH264(m.resumePositionSecs)
+            return
+        end if
         m.statusLabel.text = result.errorMessage
         m.appState.callFunc("notify", { message: result.errorMessage, kind: "error" })
         return
@@ -145,6 +156,7 @@ sub onNegotiateResult()
 
     m.sessionId = result.sessionId
     m.playbackMode = result.mode
+    m.widenedProfile = result.widened = true
     m.appState.activeSessionId = result.sessionId
     m.appState.activeServerBaseUrl = m.appState.serverBaseUrl
 
@@ -201,8 +213,14 @@ function streamFormatForEntry(entry as object) as string
 end function
 
 sub onVideoStateChanged()
+    ' Stopping the failed video can emit more events while /stop is in flight.
+    if m.retryPositionSecs <> invalid and m.sessionId = "" then return
     videoState = m.video.state
     if videoState = "playing" or videoState = "error" then m.pausedSeekLoading = false
+    if videoState = "playing"
+        m.hasPlayed = true
+        m.retryPositionSecs = invalid
+    end if
     print "PlayerScreen: video state="; videoState; " errorCode="; m.video.errorCode; " errorMsg="; m.video.errorMsg
     if videoState = "playing" and m.startPaused
         m.startPaused = false
@@ -211,12 +229,14 @@ sub onVideoStateChanged()
     else if videoState = "playing" and m.pauseOpen
         ' Some HLS seek paths resume despite autoplayAfterSeek=false.
         m.video.control = "pause"
+    else if videoState = "error" and canRetryWithH264()
+        positionSecs = m.resumePositionSecs
+        if m.playedToSecs <> invalid then positionSecs = m.playedToSecs
+        m.startPaused = m.startPaused or m.pauseOpen
+        retryWithH264(positionSecs)
     else if videoState = "error"
-        m.playbackFailed = true
-        hidePauseOverlay()
-        m.statusLabel.text = "Playback error."
         releaseSession()
-        m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
+        showPlaybackError()
     else if videoState = "finished" and not m.torndown and not m.playbackFailed
         hidePauseOverlay()
         if resolveNext() <> invalid
@@ -231,11 +251,74 @@ sub onVideoStateChanged()
     end if
 end sub
 
+sub showPlaybackError()
+    m.playbackFailed = true
+    hidePauseOverlay()
+    m.statusLabel.text = "Playback error."
+    m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
+end sub
+
+' A failure to start, or a decoding error (-3 unknown, -5 media format) later
+' on, while using the wider profile. Network errors mid-play are not retried.
+function canRetryWithH264() as boolean
+    if m.torndown or not m.widenedProfile or m.sessionId = "" then return false
+    return not m.hasPlayed or m.video.errorCode = -3 or m.video.errorCode = -5
+end function
+
+' Releases the failed session, then asks for this title again with the H.264
+' baseline. That answer is never "widened", so this cannot repeat.
+sub retryWithH264(positionSecs as float)
+    failed = m.appState.h264OnlyTitles
+    if failed = invalid then failed = {}
+    failed[titleKey()] = true
+    m.appState.h264OnlyTitles = failed
+
+    hidePauseOverlay()
+    hideSkipOffer(false)
+    hideUpNext(false)
+    m.pauseSeekTimer.control = "stop"
+    m.pauseSeekTarget = invalid
+    m.widenedProfile = false
+    m.resumePositionSecs = positionSecs
+    m.retryPositionSecs = positionSecs
+    m.video.control = "stop"
+    m.video.visible = false
+    m.statusLabel.text = "Getting your stream ready..."
+    if m.sessionId = ""
+        negotiate()
+    else
+        releaseSession("onFailedSessionReleased")
+    end if
+end sub
+
+' Asks for another session only once the server confirms the failed one is
+' gone: one it still holds can take up its only conversion slot.
+sub onFailedSessionReleased()
+    result = m.releaseTask.negotiateResult
+    if result = invalid or m.torndown then return
+    if result.ok
+        negotiate()
+    else
+        ' Leaving the player tries to release it again.
+        m.sessionId = m.releaseTask.sessionIdToStop
+        showPlaybackError()
+    end if
+end sub
+
+function titleKey() as string
+    if m.entry.fingerprint <> invalid then return m.entry.fingerprint
+    return m.entry.entry_key
+end function
+
 sub onPositionChanged()
     playerPosition = m.video.position
     if playerPosition = invalid or m.torndown or m.pausedSeekLoading
         return
     end if
+    ' A direct stream can report zero before PlayStart takes effect, and a
+    ' seek can report the old place while it buffers. seekPlayer() records
+    ' where a seek goes, so only listen while the video plays.
+    if m.video.state = "playing" and playerPosition > 0 then m.playedToSecs = m.positionOffsetSecs + playerPosition
     now = Swarm.Registry.NowSeconds()
     if now - m.lastSaveAt >= PositionSaveIntervalSecs
         m.lastSaveAt = now
@@ -753,9 +836,17 @@ end sub
 
 sub acceptSkipOffer()
     if m.skipTargetSecs <> invalid
-        m.video.seek = m.skipTargetSecs
+        seekPlayer(m.skipTargetSecs)
     end if
     hideSkipOffer(true)
+end sub
+
+' Every seek within the current stream goes through here. The viewer is at
+' the new place from now on, even if the video fails before it reports it
+' (see retryWithH264).
+sub seekPlayer(playerPositionSecs as float)
+    m.playedToSecs = m.positionOffsetSecs + playerPositionSecs
+    m.video.seek = playerPositionSecs
 end sub
 
 sub playNextEpisode()
@@ -785,6 +876,7 @@ sub startAnotherVideo(nextEntry as object)
     releaseSession()
     m.entry = nextEntry
     m.playbackFailed = false
+    m.retryPositionSecs = invalid
     m.resumePositionSecs = resumePositionSecsFor(nextEntry)
     m.positionOffsetSecs = 0.0
     m.dismissedCreditsStart = invalid
@@ -1172,7 +1264,7 @@ sub applyPausedSeek(resumeAfter = false as boolean)
     end if
     m.video.autoplayAfterSeek = resumeAfter
     if relative < 0 then relative = 0
-    m.video.seek = relative
+    seekPlayer(relative)
     if resumeAfter then m.video.control = "resume"
 end sub
 
@@ -1186,7 +1278,10 @@ sub teardown()
     if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true
     m.upNextTimer.control = "stop"
     m.skipTimer.control = "stop"
-    if m.video.position <> invalid
+    if m.retryPositionSecs <> invalid
+        ' Left while retrying: the player's own position is not the viewer's.
+        if m.retryPositionSecs > 0 then savePosition(m.retryPositionSecs - m.positionOffsetSecs)
+    else if m.video.position <> invalid
         savePosition(m.video.position)
     end if
     m.video.control = "stop"
@@ -1194,7 +1289,7 @@ sub teardown()
     m.appState.callFunc("popScreen", invalid)
 end sub
 
-sub releaseSession()
+sub releaseSession(onReleased = "" as string)
     if m.sessionId = invalid or m.sessionId = ""
         return
     end if
@@ -1203,6 +1298,10 @@ sub releaseSession()
     stopTask.authToken = m.appState.authToken
     stopTask.operation = "stop"
     stopTask.sessionIdToStop = m.sessionId
+    if onReleased <> ""
+        m.releaseTask = stopTask
+        stopTask.ObserveField("negotiateResult", onReleased)
+    end if
     stopTask.control = "RUN"
     m.appState.activeSessionId = ""
     m.sessionId = ""

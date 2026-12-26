@@ -1,0 +1,3 @@
+Agent15, a TLS 1.3 library. Copyright Peter Doornbosch.
+Used unmodified under the GNU Lesser General Public License, version 3.
+Source code: https://github.com/ptrd/agent15

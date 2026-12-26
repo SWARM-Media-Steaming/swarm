@@ -1,5 +1,5 @@
 'use strict';
-// Minimal BrightScript evaluator for the Roku files touched by issue #536.
+// Minimal BrightScript evaluator for the Roku files under test.
 //
 // There is no Roku device or BrightScript runtime in this environment, so
 // this walks the AST that the Roku project's own compiler (brighterscript,
@@ -107,6 +107,9 @@ const GROUP_FIELDS = {
 };
 const NODE_FIELDS = {
   Group: { ...GROUP_FIELDS, clippingRect: 'array' },
+  SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
+  LandscapeTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderTitle: 'string', entryUrl: 'string', authToken: 'string' },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
   Label: {
     ...GROUP_FIELDS,
@@ -131,6 +134,8 @@ const NODE_FIELDS = {
     position: 'float',
     duration: 'float',
     seek: 'float',
+    autoplayAfterSeek: 'boolean',
+    errorCode: 'integer',
     notificationInterval: 'float',
     enableUI: 'boolean',
   },
@@ -141,6 +146,7 @@ const NODE_FIELDS = {
     buttonWidth: 'float',
     buttonHeight: 'float',
     isFocused: 'boolean',
+    rounded: 'boolean',
     isPressed: 'boolean',
     isEnabled: 'boolean',
   },
@@ -155,6 +161,9 @@ const NODE_FIELDS = {
     baseUrl: 'string',
     authToken: 'string',
     entryKey: 'string',
+    mediaKind: 'string',
+    preview: 'boolean',
+    h264Only: 'boolean',
     startPositionSecs: 'float',
     sessionIdToStop: 'string',
     operation: 'string',
@@ -180,6 +189,7 @@ const NODE_FIELDS = {
     notification: 'assocarray',
     activeSessionId: 'string',
     activeServerBaseUrl: 'string',
+    h264OnlyTitles: 'assocarray',
   },
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
 };
@@ -701,6 +711,12 @@ class Interpreter {
 
   builtin(name) {
     switch (name.toLowerCase()) {
+      case 'type':
+        return (value) => {
+          if (typeof value === 'boolean') return 'Boolean';
+          if (typeof value === 'string') return 'String';
+          return typeName(value);
+        };
       case 'int':
         return (x) => {
           if (typeof x !== 'number') throw new BrsRuntimeError(`Type Mismatch: Int(${typeName(x)})`);
@@ -725,8 +741,13 @@ class Interpreter {
         return (s, n) => (n <= 0 ? '' : s.slice(-n));
       case 'left':
         return (s, n) => s.slice(0, n);
+      case 'parsejson':
+        return (text) => fromJson(JSON.parse(text));
       case 'createobject':
         return (kind, nodeType) => {
+          if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
+          // Platform objects a test supplies, e.g. roDeviceInfo.
+          if (this.objectFactory && kind !== 'roSGNode') return this.objectFactory(kind);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);
           return this.createNode(nodeType);
         };
@@ -743,6 +764,7 @@ class Interpreter {
   getMember(target, name) {
     if (target instanceof AA) return target.get(name);
     if (target instanceof Node) return target.getField(name);
+    if (target && target.brsField) return target.brsField(name);
     throw new BrsRuntimeError(`'Dot' Operator attempted on ${typeName(target)} (.${name})`);
   }
 
@@ -775,6 +797,7 @@ class Interpreter {
 
   method(target, name, args) {
     const lower = name.toLowerCase();
+    if (target && target.brsMethods && target.brsMethods[lower]) return target.brsMethods[lower](...args);
     if (typeof target === 'number') {
       if (lower === 'tostr') return Number.isInteger(target) ? String(target) : String(Math.fround(target));
     } else if (typeof target === 'string') {
@@ -785,6 +808,9 @@ class Interpreter {
       switch (lower) {
         case 'push':
           target.push(args[0]);
+          return null;
+        case 'append':
+          target.push(...args[0]);
           return null;
         case 'count':
           return target.length;
@@ -824,6 +850,14 @@ class Interpreter {
         case 'appendchild':
           target.children.push(args[0]);
           return true;
+        case 'removechild': {
+          const index = target.children.indexOf(args[0]);
+          if (index < 0) return false;
+          target.children.splice(index, 1);
+          return true;
+        }
+        case 'getchild':
+          return target.children[args[0]] || null;
         case 'getchildcount':
           return target.children.length;
         case 'removechildrenindex':

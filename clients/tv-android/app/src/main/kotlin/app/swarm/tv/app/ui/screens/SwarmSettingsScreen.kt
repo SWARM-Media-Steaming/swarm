@@ -83,6 +83,12 @@ fun SwarmSettingsScreen(
     var deviceNameField by remember(deviceName) { mutableStateOf(deviceName) }
     var section by remember { mutableStateOf(SettingsSection.GENERAL) }
 
+    // The credit list being read over the About tab, and the tab's buttons to
+    // hand focus back to.
+    var reading by remember { mutableStateOf<CreditsDocument?>(null) }
+    var lastRead by remember { mutableStateOf<CreditsDocument?>(null) }
+    val creditsFocusRequesters = remember { CreditsDocument.values().associateWith { FocusRequester() } }
+
     // Same reasoning as SwarmDashboardScreen: reached by a UiState swap,
     // not real navigation, so explicitly seed focus on the first section.
     val firstSectionFocusRequester = remember { FocusRequester() }
@@ -97,6 +103,17 @@ fun SwarmSettingsScreen(
     // on-screen button/title row is dropped entirely below, both because
     // it's now redundant and to win back the vertical space it took.
     BackHandler(onBack = onBack)
+
+    reading?.let { document ->
+        CreditsReader(document, onBack = { reading = null })
+        return
+    }
+    LaunchedEffect(Unit) {
+        lastRead?.let {
+            creditsFocusRequesters.getValue(it).requestFocus()
+            lastRead = null
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(32.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -129,6 +146,12 @@ fun SwarmSettingsScreen(
             if (testingModeAvailable) {
                 SettingsTab("Testing", section == SettingsSection.TESTING, { section = SettingsSection.TESTING })
             }
+            SettingsTab(
+                "About",
+                section == SettingsSection.ABOUT,
+                { section = SettingsSection.ABOUT },
+                modifier = Modifier.testTag(UatTestTags.ABOUT_TAB_BUTTON),
+            )
         }
         Spacer(Modifier.height(16.dp))
 
@@ -196,6 +219,18 @@ fun SwarmSettingsScreen(
                 )
             }
 
+            SettingsSection.ABOUT -> SettingsPanel(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
+                AboutPanel(
+                    focusRequesters = creditsFocusRequesters,
+                    onRead = {
+                        lastRead = it
+                        reading = it
+                    },
+                )
+            }
+
             SettingsSection.TESTING -> SettingsPanel(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
@@ -228,7 +263,7 @@ fun SwarmSettingsScreen(
     }
 }
 
-private enum class SettingsSection { GENERAL, FAMILY, NOTIFICATIONS, TESTING }
+private enum class SettingsSection { GENERAL, FAMILY, NOTIFICATIONS, TESTING, ABOUT }
 
 @Composable
 private fun NotificationInbox(

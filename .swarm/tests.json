@@ -5391,6 +5391,531 @@
         "servers": []
       },
       "timeoutSeconds": 900
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-769/test_release_check.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-release-check",
+      "name": "Adversarial: issue #769 the release job accepts a good Fire TV APK and refuses one with the unused permission",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash",
+          "unzip"
+        ],
+        "files": [
+          "tests/adversarial/issue-769/test_release_check.py",
+          ".github/workflows/release-media-server.yml"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.MiniPlayerActivityTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-mini-player",
+      "name": "Adversarial: issue #769 media buttons and pause control the mini player through the real activity",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/MiniPlayerActivityTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HiddenDemoButtonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-hidden-demo-button",
+      "name": "Adversarial: issue #769 the remote cannot rest on the demo button while it is hidden",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/HiddenDemoButtonTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SwarmDashboardScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ResumedSongPositionTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-resumed-song-position",
+      "name": "Adversarial: issue #769 the media session shows the place in the whole song after it restarts part-way",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/ResumedSongPositionTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-769/test_unknown_licence_build.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-unknown-licence-build",
+      "name": "Adversarial: issue #769 the build stops for a library with no known licence, however it was added",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/test_unknown_licence_build.py",
+          "clients/tv-android/buildSrc/src/main/kotlin/CreditsTask.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_769_session_cover/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SessionCoverSizeTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-769-session-cover-size",
+      "name": "Adversarial security: issue #769 a small cover file that unpacks to a huge picture is not handed to the system at full size",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_769_session_cover/init.gradle",
+          "tests/adversarial/security/issue_769_session_cover/src/SessionCoverSizeTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "legacy_dolby_vision"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-legacy-dolby-vision",
+      "name": "Adversarial: issue #779 a Dolby Vision file already in the library is still converted for an SDR Roku",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/legacy_dolby_vision.rs",
+          "crates/swarm-media/src/scan.rs",
+          "crates/swarm-media/src/probe.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "hevc_level_2"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-hevc-level-2",
+      "name": "Adversarial: issue #779 a level 2.0 HEVC file plays unconverted on a capable Roku",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/hevc_level_2.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/rewind.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-rewind",
+      "name": "Adversarial: issue #779 Roku retries at zero after rewinding to the start",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/rewind.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/unclear_display.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-unclear-display",
+      "name": "Adversarial: issue #779 Roku omits HDR when display support is unclear",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/unclear_display.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "dolby_transfer"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-dolby-transfer",
+      "name": "Adversarial: issue #779 SDR playback of Dolby Vision with missing or misleading transfer metadata",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/dolby_transfer.rs",
+          "crates/swarm-media/src/probe.rs",
+          "crates/swarm-media/src/scan.rs",
+          "crates/swarm-media/src/store.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/video_modes.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-video-modes",
+      "name": "Adversarial: issue #779 Roku asks for 4K in every 4K video mode Roku documents",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/video_modes.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/skip_intro.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-skip-intro",
+      "name": "Adversarial: issue #779 a decoding error after Skip intro retries after the intro",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/skip_intro.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_779_fallback_release/Cargo.toml",
+        "--test",
+        "fallback_release"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-779-fallback-release",
+      "name": "Adversarial security: issue #779 the server drops the failed session before the Roku retries in H.264",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo",
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_779_fallback_release/Cargo.toml",
+          "tests/adversarial/security/issue_779_fallback_release/Cargo.lock",
+          "tests/adversarial/security/issue_779_fallback_release/tests/fallback_release.rs",
+          "tests/adversarial/security/issue_779_fallback_release/roku_driver.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "apps/server/src/http_media.rs",
+          "crates/swarm-media/src/serve.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/security/issue_779_fallback_release/stop_timeout.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-779-stop-timeout",
+      "name": "Adversarial security: issue #779 a lost stop must not start a retry with the first HLS session still held",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_779_fallback_release/stop_timeout.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ]
 }

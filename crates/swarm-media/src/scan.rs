@@ -558,7 +558,7 @@ async fn scan_roots_scoped_inner(
                     report.validation_issues.push(issue);
                 }
             }
-            let known = library.known_entry_by_path(&relative).await?;
+            let (known, needs_hdr_check) = library.known_entry_for_scan(&relative).await?;
             let mut extra_metadata = classified
                 .as_ref()
                 .filter(|entry| {
@@ -629,7 +629,7 @@ async fn scan_roots_scoped_inner(
                         true
                     };
                     if content_matches {
-                        let metadata_changed = if extra_metadata.is_some() || sibling_folder {
+                        let mut metadata_changed = if extra_metadata.is_some() || sibling_folder {
                             let empty = ExtraMetadata::default();
                             let metadata = extra_metadata.as_ref().unwrap_or(&empty);
                             library
@@ -645,6 +645,20 @@ async fn scan_roots_scoped_inner(
                         } else {
                             false
                         };
+                        if needs_hdr_check {
+                            let video = probe::probe(&absolute).await.and_then(|media| media.video);
+                            check_cancelled(cancel.as_deref())?;
+                            if let Some(hdr) = video.filter(|v| v.codec == "hevc").and_then(|v| v.hdr)
+                            {
+                                metadata_changed |= library
+                                    .finish_hevc_hdr_check(
+                                        &entry_key::entry_key(&relative),
+                                        &known_entry.fingerprint,
+                                        hdr,
+                                    )
+                                    .await?;
+                            }
+                        }
                         if known_entry.available {
                             if metadata_changed {
                                 report.updated += 1;
@@ -770,7 +784,7 @@ async fn scan_roots_scoped_inner(
                     record.episode = existing.episode;
                 }
             }
-            library.upsert(&record).await?;
+            library.upsert_scanned(&record).await?;
             if known.as_ref().is_some_and(|entry| entry.available) {
                 library.mark_scrape_stale(&record.entry_key).await?;
             }

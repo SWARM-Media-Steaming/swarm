@@ -98,18 +98,18 @@ def assert_source_contract() -> None:
         fail("SetWatchState must only persist the identity when all three fields are supplied")
 
     seasons = SEASONS_SCREEN.read_text()
+    # #777: the screen looks episodes up in one copy of the history.
+    helper = extract_block(seasons, "function", "watchStateFor", "end function")
+    if "FindWatchState(m.watch, entry.fingerprint, entry.show_title, entry.season, entry.episode)" not in helper:
+        fail("SeasonsScreen must query watch state with the episode's identity")
     for kind, name, variable in (
         ("function", "findResumeEpisode", "e"),
         ("function", "episodeProgress", "entry"),
         ("sub", "playEntry", "entry"),
     ):
         block = extract_block(seasons, kind, name, f"end {kind}")
-        lookup = (
-            f"GetWatchState({variable}.fingerprint, {variable}.show_title, "
-            f"{variable}.season, {variable}.episode)"
-        )
-        if lookup not in block:
-            fail(f"SeasonsScreen {name} must query GetWatchState with the episode's identity")
+        if f"watchStateFor({variable})" not in block:
+            fail(f"SeasonsScreen {name} must look the episode up with its identity")
         if name != "episodeProgress":
             if "not saved.watched" not in block:
                 fail(f"SeasonsScreen {name} must not resume a watched episode via the identity fallback")

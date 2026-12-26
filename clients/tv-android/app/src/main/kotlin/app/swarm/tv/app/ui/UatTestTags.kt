@@ -53,6 +53,11 @@ object UatTestTags {
     const val OPEN_SWARM_BUTTON = "uat_open_swarm_button"
     const val DASHBOARD_ADD_SERVER_BUTTON = "uat_dashboard_add_server_button"
     const val DASHBOARD_BROWSE_BUTTON = "uat_dashboard_browse_button"
+    const val DASHBOARD_DEMO_BUTTON = "uat_dashboard_demo_button"
+    const val ABOUT_TAB_BUTTON = "uat_about_tab_button"
+    const val ABOUT_LICENCES_BUTTON = "uat_about_licences_button"
+    const val ABOUT_DEMO_CREDITS_BUTTON = "uat_about_demo_credits_button"
+    const val ABOUT_READER = "uat_about_reader"
     const val DASHBOARD_SETTINGS_BUTTON = "uat_dashboard_settings_button"
 
     // SwarmDashboardScreen: actions for one of My Servers.

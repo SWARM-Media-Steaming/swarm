@@ -40,6 +40,7 @@ end sub
         const output = execFileSync(process.execPath, [brs,
             registry,
             path.join(staging, "components", "app", "AppState.brs"),
+            path.join(staging, "source", "Demo.brs"),
             main], { encoding: "utf8" });
         const line = output.split("\n").find((text) => text.startsWith("RESULT "));
         assert.ok(line, `BrightScript printed no result:\n${output}`);
@@ -92,4 +93,17 @@ test("forgetting the server clears it and leaves only the first screen", () => {
         message: "Forgot this server.",
         afterback: { screen: "dashboard", exits: true },
     });
+});
+
+test("the demo is asked for again soon, then less often, and at once when the network returns", () => {
+    const result = run(`    retry = Swarm_Demo_NewRetry()
+    checked = []
+    for second = 1 to 100
+        if Swarm_Demo_RetryTick(retry, true) then checked.Push(second)
+    end for
+    result.checked = checked
+    Swarm_Demo_RetryTick(retry, false)
+    result.back = Swarm_Demo_RetryTick(retry, true)
+    result.next = Swarm_Demo_RetryTick(retry, true)`);
+    assert.deepStrictEqual(result, { checked: [1, 3, 7, 15, 31, 61, 91], back: true, next: true });
 });

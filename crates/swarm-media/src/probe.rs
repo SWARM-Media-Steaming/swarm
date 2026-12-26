@@ -69,12 +69,30 @@ struct FfprobeStream {
     pix_fmt: Option<String>,
     #[serde(default)]
     color_transfer: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
     channels: Option<u32>,
     bit_rate: Option<String>,
     #[serde(default)]
     tags: FfprobeTags,
     #[serde(default)]
     disposition: FfprobeDisposition,
+}
+
+#[derive(Deserialize)]
+struct FfprobeSideData {
+    dv_profile: Option<u8>,
+    dv_bl_signal_compatibility_id: Option<u8>,
+}
+
+/// Dolby Vision may omit or misreport the transfer. Profile 5 has no SDR
+/// base layer, and compatibility IDs 1 and 4 identify HDR10 and HLG bases.
+fn stream_is_hdr(stream: &FfprobeStream) -> bool {
+    stream.side_data_list.iter().any(|data| {
+        matches!(data.dv_profile, Some(5 | 7))
+            || matches!(data.dv_bl_signal_compatibility_id, Some(1 | 4))
+    })
+        || stream.color_transfer.as_deref().is_some_and(is_hdr_transfer)
 }
 
 fn deserialize_stringy_option<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -194,6 +212,7 @@ pub async fn probe(path: &Path) -> Option<MediaInfo> {
     for stream in parsed.streams {
         match stream.codec_type.as_deref() {
             Some("video") if info.video.is_none() => {
+                let hdr = stream_is_hdr(&stream);
                 info.video = Some(VideoStreamInfo {
                     codec: stream.codec_name.unwrap_or_default(),
                     width: stream.width.unwrap_or(0),
@@ -215,10 +234,7 @@ pub async fn probe(path: &Path) -> Option<MediaInfo> {
                         .pix_fmt
                         .as_deref()
                         .and_then(bit_depth_from_pix_fmt),
-                    hdr: stream
-                        .color_transfer
-                        .as_deref()
-                        .map(is_hdr_transfer),
+                    hdr: Some(hdr),
                 });
             }
             Some("audio") if info.audio.is_none() => {
@@ -752,6 +768,29 @@ mod tests {
         assert_eq!(parsed[0].profile.as_deref(), Some("578"));
         assert_eq!(parsed[0].pix_fmt.as_deref(), Some("yuv420p10le"));
         assert_eq!(parsed[0].color_transfer.as_deref(), Some("smpte2084"));
+    }
+
+    #[test]
+    fn hdr_is_read_from_the_transfer_or_the_dolby_vision_configuration() {
+        for (label, stream, expected) in [
+            ("PQ", r#""color_transfer":"smpte2084""#, true),
+            ("SDR", r#""color_transfer":"bt709""#, false),
+            ("untagged", r#""width":1920"#, false),
+            ("Dolby Vision 5", r#""side_data_list":[{"dv_profile":5}]"#, true),
+            (
+                "Dolby Vision 8.4 with HLG base",
+                r#""side_data_list":[{"dv_profile":8,"dv_bl_signal_compatibility_id":4}]"#,
+                true,
+            ),
+            (
+                "Dolby Vision 8 over SDR",
+                r#""color_transfer":"bt709","side_data_list":[{"dv_profile":8,"dv_bl_signal_compatibility_id":2}]"#,
+                false,
+            ),
+        ] {
+            let parsed = streams(&format!(r#"{{"streams":[{{{stream}}}]}}"#));
+            assert_eq!(stream_is_hdr(&parsed[0]), expected, "{label}");
+        }
     }
 
     #[tokio::test]

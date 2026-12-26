@@ -30,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -156,7 +158,10 @@ fun SwarmDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(40.dp)
-                .focusProperties { canFocus = !modalOpen },
+                // Only ever block here. This overrides what the buttons below
+                // say, so `true` would let the remote rest on the hidden demo
+                // button (#769).
+                .focusProperties { if (modalOpen) canFocus = false },
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -309,11 +314,19 @@ fun SwarmDashboardScreen(
                     }
                 }
             }
-            if (onTryDemo != null) {
+            // The demo can turn up while the viewer is choosing, so its place is
+            // kept from the start: nothing else moves or loses focus (#769).
+            if (connectionSetup) {
+                val offered = onTryDemo != null
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = onTryDemo,
-                    enabled = !lanPairingBusy,
+                    onClick = { onTryDemo?.invoke() },
+                    enabled = offered && !lanPairingBusy,
+                    modifier = Modifier
+                        .testTag(UatTestTags.DASHBOARD_DEMO_BUTTON)
+                        .alpha(if (offered) 1f else 0f)
+                        .focusProperties { canFocus = offered }
+                        .then(if (offered) Modifier else Modifier.clearAndSetSemantics {}),
                     colors = swarmActionButtonColors(),
                 ) { Text("Try the demo server") }
             }

@@ -71,6 +71,12 @@ closely as possible, by using the same shared screens and rules. See the
 - iOS stops an app built with the iOS 27 SDK at launch unless it uses scenes.
   The app and its page belong to the process, because iOS can drop the scene
   while music plays.
+- For Xcode 27.3, keep the launch storyboard's tools and plug-in versions.
+  AppKit needs a 32-bit pixel stride for the opaque RGB icon.
+- The framework build resolves Cargo and rustc through rustup. A Homebrew
+  compiler earlier on PATH may lack both iOS targets.
+- In the foreground test, let the main dispatcher start each check before
+  delivering a reply. A second network change cancels the first check.
 - Sign simulator builds with the identity `-`. The Keychain refuses an app
   built with `CODE_SIGNING_ALLOWED=NO`.
 - Local network denial can appear as Bonjour policy denied. Keep the service

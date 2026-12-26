@@ -5211,6 +5211,38 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_caption_display/test_caption_display.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-caption-display",
+      "name": "Adversarial security: issue #740 showing a hostile caption cannot freeze the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_caption_display/test_caption_display.py",
+          "tests/adversarial/security/issue_740_caption_display/driver.swift",
+          "clients/mobile/iosApp/Tests/Player/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ]
 }

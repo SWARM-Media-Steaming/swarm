@@ -1,0 +1,25 @@
+// Runs the iPhone app's own Kotlin (iosMain and iosTest) natively on this Mac,
+// on the same Apple dispatcher and Foundation, for a machine with no usable
+// Xcode. Only UIKit, which macOS lacks, is stood in for by stubs/.
+def here = initscript.sourceFile.parentFile
+
+// A fresh checkout has no local.properties, and the shell may not set ANDROID_HOME.
+def sdk = new File(System.getProperty('user.home'), 'Library/Android/sdk')
+if (sdk.directory && !System.getenv('ANDROID_HOME') && !System.getenv('ANDROID_SDK_ROOT') &&
+        !new File(here, '../../../clients/mobile/local.properties').file) {
+    System.setProperty('android.home', sdk.absolutePath)
+}
+
+gradle.beforeProject { project ->
+    if (project.path in [':core', ':shared']) project.pluginManager.withPlugin('org.jetbrains.kotlin.multiplatform') {
+        def mac = project.kotlin.macosArm64()
+        // The Command Line Tools have no Xcode version to compare with.
+        mac.binaries.all { freeCompilerArgs += '-Xoverride-konan-properties=ignoreXcodeVersionCheck=true' }
+        if (project.path == ':shared') {
+            def sets = project.kotlin.sourceSets
+            sets.getByName('macosArm64Main').kotlin.srcDirs(project.file('src/iosMain/kotlin'), new File(here, 'stubs'))
+            project.tasks.withType(AbstractTestTask).configureEach { testLogging.exceptionFormat = 'full' }
+            sets.getByName('macosArm64Test').kotlin.srcDirs(project.file('src/iosTest/kotlin'), new File(here, 'src'))
+        }
+    }
+}

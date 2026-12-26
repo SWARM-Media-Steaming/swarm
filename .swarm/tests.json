@@ -5036,6 +5036,88 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-740-ios-kotlin/init.gradle",
+        "-PswarmIosTargets=false",
+        "-Porg.jetbrains.compose.experimental.macos.enabled=true",
+        ":shared:macosArm64Test",
+        "--tests",
+        "app.swarm.mobile.LibraryReasonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-library-reason-shown",
+      "name": "Adversarial: issue #740 the reason the library gives for a failed connection is the one the user reads",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java",
+          "xcrun"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-740-ios-kotlin/init.gradle",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/UIKit.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/ViewInterop.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/Window.kt",
+          "tests/adversarial/issue-740-ios-kotlin/src/LibraryReasonTest.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosNative.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosTransport.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-740-ios-kotlin/init.gradle",
+        "-PswarmIosTargets=false",
+        "-Porg.jetbrains.compose.experimental.macos.enabled=true",
+        ":shared:macosArm64Test",
+        "--tests",
+        "app.swarm.mobile.IosTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-own-ios-tests",
+      "name": "Adversarial: issue #740 the app's own iOS tests pass on Apple's main dispatcher",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java",
+          "xcrun"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-740-ios-kotlin/init.gradle",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/UIKit.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/ViewInterop.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/Window.kt",
+          "tests/adversarial/issue-740-ios-kotlin/src/LibraryReasonTest.kt",
+          "clients/mobile/shared/src/iosTest/kotlin/app/swarm/mobile/IosTest.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosApp.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

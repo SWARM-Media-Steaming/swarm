@@ -3,6 +3,7 @@ package app.swarm.tv.app
 import android.app.Application
 import android.net.ConnectivityManager
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -150,18 +151,32 @@ class DemoButtonTest {
         )
     }
 
+    private fun press(code: Int) {
+        compose.runOnUiThread {
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        compose.waitForIdle()
+    }
+
     private fun offered() = compose.onAllNodesWithText("Try the demo server").fetchSemanticsNodes().isNotEmpty()
 
     @Test
     fun `the button appears after failed checks without moving focus, and the checks stop`() {
         show(viewModel())
         compose.onNodeWithTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON).assertIsFocused()
+        // As far down as the remote goes: it must stop short of the hidden
+        // button, or the next Select would start the demo once it appears.
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNodeWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).assertIsFocused()
         assertTrue(!offered())
 
         await("the demo button never appeared") { offered() }
 
         assertEquals(3, requests.get())
-        compose.onNodeWithTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON).assertIsFocused()
+        compose.onNodeWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithTag(UatTestTags.DASHBOARD_DEMO_BUTTON).assertIsFocused()
         assertQuiet("found")
     }
 

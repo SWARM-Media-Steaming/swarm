@@ -158,7 +158,10 @@ fun SwarmDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(40.dp)
-                .focusProperties { canFocus = !modalOpen },
+                // Only ever block here. This overrides what the buttons below
+                // say, so `true` would let the remote rest on the hidden demo
+                // button (#769).
+                .focusProperties { if (modalOpen) canFocus = false },
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

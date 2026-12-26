@@ -26,7 +26,7 @@ closely as possible, by using the same shared screens and rules. See the
 | Storage | Keychain after first unlock, this device only. UserDefaults for settings and a file cache for catalogs |
 | Video | AVPlayerLayer in a Compose UIKitView with the shared controls |
 | Music | AVQueuePlayer, AVAudioSession and MPRemoteCommandCenter |
-| Captions | AVMediaSelectionGroup or a timed WebVTT label over the picture |
+| Captions | AVMediaSelectionGroup or a timed WebVTT label over the picture, cut at 500 Unicode scalars because a long run of emoji freezes the main thread |
 
 ## Hard platform facts
 

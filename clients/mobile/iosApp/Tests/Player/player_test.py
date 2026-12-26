@@ -19,6 +19,7 @@ import imageio_ffmpeg
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
+FLAGS = "\U0001F1FA\U0001F1F8" * 1_000
 
 
 def build(folder):
@@ -67,6 +68,8 @@ class PlayerTest(unittest.TestCase):
                 content_type = "audio/aac" if name.endswith("aac") else "application/vnd.apple.mpegurl"
                 if name.endswith(".vtt"):
                     body = b"WEBVTT\n\n00:00.000 --> 02:00.000\n<i>First line</i>\n"
+                    if name.startswith("flood"):
+                        body += f"\n00:00.000 --> 02:00.000\n{FLAGS}\n".encode() * 20
                     content_type = "text/vtt"
                 self.send_response(200 if found else 404)
                 self.send_header("Content-Type", content_type)
@@ -104,8 +107,15 @@ class PlayerTest(unittest.TestCase):
         self.assertLess(max(e["position"] for e in progress), 10_000)
 
     def test_external_subtitles_appear_and_can_be_switched_off(self):
-        heard = self.hear("converted/index.m3u8", lambda e: e["event"] == "captions", 15, "captions")
-        self.assertEqual(heard[-1], {"event": "captions", "text": "First line", "cleared": True})
+        cases = {
+            "an ordinary caption": ("index.m3u8", "First line"),
+            # A long run of emoji on screen would freeze the app.
+            "far more text than a screen holds": ("flood.m3u8", f"First line\n{FLAGS}"[:500]),
+        }
+        for case, (name, text) in cases.items():
+            with self.subTest(case):
+                heard = self.hear(f"converted/{name}", lambda e: e["event"] == "captions", 15, "captions")
+                self.assertEqual(heard[-1], {"event": "captions", "text": text, "cleared": True})
 
     def test_a_stream_that_cannot_go_on_says_why(self):
         cases = {

@@ -326,7 +326,7 @@ final class Player: NSObject, IosPlayer {
         events?.progress(id: media.id, position: Int64(position * 1000), duration: Int64(length * 1000),
                          playing: wantsPlay, buffering: buffering)
         if video {
-            let text = cues.filter { $0.start <= position && position < $0.end }.map(\.text).joined(separator: "\n")
+            let text = Cue.shown(cues, at: position)
             view.captions.text = text.isEmpty ? nil : text
         } else {
             nowPlaying[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position

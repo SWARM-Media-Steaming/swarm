@@ -15,6 +15,8 @@ data class ConnectionAttempt(
     val listedOffline: Boolean = false,
     /** The service said this device and the server no longer belong together. */
     val refusedByService: Boolean = false,
+    /** The attempt found no network on this device, which its own monitor may not have noticed yet. */
+    val deviceOffline: Boolean = false,
 )
 
 /** Everything known when a server can't be reached. */
@@ -47,7 +49,7 @@ enum class ConnectionFailure {
 fun classifyConnectionFailure(evidence: ConnectionEvidence): ConnectionFailure {
     val attempt = evidence.attempt
     return when {
-        !evidence.online -> ConnectionFailure.DEVICE_OFFLINE
+        !evidence.online || attempt.deviceOffline -> ConnectionFailure.DEVICE_OFFLINE
         evidence.removed || attempt.refusedByServer || attempt.refusedByService -> ConnectionFailure.NOT_APPROVED
         evidence.serviceReachable == false -> ConnectionFailure.SERVICE_DOWN
         evidence.serverOnline == false || attempt.listedOffline -> ConnectionFailure.SERVER_OFF

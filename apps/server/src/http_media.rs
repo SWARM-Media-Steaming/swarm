@@ -41,7 +41,7 @@
 use crate::link::SwarmLinkStatus;
 use crate::state_db::StateDb;
 use axum::extract::{ConnectInfo, Extension, Json, OriginalUri, Path as AxumPath, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -983,10 +983,16 @@ async fn media_get(
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let path = uri
-        .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| uri.path().to_string());
+    // Roku only unpacks a body labelled `Content-Encoding: gzip`, which
+    // `/catalog/manifest.gz` (the QUIC clients' gzip file) deliberately is not.
+    let gzip_manifest = uri.path() == "/catalog/manifest" && accepts_gzip(&headers);
+    let path = if gzip_manifest {
+        "/catalog/manifest.gz".to_string()
+    } else {
+        uri.path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_else(|| uri.path().to_string())
+    };
     let request = PeerRequest {
         path,
         range,
@@ -995,7 +1001,39 @@ async fn media_get(
         error_report: None,
         like: None,
     };
-    resolve_and_respond(&state, &request, addr.ip(), &device).await
+    let mut response = resolve_and_respond(&state, &request, addr.ip(), &device).await;
+    if gzip_manifest && response.status() == StatusCode::OK {
+        let response_headers = response.headers_mut();
+        response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        response_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    response
+}
+
+/// Whether `Accept-Encoding` allows gzip: named (or covered by `*`) with a
+/// quality above zero. An explicit gzip entry outranks `*`.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut wildcard = false;
+    for coding in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+    {
+        let mut parts = coding.split(';').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        let allowed = parts
+            .find_map(|part| part.strip_prefix("q=").or_else(|| part.strip_prefix("Q=")))
+            .is_none_or(|quality| quality.trim().parse::<f32>().is_ok_and(|q| q > 0.0));
+        if name.eq_ignore_ascii_case("gzip") {
+            return allowed;
+        }
+        if name == "*" {
+            wildcard = allowed;
+        }
+    }
+    wildcard
 }
 
 fn parse_range_header(value: &axum::http::HeaderValue) -> Option<ByteRange> {

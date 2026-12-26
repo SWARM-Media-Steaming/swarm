@@ -84,7 +84,7 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/catalog/thumbprint` | `{thumbprint, entry_count}` — cheap "has anything changed" check |
-| GET | `/catalog/manifest` (or `.gz`) | Full `CatalogManifest` — fall back to non-gz on 404 |
+| GET | `/catalog/manifest` (or `.gz`) | Full `CatalogManifest` — fall back to non-gz on 404. On HTTP(S) only, plain `/catalog/manifest` also answers `Accept-Encoding: gzip` with `Content-Encoding: gzip` (see below) |
 | GET | `/catalog/changes?since={thumbprint}` (or `.gz`) | Long-poll delta: 200 = delta, **204 = quiet timeout**, 404 = unsupported, keep polling with a floor delay |
 | POST | `/play/{entry_key}` | Body = `PlaybackPreferences` → `PlaybackPlan` JSON. **The** negotiation call. |
 | GET | `/stream/{session_id}/media` | Direct-play bytes, full `Range`/206/`Content-Range` support |
@@ -97,6 +97,19 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 | GET | `/notifications/{device_id}` | Resolved problem-report notifications for this device |
 | POST | `/notifications/{device_id}/{id}/dismiss` | Best-effort, fire-and-forget |
 | POST | `/likes/toggle` | Body = `LikeToggle{device_id, device_name, entry_key, liked}` — idempotent, desired end-state not a toggle-in-place |
+
+**Compressed manifest.** There are two forms, for two kinds of client:
+- `/catalog/manifest.gz` is a gzip *file*: `Content-Type: application/gzip`, no
+  `Content-Encoding`. The client unpacks it itself (the QUIC clients).
+- `/catalog/manifest` over HTTP(S) with `Accept-Encoding: gzip` is the same JSON with
+  `Content-Encoding: gzip`, `Vary: Accept-Encoding` and the compressed `Content-Length`,
+  which the HTTP library unpacks (Roku's `EnableEncodings`). `gzip;q=0` or no header gets
+  the plain body, as does any older server.
+
+**Saved copy.** A client may keep the catalog on disk and show it before asking. Compare
+its `thumbprint` with `/catalog/thumbprint` and download only when they differ. Key the
+copy by server fingerprint, Kid Mode rules and a format version, and never store the
+access token in it.
 
 Movie extras carry `extra_type`, `extra_title`, and the owning movie's `parent_entry_key`.
 Use the parent key for the detail screen and exclude entries with `extra_type` from movie

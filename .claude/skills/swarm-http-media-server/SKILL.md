@@ -269,6 +269,13 @@ keeps the body's size hint so `Content-Length` is unchanged). Any new
 route is covered automatically; never add a listener or route outside
 that layer.
 
+## Gzip on `/catalog/manifest`
+
+`media_get` answers a plain `/catalog/manifest` request that accepts gzip by resolving
+`/catalog/manifest.gz` and relabelling it `application/json` with `Content-Encoding: gzip`
+and `Vary: Accept-Encoding` (#778). Roku only unpacks a labelled body. The `.gz` routes
+and the QUIC dispatch keep sending an unlabelled gzip file; don't change them to match.
+
 ## Public demo listener (#677)
 
 `ServerCore::start_demo_https_backend` serves `playback_routes()` on a loopback

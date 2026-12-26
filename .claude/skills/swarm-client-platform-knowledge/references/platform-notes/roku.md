@@ -44,6 +44,23 @@ no query language, no migrations framework. Consequences for the port:
   reconstructable from the server, so OS eviction under memory pressure is an acceptable
   (if annoying) failure mode; a lost auth token or watch-state row is not.
 
+### Saved catalog (#778)
+
+`cachefs:/catalog.json` (`source/CatalogStore.bs`) holds the *prepared* catalog: each
+trimmed entry once, with the grouped and sorted views stored as positions, so a launch
+skips trimming, grouping and sorting. It is rejected unless the format version, server
+fingerprint and Kid Mode rules match; bump `FormatVersion` whenever the trimmed fields,
+grouping or layout change. `CatalogTask` sends it first (`savedResult`), then downloads
+only if the thumbprint differs. Forgetting the server or a lapsed demo deletes it.
+
+- Ask for gzip with `roUrlTransfer.EnableEncodings(true)`; it only unpacks a response
+  labelled `Content-Encoding: gzip`.
+- `AppState.catalogTask` keeps one load in flight across screen remounts, and
+  `catalogUnverified` makes the next mount check a saved copy that was never confirmed.
+- An update rebuilds the page and restores focus by title, not by position.
+- Not yet measured on a Roku: load time and peak memory at 13,000 entries, when the old
+  and new catalogs are briefly both in memory.
+
 ### Artwork: `Poster` can't send an `Authorization` header
 
 `/art/*` requires a bearer token, but SceneGraph's `Poster` node takes a bare `uri` with no

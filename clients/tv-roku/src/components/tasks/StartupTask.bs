@@ -1,6 +1,7 @@
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Http.bs"
 import "pkg:/source/Demo.bs"
+import "pkg:/source/CatalogStore.bs"
 
 sub init()
     m.top.functionName = "doRun"
@@ -39,6 +40,7 @@ sub doRun()
             ' the demo again.
             Swarm.Registry.ClearConnection()
             Swarm.Registry.ClearAuthToken()
+            Swarm.CatalogStore.Forget()
             appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
             return
         end if
@@ -57,6 +59,10 @@ sub doRun()
     ' than blocking forever or silently bouncing back to pairing.
     response = Swarm.Http.Get(connection.baseUrl + "/catalog/thumbprint", token)
     if response.ok
+        ' The library checks its saved catalog against this.
+        if response.json <> invalid and response.json.thumbprint <> invalid
+            appState.catalogThumbprint = response.json.thumbprint
+        end if
         appState.callFunc("pushScreen", { screen: "catalog", data: {} })
     else
         appState.callFunc("pushScreen", { screen: "dashboard", data: { unreachable: true } })

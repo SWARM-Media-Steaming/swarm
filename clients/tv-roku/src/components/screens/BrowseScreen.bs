@@ -3,6 +3,7 @@ import "pkg:/source/CatalogCards.bs"
 import "pkg:/source/QuickAccess.bs"
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Artwork.bs"
+import "pkg:/source/CatalogStore.bs"
 
 ' Tabbed browse -- see BrowseScreen.xml and CatalogScreen.kt. Tabs are
 ' navigation (switching drops the genre filter and any search, focus stays
@@ -46,11 +47,13 @@ sub init()
     m.shelves = {}
     m.extraOrder = []
     m.genres = []
+    m.genreChips = []
     m.recentItems = []
     m.recentKind = "movie"
     m.topItems = []
     m.topKind = "movie"
     m.populated = false
+    m.joining = false
     m.top.setFocus(true)
 end sub
 
@@ -95,37 +98,122 @@ sub fetchCatalog()
     ' Session cache: a remount (e.g. Back from a detail screen) reuses the
     ' last bundle instead of refetching + regrouping 13k entries, which is
     ' what made Back navigation look "stuck on loading".
+    familyKey = currentFamilyKey()
+    known = ""
     cache = m.appState.catalogCache
     if cache <> invalid and cache.entries <> invalid and cache.entries.Count() > 0
-        print "BrowseScreen: reusing cached catalog bundle"
-        useCatalogBundle(cache)
-        return
+        if isCurrent(cache, familyKey)
+            print "BrowseScreen: reusing cached catalog bundle"
+            useCatalogBundle(cache)
+            if m.appState.catalogUnverified <> true then return
+            known = cache.thumbprint
+        else
+            m.appState.catalogCache = invalid
+        end if
     end if
-    m.catalogTask = CreateObject("roSGNode", "CatalogTask")
-    m.catalogTask.baseUrl = m.appState.serverBaseUrl
-    m.catalogTask.authToken = m.appState.authToken
-    m.catalogTask.ObserveField("result", "onCatalogResult")
-    m.catalogTask.control = "RUN"
+    startCatalogTask(familyKey, known)
 end sub
+
+function currentFamilyKey() as string
+    return Swarm.CatalogStore.FamilyKey(Swarm.Registry.LoadSettings().family)
+end function
+
+' A bundle from another server, or filtered by other Kid Mode rules, is never
+' shown.
+function isCurrent(bundle as object, familyKey as string) as boolean
+    return bundle.server = m.appState.serverFingerprint and bundle.family = familyKey
+end function
+
+' known is the thumbprint of an unchecked copy already on screen.
+sub startCatalogTask(familyKey as string, known as string)
+    task = m.appState.catalogTask
+    joined = task <> invalid and task.state = "run" and task.familyKey = familyKey and task.serverFingerprint = m.appState.serverFingerprint
+    if joined
+        task.unobserveField("savedResult")
+        task.unobserveField("result")
+    else
+        task = CreateObject("roSGNode", "CatalogTask")
+        task.baseUrl = m.appState.serverBaseUrl
+        task.authToken = m.appState.authToken
+        task.serverFingerprint = m.appState.serverFingerprint
+        task.familyKey = familyKey
+        task.knownThumbprint = known
+        task.currentThumbprint = m.appState.catalogThumbprint
+        m.appState.catalogThumbprint = ""
+        m.appState.catalogTask = task
+    end if
+    m.catalogTask = task
+    task.observeField("savedResult", "onSavedCatalog")
+    task.observeField("result", "onCatalogResult")
+    if joined
+        ' It may have answered already. MainScene has not attached this
+        ' screen yet, so say that it is the one on show.
+        m.joining = true
+        onSavedCatalog()
+        onCatalogResult()
+        m.joining = false
+    else
+        task.control = "RUN"
+    end if
+end sub
+
+' The copy kept from an earlier launch, shown while the server is asked.
+sub onSavedCatalog()
+    saved = m.catalogTask.savedResult
+    if saved = invalid or saved.entries = invalid then return
+    if not isCurrent(saved, currentFamilyKey()) then return
+    m.appState.catalogUnverified = true
+    m.appState.catalogCache = saved
+    releaseTaskField("savedResult")
+    if isOnShow() then useCatalogBundle(saved)
+end sub
+
+' A screen the viewer has left only fills the session cache.
+function isOnShow() as boolean
+    return m.joining = true or m.top.getParent() <> invalid
+end function
 
 sub onCatalogResult()
     result = m.catalogTask.result
-    if result = invalid
+    if result = invalid or result.ok = invalid
         print "BrowseScreen: result observer fired with invalid result -- ignoring"
         return
     end if
+    if not isCurrent(result, currentFamilyKey()) then return
+    releaseTaskField("result")
     if not result.ok
-        m.loadingLabel.visible = false
-        m.emptyLabel.visible = true
-        m.emptyLabel.text = result.errorMessage
-        m.appState.callFunc("notify", { message: result.errorMessage, kind: "warning" })
+        if isOnShow() then showCatalogError(result)
         return
     end if
+    m.appState.catalogUnverified = false
+    if result.unchanged = true then return
     m.appState.catalogCache = result
-    useCatalogBundle(result)
+    if not isOnShow() then return
+    keep = invalid
+    if m.entries.Count() > 0 then keep = focusSpot()
+    useCatalogBundle(result, keep)
 end sub
 
-sub useCatalogBundle(bundle as object)
+' The node holds its own copy of a bundle; drop it once read.
+sub releaseTaskField(name as string)
+    m.catalogTask.unobserveField(name)
+    m.catalogTask.setField(name, {})
+end sub
+
+sub showCatalogError(result as object)
+    m.appState.callFunc("notify", { message: result.errorMessage, kind: "warning" })
+    ' The server answered but the download failed: keep the saved library.
+    if result.keepSaved = true and m.entries.Count() > 0 then return
+    m.appState.catalogCache = invalid
+    m.entries = []
+    m.focusZone = "topbar"
+    m.loadingLabel.visible = false
+    rebuildPage()
+    applyFocus()
+    m.emptyLabel.text = result.errorMessage
+end sub
+
+sub useCatalogBundle(bundle as object, keep = invalid as dynamic)
     m.entries = bundle.entries
     m.moviesTop = bundle.moviesTop
     m.showGroups = bundle.showGroups
@@ -138,11 +226,80 @@ sub useCatalogBundle(bundle as object)
     m.recentArtists = bundle.recentArtists
     m.appState.catalogEntries = bundle.entries
     m.loadingLabel.visible = false
-    rebuildPage()
+    rebuildPage(keep)
+end sub
+
+' Where the viewer is, by name, so an updated catalog can put them back.
+function focusSpot() as object
+    spot = { zone: m.focusZone, position: 0, genre: "", genreScroll: firstVisibleGenre(), title: "", key: "", index: m.itemIndex, offset: 0 }
+    zones = zoneOrder()
+    for i = 0 to zones.Count() - 1
+        if zones[i] = m.focusZone then spot.position = i
+    end for
+    if m.genreIndex < m.genreChips.Count() then spot.genre = m.genreChips[m.genreIndex].text
+    shelf = m.shelves[m.focusZone]
+    if shelf <> invalid
+        spot.title = shelf.header.text
+        spot.offset = m.itemIndex - shelf.first
+        if m.itemIndex < shelf.actions.Count() then spot.key = actionKey(shelf.actions[m.itemIndex])
+    end if
+    return spot
+end function
+
+function actionKey(action as object) as string
+    if action.grid <> invalid then return "grid"
+    item = action.item
+    if item.entry_key <> invalid then return item.entry_key
+    if item.artist <> invalid then return "artist:" + LCase(item.artist)
+    return "show:" + LCase(item.title)
+end function
+
+sub restoreFocus(spot as object)
+    for i = 0 to m.genreChips.Count() - 1
+        if m.genreChips[i].text = spot.genre then m.genreIndex = i
+    end for
+    if m.genreChips.Count() > 0
+        if m.genreIndex >= m.genreChips.Count() then m.genreIndex = m.genreChips.Count() - 1
+        ' Keep the focused chip among the six on screen.
+        first = spot.genreScroll
+        if m.genreIndex < first then first = m.genreIndex
+        if m.genreIndex >= first + 6 then first = m.genreIndex - 5
+        m.firstVisibleGenreValue = first
+        m.genreRow.translation = [ShelfContentX - first * PortraitStride, 110]
+    end if
+    if spot.zone = "topbar" then return
+    zones = zoneOrder()
+    target = ""
+    if spot.zone = "genres" and m.genreChips.Count() > 0 then target = "genres"
+    shelf = m.shelves[spot.zone]
+    if shelf <> invalid
+        if shelf.header.text = spot.title then target = spot.zone
+    end if
+    ' Genre shelves are numbered by rank, so one may have moved.
+    if target = ""
+        for each id in orderedShelfIds()
+            if target = "" and m.shelves[id].header.text = spot.title then target = id
+        end for
+    end if
+    if target = ""
+        position = spot.position
+        if position >= zones.Count() then position = zones.Count() - 1
+        target = zones[position]
+    end if
+    m.focusZone = target
+    shelf = m.shelves[target]
+    if shelf = invalid then return
+    m.itemIndex = spot.index
+    for i = 0 to shelf.actions.Count() - 1
+        if actionKey(shelf.actions[i]) = spot.key then m.itemIndex = i
+    end for
+    if m.itemIndex >= shelf.tiles.Count() then m.itemIndex = shelf.tiles.Count() - 1
+    shelf.first = m.itemIndex - spot.offset
+    if shelf.first < 0 then shelf.first = 0
 end sub
 
 ' Rebuilds genre chips + both shelves for the current tab/filter/search.
-sub rebuildPage()
+sub rebuildPage(keep = invalid as dynamic)
     m.appState.browsePreviewRequest = invalid
     for each id in m.extraOrder
         shelf = m.shelves[id]
@@ -164,8 +321,10 @@ sub rebuildPage()
     end if
 
     if m.entries.Count() = 0
+        if keep <> invalid then m.focusZone = "topbar"
         m.emptyLabel.visible = true
         m.emptyLabel.text = "Nothing in the catalog yet."
+        if keep <> invalid then applyFocus()
         return
     end if
     m.emptyLabel.visible = false
@@ -176,8 +335,11 @@ sub rebuildPage()
         buildTabPage()
     end if
     layoutContent()
+    if keep <> invalid then restoreFocus(keep)
     if m.focusZone <> "topbar" and m.focusZone <> "genres" and m.shelves[m.focusZone] = invalid then m.focusZone = "topbar"
     applyFocus()
+    ' An update must not start a preview under a dialog or the music player.
+    if keep <> invalid and not m.top.isInFocusChain() then m.appState.browsePreviewRequest = invalid
 end sub
 
 sub clearRow(row as object)

@@ -1,0 +1,210 @@
+' The prepared catalog: what CatalogTask builds from a manifest, and the copy
+' of it kept in cachefs:/ so the next launch can show the library at once.
+' Roku may delete the file at any time, so anything wrong with it means "no
+' copy". The file never holds the access token or the Kid Mode PIN.
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/FamilyMode.bs"
+import "pkg:/source/Registry.bs"
+
+namespace Swarm.CatalogStore
+
+    const SavedPath = "cachefs:/catalog.json"
+    ' Bump when the trimmed fields, the grouping or this layout changes.
+    const FormatVersion = 1
+
+    ' Identifies the Kid Mode rules a catalog was filtered with.
+    function FamilyKey(family as dynamic) as string
+        if family = invalid then return "off"
+        return FormatJson({ kinds: family.kinds, genres: family.genres, movie: family.movie, tv: family.tv })
+    end function
+
+    ' Fields the Roku client actually reads, audited across CatalogGrouping,
+    ' Catalog/MovieDetail/Player screens, Artwork, and Registry watch state.
+    ' A real library is 10k+ entries; transferring every server field for
+    ' every entry (plus the grouping copies downstream) blew Roku's channel
+    ' memory limit and the OS killed the app (EXIT_CHANNEL_MEM_LIMIT_FG,
+    ' verified on hardware 2026-12-02).
+    function TrimEntry(e as object) as object
+        t = {}
+        for each key in ["kind", "title", "scraped_title", "year", "genres", "community_rating", "entry_key", "fingerprint", "extra_type", "extra_title", "parent_entry_key", "show_title", "season", "episode", "episode_title", "artist", "album", "track_number", "artwork_etag", "relative_path", "duration_secs", "skip_segments", "added_at_ms", "overview", "cast", "rating"]
+            if e.DoesExist(key)
+                t[key] = e[key]
+            end if
+        end for
+        if e.video <> invalid then t.video_height = e.video.height
+        return t
+    end function
+
+    ' Applies Kid Mode, trims, groups and sorts. Empties rawEntries so the
+    ' untrimmed parse tree is released before the result is transferred.
+    ' catalog_index lets the saved copy refer to an entry or group by position.
+    function Prepare(rawEntries as object, family as dynamic) as object
+        kept = []
+        for each e in rawEntries
+            if Swarm.FamilyMode.Allows(e, family)
+                t = TrimEntry(e)
+                t.catalog_index = kept.Count()
+                kept.Push(t)
+            end if
+        end for
+        rawEntries.Clear()
+        showGroups = indexGroups(Swarm.CatalogGrouping.Shows(kept))
+        artistGroups = indexGroups(Swarm.CatalogGrouping.Artists(kept))
+        return {
+            entries: kept
+            moviesTop: Swarm.CatalogGrouping.TopRatedMovies(kept, 21)
+            showGroups: showGroups
+            artistGroups: artistGroups
+            movieGenres: Swarm.CatalogGrouping.RankedGenres(kept, "movie")
+            showGenres: Swarm.CatalogGrouping.RankedGenres(kept, "episode")
+            musicGenres: Swarm.CatalogGrouping.RankedGenres(kept, "track")
+            recentMovies: Swarm.CatalogGrouping.RecentMovies(kept, 21)
+            recentShows: Swarm.CatalogGrouping.RecentShows(showGroups, 21)
+            recentArtists: Swarm.CatalogGrouping.RecentArtists(artistGroups, 21)
+        }
+    end function
+
+    function indexGroups(groups as object) as object
+        for i = 0 to groups.Count() - 1
+            groups[i].catalog_index = i
+        end for
+        return groups
+    end function
+
+    ' Writes the copy for this server, unless the viewer has since forgotten it.
+    ' Each entry is stored once; the views hold positions.
+    sub Save(bundle as object, path = SavedPath as string)
+        if bundle.server = "" or not isSavedServer(bundle.server) then return
+        document = {
+            format: FormatVersion
+            server: bundle.server
+            family: bundle.family
+            thumbprint: bundle.thumbprint
+            entries: bundle.entries
+            moviesTop: positionsOf(bundle.moviesTop)
+            showGroups: packGroups(bundle.showGroups, "title", "episodes")
+            artistGroups: packGroups(bundle.artistGroups, "artist", "tracks")
+            movieGenres: bundle.movieGenres
+            showGenres: bundle.showGenres
+            musicGenres: bundle.musicGenres
+            recentMovies: positionsOf(bundle.recentMovies)
+            recentShows: positionsOf(bundle.recentShows)
+            recentArtists: positionsOf(bundle.recentArtists)
+        }
+        WriteAsciiFile(path, FormatJson(document))
+        if not isSavedServer(bundle.server) then Forget(path)
+    end sub
+
+    ' The saved bundle for this server and these Kid Mode rules, or invalid.
+    function Load(server as string, family as string, path = SavedPath as string) as dynamic
+        if server = "" then return invalid
+        text = ReadAsciiFile(path)
+        if text = invalid or text = "" then return invalid
+        saved = ParseJson(text)
+        text = ""
+        if not isMap(saved) then return invalid
+        if not isNumber(saved.format) then return invalid
+        if saved.format <> FormatVersion then return invalid
+        if not isText(saved.server) or not isText(saved.family) or not isText(saved.thumbprint) then return invalid
+        if saved.server <> server or saved.family <> family or saved.thumbprint = "" then return invalid
+        if not isList(saved.entries) then return invalid
+        for each e in saved.entries
+            if not isMap(e) then return invalid
+        end for
+        showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes")
+        artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks")
+        if showGroups = invalid or artistGroups = invalid then return invalid
+        bundle = {
+            ok: true
+            server: server
+            family: family
+            thumbprint: saved.thumbprint
+            entries: saved.entries
+            moviesTop: itemsAt(saved.moviesTop, saved.entries)
+            showGroups: showGroups
+            artistGroups: artistGroups
+            movieGenres: saved.movieGenres
+            showGenres: saved.showGenres
+            musicGenres: saved.musicGenres
+            recentMovies: itemsAt(saved.recentMovies, saved.entries)
+            recentShows: itemsAt(saved.recentShows, showGroups)
+            recentArtists: itemsAt(saved.recentArtists, artistGroups)
+            errorMessage: ""
+        }
+        for each key in ["moviesTop", "movieGenres", "showGenres", "musicGenres", "recentMovies", "recentShows", "recentArtists"]
+            if not isList(bundle[key]) then return invalid
+        end for
+        return bundle
+    end function
+
+    sub Forget(path = SavedPath as string)
+        DeleteFile(path)
+    end sub
+
+    function isSavedServer(server as string) as boolean
+        connection = Swarm.Registry.LoadConnection()
+        if connection = invalid then return false
+        return connection.serverFingerprint = server
+    end function
+
+    function positionsOf(items as object) as object
+        positions = []
+        for each item in items
+            positions.Push(item.catalog_index)
+        end for
+        return positions
+    end function
+
+    function packGroups(groups as object, nameKey as string, membersKey as string) as object
+        packed = []
+        for each group in groups
+            stored = { name: group[nameKey], members: positionsOf(group[membersKey]) }
+            packed.Push(stored)
+        end for
+        return packed
+    end function
+
+    function unpackGroups(packed as dynamic, entries as object, nameKey as string, membersKey as string) as dynamic
+        if not isList(packed) then return invalid
+        groups = []
+        for each stored in packed
+            if not isMap(stored) then return invalid
+            members = itemsAt(stored.members, entries)
+            if members = invalid or not isText(stored.name) then return invalid
+            group = { catalog_index: groups.Count() }
+            group[nameKey] = stored.name
+            group[membersKey] = members
+            groups.Push(group)
+        end for
+        return groups
+    end function
+
+    ' The items at the stored positions, or invalid if any is out of range.
+    function itemsAt(positions as dynamic, items as object) as dynamic
+        if not isList(positions) then return invalid
+        found = []
+        for each position in positions
+            if not isNumber(position) then return invalid
+            if position < 0 or position >= items.Count() then return invalid
+            found.Push(items[position])
+        end for
+        return found
+    end function
+
+    function isMap(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifAssociativeArray") <> invalid
+    end function
+
+    function isList(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifArray") <> invalid
+    end function
+
+    function isText(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifString") <> invalid
+    end function
+
+    function isNumber(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifInt") <> invalid
+    end function
+
+end namespace

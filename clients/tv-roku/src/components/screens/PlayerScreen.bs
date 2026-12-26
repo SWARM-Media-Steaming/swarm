@@ -302,9 +302,10 @@ sub onPositionChanged()
     if playerPosition = invalid or m.torndown or m.pausedSeekLoading
         return
     end if
-    ' A direct stream can report zero before PlayStart takes effect. A seek
-    ' to zero is recorded at the time we issue it, even while paused.
-    if m.hasPlayed and playerPosition > 0 then m.playedToSecs = m.positionOffsetSecs + playerPosition
+    ' A direct stream can report zero before PlayStart takes effect, and a
+    ' seek can report the old place while it buffers. seekPlayer() records
+    ' where a seek goes, so only listen while the video plays.
+    if m.video.state = "playing" and playerPosition > 0 then m.playedToSecs = m.positionOffsetSecs + playerPosition
     now = Swarm.Registry.NowSeconds()
     if now - m.lastSaveAt >= PositionSaveIntervalSecs
         m.lastSaveAt = now
@@ -822,9 +823,17 @@ end sub
 
 sub acceptSkipOffer()
     if m.skipTargetSecs <> invalid
-        m.video.seek = m.skipTargetSecs
+        seekPlayer(m.skipTargetSecs)
     end if
     hideSkipOffer(true)
+end sub
+
+' Every seek within the current stream goes through here. The viewer is at
+' the new place from now on, even if the video fails before it reports it
+' (see retryWithH264).
+sub seekPlayer(playerPositionSecs as float)
+    m.playedToSecs = m.positionOffsetSecs + playerPositionSecs
+    m.video.seek = playerPositionSecs
 end sub
 
 sub playNextEpisode()
@@ -1242,8 +1251,7 @@ sub applyPausedSeek(resumeAfter = false as boolean)
     end if
     m.video.autoplayAfterSeek = resumeAfter
     if relative < 0 then relative = 0
-    m.playedToSecs = m.positionOffsetSecs + relative
-    m.video.seek = relative
+    seekPlayer(relative)
     if resumeAfter then m.video.control = "resume"
 end sub
 

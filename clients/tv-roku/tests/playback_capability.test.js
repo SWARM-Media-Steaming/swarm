@@ -94,6 +94,8 @@ test('the profile sent holds only what the Roku and its screen support', () => {
       { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'] }],
     ['unclear decoder flag', { decodes: 'unknown', videoMode: '2160p60', hdr10: true }, {}],
     ['failed check', { decodes: null }, {}],
+    ...['2160p24', '2160p25b10', '2160p50', '2160p60Dv'].map((videoMode) => [`4K screen at ${videoMode}`,
+      { decodes: hevc4k, videoMode }, { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'], ...UHD }]),
   ];
   for (const [label, answers, extra] of cases) {
     const { posted } = sentProfiles(answers, [{}]);
@@ -127,6 +129,15 @@ const movie = {
   skip_segments: [],
 };
 
+const episode = {
+  ...movie,
+  kind: 'episode',
+  show_title: 'Show',
+  season: 1,
+  episode: 1,
+  skip_segments: [{ kind: 'intro', start_ms: 10000, end_ms: 90000 }],
+};
+
 function player(extra = {}) {
   return new PlayerHarness({ entry: movie, catalog: [movie], ...extra }).start();
 }
@@ -152,9 +163,11 @@ test('a decoding failure releases the session and retries once with H.264 at the
     ['decoding error while playing', { resume: 600, played: 90, code: -5, at: 690 }],
     ['rewound to the start', { resume: 0, played: 15, rewind: true, code: -5, at: 0, mode: 'direct' }],
     ['rewound to the HLS offset', { resume: 600, played: 15, rewind: true, code: -5, at: 600 }],
+    ['skipped the intro', { resume: 0, played: 12, skipIntro: true, code: -5, at: 90, mode: 'direct' }],
+    ['skipped the intro after an HLS resume', { resume: 30, played: 12, skipIntro: true, code: -5, at: 90 }],
   ];
-  for (const [label, { resume, played, rewind, code, at, mode }] of cases) {
-    const h = player({ resumePositionSecs: resume });
+  for (const [label, { resume, played, rewind, skipIntro, code, at, mode }] of cases) {
+    const h = player({ resumePositionSecs: resume, ...(skipIntro && { entry: episode, catalog: [episode] }) });
     const loading = h.field('statusLabel', 'text');
     assert.equal(lastRequest(h).getField('h264Only'), false, label);
     answer(h, 'wide', { mode });
@@ -170,6 +183,13 @@ test('a decoding failure releases the session and retries once with H.264 at the
       assert.equal(h.video.getField('seek'), 0, label);
       h.position(0);
       h.state('playing');
+    }
+    if (skipIntro) {
+      h.key('OK');
+      assert.equal(h.video.getField('seek'), at - resume, label);
+      // Still buffering: the old place is reported once more, the new one never.
+      h.state('buffering');
+      h.position(played + 1);
     }
     fail(h, code);
 

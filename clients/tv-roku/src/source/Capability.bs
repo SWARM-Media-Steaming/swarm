@@ -55,13 +55,20 @@ namespace Swarm.Capability
         return profile
     end function
 
-    ' Only accept complete video modes. A prefix alone can also match an
-    ' incomplete or unrecognised output mode.
+    ' Only accept complete video modes: a size and frame rate, then an
+    ' optional bit depth or Dolby Vision output ("2160p24", "2160p60b10",
+    ' "2160p60Dv"). A prefix alone can also match an incomplete or
+    ' unrecognised output mode.
     function IsUhdMode(mode as dynamic) as boolean
         if Type(mode) <> "String" and Type(mode) <> "roString" then return false
-        if Left(mode, 5) <> "2160p" and Left(mode, 5) <> "4320p" then return false
-        for each suffix in ["", "30", "60", "30b10", "60b10", "30b12", "60b12"]
-            if mode = Left(mode, 5) + suffix then return true
+        mode = LCase(mode)
+        size = Left(mode, 5)
+        if size <> "2160p" and size <> "4320p" then return false
+        if mode = size then return true
+        for each frameRate in ["24", "25", "30", "50", "60"]
+            for each output in ["", "b10", "b12", "dv"]
+                if mode = size + frameRate + output then return true
+            end for
         end for
         return false
     end function

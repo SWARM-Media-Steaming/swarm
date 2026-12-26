@@ -1,5 +1,5 @@
 'use strict';
-// Minimal BrightScript evaluator for the Roku files touched by issue #536.
+// Minimal BrightScript evaluator for the Roku files under test.
 //
 // There is no Roku device or BrightScript runtime in this environment, so
 // this walks the AST that the Roku project's own compiler (brighterscript,
@@ -107,6 +107,9 @@ const GROUP_FIELDS = {
 };
 const NODE_FIELDS = {
   Group: { ...GROUP_FIELDS, clippingRect: 'array' },
+  SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
+  LandscapeTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderTitle: 'string', entryUrl: 'string', authToken: 'string' },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
   Label: {
     ...GROUP_FIELDS,
@@ -141,6 +144,7 @@ const NODE_FIELDS = {
     buttonWidth: 'float',
     buttonHeight: 'float',
     isFocused: 'boolean',
+    rounded: 'boolean',
     isPressed: 'boolean',
     isEnabled: 'boolean',
   },
@@ -725,8 +729,11 @@ class Interpreter {
         return (s, n) => (n <= 0 ? '' : s.slice(-n));
       case 'left':
         return (s, n) => s.slice(0, n);
+      case 'parsejson':
+        return (text) => fromJson(JSON.parse(text));
       case 'createobject':
         return (kind, nodeType) => {
+          if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);
           return this.createNode(nodeType);
         };
@@ -817,6 +824,8 @@ class Interpreter {
         default:
           break;
       }
+    } else if (target && target.brsMethods) {
+      if (target.brsMethods[lower]) return target.brsMethods[lower](...args);
     } else if (target instanceof Node) {
       switch (lower) {
         case 'findnode':
@@ -824,6 +833,14 @@ class Interpreter {
         case 'appendchild':
           target.children.push(args[0]);
           return true;
+        case 'removechild': {
+          const index = target.children.indexOf(args[0]);
+          if (index < 0) return false;
+          target.children.splice(index, 1);
+          return true;
+        }
+        case 'getchild':
+          return target.children[args[0]] || null;
         case 'getchildcount':
           return target.children.length;
         case 'removechildrenindex':

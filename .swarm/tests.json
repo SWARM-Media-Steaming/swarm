@@ -5276,6 +5276,74 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "legacy_dolby_vision"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-legacy-dolby-vision",
+      "name": "Adversarial: issue #779 a Dolby Vision file already in the library is still converted for an SDR Roku",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/legacy_dolby_vision.rs",
+          "crates/swarm-media/src/scan.rs",
+          "crates/swarm-media/src/probe.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "hevc_level_2"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-hevc-level-2",
+      "name": "Adversarial: issue #779 a level 2.0 HEVC file plays unconverted on a capable Roku",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/hevc_level_2.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

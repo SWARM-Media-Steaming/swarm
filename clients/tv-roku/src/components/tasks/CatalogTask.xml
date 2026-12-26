@@ -1,17 +1,25 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Fetches the full catalog manifest -- see http-client-contract.md's
-  catalog section. v1 simplification (documented gap, not a silent
-  shortcut): always fetches the uncompressed /catalog/manifest, skipping
-  Fire TV's .gz-then-fallback and incremental /catalog/changes long-poll.
-  A full refetch on every catalog visit costs bandwidth on a large library
-  but is correct; live-delta updates are a follow-up.
+  Loads the catalog -- see http-client-contract.md's catalog section. Sends
+  the saved copy first, then checks /catalog/thumbprint and downloads
+  /catalog/manifest (gzip when the server offers it) only when the library
+  changed. v1 simplification (documented gap, not a silent shortcut): no
+  incremental /catalog/changes long-poll while the app is open.
 -->
 <component name="CatalogTask" extends="Task">
     <interface>
         <field id="baseUrl" type="string" />
         <field id="authToken" type="string" />
-        <!-- { ok: boolean, entries: array, errorMessage: string } -->
+        <field id="serverFingerprint" type="string" />
+        <!-- The Kid Mode rules in force when the screen started this task. -->
+        <field id="familyKey" type="string" />
+        <!-- Thumbprint of an unchecked copy the screen already shows. -->
+        <field id="knownThumbprint" type="string" />
+        <!-- The server's thumbprint, when startup has just asked for it. -->
+        <field id="currentThumbprint" type="string" />
+        <!-- The saved catalog bundle, sent before the server is asked. -->
+        <field id="savedResult" type="assocarray" alwaysNotify="true" />
+        <!-- A catalog bundle, { ok, unchanged } or { ok: false, errorMessage }. -->
         <field id="result" type="assocarray" alwaysNotify="true" />
     </interface>
 </component>

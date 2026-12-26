@@ -26,6 +26,19 @@ namespace Swarm.Http
         return responseFrom(awaitEvent(port, timeoutMs))
     end function
 
+    ' Get that accepts a gzip response, which Roku unpacks itself. A server
+    ' that ignores the request answers plain, which works the same.
+    function GetCompressed(url as string, authToken as string) as object
+        xfer = newTransfer(url, authToken)
+        xfer.EnableEncodings(true)
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncGetToString()
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port, RequestTimeoutMs))
+    end function
+
     ' keepErrorBody reads the JSON body of a 4xx/5xx answer too.
     function PostJson(url as string, payload as object, authToken = "" as string, timeoutMs = 15000 as integer, keepErrorBody = false as boolean) as object
         xfer = newTransfer(url, authToken)

@@ -83,6 +83,13 @@ closely as possible, by using the same shared screens and rules. See the
   remote and demo playback. There is no relay. The app reports a connection
   failure. The server and reflector still speak IPv4.
 
+## Titles still being converted
+
+AVPlayer treats a growing HLS playlist as live and starts at its end.
+`Player.swift` seeks every item once it is ready, without first asking whether
+it is growing, and sends it back if it jumps ahead while opening. iOS 26 and
+macOS 26 (CI) needed this; 27 did not, so a local pass does not prove it.
+
 ## Not verified on a device yet
 
 - Suspend and resume, a change between Wi-Fi and cellular, and playback through the proxy.

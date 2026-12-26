@@ -234,7 +234,9 @@ alive on) before assuming the server side crashed or never started.
 
 For changes to build variants, manifests, R8 rules, or the player transport,
 verify playback on real hardware with the APK variant users will actually
-install. Check a movie, an episode, a music track, and hover previews for
+install. `release` and `uat` are both R8-optimized, but `uat` keeps all of
+`androidx`, `kotlin` and `kotlinx` for its test APK, so a fault can appear only
+in `release`. Check a movie, an episode, a music track, and hover previews for
 both a movie and a show. Look for advancing playback or decoded frames
 and `BrowsePreview: First frame rendered`. The deploy script's process
 check and a populated catalog verify launch and catalog access.

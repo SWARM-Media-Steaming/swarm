@@ -21,16 +21,50 @@ case "$(basename "$0") $1 $2" in
   "aapt dump permissions") [ -z "\${PERMISSION:-}" ] || echo "uses-permission: name='$PERMISSION'"
     filler uses-permission ;;
   "unzip -l "*) for name in \${CREDITS-open-source demo-credits}; do echo "9 assets/credits/$name.txt"; done
+    for name in \${PROFILE-baseline.prof baseline.profm}; do echo "9 assets/dexopt/$name"; done
     filler 9 ;;
+  "dexdump -d "*) cat "$DEX_DUMP" ;;
 esac
 `;
 
-test("a release APK is accepted, and one Amazon could flag is refused", () => {
+// What dexdump prints for the kwik members SWARM reaches by reflection.
+const stream = "tech/kwik/core/stream/StreamInputStreamImpl";
+const quicStream = "tech/kwik/core/stream/QuicStreamImpl";
+const manager = "tech/kwik/core/stream/StreamManager";
+const properties = "tech/kwik/core/impl/ClientConnectionConfig";
+const builder = "tech/kwik/core/impl/QuicClientConnectionImpl$BuilderImpl";
+const fields = [
+  [stream, "waitForNextFrameTimeout", "J", "STATIC"],
+  [builder, "connectionProperties", `L${properties};`],
+  [stream, "receiveBuffer", "Ltech/kwik/core/stream/ReceiveBuffer;"],
+  ...["largestOffsetReceived", "finalSize"].map((name) => [stream, name, "J"]),
+  ...["closed", "reset", "aborted"].map((name) => [stream, name, "Z"]),
+  [stream, "addMonitor", "Ljava/lang/Object;"],
+  [quicStream, "streamManager", `L${manager};`],
+  [quicStream, "outputClosed", "Z"],
+  [manager, "streams", "Ljava/util/Map;"],
+];
+const methods = [
+  [properties, "setMaxConnectionBufferSize", "(J)V"],
+  [properties, "maxConnectionBufferSize", "()J"],
+  [manager, "updateConnectionFlowControl", "(I)V"],
+  ["tech/kwik/core/stream/ReceiveBuffer", "readOffset", "()J"],
+];
+const member = ([owner, name, type, access = "PRIVATE"]) =>
+  `  Class descriptor  : 'L${owner};'\n      name          : '${name}'\n` +
+  `      type          : '${type}'\n      access        : 0x0002 (${access})\n`;
+const get = ([owner, name, type]) =>
+  `4ea760: 5320 0000 |0000: iget-wide v0, v2, L${owner};.${name}:${type} // field@0000\n`;
+const dex = ({ declared = fields, read = fields, called = methods } = {}) =>
+  [...declared.map(member), ...called.map(member), ...read.map(get)].join("");
+const [timeout, ...others] = fields;
+
+test("a release APK is accepted, and one that is broken or could be flagged is refused", () => {
   const sdk = mkdtempSync(join(tmpdir(), "fire-tv-apk-"));
   try {
     const tools = join(sdk, "build-tools", "35.0.0");
     mkdirSync(tools, { recursive: true });
-    for (const name of ["zipalign", "apksigner", "aapt", "unzip"]) {
+    for (const name of ["zipalign", "apksigner", "aapt", "unzip", "dexdump"]) {
       writeFileSync(join(tools, name), tool, { mode: 0o755 });
     }
     const cases = [
@@ -41,11 +75,23 @@ test("a release APK is accepted, and one Amazon could flag is refused", () => {
       ["no 32-bit support", { ABIS: "'arm64-v8a'" }, /every Fire TV/],
       ["no open-source credits", { CREDITS: "demo-credits" }, /open-source/],
       ["no demo credits", { CREDITS: "open-source" }, /demo-credits/],
+      ["no baseline profile", { PROFILE: "" }, /baseline profile/],
+      ["unsigned CI build", { SIGNER: "Android Debug" }, null, { args: ["--debug-signed-ok"] }],
+      ["kwik field removed", {}, /waitForNextFrameTimeout:J is gone/, { dump: { declared: others } }],
+      ["kwik field made final", {}, /is final/, {
+        dump: { declared: [[...timeout.slice(0, 3), "STATIC FINAL"], ...others] },
+      }],
+      ["kwik field no longer read", {}, /waitForNextFrameTimeout:J is never read/, { dump: { read: others } }],
+      ["kwik method removed", {}, /updateConnectionFlowControl/, {
+        dump: { called: methods.filter(([, name]) => name !== "updateConnectionFlowControl") },
+      }],
     ];
-    for (const [label, env, refusal] of cases) {
-      const { status, stderr } = spawnSync("bash", [script, "app.apk"], {
+    const dump = join(sdk, "dex.txt");
+    for (const [label, env, refusal, { args = [], dump: contents } = {}] of cases) {
+      writeFileSync(dump, dex(contents));
+      const { status, stderr } = spawnSync("bash", [script, "app.apk", ...args], {
         encoding: "utf8",
-        env: { ...process.env, ANDROID_HOME: sdk, PATH: `${tools}:${process.env.PATH}`, ...env },
+        env: { ...process.env, ANDROID_HOME: sdk, DEX_DUMP: dump, PATH: `${tools}:${process.env.PATH}`, ...env },
       });
       assert.equal(status, refusal ? 1 : 0, `${label}: ${stderr}`);
       if (refusal) assert.match(stderr, refusal, label);

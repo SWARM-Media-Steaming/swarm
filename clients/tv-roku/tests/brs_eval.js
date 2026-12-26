@@ -134,6 +134,8 @@ const NODE_FIELDS = {
     position: 'float',
     duration: 'float',
     seek: 'float',
+    autoplayAfterSeek: 'boolean',
+    errorCode: 'integer',
     notificationInterval: 'float',
     enableUI: 'boolean',
   },
@@ -159,6 +161,9 @@ const NODE_FIELDS = {
     baseUrl: 'string',
     authToken: 'string',
     entryKey: 'string',
+    mediaKind: 'string',
+    preview: 'boolean',
+    h264Only: 'boolean',
     startPositionSecs: 'float',
     sessionIdToStop: 'string',
     operation: 'string',
@@ -184,6 +189,7 @@ const NODE_FIELDS = {
     notification: 'assocarray',
     activeSessionId: 'string',
     activeServerBaseUrl: 'string',
+    h264OnlyTitles: 'assocarray',
   },
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
 };
@@ -705,6 +711,12 @@ class Interpreter {
 
   builtin(name) {
     switch (name.toLowerCase()) {
+      case 'type':
+        return (value) => {
+          if (typeof value === 'boolean') return 'Boolean';
+          if (typeof value === 'string') return 'String';
+          return typeName(value);
+        };
       case 'int':
         return (x) => {
           if (typeof x !== 'number') throw new BrsRuntimeError(`Type Mismatch: Int(${typeName(x)})`);
@@ -734,6 +746,8 @@ class Interpreter {
       case 'createobject':
         return (kind, nodeType) => {
           if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
+          // Platform objects a test supplies, e.g. roDeviceInfo.
+          if (this.objectFactory && kind !== 'roSGNode') return this.objectFactory(kind);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);
           return this.createNode(nodeType);
         };
@@ -750,6 +764,7 @@ class Interpreter {
   getMember(target, name) {
     if (target instanceof AA) return target.get(name);
     if (target instanceof Node) return target.getField(name);
+    if (target && target.brsField) return target.brsField(name);
     throw new BrsRuntimeError(`'Dot' Operator attempted on ${typeName(target)} (.${name})`);
   }
 
@@ -782,6 +797,7 @@ class Interpreter {
 
   method(target, name, args) {
     const lower = name.toLowerCase();
+    if (target && target.brsMethods && target.brsMethods[lower]) return target.brsMethods[lower](...args);
     if (typeof target === 'number') {
       if (lower === 'tostr') return Number.isInteger(target) ? String(target) : String(Math.fround(target));
     } else if (typeof target === 'string') {
@@ -792,6 +808,9 @@ class Interpreter {
       switch (lower) {
         case 'push':
           target.push(args[0]);
+          return null;
+        case 'append':
+          target.push(...args[0]);
           return null;
         case 'count':
           return target.length;
@@ -824,8 +843,6 @@ class Interpreter {
         default:
           break;
       }
-    } else if (target && target.brsMethods) {
-      if (target.brsMethods[lower]) return target.brsMethods[lower](...args);
     } else if (target instanceof Node) {
       switch (lower) {
         case 'findnode':

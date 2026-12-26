@@ -54,6 +54,9 @@
              state-model.md's "Playback session & negotiation discipline". -->
         <field id="activeSessionId" type="string" />
         <field id="activeServerBaseUrl" type="string" />
+        <!-- Titles that failed with the wider codec profile; they play as
+             H.264 until the app closes (see PlayerScreen.retryWithH264). -->
+        <field id="h264OnlyTitles" type="assocarray" />
         <field id="browsePreviewRequest" type="assocarray" alwaysNotify="true" />
         <field id="musicRequest" type="assocarray" alwaysNotify="true" />
         <field id="musicDockRequested" type="boolean" alwaysNotify="true" />

@@ -142,6 +142,28 @@ subtitles fail.
   throwaway CA/leaf and a plain `roUrlTransfer` GET *before* any relay-dependent client code
   is written on top of the assumption that it works.
 
+### Capability profile and H.264 fallback (#779)
+
+- `Swarm.Capability.Baseline()` (H.264 High 4.2, 1080p, 20 Mbps, SDR) is the minimum.
+  `FromDevice()` adds HEVC from `CanDecodeVideo()` (lower-case keys for older Roku OS),
+  4K and 60 Mbps only with level 5.x **and** a `2160p`/`4320p` video mode, and HDR only
+  with `main 10` and a boolean true from `GetDisplayProperties().Hdr10`. A 4K mode is
+  the size, a frame rate (24, 25, 30, 50 or 60) and an optional `b10`, `b12` or `Dv`;
+  unrecognised video modes keep the baseline size and bitrate.
+- `PlaybackTask` asks once per app launch, off the render thread, and keeps the answer in
+  `m.global`. Previews and music send the baseline.
+- With a wider profile, a video that fails to start (or the server answering 5xx), or a
+  later `errorCode` -3 or -5, releases the session and retries **once** from the same
+  position with the baseline. A seek counts from the moment it is issued (`seekPlayer`), so
+  a failure while it buffers retries at the new place: after the intro for Skip intro, at
+  zero for a direct rewind to the start, at the session offset for HLS. That title stays on
+  the baseline until the app closes.
+- The retry waits until the server confirms the release. `PlaybackTask` sends a failed
+  `/stop` once more. If that fails too, the player shows the normal error instead of
+  reserving a second session, and leaving the player tries the release again.
+- Not yet verified on hardware: HEVC 1080p and 4K 10-bit, HDR on HDR and SDR screens,
+  resume and seek in each, and an older Roku without HEVC.
+
 ## Architecture decisions specific to this port
 
 - **BrighterScript, not raw BrightScript** — compile-time checking (types, unreachable

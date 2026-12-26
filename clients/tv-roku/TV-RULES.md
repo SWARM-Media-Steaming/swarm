@@ -119,6 +119,11 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     `exitRequested` and `Main` closes the channel; don't handle this per
     screen. Forget a server only through `AppState.forgetServer` (#687).
 
+29. **Advertise only what the device answers, and keep a way back.** A
+    decoder or display check is a claim, not proof. Any profile wider than
+    the H.264 baseline needs a one-time retry with the baseline when playback
+    fails (`PlayerScreen.retryWithH264`, #779).
+
 ## Long lists (#777)
 
 - **Read a registry-backed history once per screen.** Every `GetWatchState`

@@ -2,7 +2,9 @@ package app.swarm.mobile
 
 import app.swarm.mobile.platform.PlayerEvent
 import app.swarm.mobile.platform.PlayerItem
+import app.swarm.tv.core.connect.ConnectionEvidence
 import app.swarm.tv.core.connect.ConnectionFailure
+import app.swarm.tv.core.connect.classifyConnectionFailure
 import app.swarm.tv.core.peer.SubtitleTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,9 @@ class IosTest {
         )
         cases.forEach { (code, expected) ->
             assertEquals(expected, failureOf(code), code)
+            // What the screen shows comes from the attempt, with the phone's monitor still saying online.
+            val evidence = ConnectionEvidence(online = true, serviceReachable = true, attempt = attemptFor(code))
+            assertEquals(expected, classifyConnectionFailure(evidence), code)
             assertTrue(messageFor(code, "Home").isNotBlank(), code)
         }
     }

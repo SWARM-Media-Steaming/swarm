@@ -5,6 +5,21 @@ struct Cue {
     let end: Double
     let text: String
 
+    /// The text on screen at this moment. It is cut short because the label is
+    /// laid out on the main thread, where a long run of emoji takes time that
+    /// grows with the cube of its length. Counted in scalars, as one visible
+    /// character can be made of any number of them.
+    static func shown(_ cues: [Cue], at position: Double) -> String {
+        let limit = 500
+        var text = String.UnicodeScalarView()
+        for cue in cues where cue.start <= position && position < cue.end {
+            if !text.isEmpty { text.append("\n") }
+            text.append(contentsOf: cue.text.unicodeScalars.prefix(max(0, limit - text.count)))
+            if text.count >= limit { break }
+        }
+        return String(text)
+    }
+
     static func parse(_ data: Data) -> [Cue] {
         guard data.count <= 8_388_608, let source = String(data: data, encoding: .utf8) else { return [] }
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")

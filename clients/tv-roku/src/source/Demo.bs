@@ -12,8 +12,32 @@ namespace Swarm.Demo
     const ServerName = "SWARM Demo"
     const ConnectTimeoutMs = 35000
     const RequestLimitMs = 8000
+    const RetryMaxSeconds = 30
     const UnavailableMessage = "The demo server isn't available right now."
     const BlockedMessage = "This network blocks the connection SWARM needs. Try another network."
+
+    ' The wait between checks for the demo: soon at first, then less often.
+    function NewRetry() as object
+        return { waitSeconds: 1, elapsedSeconds: 0, linkUp: true }
+    end function
+
+    ' One second of that wait. True means check now: the wait is over, or the
+    ' network has just come back.
+    function RetryTick(retry as object, linkUp as boolean) as boolean
+        cameBack = linkUp and not retry.linkUp
+        retry.linkUp = linkUp
+        if cameBack
+            retry.waitSeconds = 1
+            retry.elapsedSeconds = 0
+            return true
+        end if
+        retry.elapsedSeconds = retry.elapsedSeconds + 1
+        if retry.elapsedSeconds < retry.waitSeconds then return false
+        retry.elapsedSeconds = 0
+        retry.waitSeconds = retry.waitSeconds * 2
+        if retry.waitSeconds > RetryMaxSeconds then retry.waitSeconds = RetryMaxSeconds
+        return true
+    end function
 
     function ServiceUrl() as string
         saved = Swarm.Registry.LoadSettings().stunUrl

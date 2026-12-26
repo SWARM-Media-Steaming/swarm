@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -577,6 +578,65 @@ class PlayerAudioFocusTest {
         send(AudioManager.AUDIOFOCUS_LOSS, request)
         handoff.update(music, previewActive = false)
         assertFalse("took the sound back", music.playWhenReady)
+    }
+
+    @Test
+    fun `the remote's media buttons decide what music on hold does after a preview`() {
+        data class Case(
+            val label: String,
+            val key: Int?,
+            /** Otherwise the preview is still loading when the button is pressed. */
+            val previewPlays: Boolean,
+            val musicPlays: Boolean,
+        )
+        val sound = endlessSound()
+        // A preview that never loads.
+        val silence = serve { _, _ -> Thread.sleep(60_000) }
+        var preview by mutableStateOf<BrowsePreview?>(null)
+        var music by mutableStateOf<ExoPlayer?>(null)
+        var handoff by mutableStateOf(MusicPreviewHandoff())
+        val keys = MiniPlayerKeys()
+        compose.setContent {
+            PauseMusicForPreview(music, preview?.sessionId, handoff)
+            preview?.let { BrowsePreviewPlayer(it, shouldPlay = true, onFinished = {}, hasVideo = false) }
+        }
+        fun settle() {
+            compose.waitForIdle()
+            idle()
+            compose.waitForIdle()
+        }
+
+        listOf(true, false).flatMap { plays ->
+            listOf(
+                Case("no button", null, plays, musicPlays = true),
+                Case("Pause", KeyEvent.KEYCODE_MEDIA_PAUSE, plays, musicPlays = false),
+                Case("Play", KeyEvent.KEYCODE_MEDIA_PLAY, plays, musicPlays = true),
+                Case("Play/Pause", KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, plays, musicPlays = true),
+            )
+        }.forEach { case ->
+            val label = "${case.label}, preview ${if (case.previewPlays) "playing" else "loading"}"
+            val player = song(sound)
+            val request = lastRequest()
+            handoff = MusicPreviewHandoff()
+            music = player
+            settle()
+            keys.controls = musicControls(player, 0L, handoff, stopPreview = { preview = null }, next = {}, previousTrack = {})
+            preview = BrowsePreview(label, if (case.previewPlays) sound else silence, 1_000_000L, 0L, "server", label)
+            settle()
+            if (case.previewPlays) waitFor { lastRequest() !== request }
+            assertFalse("$label: music under the preview", player.playWhenReady)
+
+            case.key?.let { keys.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, it)) }
+            settle()
+            if (case.key != null && case.musicPlays) assertNull("$label: preview still up", preview)
+            preview = null
+            settle()
+
+            assertEquals(label, case.musicPlays, player.playWhenReady)
+            music = null
+            player.release()
+            settle()
+        }
     }
 
     @Test

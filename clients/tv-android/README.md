@@ -38,6 +38,10 @@ with `platforms;android-35` + `build-tools;35.0.0`.
 toolchain version-skew bug, not a real finding (`compileDebugKotlin` and
 `assembleDebug` both succeed cleanly). Revisit on the next AGP/Kotlin bump.
 
+The build also writes the open-source and demo credits shown under Settings,
+About (`buildSrc`, from the release classpath and `deploy/demo/content.yaml`).
+It fails for a library with no known licence; see `licenses/`.
+
 ## Deploy and test on a Fire TV
 
 From the repository root, run `./scripts/deploy_fire_tv.sh <tv-ip>`. It

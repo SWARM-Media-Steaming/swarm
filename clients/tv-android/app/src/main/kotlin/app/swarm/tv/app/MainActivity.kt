@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +91,6 @@ import app.swarm.tv.app.ui.screens.BuzzScreen
 import app.swarm.tv.app.ui.screens.CatalogBrowseState
 import app.swarm.tv.app.ui.screens.ExitConfirmOverlay
 import app.swarm.tv.app.ui.screens.MiniPlayerBar
-import app.swarm.tv.app.ui.screens.MUSIC_SEEK_STEP_MS
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
 import app.swarm.tv.app.ui.screens.MusicPlayerScreen
@@ -155,6 +155,10 @@ private const val EXTRA_TESTING_TOKEN = "app.swarm.tv.extra.TESTING_TOKEN"
 class MainActivity : ComponentActivity() {
     private var frameJankMonitor: FrameJankMonitor? = null
     private var activeViewModel: SwarmViewModel? = null
+    private val miniPlayerKeys = MiniPlayerKeys()
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        miniPlayerKeys.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onStart() {
         super.onStart()
@@ -273,10 +277,11 @@ class MainActivity : ComponentActivity() {
                         viewModel.notifications.collect(toastHostState::show)
                     }
                     val state by viewModel.state.collectAsState()
-                    val showingSetup = (state as? UiState.Dashboard)?.connectionSetup == true
-                    LaunchedEffect(viewModel, showingSetup) {
-                        if (showingSetup) viewModel.checkDemoAvailability()
-                    }
+                    val dashboard = state as? UiState.Dashboard
+                    WatchDemoAvailability(
+                        needed = dashboard?.connectionSetup == true && !dashboard.demoAvailable,
+                        watch = viewModel::watchDemoAvailability,
+                    )
                     val likedFingerprints by viewModel.likedFingerprints.collectAsState()
                     val watchStates by viewModel.watchStates.collectAsState()
                     val watchlistKeys by viewModel.watchlistKeys.collectAsState()
@@ -303,6 +308,7 @@ class MainActivity : ComponentActivity() {
                     }
                     HoldPendingPlaybackOnHdmiRemoval(viewModel)
                     SwarmApp(
+                        miniPlayerKeys = miniPlayerKeys,
                         state = state,
                         defaultDeviceName = defaultDeviceName,
                         lanServers = lanServers,
@@ -468,6 +474,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SwarmApp(
+    miniPlayerKeys: MiniPlayerKeys,
     state: UiState,
     defaultDeviceName: String,
     lanServers: List<LanServer>,
@@ -735,6 +742,35 @@ private fun SwarmApp(
             delay(1_000)
         }
     }
+
+    // One set of actions for the music screen, the mini player's media keys
+    // and the system's media session.
+    val musicOffsetMs = ((activeMusicSession?.positionOffsetSecs ?: 0.0) * 1000.0).toLong()
+    val musicControls = musicControls(
+        player = musicPlayer,
+        offsetMs = musicOffsetMs,
+        handoff = musicPreviewHandoff,
+        stopPreview = onStopBrowsePreview,
+        next = onPlayNext,
+        previousTrack = onPlayPrevious,
+    )
+    PublishPlaybackSession(
+        player = musicPlayer,
+        nowPlaying = activeMusicSession?.let { session ->
+            NowPlaying(
+                title = session.entry.entry.scrapedTitle ?: session.entry.entry.title,
+                artist = session.entry.entry.artist,
+                album = session.entry.entry.album,
+                artworkUrl = artworkUrl(session.entry),
+                positionOffsetMs = musicOffsetMs,
+                durationMs = session.mediaDurationSecs?.let { (it * 1000.0).toLong() },
+            )
+        },
+        controls = musicControls,
+    )
+    // Only from a browse screen: a full player screen reads the keys itself.
+    val keysReachMiniPlayer = minimizedPlayer != null && state !is UiState.Player
+    SideEffect { miniPlayerKeys.controls = musicControls.takeIf { keysReachMiniPlayer } }
 
     PauseMusicForPreview(
         player = musicPlayer,
@@ -1195,26 +1231,16 @@ private fun SwarmApp(
                         artistPhotoUrl = artistPhotoUrl(state.entry),
                         lyrics = state.lyrics,
                         positionMs = musicPositionMs,
-                        onTogglePlayPause = { musicPlayer?.let { it.playWhenReady = !it.playWhenReady } },
-                        onPlay = { musicPlayer?.play() },
-                        onPause = { musicPlayer?.pause() },
+                        onTogglePlayPause = musicControls.togglePlayPause,
+                        onPlay = musicControls.play,
+                        onPause = musicControls.pause,
                         onToggleShuffle = onToggleShuffle,
                         onToggleLike = { onToggleLike(state.entry) },
                         onSkipNext = onPlayNext,
                         onSkipPrevious = onPlayPrevious,
                         onRestartTrack = { musicPlayer?.seekTo(0L) },
-                        onSeekForward = {
-                            musicPlayer?.let { p ->
-                                val target = p.currentPosition + MUSIC_SEEK_STEP_MS
-                                val end = p.duration.takeIf { it != C.TIME_UNSET }
-                                p.seekTo(if (end != null) target.coerceAtMost(end) else target)
-                            }
-                        },
-                        onSeekBack = {
-                            musicPlayer?.let { p ->
-                                p.seekTo((p.currentPosition - MUSIC_SEEK_STEP_MS).coerceAtLeast(0L))
-                            }
-                        },
+                        onSeekForward = musicControls.seekForward,
+                        onSeekBack = musicControls.seekBack,
                         onMinimize = onMinimizePlayback,
                         onClose = onStopPlayback,
                     )

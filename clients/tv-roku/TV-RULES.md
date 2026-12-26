@@ -142,6 +142,23 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
   already hold watch state in memory and draw these lists lazily. Nothing
   visible changes on Roku. Not measured or tried on a real Roku.
 
+## Library page speed (#783)
+
+- **A key press changes two controls at most.** `BrowseScreen` remembers the
+  focused control and changes only it and the next one. A shelf is repositioned
+  only when it scrolls or a preview opens or closes.
+- **Keep tab pages.** Each tab is built once per screen and detached, not
+  destroyed, when another is shown. A new catalog throws every page away.
+- **Grouping happens on Task threads.** `CatalogTask` prepares the genre
+  shelves and `SearchTask` groups search matches. Shelves cross threads as
+  catalog positions, so no entry is copied twice. A search result counts only
+  if its `seq` is that of the search on show.
+- **Queue shelf artwork.** At most six fetches run at once, the tiles on screen
+  first and three past them.
+- Parity (#783): no change elsewhere. Fire TV, Android, iPhone and iPad draw
+  lazy lists. Layout, order, previews and Kid Mode are unchanged. Not measured
+  or tried on a real Roku.
+
 ## Test rig (no hands on the remote needed for these)
 
 20. **Screenshots:** submit the Screenshot action to the developer

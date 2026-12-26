@@ -71,6 +71,10 @@ only if the thumbprint differs. Forgetting the server or a lapsed demo deletes i
 - `AppState.catalogTask` keeps one load in flight across screen remounts, and
   `catalogUnverified` makes the next mount check a saved copy that was never confirmed.
 - An update rebuilds the page and restores focus by title, not by position.
+- Genre shelves are worked out with the bundle (`movieGenreShelves`, `showGenreShelves`),
+  also when a saved copy is loaded, and are not written to the file.
+- `BrowseScreen` keeps one page per tab until the catalog changes, and search matches are
+  grouped by `SearchTask` (#783). See `TV-RULES.md`, "Library page speed".
 - Not yet measured on a Roku: load time (including the field check) and peak memory at
   13,000 entries, when the old and new catalogs are briefly both in memory.
 

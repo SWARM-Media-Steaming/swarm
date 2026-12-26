@@ -1302,6 +1302,40 @@ impl Library {
         Ok(())
     }
 
+    /// True for HEVC video stored without an HDR answer. Older probes missed
+    /// Dolby Vision profile 5, so the scan asks about such a file once more
+    /// although it has not changed.
+    pub async fn hevc_hdr_unchecked(&self, entry_key: &str) -> sqlx::Result<bool> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM library_entries WHERE entry_key = ? \
+             AND json_extract(video_json, '$.codec') = 'hevc' \
+             AND json_extract(video_json, '$.hdr') IS NULL",
+        )
+        .bind(entry_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn set_video_hdr(&self, entry_key: &str, hdr: bool) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE library_entries SET video_json = json_set(video_json, '$.hdr', json(?)) \
+             WHERE entry_key = ?",
+        )
+        .bind(if hdr { "true" } else { "false" })
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO library_changes (entry_key, operation) VALUES (?, 'upsert') \
+             ON CONFLICT(entry_key) DO UPDATE SET operation = 'upsert'",
+        )
+        .bind(entry_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Refresh path-derived movie-extra metadata even when the media bytes,
     /// size, and mtime are unchanged. Classification fixes and a moved parent
     /// movie must not require touching the extra file itself to reach clients.

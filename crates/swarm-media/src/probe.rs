@@ -84,14 +84,12 @@ struct FfprobeSideData {
     dv_profile: Option<u8>,
 }
 
-/// `None` when ffprobe says nothing either way. Dolby Vision profile 5 has no
-/// HDR10 or SDR base layer and usually names no transfer characteristic, so it
-/// is recognised by its configuration record.
-fn stream_is_hdr(stream: &FfprobeStream) -> Option<bool> {
-    if stream.side_data_list.iter().any(|data| data.dv_profile == Some(5)) {
-        return Some(true);
-    }
-    stream.color_transfer.as_deref().map(is_hdr_transfer)
+/// Dolby Vision profile 5 has no HDR10 or SDR base layer and usually names no
+/// transfer characteristic, so it is recognised by its configuration record.
+/// A probe always answers: a stored video without an answer predates this.
+fn stream_is_hdr(stream: &FfprobeStream) -> bool {
+    stream.side_data_list.iter().any(|data| data.dv_profile == Some(5))
+        || stream.color_transfer.as_deref().is_some_and(is_hdr_transfer)
 }
 
 fn deserialize_stringy_option<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -233,7 +231,7 @@ pub async fn probe(path: &Path) -> Option<MediaInfo> {
                         .pix_fmt
                         .as_deref()
                         .and_then(bit_depth_from_pix_fmt),
-                    hdr,
+                    hdr: Some(hdr),
                 });
             }
             Some("audio") if info.audio.is_none() => {
@@ -772,14 +770,14 @@ mod tests {
     #[test]
     fn hdr_is_read_from_the_transfer_or_a_dolby_vision_profile_5_record() {
         for (label, stream, expected) in [
-            ("PQ", r#""color_transfer":"smpte2084""#, Some(true)),
-            ("SDR", r#""color_transfer":"bt709""#, Some(false)),
-            ("untagged", r#""width":1920"#, None),
-            ("Dolby Vision 5", r#""side_data_list":[{"dv_profile":5}]"#, Some(true)),
+            ("PQ", r#""color_transfer":"smpte2084""#, true),
+            ("SDR", r#""color_transfer":"bt709""#, false),
+            ("untagged", r#""width":1920"#, false),
+            ("Dolby Vision 5", r#""side_data_list":[{"dv_profile":5}]"#, true),
             (
                 "Dolby Vision 8 over SDR",
                 r#""color_transfer":"bt709","side_data_list":[{"dv_profile":8}]"#,
-                Some(false),
+                false,
             ),
         ] {
             let parsed = streams(&format!(r#"{{"streams":[{{{stream}}}]}}"#));

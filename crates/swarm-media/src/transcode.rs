@@ -2553,9 +2553,9 @@ fn source_level_within(source_level: Option<&str>, client_token: &str) -> bool {
     // `rsplit('@').next()` on a token with no `@` yields the whole token,
     // which `parse_codec_level` rejects — so we only get here with a real cap.
     match source_level.and_then(parse_codec_level) {
-        // ffprobe reports HEVC levels as 30 x the level (5.1 is 153, which the
-        // scan stores as "15.3"). No HEVC level is above 6.2.
-        Some(source) if source > 62 && codec_matches(client_token, "hevc") => source / 3 <= max,
+        // The scan stores ffprobe's HEVC `level_idc`, which is 30 x the level
+        // (2.0 is 60, stored as "6.0"; 5.1 is 153, stored as "15.3").
+        Some(source) if codec_matches(client_token, "hevc") => source / 3 <= max,
         Some(source) => source <= max,
         None => true,
     }
@@ -3303,7 +3303,7 @@ mod tests {
             ("4K 5.1 on a 5.1 decoder", "15.3", "hevc:main10@5.1", true),
             ("1080p 4.0 on a 4.1 decoder", "12.0", "hevc:main@4.1", true),
             ("5.1 on a 4.1 decoder", "15.3", "hevc:main@4.1", false),
-            ("plain level form", "5.1", "hevc:main@5.0", false),
+            ("2.0 on a 4.1 decoder", "6.0", "hevc:main@4.1", true),
             ("H.264 is not rescaled", "15.3", "h264:high@4.2", false),
         ] {
             assert_eq!(source_level_within(Some(source), token), within, "{label}");

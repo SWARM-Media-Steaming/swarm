@@ -629,7 +629,7 @@ async fn scan_roots_scoped_inner(
                         true
                     };
                     if content_matches {
-                        let metadata_changed = if extra_metadata.is_some() || sibling_folder {
+                        let mut metadata_changed = if extra_metadata.is_some() || sibling_folder {
                             let empty = ExtraMetadata::default();
                             let metadata = extra_metadata.as_ref().unwrap_or(&empty);
                             library
@@ -645,6 +645,14 @@ async fn scan_roots_scoped_inner(
                         } else {
                             false
                         };
+                        let key = entry_key::entry_key(&relative);
+                        if library.hevc_hdr_unchecked(&key).await? {
+                            let video = probe::probe(&absolute).await.and_then(|media| media.video);
+                            if let Some(hdr) = video.and_then(|video| video.hdr) {
+                                library.set_video_hdr(&key, hdr).await?;
+                                metadata_changed |= hdr;
+                            }
+                        }
                         if known_entry.available {
                             if metadata_changed {
                                 report.updated += 1;

@@ -198,6 +198,7 @@ only the **first** token for each codec. `@level` is the codec's usual level num
 HEVC too, although scans store ffprobe's raw `level_idc` form (5.1 is `"15.3"`); the
 server converts it. `main10` in the token is required for 10-bit sources, and `hdr: true`
 for PQ, HLG and Dolby Vision profile 5 sources; otherwise they are converted.
+HEVC files scanned by an older server without an HDR answer are rechecked by the next scan.
 
 ## Artwork caching contract (client-side, but the rules are protocol-shaped)
 

@@ -23,7 +23,18 @@ final class OnboardingTests: XCTestCase {
         element(app, "Test server").tap()
         element(app, "Test Pattern").tap()
         element(app, "Play").tap()
-        // The actual player clock has advanced, not just the loading screen.
-        _ = element(app, "0:01")
+        // The actual player clock has advanced, not just the loading screen. It
+        // shows any one second only briefly, and the controls hide themselves,
+        // so take any time short of the video's length (0:30) and ask again.
+        let clock = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0:(0[1-9]|[12][0-9])")).firstMatch
+        let deadline = Date().addingTimeInterval(20)
+        var advanced = false
+        while !advanced && Date() < deadline {
+            advanced = clock.waitForExistence(timeout: 1)
+            if !advanced && !app.buttons["Back"].exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            }
+        }
+        XCTAssertTrue(advanced)
     }
 }

@@ -8,7 +8,7 @@ def make_video(path):
 
     subprocess.run([
         imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-y", "-f", "lavfi",
-        "-i", "testsrc2=size=320x180:rate=24:duration=5", "-c:v", "libx264",
+        "-i", "testsrc2=size=320x180:rate=24:duration=30", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", path,
     ], check=True)
 

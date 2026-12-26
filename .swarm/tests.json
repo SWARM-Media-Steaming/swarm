@@ -5404,6 +5404,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_769_session_cover/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SessionCoverSizeTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-769-session-cover-size",
+      "name": "Adversarial security: issue #769 a small cover file that unpacks to a huge picture is not handed to the system at full size",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_769_session_cover/init.gradle",
+          "tests/adversarial/security/issue_769_session_cover/src/SessionCoverSizeTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

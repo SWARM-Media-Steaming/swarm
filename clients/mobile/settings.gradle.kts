@@ -26,6 +26,8 @@ dependencyResolutionManagement {
     }
 }
 
+apply(from = "../tv-android/gradle/one-build-at-a-time.settings.gradle.kts")
+
 rootProject.name = "swarm-mobile"
 // Shared with the Fire TV app, which owns it.
 include(":core")

@@ -48,6 +48,43 @@ The apps:
 | **TV client** (`clients/tv-android`) | Fire TV (first), Amazon Appstore | Kotlin, Compose for TV, Media3/ExoPlayer |
 | **Phone and tablet client** (`clients/mobile`) | Android, iPhone and iPad (unpublished) | Kotlin Multiplatform, Compose Multiplatform, Media3 and AVPlayer |
 
+## TL;DR — put the SWARM app on your phone
+
+**Android** (phone or tablet). You need [Android Studio](https://developer.android.com/studio), JDK 17
+and a USB cable.
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. Then turn on
+   **USB debugging** under **Developer options**.
+2. Plug the phone into your computer and accept the prompt on the phone.
+3. Build and install the app:
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk" JAVA_HOME=/opt/homebrew/opt/openjdk@17
+   cd clients/mobile
+   ./gradlew :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
+   ```
+4. Open **SWARM** on the phone and pick your server, or tap **Get a code**. Enter the code it shows in
+   SWARM Server on your computer, under **My Devices → Approve a device**.
+
+**iPhone and iPad** (iOS 16 or later). You need an Apple silicon Mac, Xcode 26 or later, JDK 17, Android SDK
+Platform 36, [Rust](https://rustup.rs/), an Apple Account (free is fine) and a USB cable.
+
+1. Sign in under **Xcode → Settings → Accounts** and note your ten-character team ID.
+2. Plug in the device, tap **Trust**, then turn on **Settings → Privacy & Security → Developer Mode**.
+3. Build and install the app:
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk"
+   export JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || echo /opt/homebrew/opt/openjdk@17)"
+   export SWARM_APPLE_TEAM_ID="your team ID" SWARM_RENDEZVOUS_URL=https://stun.swarm-media.tv
+   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+   scripts/deploy_ios.sh
+   ```
+4. Open **SWARM**, allow it to use the local network and pick your server, or tap **Get a code**. Enter the
+   code it shows in SWARM Server on your computer, under **My Devices → Approve a device**.
+
+With a free Apple Account the app stops opening after 7 days, so run the script again.
+
+Full steps, updates and fixes: [Install SWARM on a phone](docs/mobile-install/README.md).
+
 ## TL;DR — run the automated test suites
 
 Five scripts close the loop at different levels — from no-hardware backend

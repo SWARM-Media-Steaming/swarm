@@ -6,6 +6,10 @@ Compose pages, state and playback rules as Android. See the
 [SwarmMobile interface](../../../../../crates/swarm-mobile/README.md).
 The Xcode project builds for Apple silicon, iOS 16 and later.
 
+**The Android phone and tablet app is the reference.** The iPhone and iPad app must match it as
+closely as possible, by using the same shared screens and rules. See the
+[mobile parity rule](../../../../rules/mobile-parity.md).
+
 ## Portable-concept ↔ platform-primitive map
 
 | Portable concept | iOS primitive |

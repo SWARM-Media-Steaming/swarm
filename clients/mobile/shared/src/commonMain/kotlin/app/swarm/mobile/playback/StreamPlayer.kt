@@ -187,10 +187,13 @@ class StreamPlayer(
         current.value = current.value?.copy(positionMs = titleMs)
     }
 
-    /** Starts over at the same place, for limits that no longer fit the network. */
+    /**
+     * Starts over at the same place, for limits that no longer fit the network.
+     * That includes a request still waiting for its answer, which was made with the old limits.
+     */
     fun renegotiate() {
         val now = current.value ?: return
-        if (now.session != null) reopen(now.entry, now.positionMs, now.playing)
+        if (now.error == null) reopen(now.entry, now.positionMs, now.playing)
     }
 
     fun close() {

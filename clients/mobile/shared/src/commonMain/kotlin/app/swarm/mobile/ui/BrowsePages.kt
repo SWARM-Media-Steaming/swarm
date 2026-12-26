@@ -98,7 +98,10 @@ fun TabPage(model: AppModel, tab: Tab, wide: Boolean) {
         }
         quickShelf(model, "Continue Watching", quick.continueWatching[kind].orEmpty(), cardWidth)
         quickShelf(model, "Watchlist", quick.watchlist[kind].orEmpty(), cardWidth)
-        items(shelves, key = { "shelf:${it.title}" }) { shelf -> ShelfRow(model, shelf, cardWidth) }
+        // A genre comes from the owner's files and may be called the same as one of the app's own shelves.
+        items(shelves, key = { shelf -> shelf.browse?.genre?.let { "genre:$it" } ?: "shelf:${shelf.title}" }) { shelf ->
+            ShelfRow(model, shelf, cardWidth)
+        }
         if (shelves.isEmpty()) {
             item("empty") {
                 val what = tab.label.lowercase()

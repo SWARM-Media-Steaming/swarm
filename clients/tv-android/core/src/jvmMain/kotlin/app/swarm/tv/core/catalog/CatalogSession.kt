@@ -882,6 +882,9 @@ class CatalogSession internal constructor(
                 }
                 .getOrNull()
         suspend fun tryPunch(): PeerConnection? = punchLock.withLock {
+            // Approved on the home network only: the service never heard of the pair, and would
+            // answer as if this device had been refused.
+            if (device.metadata["lan_only"] == "true") return@withLock null
             attempt = attempt.copy(signalingAvailable = punchFallback != null)
             punchFallback?.let { fallback ->
                 // Whatever an earlier attempt left behind (an error frame about

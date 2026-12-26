@@ -7,9 +7,14 @@ import app.swarm.mobile.fakes.MOBILE_DATA
 import app.swarm.mobile.fakes.STUDIO
 import app.swarm.mobile.fakes.WIFI
 import app.swarm.mobile.fakes.movie
+import app.swarm.mobile.platform.PlaybackSource
+import app.swarm.mobile.platform.Platform
+import app.swarm.mobile.platform.ServerTransport
 import app.swarm.tv.core.capability.CapabilityProfile
+import app.swarm.tv.core.rest.SwarmDevice
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -67,5 +72,38 @@ class DataLimitTest {
         assertEquals(listOf(full, small), platform.servers.asked.map { it.size() })
         assertEquals(listOf("session-1"), platform.servers.stopped)
         assertEquals(600_000, model.video.state.value?.positionMs)
+    }
+
+    @Test
+    fun `leaving Wi-Fi while a video is getting ready asks again for the smaller size`() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val slow = object : ServerTransport by platform.servers {
+            override suspend fun preparePlayback(
+                server: SwarmDevice,
+                entryKey: String,
+                startSecs: Long,
+                capabilities: CapabilityProfile,
+            ): PlaybackSource {
+                ready.await()
+                return platform.servers.preparePlayback(server, entryKey, startSecs, capabilities)
+            }
+        }
+        val device = object : Platform by platform {
+            override val servers: ServerTransport = slow
+        }
+        val model = AppModel(device, backgroundScope, StandardTestDispatcher(testScheduler))
+        model.saved.homeServers.value = listOf(STUDIO)
+        model.enterForeground()
+        runCurrent()
+        model.play(model.library.view.value.entries.single())
+        runCurrent()
+
+        platform.networkState.value = MOBILE_DATA
+        runCurrent()
+        ready.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(small), platform.servers.asked.map { it.size() })
+        assertEquals("session-1", model.video.state.value?.session?.id)
     }
 }

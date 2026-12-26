@@ -28,6 +28,10 @@ The iOS column is the iPhone and iPad app (#740). It shares the Compose screens
 and rules with Android. The iOS workflow runs the shared tests and a simulator
 test with a pinned Rust peer. The entries describe the implementation, pending
 simulator and hardware verification. See [iOS notes](platform-notes/ios.md).
+Its reference is the Android column, not Fire TV: it must match the Android app
+as closely as possible, and every difference needs a row in the deviation table
+with a reason iOS forces. See the
+[mobile parity rule](../../../rules/mobile-parity.md).
 
 ## Core connectivity
 
@@ -149,6 +153,7 @@ simulator and hardware verification. See [iOS notes](platform-notes/ios.md).
 A deviation is only "intentional" once it has a row here with a reason. An
 undocumented difference discovered later during a parity review must either become a bug
 (fix it) or get promoted to a documented deviation (record why) — it can never stay silent.
+A dash marks a row that compares only the iPhone and Android apps.
 
 | Behavior | Fire TV | Roku | Android | iOS | Why |
 |---|---|---|---|---|---|
@@ -172,6 +177,13 @@ undocumented difference discovered later during a parity review must either beco
 | Kid Mode, allowing more | After the next full catalog load | At the next load | At once | At once | The unfiltered library is kept in one private place (`Library`), and screens only ever see the filtered one. |
 | Artwork freshness | 30-day expiry | Reused while the file exists | New address when the server's version tag changes | New address when the server's version tag changes | Changed art shows at once, and unchanged art is never fetched again. |
 | Video when the app leaves the screen | Pauses | Ends (the OS closes the channel) | Ends and keeps the place | Stops and saves position | Frees the server's stream. Only music may play unseen. |
+| Local network permission | — | — | None needed | Asks once. If refused, says how to allow it in iOS Settings, and a code still works | Apple requires the permission before an app can reach the home network. |
+| Connection code | — | — | Kotlin `:core` | The server's Rust code (`swarm-mobile`) | iOS has no Java runtime, and Apple's Network framework can't take over the punched socket. |
+| Return to the app | — | — | Reconnects by itself | Players also wait while the connection is checked, then continue from the same place | iOS closes sockets while an app is suspended. |
+| Formats the app asks for | — | — | Real device probe | MP4 and HLS with H.264, AAC and MP3 | AVPlayer can't open MKV and other library formats, so the server converts them. |
+| Stream that stops for good | — | — | Says it is trying again, then asks the viewer after 45 s | Says why as soon as AVPlayer fails a stream that had stalled for 30 s | A failed AVPlayer item does not retry. |
+| Default device name | — | — | The phone's name or model | "iPhone" or "iPad" | Apple gives an app the personal device name only with a special entitlement. |
+| Third-party licences in Settings | — | — | Not shown | Listed | The list is generated with the Rust connection library, which only the iOS app contains. |
 
 ## How to update this file
 

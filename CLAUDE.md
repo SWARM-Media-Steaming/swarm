@@ -13,7 +13,11 @@ in `deploy/landing/site` and the signaling and reflector service lives in
 - For the phone and tablet app, start with its [README](clients/mobile/README.md).
   Android shares `clients/tv-android/core` and `android-shared` with Fire TV, so test
   both Android apps after changing either. The iOS build and simulator tests
-  run separately in `ios-library.yml`.
+  run separately in `ios-library.yml`. To put it on a phone, see
+  [install on a phone](docs/mobile-install/README.md).
+- The iPhone and Android apps are one app. Keep them as close as possible and
+  change both together, as the [mobile parity rule](.claude/rules/mobile-parity.md)
+  says.
 - For accounts, enrollment and telemetry, follow the
   [managed platform architecture](docs/reference/platform-architecture.md).
   Keep central service calls out of the media request path.

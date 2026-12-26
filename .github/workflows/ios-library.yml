@@ -18,6 +18,7 @@ on:
       - scripts/build_ios_framework.sh
       - scripts/build_ios_app.sh
       - scripts/deploy_ios.sh
+      - scripts/tests/test_deploy_ios.sh
       - scripts/ci/ios_simulator.py
       - clients/mobile/**
       - clients/tv-android/core/**
@@ -37,6 +38,7 @@ on:
       - scripts/build_ios_framework.sh
       - scripts/build_ios_app.sh
       - scripts/deploy_ios.sh
+      - scripts/tests/test_deploy_ios.sh
       - scripts/ci/ios_simulator.py
       - clients/mobile/**
       - clients/tv-android/core/**
@@ -104,6 +106,10 @@ jobs:
           xcodebuild -version
           [ "$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')" -ge 26 ]
           ./gradlew :shared:iosSimulatorArm64Test
+      - name: Test the player and the install script
+        run: |
+          scripts/tests/test_deploy_ios.sh
+          python3 -B clients/mobile/iosApp/Tests/Player/player_test.py
       - name: Build and test the unsigned app on an iPhone simulator
         env:
           SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv

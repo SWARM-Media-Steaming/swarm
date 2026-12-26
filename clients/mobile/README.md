@@ -84,7 +84,9 @@ rules and iOS tests. From the repository root the
 [iOS workflow](../../.github/workflows/ios-library.yml) also builds the
 test peer, installs `imageio-ffmpeg` for the short MP4 fixture and runs
 `python3 scripts/ci/ios_simulator.py`.
-It tests the Keychain, the real Compose onboarding, a pinned connection,
+`python3 -B clients/mobile/iosApp/Tests/Player/player_test.py` tests the real
+player code and needs only the Command Line Tools.
+The simulator run tests the Keychain, the real Compose onboarding, a pinned connection,
 catalog loading and playback through AVPlayer. It runs independently of releases.
 
 See the [iOS platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/ios.md)

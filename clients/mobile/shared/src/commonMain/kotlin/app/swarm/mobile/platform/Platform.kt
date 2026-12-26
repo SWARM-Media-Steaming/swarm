@@ -208,8 +208,8 @@ sealed interface PlayerEvent {
     /** The server forgot this session, as it does after a long pause. */
     data class SessionExpired(override val sessionId: String) : PlayerEvent
 
-    /** The server stopped answering. The player keeps trying by itself. */
-    data class ServerLost(override val sessionId: String, val detail: String) : PlayerEvent
+    /** The server stopped answering. The player keeps trying by itself, unless it [gaveUp]. */
+    data class ServerLost(override val sessionId: String, val detail: String, val gaveUp: Boolean = false) : PlayerEvent
     data class Failed(override val sessionId: String, val detail: String) : PlayerEvent
 
     /** Next or previous pressed on the lock screen, a headset or a watch. */

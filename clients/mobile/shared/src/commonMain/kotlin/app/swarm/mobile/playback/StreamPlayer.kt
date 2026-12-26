@@ -257,7 +257,10 @@ class StreamPlayer(
                 recoveredAtMs = now.positionMs
                 reopen(now.entry, now.positionMs, now.playing)
             }
-            is PlayerEvent.ServerLost -> {
+            is PlayerEvent.ServerLost -> if (event.gaveUp) {
+                fail(negotiator.whyLost(session.server))
+                negotiator.reportFailure(now.entry, session.server, "server has gone offline", event.detail)
+            } else {
                 if (now.trouble != null) return
                 troubleAtMs = now.positionMs
                 val message = "Lost the connection to \"${session.server.name}\". Trying again…"

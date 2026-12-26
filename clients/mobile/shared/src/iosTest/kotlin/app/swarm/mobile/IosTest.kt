@@ -1,16 +1,21 @@
 package app.swarm.mobile
 
+import app.swarm.mobile.platform.PlayerEvent
 import app.swarm.mobile.platform.PlayerItem
 import app.swarm.tv.core.connect.ConnectionFailure
 import app.swarm.tv.core.peer.SubtitleTrack
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import platform.UIKit.UIView
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 class IosTest {
     @Test
@@ -39,6 +44,24 @@ class IosTest {
         assertTrue("hls" in profile.containers)
         assertTrue("mp4" in profile.containers && "aac" in profile.audioCodecs)
         assertFalse("dts" in profile.audioCodecs)
+    }
+
+    @Test
+    fun aStreamTheServerStoppedSendingIsNotCalledUnplayable() {
+        mapOf(5 to false, 45 to true).forEach { (waitedSecs, lost) ->
+            val time = TestTimeSource()
+            val engine = IosEngine(RecordingPlayer(), time)
+            val events = IosEvents(engine)
+            val heard = mutableListOf<PlayerEvent>()
+            val listening = CoroutineScope(Dispatchers.Unconfined).launch { engine.events.collect(heard::add) }
+            engine.load(PlayerItem("one", "http://127.0.0.1:1/a/home/movie", false, 1000, "Film"), 0, true)
+            events.progress("one", 0, -1, playing = true, buffering = true)
+            time += waitedSecs.seconds
+            events.progress("one", 0, -1, playing = true, buffering = true)
+            events.failed("one")
+            listening.cancel()
+            assertEquals(lost, (heard.single() as? PlayerEvent.ServerLost)?.gaveUp ?: false, "$waitedSecs s")
+        }
     }
 
     @Test

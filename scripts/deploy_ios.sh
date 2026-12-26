@@ -26,6 +26,15 @@ for sdk in iphoneos iphonesimulator; do
     xcrun --sdk "$sdk" --show-sdk-path >/dev/null 2>&1 ||
         fail "Install the iOS platform in Xcode Settings under Components."
 done
+mkdir -p "$app/build"
+log="$app/build/deploy.log"
+# Xcode ships the iOS SDK, so only the build notices that the platform is missing.
+check_platform() {
+    if grep -qE 'iOS( Simulator)?( [0-9.]+)? is not installed|install the platform' "$log"; then
+        fail "Install the iOS platform in Xcode Settings under Components."
+    fi
+}
+tools="Check JDK 17, Android SDK 36 and both Rust iOS targets in the mobile install guide, or read $log."
 if [[ "$mode" == --simulator ]]; then
     simulator=$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
@@ -33,7 +42,11 @@ phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
           if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")]
 print(next((d["udid"] for d in phones if d["state"] == "Booted"), phones[-1]["udid"] if phones else ""))')
     [[ -n "$simulator" ]] || fail "Install an iOS simulator runtime in Xcode Settings under Components."
-    scripts/build_ios_app.sh -destination "platform=iOS Simulator,id=$simulator" CODE_SIGNING_ALLOWED=NO build
+    if ! scripts/build_ios_app.sh -destination "platform=iOS Simulator,id=$simulator" \
+        CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$log"; then
+        check_platform
+        fail "$tools"
+    fi
     xcrun simctl bootstatus "$simulator" -b
     xcrun simctl install "$simulator" "$products/Debug-iphonesimulator/SWARM.app"
     xcrun simctl launch --terminate-running-process "$simulator" "$bundle"
@@ -46,13 +59,12 @@ if [[ -z "$team" && -f "$app/team-id.local" ]]; then
 fi
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] ||
     fail "Set SWARM_APPLE_TEAM_ID to the ten characters of your team ID in Xcode."
-mkdir -p "$app/build"
 tmp=$(mktemp -d "$app/build/deploy.XXXXXXXX")
 trap 'rm -f "$tmp/devices.json" "$tmp/launch.json" "$tmp/processes.json" "$tmp/error"; rmdir "$tmp"' EXIT
 device_error() {
     case "$(tr '[:upper:]' '[:lower:]' < "$tmp/error")" in
         *"developer mode"*) fail "Turn on Developer Mode in Settings under Privacy & Security, then restart your device." ;;
-        *"not trusted"*|*"untrusted"*|*"trust the developer"*|*"untrusted developer"*|*"verify the developer"*)
+        *"not trusted"*|*"explicitly trusted"*|*"untrusted"*|*"trust the developer"*|*"untrusted developer"*|*"verify the developer"*)
             fail "Trust your developer profile in Settings under General → VPN & Device Management." ;;
         *"locked"*|*"passcode"*) fail "Unlock your iPhone or iPad and leave it unlocked during installation." ;;
         *"not paired"*|*"trust this computer"*) fail "Unlock your device and tap Trust This Computer." ;;
@@ -104,11 +116,17 @@ PY
 ) || { [[ $? == 2 ]] && exit 1; fail "$no_device"; }
 if ! scripts/build_ios_app.sh -destination "platform=iOS,id=$device" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-    "DEVELOPMENT_TEAM=$team" CODE_SIGN_STYLE=Automatic build >"$tmp/error" 2>&1; then
-    if grep -qiE 'gradle|cargo|rustc|jdk|android sdk|swift compiler' "$tmp/error" && ! grep -qiE 'signing|provisioning' "$tmp/error"; then
-        fail "Check JDK 17, Android SDK 36 and both Rust iOS targets in the mobile install guide."
+    "DEVELOPMENT_TEAM=$team" CODE_SIGN_STYLE=Automatic build >"$log" 2>&1; then
+    check_platform
+    # Only what went wrong. The rest of the log names signing options and --locked.
+    { grep -iE 'error:|codesign' "$log" | grep -vE -- '--locked|-allowProvisioning' || true; } >"$tmp/error"
+    if grep -qiE 'signing|codesign|provisioning|profiles for|certificate|development team|account' "$tmp/error"; then
+        fail "Choose your team under Signing & Capabilities in Xcode and check that your Apple account is signed in."
     fi
-    device_error "Choose your team under Signing & Capabilities in Xcode and check that your Apple account is signed in."
+    if grep -q 'Unable to find a destination' "$tmp/error"; then
+        device_error "$no_device"
+    fi
+    device_error "$tools"
 fi
 run_device "Check your signing team and reconnect the device." device install app --device "$device" "$products/Debug-iphoneos/SWARM.app"
 run_device "Unlock the device and trust your developer profile in Settings under General → VPN & Device Management." \

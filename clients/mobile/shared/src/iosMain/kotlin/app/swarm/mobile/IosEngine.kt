@@ -8,6 +8,9 @@ import app.swarm.mobile.platform.*
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import platform.UIKit.UIView
 
 /** The native player receives only a playback item, never a server credential. */
@@ -50,6 +53,7 @@ class IosEvents internal constructor(internal val engine: IosEngine) {
     fun progress(id: String, position: Long, duration: Long, playing: Boolean, buffering: Boolean) {
         val old = engine.status.value
         if (old.sessionId != id || engine.held) return
+        engine.waiting(buffering)
         engine.status.value = old.copy(
             positionMs = position, durationMs = duration, playing = playing, buffering = buffering,
         )
@@ -65,18 +69,25 @@ class IosEvents internal constructor(internal val engine: IosEngine) {
     fun ended(id: String) = engine.emit(PlayerEvent.Ended(id))
     fun advanced(id: String) = engine.advanced(id)
     fun expired(id: String) = engine.emit(PlayerEvent.SessionExpired(id))
-    fun failed(id: String) = engine.emit(PlayerEvent.Failed(id, "The player couldn't open this stream."))
+    fun failed(id: String) = engine.failed(id)
     fun skip(id: String, forward: Boolean) = engine.emit(PlayerEvent.SkipRequested(id, forward))
     fun paused() = engine.pause()
     fun resume() = engine.play()
 }
 
-internal class IosEngine(private val player: IosPlayer) : VideoEngine {
+/** A stream that kept the player waiting this long didn't fail, its server went quiet. */
+private val SERVER_LOST_AFTER = 30.seconds
+
+internal class IosEngine(
+    private val player: IosPlayer,
+    private val clock: TimeSource = TimeSource.Monotonic,
+) : VideoEngine {
     override val status = MutableStateFlow(PlayerStatus())
     override val events = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 16)
     private var current: PlayerItem? = null
     private var next: PlayerItem? = null
     private var intended = false
+    private var waitingSince: TimeMark? = null
     var held = false
         private set
 
@@ -88,10 +99,26 @@ internal class IosEngine(private val player: IosPlayer) : VideoEngine {
         if (!held && current?.sessionId == event.sessionId) events.tryEmit(event)
     }
 
+    fun waiting(now: Boolean) {
+        waitingSince = if (now) waitingSince ?: clock.markNow() else null
+    }
+
+    fun failed(id: String) {
+        val waited = waitingSince?.elapsedNow()
+        emit(
+            if (waited != null && waited >= SERVER_LOST_AFTER) {
+                PlayerEvent.ServerLost(id, "The server stopped sending the stream.", gaveUp = true)
+            } else {
+                PlayerEvent.Failed(id, "The player couldn't open this stream.")
+            },
+        )
+    }
+
     fun advanced(id: String) {
         val queued = next?.takeIf { it.sessionId == id } ?: return
         current = queued
         next = null
+        waitingSince = null
         status.value = PlayerStatus(id, playing = intended)
         events.tryEmit(PlayerEvent.Advanced(id))
     }
@@ -100,6 +127,7 @@ internal class IosEngine(private val player: IosPlayer) : VideoEngine {
         current = item
         next = null
         intended = play
+        waitingSince = null
         status.value = PlayerStatus(item.sessionId, startMs, playing = play)
         if (!held) player.load(IosMedia(item), startMs, play)
     }
@@ -152,8 +180,9 @@ internal class IosEngine(private val player: IosPlayer) : VideoEngine {
     fun hold() {
         if (held) return
         held = true
-        player.pause()
-        // Pausing alone still lets AVPlayer fetch ahead.
+        waitingSince = null
+        // Pausing alone would still let AVPlayer fetch ahead. The player also has
+        // to know it was playing, in case a call begins before this is over.
         if (current != null) player.stop(comingBack = true)
     }
 

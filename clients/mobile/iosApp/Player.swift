@@ -28,6 +28,10 @@ private final class Picture: UIView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+/// Seconds of waiting before asking whether the session still exists, and before giving up.
+private let asksAfter = 5
+private let givesUpAfter = 45
+
 final class Player: NSObject, IosPlayer {
     private let video: Bool
     private let player = AVQueuePlayer()
@@ -39,12 +43,17 @@ final class Player: NSObject, IosPlayer {
     private var item: AVPlayerItem?
     private var repeated = false
     private var wantsPlay = false
+    /// Playing when a network check took the item away.
+    private var held = false
+    /// A call stopped it, also when the item was replaced since.
     private var interrupted = false
     private var reportedFailure = false
-    private var seeking = false
+    /// Where it is heading, in seconds, until the player is there.
+    private var target: Double?
     private var seekGeneration = 0
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
+    private var queuedObserver: NSKeyValueObservation?
     private var observers = [NSObjectProtocol]()
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
@@ -54,7 +63,10 @@ final class Player: NSObject, IosPlayer {
     private var artworkTask: URLSessionDataTask?
     private var commands = [(MPRemoteCommand, Any)]()
     private var nowPlaying = [String: Any]()
-    private var lastProgress = Date()
+    /// AVPlayer says nothing while it waits, so this does. Ticks are counted and
+    /// not time, which also passes while iOS has the app suspended.
+    private var clock: Timer?
+    private var waited = 0
 
     init(video: Bool) {
         self.video = video
@@ -69,9 +81,12 @@ final class Player: NSObject, IosPlayer {
                 if self.player.currentItem !== queued { self.player.advanceToNextItem() }
                 self.next = nil
                 self.queued = nil
+                self.queuedObserver = nil
                 self.events?.advanced(id: next.id)
                 self.observe(queued, next)
             } else {
+                self.clock?.invalidate()
+                self.clock = nil
                 self.events?.ended(id: media.id)
             }
         })
@@ -92,6 +107,7 @@ final class Player: NSObject, IosPlayer {
     }
 
     deinit {
+        clock?.invalidate()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         commands.forEach { $0.0.removeTarget($0.1) }
@@ -119,34 +135,55 @@ final class Player: NSObject, IosPlayer {
 
     func load(media: IosMedia, position: Int64, play: Bool) {
         stop(comingBack: true)
+        held = false
         guard let item = make(media) else { events?.failed(id: media.id); return }
         player.insert(item, after: nil)
-        observe(item, media)
-        wantsPlay = play
-        if position > 0 { seek(position: position) }
-        else if play { self.play() }
+        observe(item, media, from: position)
+        if play { self.play() }
     }
 
     func queue(media: IosMedia?) {
         if let queued, player.currentItem !== queued { player.remove(queued) }
         queued = nil
+        queuedObserver = nil
         next = nil
         guard let media, let item = make(media), player.canInsert(item, after: player.currentItem) else { return }
         player.insert(item, after: player.currentItem)
         queued = item
         next = media
+        queuedObserver = item.observe(\.status, options: [.new]) { [weak self, weak item] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let item, self.queued === item, item.status == .readyToPlay, self.growing(item) else { return }
+                item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            }
+        }
     }
 
-    private func observe(_ item: AVPlayerItem, _ media: IosMedia) {
+    /// A title still being converted. AVPlayer takes it for live and starts at
+    /// its end, and only a seek once it is ready changes that.
+    private func growing(_ item: AVPlayerItem) -> Bool { item.duration.isIndefinite }
+
+    private func observe(_ item: AVPlayerItem, _ media: IosMedia, from position: Int64 = 0) {
         self.item = item
         self.media = media
         reportedFailure = false
-        lastProgress = Date()
+        waited = 0
+        target = item.status == .readyToPlay ? nil : Double(position) / 1000
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
             DispatchQueue.main.async {
                 guard let self, let item, self.item === item else { return }
                 if item.status == .failed { self.fail() }
-                if item.status == .readyToPlay { self.tracks(item, media) }
+                if item.status == .readyToPlay {
+                    if let target = self.target {
+                        if target > 0 || self.growing(item) {
+                            self.seek(position: Int64(target * 1000))
+                        } else {
+                            self.target = nil
+                            if self.wantsPlay { self.play() }
+                        }
+                    }
+                    self.tracks(item, media)
+                }
             }
         }
         if !video { publish(media) }
@@ -155,7 +192,6 @@ final class Player: NSObject, IosPlayer {
     func play() {
         guard media != nil else { return }
         wantsPlay = true
-        if seeking { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: video ? .moviePlayback : .default)
@@ -164,8 +200,15 @@ final class Player: NSObject, IosPlayer {
             events?.paused()
             return
         }
-        lastProgress = Date()
-        player.play()
+        interrupted = false
+        waited = 0
+        if clock == nil {
+            let clock = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+            RunLoop.main.add(clock, forMode: .common)
+            self.clock = clock
+        }
+        // Reaching the target plays.
+        if target == nil { player.play() }
         if video { UIApplication.shared.isIdleTimerDisabled = true }
         progress()
     }
@@ -179,14 +222,15 @@ final class Player: NSObject, IosPlayer {
 
     func seek(position: Int64) {
         guard let item else { return }
-        seeking = true
+        target = Double(position) / 1000
+        guard item.status == .readyToPlay else { return }
         seekGeneration += 1
         let generation = seekGeneration
-        let target = CMTime(value: position, timescale: 1000)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] finished in
+        let time = CMTime(value: position, timescale: 1000)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] finished in
             DispatchQueue.main.async {
                 guard let self, self.item === item, self.seekGeneration == generation else { return }
-                self.seeking = false
+                self.target = nil
                 if !finished { self.fail(); return }
                 if self.wantsPlay { self.play() }
                 self.progress()
@@ -205,10 +249,14 @@ final class Player: NSObject, IosPlayer {
         item = nil
         next = nil
         queued = nil
-        interrupted = false
-        seeking = false
+        queuedObserver = nil
+        held = comingBack && (held || wantsPlay)
+        if !comingBack { interrupted = false }
+        target = nil
         wantsPlay = false
         statusObserver = nil
+        clock?.invalidate()
+        clock = nil
         player.pause()
         player.removeAllItems()
         audioGroup = nil
@@ -234,21 +282,45 @@ final class Player: NSObject, IosPlayer {
     private func fail() {
         guard !reportedFailure, let item, let media else { return }
         reportedFailure = true
-        let errors = item.errorLog()?.events ?? []
-        if errors.contains(where: { $0.errorStatusCode == 404 || $0.errorStatusCode == 410 }) {
-            events?.expired(id: media.id)
-        } else {
-            events?.failed(id: media.id)
+        Task { @MainActor in
+            let expired = await expired(media)
+            guard self.item === item else { return }
+            if expired { events?.expired(id: media.id) } else { events?.failed(id: media.id) }
+        }
+    }
+
+    /// AVPlayer hides the server's answer, or just keeps waiting, so ask again.
+    private func expired(_ media: IosMedia) async -> Bool {
+        guard let url = URL(string: media.url) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        guard let (body, response) = try? await PrivateSession.shared.bytes(for: request) else { return false }
+        body.task.cancel()
+        return [404, 410].contains((response as? HTTPURLResponse)?.statusCode)
+    }
+
+    private var waiting: Bool { wantsPlay && (target != nil || player.timeControlStatus != .playing) }
+
+    private func tick() {
+        progress()
+        guard waiting, let media, let item else { waited = 0; return }
+        waited += 1
+        if waited >= givesUpAfter {
+            fail()
+        } else if waited == asksAfter {
+            Task { @MainActor in
+                if await expired(media), self.item === item { fail() }
+            }
         }
     }
 
     private func progress() {
-        guard let media, let item, !seeking else { return }
-        let seconds = player.currentTime().seconds
-        let duration = item.duration.seconds
-        let buffering = wantsPlay && player.timeControlStatus != .playing
-        if !buffering { lastProgress = Date() }
-        if buffering && Date().timeIntervalSince(lastProgress) > 45 { fail(); return }
+        guard let media, let item else { return }
+        let seconds = target ?? player.currentTime().seconds
+        // While a title is being converted, its length is what is ready so far.
+        let duration = !growing(item) ? item.duration.seconds
+            : item.seekableTimeRanges.last?.timeRangeValue.end.seconds ?? .nan
+        let buffering = waiting
         let position = seconds.isFinite ? min(1e12, max(0, seconds)) : 0
         let length = duration.isFinite && duration > 0 && duration < 1e12 ? duration : -1
         events?.progress(id: media.id, position: Int64(position * 1000), duration: Int64(length * 1000),
@@ -265,9 +337,10 @@ final class Player: NSObject, IosPlayer {
     }
 
     private func interrupt(_ note: Notification) {
-        guard media != nil, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+        guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
         if type == AVAudioSession.InterruptionType.began.rawValue {
-            interrupted = wantsPlay
+            interrupted = interrupted || wantsPlay || held
+            held = false
             events?.paused()
         } else {
             let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0

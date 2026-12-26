@@ -1,17 +1,24 @@
 // Runs the real Roku library page headlessly for the issue #783 review suites.
 // Compiled in memory, so parallel suites never share the build output folder.
 // Only the platform is stood in for: the registry and SceneGraph nodes.
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const { createRequire } = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 
 const roku = path.resolve(__dirname, "../../../clients/tv-roku");
-if (!fs.existsSync(path.join(roku, "node_modules/brighterscript/package.json"))) {
-    execFileSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: roku, stdio: "inherit" });
+// npm writes .package-lock.json last, so a half-finished install does not count.
+// Without a finished one, install privately: suites run in parallel, and two
+// installs into the checkout collide.
+let tools = roku;
+if (!fs.existsSync(path.join(roku, "node_modules/.package-lock.json"))) {
+    tools = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-tools-"));
+    process.on("exit", () => fs.rmSync(tools, { recursive: true, force: true }));
+    for (const name of ["package.json", "package-lock.json"]) fs.copyFileSync(path.join(roku, name), path.join(tools, name));
+    execFileSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: tools, stdio: "inherit" });
 }
-const local = createRequire(path.join(roku, "package.json"));
+const local = createRequire(path.join(tools, "package.json"));
 const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.json")), "bin/cli.js");
 const rootDir = path.join(roku, "src");
 const files = [
@@ -164,10 +171,41 @@ end sub
     }
 }
 
+// Whether the Roku project's own catalog tests pass in a copy whose library page
+// has extra code at the start of one function. Without a function, as shipped.
+async function rokuTestsPass(functionName, code) {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-"));
+    // Inside a test run, node would skip the tests of a nested one.
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const node = (...args) => new Promise((resolve) => {
+        execFile(process.execPath, args, { cwd: copy, env, maxBuffer: 1e8 }, (error, stdout, stderr) => resolve({ ok: !error, output: stdout + stderr }));
+    });
+    try {
+        for (const name of ["src", "tests", "package.json", "bsconfig.json"]) {
+            fs.cpSync(path.join(roku, name), path.join(copy, name), { recursive: true });
+        }
+        fs.symlinkSync(path.join(tools, "node_modules"), path.join(copy, "node_modules"));
+        if (functionName) {
+            const screen = path.join(copy, "src/components/screens/BrowseScreen.bs");
+            const source = fs.readFileSync(screen, "utf8");
+            const start = new RegExp(`^sub ${functionName}\\(.*\\)\\r?\\n`, "m");
+            if (!start.test(source)) throw new Error(`BrowseScreen.bs has no sub ${functionName}`);
+            fs.writeFileSync(screen, source.replace(start, (line) => `${line}${code}\n`));
+        }
+        const built = await node("node_modules/brighterscript/dist/cli.js", "--project", "bsconfig.json");
+        if (!built.ok) throw new Error(built.output);
+        const { ok, output } = await node("--test", "tests/catalog.test.js");
+        if (!/tests [1-9]/.test(output)) throw new Error(`No Roku test ran:\n${output}`);
+        return ok;
+    } finally {
+        fs.rmSync(copy, { recursive: true, force: true });
+    }
+}
+
 // Thirty films in one order on every shelf; half are "even", half "odd".
 const films = Array.from({ length: 30 }, (_, i) => ({
     kind: "movie", entry_key: `k${i}`, fingerprint: `f${i}`, title: `${i % 2 ? "odd" : "even"} ${i}`,
     genres: ["Drama"], community_rating: 9 - i / 100, added_at_ms: 9000 - i,
 }));
 
-module.exports = { films, literal, roku, run };
+module.exports = { films, literal, rokuTestsPass, run };

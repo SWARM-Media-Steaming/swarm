@@ -6010,6 +6010,68 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue-783/genre_buttons.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-783-genre-buttons",
+      "name": "Adversarial: issue #783 Roku genre buttons take focus and stay on screen",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-783/genre_buttons.test.js",
+          "tests/adversarial/issue-783/roku_library.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 180
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue-783/shelf_order_test.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-783-shelf-order-test-strength",
+      "name": "Adversarial: issue #783 Roku shelf test notices a wrong order",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-783/shelf_order_test.test.js",
+          "tests/adversarial/issue-783/roku_library.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs",
+          "clients/tv-roku/bsconfig.json",
+          "clients/tv-roku/tests/catalog.test.js"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
     }
   ]
 }

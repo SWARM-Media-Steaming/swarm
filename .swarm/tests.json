@@ -6015,6 +6015,105 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.a server found again*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-found-while-away",
+      "name": "Adversarial: issue #781 a server found again while another page is open connects the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.live data that changes*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-detail-focus",
+      "name": "Adversarial: issue #781 live data changing an open movie does not move focus",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.live data that arrives while Buzz*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-behind-buzz",
+      "name": "Adversarial: issue #781 live data that arrives behind Buzz reaches the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

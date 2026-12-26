@@ -46,7 +46,7 @@ The apps:
 | **STUN server** (`apps/stun-server`) | hosted (Oracle Cloud free tier, Docker + Caddy on :443) | Rust, Axum, utoipa/Swagger, SQLite |
 | **Server app** (`apps/server`) | your macOS/Linux/Windows machine with the media | Tauri (Rust core + web UI), FFmpeg/ffprobe runtime |
 | **TV client** (`clients/tv-android`) | Fire TV (first), Amazon Appstore | Kotlin, Compose for TV, Media3/ExoPlayer |
-| **Phone and tablet client** (`clients/mobile`) | Android phones and tablets (not published yet) | Kotlin Multiplatform, Compose Multiplatform, Media3/ExoPlayer |
+| **Phone and tablet client** (`clients/mobile`) | Android, iPhone and iPad (unpublished) | Kotlin Multiplatform, Compose Multiplatform, Media3 and AVPlayer |
 
 ## TL;DR — put the SWARM app on your phone
 
@@ -65,8 +65,23 @@ and a USB cable.
 4. Open **SWARM** on the phone and pick your server, or tap **Get a code**. Enter the code it shows in
    SWARM Server on your computer, under **My Devices → Approve a device**.
 
-**iPhone and iPad**: the app is not built yet ([#740](https://github.com/SWARM-Media-Steaming/swarm/issues/740)),
-so there is nothing to install. You can get your Mac ready now.
+**iPhone and iPad** (iOS 16 or later). You need an Apple silicon Mac, Xcode 26 or later, JDK 17, Android SDK
+Platform 36, [Rust](https://rustup.rs/), an Apple Account (free is fine) and a USB cable.
+
+1. Sign in under **Xcode → Settings → Accounts** and note your ten-character team ID.
+2. Plug in the device, tap **Trust**, then turn on **Settings → Privacy & Security → Developer Mode**.
+3. Build and install the app:
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk"
+   export JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || echo /opt/homebrew/opt/openjdk@17)"
+   export SWARM_APPLE_TEAM_ID="your team ID" SWARM_RENDEZVOUS_URL=https://stun.swarm-media.tv
+   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+   scripts/deploy_ios.sh
+   ```
+4. Open **SWARM**, allow it to use the local network and pick your server, or tap **Get a code**. Enter the
+   code it shows in SWARM Server on your computer, under **My Devices → Approve a device**.
+
+With a free Apple Account the app stops opening after 7 days, so run the script again.
 
 Full steps, updates and fixes: [Install SWARM on a phone](docs/mobile-install/README.md).
 
@@ -132,7 +147,7 @@ crates/swarm-mobile/       the connection code as an iOS library behind a C inte
 apps/stun-server/          the hosted rendezvous service
 apps/server/               Tauri desktop media server
 clients/tv-android/        Fire TV client — Gradle multi-module (:core, :app); see its own README
-clients/mobile/            Android phone and tablet client, shares :core with Fire TV; see its own README
+clients/mobile/            Android and iOS phone and tablet apps, share :core with Fire TV; see its own README
 openapi/                   generated OpenAPI + generated Kotlin client (CI gate)
 deploy/stun-server/        Docker + Compose + Caddy for the hosted STUN server
 tests/integration/         docker-composed multi-node + simulated-NAT harness
@@ -247,13 +262,28 @@ cd clients/tv-android
 ./gradlew :app:assembleDebug  # full APK; needs local.properties -> an Android SDK
 ```
 
-Phone and tablet client (`clients/mobile`, see [its README](clients/mobile/README.md)):
+Phone and tablet apps ([build notes](clients/mobile/README.md) and [install guide](docs/mobile-install/README.md)).
+
+Android with JDK 17 and Android SDK 36
 
 ```bash
 cd clients/mobile
 ./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest
 ./gradlew :androidApp:assembleDebug
 ```
+
+iPhone and iPad from the repository root on an Apple silicon Mac with Xcode 26 or later,
+JDK 17, Android SDK 36 and both Rust iOS targets. Set `SWARM_APPLE_TEAM_ID` for
+a connected device. The simulator runs without an Apple account.
+
+```sh
+scripts/deploy_ios.sh
+scripts/deploy_ios.sh --simulator
+```
+
+Set `SWARM_RENDEZVOUS_URL=https://stun.swarm-media.tv` before building for the
+demo and remote access. At home, select the server and enter the app's eight
+digits under **My Devices** on the computer.
 
 ## Manual end-to-end testing (STUN + server + real Fire TV)
 
@@ -359,7 +389,7 @@ Use this Amazon submission testing note once the hosted demo is available.
 
 > SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
 
-The phone and tablet app is built and tested by the same workflow, but not
+The Android app is built and tested by the same workflow, but not
 published with a release. Its [README](clients/mobile/README.md#publish-on-google-play)
 has the Google Play steps and draft listing.
 

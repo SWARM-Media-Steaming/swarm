@@ -62,16 +62,21 @@ impl ServiceUrl {
         self.url.as_str()
     }
 
-    /// The reflector's address on each port. IPv4 only, like the sockets hole
-    /// punching uses. Empty when the name has no such address.
+    /// Prefer IPv4. On an IPv6-only network use the DNS64 address and
+    /// discover the translation prefix separately (RFC 7050).
     pub async fn reflectors(&self, ports: &[u16]) -> Result<Vec<SocketAddr>, Failure> {
         let lookup = tokio::net::lookup_host((self.host.as_str(), 0));
         let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await;
-        let mut addresses = found
+        let addresses = found
             .ok()
             .and_then(Result::ok)
             .ok_or(Failure::SERVICE_UNREACHABLE)?;
-        let Some(address) = addresses.find(SocketAddr::is_ipv4) else {
+        let addresses: Vec<_> = addresses.collect();
+        let Some(address) = addresses
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addresses.first())
+        else {
             return Ok(Vec::new());
         };
         let mut ports = ports.to_vec();
@@ -97,6 +102,29 @@ fn is_local(url: &Url) -> bool {
     }
 }
 
+pub(crate) async fn translation(reflectors: &[SocketAddr]) -> Option<[u8; 12]> {
+    if !reflectors.first()?.is_ipv6() {
+        return None;
+    }
+    let lookup = tokio::net::lookup_host(("ipv4only.arpa", 0));
+    let addresses = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
+        .await
+        .ok()?
+        .ok()?;
+    addresses
+        .filter_map(|addr| match addr.ip() {
+            IpAddr::V6(ip)
+                if !ip.is_loopback() && !ip.is_multicast() && !ip.is_unicast_link_local() =>
+            {
+                let bytes = ip.octets();
+                matches!(bytes[12..], [192, 0, 0, 170 | 171])
+                    .then(|| bytes[..12].try_into().unwrap())
+            }
+            _ => None,
+        })
+        .next()
+}
+
 pub async fn check(
     service: &ServiceUrl,
     reflector_ports: &[u16],
@@ -105,7 +133,12 @@ pub async fn check(
         return Err(Failure::invalid("no reflector ports to check"));
     }
     let reflectors = service.reflectors(reflector_ports).await?;
-    let socket = UdpSocket::bind("0.0.0.0:0")
+    let bind = if reflectors.first().is_some_and(SocketAddr::is_ipv6) {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let socket = UdpSocket::bind(bind)
         .await
         .map_err(|_| Failure::invalid("could not open a UDP socket"))?;
     let observed =

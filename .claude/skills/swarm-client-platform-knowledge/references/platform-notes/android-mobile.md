@@ -19,9 +19,9 @@ battery use.
 | `clients/mobile/shared` | The app: screens and state in `commonMain`, Android's side of `Platform` in `androidMain` | mobile |
 | `clients/mobile/androidApp` | Activity, manifest, packaging | mobile |
 
-An iOS app adds an `iosMain` that implements `platform/Platform.kt`, and a transport: kwik
-is JVM only, so QUIC comes from `crates/swarm-mobile` there (see [iOS](ios.md)).
-Everything in `commonMain` already compiles for iOS, and CI checks it.
+The [iOS app](ios.md) implements the same platform interfaces using
+`crates/swarm-mobile` for QUIC and AVPlayer for playback. Changes to common
+screens and rules affect both apps.
 
 ## Portable-concept ↔ platform-primitive map
 

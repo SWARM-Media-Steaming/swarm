@@ -6,6 +6,8 @@ coil3 = "3.3.0"
 compose-ui-test = "1.9.4"
 
 [libraries]
+coil-network-ktor = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil3" }
+ktor-darwin = { module = "io.ktor:ktor-client-darwin", version = "3.3.1" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil3" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil3" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4", version.ref = "compose-ui-test" }

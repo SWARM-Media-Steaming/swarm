@@ -1,6 +1,6 @@
 ---
 name: swarm-client-platform-knowledge
-description: Use when building, changing, or reasoning about any SWARM client app (clients/tv-android, clients/tv-roku, the phone and tablet app in clients/mobile, or a future platform such as the iPhone and iPad app that crates/swarm-mobile is for) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules for TV and touch screens, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
+description: Use when building, changing, or reasoning about any SWARM client app (clients/tv-android, clients/tv-roku, the phone and tablet app in clients/mobile, including iPhone and iPad) - the portable spec of what every client must do, the http/HLS contract it talks to the media server over, the UX rules for TV and touch screens, the state/navigation model, and per-platform implementation notes/workarounds/lessons learned. Read this before starting a new client platform or before making a cross-cutting change to an existing one.
 ---
 
 # SWARM client platform knowledge
@@ -11,10 +11,8 @@ captures what a client must *do* (features, protocol, UX contract, state model) 
 from how any one platform happens to implement it. `clients/tv-android` (Fire TV, Kotlin +
 Compose for TV) is the original, most complete client and the source every reference file
 here was distilled from. `clients/tv-roku` (Roku, BrightScript + SceneGraph) is the second.
-`clients/mobile` (Android phones and tablets, Compose Multiplatform, laid out so iOS can
-share it) is the third. It reuses Fire TV's `:core` module and
-`clients/tv-android/android-shared`, so a change to either affects both apps: run both
-apps' tests.
+`clients/mobile` (Android, iPhone and iPad, Compose Multiplatform) is the third. It reuses Fire TV's `:core` module on both platforms. Android also uses
+`clients/tv-android/android-shared`. A core change affects all three apps.
 
 **This skill is a living document.** Every time a client platform teaches the project
 something new — a platform limitation, a workaround, an API quirk discovered the hard way,
@@ -61,7 +59,7 @@ diverge" discipline; this skill owns the reference material both skills point at
   enforcement, and the playback-session-reservation discipline every client must reproduce.
 - **`references/platform-notes/fire-tv.md`**, **`references/platform-notes/roku.md`**,
   **`references/platform-notes/android-mobile.md`**,
-  **`references/platform-notes/ios.md`** (only its networking library exists so far) —
+  **`references/platform-notes/ios.md`** —
   per-platform mapping tables (SDK primitive ↔ portable concept), hard platform
   constraints, workarounds, and lessons learned. Add a new file here for each future
   platform (Apple TV, Android TV/Google TV, LG webOS, Samsung Tizen, …).

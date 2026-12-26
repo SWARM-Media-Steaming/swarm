@@ -4811,6 +4811,438 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_app_opens.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-app-opens",
+      "name": "Adversarial: issue #740 the iPhone app passes the launch check of its own UI library",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_app_opens.py",
+          "clients/mobile/iosApp/Info.plist"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 60
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_deploy_ios.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-deploy-no-ios-platform",
+      "name": "Adversarial: issue #740 the install script names a missing iOS platform",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_deploy_ios.py",
+          "scripts/deploy_ios.sh"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_player.py",
+        "PlayerTest.test_a_title_being_converted_starts_at_its_beginning"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-converted-title-start",
+      "name": "Adversarial: issue #740 a title still being converted plays from its beginning",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc",
+          "afconvert"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_player.py",
+          "tests/adversarial/issue-740/driver.swift",
+          "tests/adversarial/issue-740/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_player.py",
+        "PlayerTest.test_a_title_being_converted_tells_how_much_can_be_seeked"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-converted-title-length",
+      "name": "Adversarial: issue #740 a title still being converted reports how much can be seeked",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc",
+          "afconvert"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_player.py",
+          "tests/adversarial/issue-740/driver.swift",
+          "tests/adversarial/issue-740/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_player.py",
+        "PlayerTest.test_a_session_the_server_forgot_is_reported_as_expired"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-expired-session",
+      "name": "Adversarial: issue #740 a session the server forgot is reported as expired so it can be recovered",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc",
+          "afconvert"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_player.py",
+          "tests/adversarial/issue-740/driver.swift",
+          "tests/adversarial/issue-740/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_player.py",
+        "PlayerTest.test_a_server_that_stops_answering_ends_the_wait"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-no-endless-spinner",
+      "name": "Adversarial: issue #740 a server that stops answering ends in an error, not an endless wait",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc",
+          "afconvert"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_player.py",
+          "tests/adversarial/issue-740/driver.swift",
+          "tests/adversarial/issue-740/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-740/test_player.py",
+        "PlayerTest.test_music_resumes_after_a_call_that_changed_the_network"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-call-and-network-change",
+      "name": "Adversarial: issue #740 music resumes after a call that also changed the network",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc",
+          "afconvert"
+        ],
+        "files": [
+          "tests/adversarial/issue-740/test_player.py",
+          "tests/adversarial/issue-740/driver.swift",
+          "tests/adversarial/issue-740/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-740-ios-kotlin/init.gradle",
+        "-PswarmIosTargets=false",
+        "-Porg.jetbrains.compose.experimental.macos.enabled=true",
+        ":shared:macosArm64Test",
+        "--tests",
+        "app.swarm.mobile.LibraryReasonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-library-reason-shown",
+      "name": "Adversarial: issue #740 the reason the library gives for a failed connection is the one the user reads",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java",
+          "xcrun"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-740-ios-kotlin/init.gradle",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/UIKit.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/ViewInterop.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/Window.kt",
+          "tests/adversarial/issue-740-ios-kotlin/src/LibraryReasonTest.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosNative.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosTransport.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-740-ios-kotlin/init.gradle",
+        "-PswarmIosTargets=false",
+        "-Porg.jetbrains.compose.experimental.macos.enabled=true",
+        ":shared:macosArm64Test",
+        "--tests",
+        "app.swarm.mobile.IosTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-740-own-ios-tests",
+      "name": "Adversarial: issue #740 the app's own iOS tests pass on Apple's main dispatcher",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java",
+          "xcrun"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-740-ios-kotlin/init.gradle",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/UIKit.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/ViewInterop.kt",
+          "tests/adversarial/issue-740-ios-kotlin/stubs/Window.kt",
+          "tests/adversarial/issue-740-ios-kotlin/src/LibraryReasonTest.kt",
+          "clients/mobile/shared/src/iosTest/kotlin/app/swarm/mobile/IosTest.kt",
+          "clients/mobile/shared/src/iosMain/kotlin/app/swarm/mobile/IosApp.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_discovery/test_discovery.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-hostile-discovery",
+      "name": "Adversarial security: issue #740 a hostile advertisement on the Wi-Fi cannot close the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_discovery/test_discovery.py",
+          "tests/adversarial/security/issue_740_discovery/driver.swift",
+          "tests/adversarial/security/issue_740_discovery/SwarmKit.swift",
+          "clients/mobile/iosApp/Bonjour.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_simulator/test_simulator.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-simulator-opens",
+      "name": "Adversarial security: issue #740 the documented simulator command ends with SWARM open and its identity in the Keychain",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "xcodebuild",
+          "cargo",
+          "java"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_simulator/test_simulator.py",
+          "scripts/deploy_ios.sh",
+          "scripts/build_ios_app.sh"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_captions/test_captions.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-hostile-captions",
+      "name": "Adversarial security: issue #740 a hostile subtitle file cannot tie up the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_captions/test_captions.py",
+          "tests/adversarial/security/issue_740_captions/driver.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/security/issue_740_caption_display/test_caption_display.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-740-caption-display",
+      "name": "Adversarial security: issue #740 showing a hostile caption cannot freeze the iPhone app",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "xcrun",
+          "swiftc"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_740_caption_display/test_caption_display.py",
+          "tests/adversarial/security/issue_740_caption_display/driver.swift",
+          "clients/mobile/iosApp/Tests/Player/SwarmKit.swift",
+          "clients/mobile/iosApp/Player.swift",
+          "clients/mobile/iosApp/Captions.swift"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ]
 }

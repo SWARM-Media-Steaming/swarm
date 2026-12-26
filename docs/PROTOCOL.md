@@ -47,9 +47,9 @@ The cleanup sweep removes a demo membership after seven days of inactivity and p
 
 ### STUN-free LAN discovery and pairing
 
-Media servers also advertise `_swarm-peer._udp.local.` over mDNS with their QUIC port, certificate fingerprint, and local pairing port. Android clients browse that service with DNS-SD and construct the same pinned `SwarmDevice` shape used by a STUN roster; catalog and playback traffic therefore continue over the existing mutually authenticated QUIC transport and never pass through the pairing socket.
+Media servers also advertise `_swarm-peer._udp.local.` over mDNS with their QUIC port, certificate fingerprint, and local pairing port. Android and iOS clients browse that service with DNS-SD and construct the same pinned `SwarmDevice` shape used by a STUN roster; catalog and playback traffic therefore continue over the existing mutually authenticated QUIC transport and never pass through the pairing socket.
 
-Discovery is not authorization. For a first connection, the server owner explicitly opens a five-minute, single-use pairing window in the desktop app and enters its six-digit code on the client. The client submits its name and certificate fingerprint from a private/link-local source address. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
+Discovery is not authorization. The client asks the server for an eight-digit, single-use code and shows it to the viewer. The owner enters the code under My Devices on the computer and approves the device. The client submits its name and certificate fingerprint from a private/link-local source address and polls for approval. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
 
 ## Signaling session
 

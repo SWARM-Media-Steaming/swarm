@@ -30,6 +30,7 @@ import app.swarm.tv.app.data.UiState
 import app.swarm.tv.app.data.db.AppDatabase
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.CatalogScreen
+import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.core.catalog.CatalogSession
 import app.swarm.tv.core.peer.ByteRange
 import app.swarm.tv.core.peer.CatalogEntry
@@ -61,6 +62,7 @@ import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -99,8 +101,10 @@ class SavedLibraryStartupTest {
     )
 
     /** Closed until a test lets the service and the media server answer. */
-    private val serviceGate = CountDownLatch(1)
-    private val serverGate = CountDownLatch(1)
+    @Volatile private var serviceGate = CountDownLatch(1)
+    @Volatile private var serverGate = CountDownLatch(1)
+    /** Open unless a test holds back the answer to a request to play. */
+    @Volatile private var playGate = CountDownLatch(0)
 
     /** While false the media server cannot be connected to at all. */
     @Volatile private var serverUp = true
@@ -110,6 +114,8 @@ class SavedLibraryStartupTest {
 
     private val saved = listOf(movie("a", "Alpha"), movie("b", "Bravo"), movie("c", "Charlie"))
     @Volatile private var live = CatalogManifest("v1", saved)
+    /** The library version the app holds, going by what it last asked for changes since. */
+    @Volatile private var held = ""
 
     private val service = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -142,9 +148,11 @@ class SavedLibraryStartupTest {
             val manifest = live
             // A quiet long poll, as a real server holds one.
             if (path.startsWith("/catalog/changes?") && path.endsWith("=${manifest.thumbprint}")) {
+                held = manifest.thumbprint
                 Thread.sleep(50)
                 return PeerResponse(PeerResponseHeader(204, 0, "application/json"), ByteArrayInputStream(ByteArray(0)))
             }
+            if (path.startsWith("/play/")) playGate.await(30, TimeUnit.SECONDS)
             val body = when {
                 path == "/catalog/thumbprint" -> SwarmJson.encodeToString(
                     CatalogThumbprint.serializer(), CatalogThumbprint(manifest.thumbprint, manifest.entries.size.toLong()),
@@ -170,6 +178,7 @@ class SavedLibraryStartupTest {
     fun stop() {
         serviceGate.countDown()
         serverGate.countDown()
+        playGate.countDown()
         service.shutdown()
         proxy.close()
         closeDatabase()
@@ -198,6 +207,8 @@ class SavedLibraryStartupTest {
         AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved))
     }
 
+    private val discovery = LanDiscoveryManager(application)
+
     private fun viewModel(): SwarmViewModel {
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(
             """
@@ -217,7 +228,7 @@ class SavedLibraryStartupTest {
             KeyPairGenerator.getInstance("EC").generateKeyPair().private,
             AndroidWatchStateStore(application), AndroidWatchlistStore(application), AndroidConnectionStore(application),
             AndroidLikedEntriesStore(application), AndroidKidModeStore(application),
-            AndroidClientNotificationStore(application), LanDiscoveryManager(application),
+            AndroidClientNotificationStore(application), discovery,
             AndroidLanConnectionStore(application), AndroidDisconnectedServerStore(application),
             AndroidCatalogCache(application), "", { "" },
         )
@@ -333,6 +344,107 @@ class SavedLibraryStartupTest {
         repeat(10) { idle() }
         focused().assertIsFocused()
         assertEquals(before, focused().fetchSemanticsNode().positionInRoot)
+    }
+
+    @Test
+    fun `live data that changes an open movie leaves focus where it was`() {
+        saveSwarmSession()
+        val viewModel = viewModel()
+        awaitLibrary(viewModel)
+        viewModel.openMovieDetail(viewModel.library()!!.entries.first())
+        shown = true
+        compose.setContent {
+            val state by viewModel.state.collectAsState()
+            val movie = state as? UiState.MovieDetail ?: return@setContent
+            MovieDetailScreen(
+                movie.entry, movie.extras, artworkUrl = { null }, backdropUrl = { null }, onPlay = {}, onBack = {},
+                onReportProblem = { _, _ -> }, isLiked = false, onToggleLike = {}, isWatchlisted = false,
+                onToggleWatchlist = {},
+            )
+        }
+        repeat(10) { idle() }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag(UatTestTags.MOVIE_DETAIL_LIKE_BUTTON).assertIsFocused()
+
+        live = CatalogManifest("v2", listOf(movie("a", "Alpha Two")) + saved.drop(1))
+        serverGate.countDown()
+        serviceGate.countDown()
+        await("live data never arrived") {
+            (viewModel.state.value as? UiState.MovieDetail)?.entry?.entry?.title == "Alpha Two"
+        }
+        repeat(10) { idle() }
+        compose.onNodeWithTag(UatTestTags.MOVIE_DETAIL_LIKE_BUTTON).assertIsFocused()
+    }
+
+    @Test
+    fun `live data that arrives while the viewer is elsewhere is in the library afterwards`() {
+        val song = CatalogEntry("s", "fp-s", MediaKind.TRACK, "Song", size = 1)
+        fun SwarmViewModel.playing(key: String) = (state.value as? UiState.Player)?.entry?.entry?.entryKey == key
+        fun SwarmViewModel.start(key: String) {
+            serverGate.countDown()
+            play(library()!!.entries.first { it.entry.entryKey == key })
+            await("$key never played: ${state.value}") { playing(key) }
+        }
+        class Away(val label: String, val leave: (SwarmViewModel) -> Unit, val back: (SwarmViewModel) -> Unit)
+        listOf(
+            Away("a movie page", { it.openMovieDetail(it.library()!!.entries.first()) }) { it.backFromMovieDetail() },
+            Away("Buzz", { it.startBuzz("choose") }) { it.backFromBuzz() },
+            Away("minimized music", { it.start("s"); it.minimizePlayback() }) {
+                it.restoreMinimizedPlayback()
+                it.stopPlayback()
+            },
+            Away("the gap between two streams", {
+                it.start("a")
+                playGate = CountDownLatch(1)
+                it.playPauseRecommendation(it.state.value.let { state -> (state as UiState.Player).recommendations.first() })
+                assertEquals(UiState.PlaybackLoading, it.state.value)
+            }) {
+                playGate.countDown()
+                await("the next stream never started") { it.state.value is UiState.Player }
+                it.stopPlayback()
+            },
+        ).forEach { case ->
+            closeDatabase()
+            serviceGate = CountDownLatch(1)
+            serverGate = CountDownLatch(1)
+            held = ""
+            saveSwarmSession()
+            live = CatalogManifest("v1", saved + song)
+            io { AndroidCatalogCache(application).store(device.deviceId, live) }
+            val viewModel = viewModel()
+            awaitLibrary(viewModel)
+            case.leave(viewModel)
+
+            live = CatalogManifest("v2", saved + song + movie("d", "Delta"))
+            serverGate.countDown()
+            serviceGate.countDown()
+            await("${case.label}: live data never arrived") { held == "v2" }
+            case.back(viewModel)
+            assertTrue("${case.label}: ${viewModel.titles()}", viewModel.titles()?.contains("Delta") == true)
+            viewModel.viewModelScope.cancel()
+            repeat(20) { idle(); Thread.sleep(10) }
+        }
+    }
+
+    @Test
+    fun `a server found again while a movie page is open connects the library`() {
+        saveHomeNetworkSession()
+        serverUp = false
+        serverGate.countDown()
+        val viewModel = viewModel()
+        await("the server was never reported") { viewModel.library()?.unreachable?.isNotEmpty() == true }
+        viewModel.openMovieDetail(viewModel.library()!!.entries.first())
+
+        // Discovery reports its new address once.
+        live = CatalogManifest("v2", saved + movie("d", "Delta"))
+        serverAddress = "192.168.1.9:8544"
+        serverUp = true
+        ReflectionHelpers.getField<MutableStateFlow<List<LanServer>>>(discovery, "_servers").value =
+            listOf(lanServer.copy(host = "192.168.1.9"))
+        await("the library never connected") { held == "v2" }
+        viewModel.backFromMovieDetail()
+        assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
+        assertEquals(emptyList<SwarmDevice>(), viewModel.library()?.unreachable)
     }
 
     @Test

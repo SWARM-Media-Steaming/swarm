@@ -571,5 +571,7 @@ A cold start paints the saved library first and merges live data in place
 (#781), so anything can change under a focused card. Don't key a
 `requestFocus`/`scrollToItem` effect on list contents or counts, and stop
 automatic initial focus once the viewer presses a D-pad direction
-(`CatalogScreen` does both). Never set `loading` for a refresh of a library
+(`CatalogScreen` does both). The same goes for every page opened from the
+library: key on what identifies the title (`entry.fingerprint`), never on the
+entry itself, whose details can change (`MovieDetailScreen`). Never set `loading` for a refresh of a library
 that is already on screen (`refreshLibraryInPlace`, not `openCatalog`).

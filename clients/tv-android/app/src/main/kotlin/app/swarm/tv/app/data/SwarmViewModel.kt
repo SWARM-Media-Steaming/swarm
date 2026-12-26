@@ -58,7 +58,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -725,8 +724,9 @@ class SwarmViewModel(
                 if (localSession) reachedLanServers = reachedLanServers + moved
                 refreshDashboardDevices()
                 // A server the library is missing may just have come back, or moved.
+                // Discovery says so once, whichever page the viewer is on.
                 val returned = (discoveredFingerprints - known) + moved
-                if (_state.value is UiState.Catalog && returned.any { it in _unreachableServerFingerprints.value }) {
+                if (openCatalogState() != null && returned.any { it in _unreachableServerFingerprints.value }) {
                     refreshLibraryInPlace()
                 }
                 maybeStartTestingPairing()
@@ -899,10 +899,8 @@ class SwarmViewModel(
     }
 
     /** The service has answered, or failed to, behind a saved library. */
-    private suspend fun applyStartupRoster(serviceUnreachable: Boolean) {
+    private fun applyStartupRoster(serviceUnreachable: Boolean) {
         if (_testingMode.value != null) return
-        // Between two streams there is no screen to update; wait for the next one.
-        _state.first { it != UiState.PlaybackLoading }
         val dashboard = knownDevices()
         settingsReturnDashboard = settingsReturnDashboard?.copy(devices = dashboard)
         val current = _state.value
@@ -2209,12 +2207,20 @@ class SwarmViewModel(
     }
 
     /** The library behind whatever screen is up, if one is open. */
-    private fun openCatalogState(): UiState.Catalog? =
-        _state.value.diagnosticCatalog() ?: _state.value.browsePreviewCatalog()
+    private fun openCatalogState(): UiState.Catalog? {
+        // Between two streams the screen itself holds nothing.
+        val holder = pendingPlaybackReplacement?.player?.takeIf { _state.value == UiState.PlaybackLoading } ?: _state.value
+        return holder.diagnosticCatalog() ?: holder.browsePreviewCatalog()
+    }
 
+    /** Changes the open library everywhere a copy is held, so that no way back
+     * to it (from a page, a stream or minimized music) shows an older one. */
     private fun updateOpenCatalog(change: (UiState.Catalog) -> UiState.Catalog) {
-        val catalog = openCatalogState() ?: return
-        _state.value = replaceEmbeddedCatalog(_state.value, change(catalog))
+        val catalog = change(openCatalogState() ?: return)
+        fun updated(player: UiState.Player) = player.copy(previous = replaceEmbeddedCatalog(player.previous, catalog))
+        _minimizedPlayer.value = _minimizedPlayer.value?.let(::updated)
+        pendingPlaybackReplacement = pendingPlaybackReplacement?.let { it.copy(player = updated(it.player)) }
+        _state.value = replaceEmbeddedCatalog(_state.value, catalog)
     }
 
     private fun showCatalogEntries(generation: Int, entries: List<MergedEntry>) {
@@ -2272,7 +2278,7 @@ class SwarmViewModel(
         catalogUpdatesJob = viewModelScope.launch {
             servers.forEach { server ->
                 launch {
-                    while ((_state.value.diagnosticCatalog() ?: _state.value.browsePreviewCatalog()) != null) {
+                    while (openCatalogState() != null) {
                         val poll = catalogSession.pollChanges(
                             server,
                             devices,
@@ -2297,12 +2303,7 @@ class SwarmViewModel(
         lastKnownGenres = entries.flatMap { it.entry.genres }
             .distinct()
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
-        val currentCatalog = _state.value.diagnosticCatalog() ?: _state.value.browsePreviewCatalog() ?: return
-        val updatedCatalog = currentCatalog.copy(
-            entries = applyKidModeFilter(entries),
-            loading = false,
-        )
-        _state.value = replaceEmbeddedCatalog(_state.value, updatedCatalog)
+        updateOpenCatalog { it.copy(entries = applyKidModeFilter(entries), loading = false) }
     }
 
     /** Rebuilds derived shelves around a new catalog while preserving the
@@ -2359,6 +2360,7 @@ class SwarmViewModel(
                 extras = CatalogGrouping.movieExtras(entry, catalog.entries),
             )
         }
+        is UiState.Buzz -> state.copy(catalog = catalog)
         is UiState.PreparingPlayback -> state.copy(
             previous = replaceEmbeddedCatalog(state.previous, catalog),
             prepared = state.prepared?.let { replaceEmbeddedCatalog(it, catalog) as? UiState.Player },
@@ -3333,13 +3335,13 @@ class SwarmViewModel(
                 }
             }.getOrElse { error ->
                 if (requestGeneration != playbackRequestGeneration) return@launch
+                // Holds any live data that arrived meanwhile.
+                val latest = openCatalogState() ?: catalog
                 if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) {
                     pendingPlaybackReplacement = null
                 }
                 Log.e(logTag, "playback negotiation failed", error)
                 val message = error.message ?: "Could not prepare playback."
-                // The cover's copy holds any live data that arrived meanwhile.
-                val latest = (_state.value as? UiState.PreparingPlayback)?.previous?.embeddedCatalog() ?: catalog
                 _state.value = latest.copy(playbackError = message)
                 notify(message, ClientNotificationKind.ERROR)
                 sourcesFor(entry, catalog).firstOrNull()?.let { device ->
@@ -3391,7 +3393,9 @@ class SwarmViewModel(
             // function's own failure branch above) — clear it there so it
             // doesn't reappear on Back after a *successful* play; nothing
             // to clear on the other, richer previousScreen types.
-            val origin = (_state.value as? UiState.PreparingPlayback)?.previous ?: previousScreen
+            // Live data may have arrived since this was picked.
+            val origin = openCatalogState()?.takeIf { it !== catalog }
+                ?.let { replaceEmbeddedCatalog(previousScreen, it) } ?: previousScreen
             val cleanedPrevious = if (origin is UiState.Catalog) origin.copy(playbackError = null) else origin
             // Remember the track's album so Back from the music player
             // returns focus to its track list (#160).

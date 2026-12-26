@@ -78,8 +78,9 @@ fun MovieDetailScreen(
 ) {
     BackHandler(onBack = onBack)
     val playFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(entry) { playFocusRequester.requestFocus() }
-    var showProblemPicker by remember(entry) { mutableStateOf(false) }
+    // Keyed on the movie, not its details: live data can change those while it is open.
+    LaunchedEffect(entry.fingerprint) { playFocusRequester.requestFocus() }
+    var showProblemPicker by remember(entry.fingerprint) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize().background(SwarmBackground)) {
         backdropUrl(entry)?.let { url ->

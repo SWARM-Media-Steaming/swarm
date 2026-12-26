@@ -51,6 +51,9 @@ final class Player: NSObject, IosPlayer {
     /// Where it is heading, in seconds, until the player is there.
     private var target: Double?
     private var seekGeneration = 0
+    /// Where a newly opened item should be, until it is seen playing from there.
+    private var opening: Double?
+    private var reopened = 0
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var queuedObserver: NSKeyValueObservation?
@@ -153,14 +156,16 @@ final class Player: NSObject, IosPlayer {
         next = media
         queuedObserver = item.observe(\.status, options: [.new]) { [weak self, weak item] _, _ in
             DispatchQueue.main.async {
-                guard let self, let item, self.queued === item, item.status == .readyToPlay, self.growing(item) else { return }
+                guard let self, let item, self.queued === item, item.status == .readyToPlay else { return }
                 item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
             }
         }
     }
 
     /// A title still being converted. AVPlayer takes it for live and starts at
-    /// its end, and only a seek once it is ready changes that.
+    /// its end, so every item is sent to its place once ready. The length may
+    /// not be known by then, and iOS 26 can still move to the end afterwards,
+    /// which `keepOpening` undoes.
     private func growing(_ item: AVPlayerItem) -> Bool { item.duration.isIndefinite }
 
     private func observe(_ item: AVPlayerItem, _ media: IosMedia, from position: Int64 = 0) {
@@ -168,20 +173,15 @@ final class Player: NSObject, IosPlayer {
         self.media = media
         reportedFailure = false
         waited = 0
+        opening = Double(position) / 1000
+        reopened = 0
         target = item.status == .readyToPlay ? nil : Double(position) / 1000
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
             DispatchQueue.main.async {
                 guard let self, let item, self.item === item else { return }
                 if item.status == .failed { self.fail() }
                 if item.status == .readyToPlay {
-                    if let target = self.target {
-                        if target > 0 || self.growing(item) {
-                            self.seek(position: Int64(target * 1000))
-                        } else {
-                            self.target = nil
-                            if self.wantsPlay { self.play() }
-                        }
-                    }
+                    if let target = self.target { self.move(to: Int64(target * 1000)) }
                     self.tracks(item, media)
                 }
             }
@@ -221,6 +221,11 @@ final class Player: NSObject, IosPlayer {
     }
 
     func seek(position: Int64) {
+        opening = nil
+        move(to: position)
+    }
+
+    private func move(to position: Int64) {
         guard let item else { return }
         target = Double(position) / 1000
         guard item.status == .readyToPlay else { return }
@@ -253,6 +258,7 @@ final class Player: NSObject, IosPlayer {
         held = comingBack && (held || wantsPlay)
         if !comingBack { interrupted = false }
         target = nil
+        opening = nil
         wantsPlay = false
         statusObserver = nil
         clock?.invalidate()
@@ -314,7 +320,21 @@ final class Player: NSObject, IosPlayer {
         }
     }
 
+    /// Playback cannot get this far past the start without being seen on the
+    /// way, so AVPlayer jumped. Sends it back, a few times at most.
+    private func keepOpening() {
+        guard let start = opening, target == nil else { return }
+        let now = player.currentTime().seconds
+        if now > start + 5 && reopened < 3 {
+            reopened += 1
+            move(to: Int64(start * 1000))
+        } else if now > start + 3 && player.timeControlStatus == .playing {
+            opening = nil
+        }
+    }
+
     private func progress() {
+        keepOpening()
         guard let media, let item else { return }
         let seconds = target ?? player.currentTime().seconds
         // While a title is being converted, its length is what is ready so far.

@@ -41,6 +41,7 @@ sub init()
     m.focusZone = "topbar"
     m.topIndex = 1
     m.genreIndex = 0
+    m.firstVisibleGenre = 0
     m.itemIndex = 0
     m.topKind = "movie"
     ' One page per tab, built on the first visit and kept until the catalog
@@ -242,7 +243,7 @@ end sub
 
 ' Where the viewer is, by name, so an updated catalog can put them back.
 function focusSpot() as object
-    spot = { zone: m.focusZone, position: 0, genre: "", genreScroll: firstVisibleGenre(), title: "", key: "", index: m.itemIndex, offset: 0 }
+    spot = { zone: m.focusZone, position: 0, genre: "", genreScroll: m.firstVisibleGenre, title: "", key: "", index: m.itemIndex, offset: 0 }
     zones = zoneOrder()
     for i = 0 to zones.Count() - 1
         if zones[i] = m.focusZone then spot.position = i
@@ -269,15 +270,7 @@ sub restoreFocus(spot as object)
     for i = 0 to m.genreChips.Count() - 1
         if m.genreChips[i].text = spot.genre then m.genreIndex = i
     end for
-    if m.genreChips.Count() > 0
-        if m.genreIndex >= m.genreChips.Count() then m.genreIndex = m.genreChips.Count() - 1
-        ' Keep the focused chip among the six on screen.
-        first = spot.genreScroll
-        if m.genreIndex < first then first = m.genreIndex
-        if m.genreIndex >= first + 6 then first = m.genreIndex - 5
-        m.firstVisibleGenreValue = first
-        m.genreRow.translation = [ShelfContentX - first * PortraitStride, 110]
-    end if
+    m.firstVisibleGenre = spot.genreScroll
     if spot.zone = "topbar" then return
     zones = zoneOrder()
     target = ""
@@ -339,7 +332,7 @@ sub leavePage()
     cancelSearch()
     if m.page <> invalid
         m.page.genreIndex = m.genreIndex
-        m.page.firstGenre = firstVisibleGenre()
+        m.page.firstGenre = m.firstVisibleGenre
     end if
     m.artworkQueue = []
     clearRow(m.content)
@@ -353,7 +346,7 @@ sub discardPages()
     end for
     m.artworkLoading = []
     m.pages = {}
-    m.firstVisibleGenreValue = 0
+    m.firstVisibleGenre = 0
 end sub
 
 function newPage() as object
@@ -391,14 +384,14 @@ sub showPage(keep = invalid as dynamic)
     page = m.pages[m.tab]
     if page = invalid
         page = newPage()
-        m.firstVisibleGenreValue = 0
+        m.firstVisibleGenre = 0
         activatePage(page)
         buildTabPage()
         layoutContent()
         m.pages[m.tab] = page
     else
         m.genreIndex = page.genreIndex
-        m.firstVisibleGenreValue = page.firstGenre
+        m.firstVisibleGenre = page.firstGenre
         activatePage(page)
     end if
     finishPage(keep)
@@ -407,6 +400,7 @@ end sub
 sub finishPage(keep as dynamic)
     queuePageArtwork()
     if keep <> invalid then restoreFocus(keep)
+    ensureGenreVisible()
     if m.focusZone <> "topbar" and m.focusZone <> "genres" and m.shelves[m.focusZone] = invalid then m.focusZone = "topbar"
     applyFocus()
     ' An update must not start a preview under a dialog or the music player.
@@ -579,7 +573,7 @@ end sub
 ' SearchTask, so results arrive after the page is already on screen.
 sub startSearch(keep = invalid as dynamic)
     page = newPage()
-    m.firstVisibleGenreValue = 0
+    m.firstVisibleGenre = 0
     activatePage(page)
     layoutContent()
 
@@ -1041,20 +1035,7 @@ sub moveSideways(dir as integer)
         end if
     else if m.focusZone = "genres"
         m.genreIndex = m.genreIndex + dir
-        if m.genreIndex < 0
-            m.genreIndex = 0
-        end if
-        if m.genreIndex >= m.genreChips.Count()
-            m.genreIndex = m.genreChips.Count() - 1
-        end if
-        first = m.firstVisibleGenre()
-        if m.genreIndex < first
-            m.firstVisibleGenreValue = m.genreIndex
-        end if
-        if m.genreIndex >= first + 6
-            m.firstVisibleGenreValue = m.genreIndex - 5
-        end if
-        m.genreRow.translation = [ShelfContentX - m.firstVisibleGenreValue * PortraitStride, 110]
+        ensureGenreVisible()
     else
         tiles = visibleShelfTiles()
         if tiles.Count() > 0
@@ -1064,12 +1045,18 @@ sub moveSideways(dir as integer)
     applyFocus()
 end sub
 
-function firstVisibleGenre() as integer
-    if m.firstVisibleGenreValue = invalid
-        m.firstVisibleGenreValue = 0
-    end if
-    return m.firstVisibleGenreValue
-end function
+' Scrolls the genre buttons so the current one is among the six on screen.
+sub ensureGenreVisible()
+    if m.genreChips.Count() = 0 then return
+    if m.genreIndex >= m.genreChips.Count() then m.genreIndex = m.genreChips.Count() - 1
+    if m.genreIndex < 0 then m.genreIndex = 0
+    first = m.firstVisibleGenre
+    if m.genreIndex < first then first = m.genreIndex
+    if m.genreIndex >= first + 6 then first = m.genreIndex - 5
+    m.firstVisibleGenre = first
+    left = ShelfContentX - first * PortraitStride
+    if m.genreRow.translation[0] <> left then m.genreRow.translation = [left, 110]
+end sub
 
 sub activateFocused()
     if m.focusZone = "topbar"

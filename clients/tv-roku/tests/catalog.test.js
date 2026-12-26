@@ -480,16 +480,24 @@ end sub
 
 const id = (prefix, i) => `${prefix}${String(i).padStart(2, "0")}`;
 const many = (count, make) => Array.from({ length: count }, (_, i) => make(i));
-// Ratings and dates fall with the index, so both shelves list in index order.
+// Best rated first, by index. Rating, date and library order all differ, so a
+// shelf listed in the wrong one is noticed.
+const scatter = (count, step, make) => many(count, (i) => {
+    const rank = (i * step) % count;
+    return { ...make(rank), community_rating: 9 - rank / 100, added_at_ms: 1000 + ((rank * step + 3) % count) };
+});
 const PAGE = [
-    ...many(24, (i) => movie(id("d", i), { community_rating: 9 - i / 100, added_at_ms: 9000 - i, artwork_etag: "a" })),
-    ...many(6, (i) => movie(id("c", i), { community_rating: 5 - i / 100, added_at_ms: 100 - i, genres: ["Comedy"], artwork_etag: "a" })),
-    ...many(7, (i) => ({
+    ...scatter(30, 7, (i) => (i < 24
+        ? movie(id("d", i), { artwork_etag: "a" })
+        : movie(id("c", i - 24), { genres: ["Comedy"], artwork_etag: "a" }))),
+    ...scatter(7, 3, (i) => ({
         kind: "episode", entry_key: id("e", i), fingerprint: id("e", i), title: "Pilot", show_title: id("Show ", i),
-        season: 1, episode: 1, genres: ["Crime"], community_rating: 8 - i / 10, added_at_ms: 500 - i,
+        season: 1, episode: 1, genres: ["Crime"],
     })),
-    ...many(3, (i) => ({ kind: "track", entry_key: id("t", i), fingerprint: id("t", i), title: "Song", artist: id("Band ", i), album: "A" })),
+    ...scatter(5, 2, (i) => ({ kind: "track", entry_key: id("t", i), fingerprint: id("t", i), title: "Song", artist: id("Band ", i), album: "A" })),
 ];
+const newest = (kind, name) => PAGE.filter((e) => e.kind === kind)
+    .sort((a, b) => b.added_at_ms - a.added_at_ms).map((e) => e[name]);
 const prepared = `bundle = Swarm_CatalogStore_Prepare(${literal(PAGE)}, invalid)
     bundle.Append({ ok: true, server: "server-a", family: "off", thumbprint: "one" })`;
 const range = (prefix, count) => many(count, (i) => id(prefix, i));
@@ -519,15 +527,15 @@ test("shelves hold the same titles in the same order for each tab, its genres an
     clearSearch()
     result.cleared = shelves()`, MOUNT);
     const movies = [
-        ["Recently Added", [...range("d", 20), "Browse All"]],
+        ["Recently Added", [...newest("movie", "entry_key").slice(0, 20), "Browse All"]],
         ["Top Rated", [...range("d", 20), "Browse All"]],
         ["Drama", [...range("d", 20), "Browse All"]],
         ["Comedy", range("c", 6)],
     ];
     const shows = range("Show ", 7);
     assert.deepStrictEqual(result.movies, movies);
-    assert.deepStrictEqual(result.shows, [["Recently Added", shows], ["Top Rated", shows], ["Crime", shows]]);
-    assert.deepStrictEqual(result.music, [["Recently Added", []], ["Top Rated", range("Band ", 3)]].slice(1));
+    assert.deepStrictEqual(result.shows, [["Recently Added", newest("episode", "show_title")], ["Top Rated", shows], ["Crime", shows]]);
+    assert.deepStrictEqual(result.music, [["Recently Added", newest("track", "artist")], ["Top Rated", range("Band ", 5)]]);
     assert.deepStrictEqual(result.waiting, []);
     assert.deepStrictEqual(result.found, [["Top Rated", range("d", 10)], ["Drama", range("d", 10)]]);
     assert.deepStrictEqual(result.afterlate, result.found, "an older search never replaces a newer one");
@@ -539,7 +547,6 @@ test("a key press writes focus to at most two tiles, and returning to a tab buil
     ${prepared}
     mount(bundle, {})
     result.most = 0
-    keys = ["down", "down", "right", "right", "right", "right", "right", "right", "right", "down", "right", "down", "down", "left", "up", "back"]
     for each key in ["down", "down", "right", "right", "right", "right", "right", "right", "right", "down", "right", "down", "down", "left", "up"]
         ' Mark every tile: writing the same value again still loses the mark.
         before = []
@@ -578,6 +585,31 @@ test("a key press writes focus to at most two tiles, and returning to a tab buil
     assert.deepStrictEqual(result, { most: 2, built: 0, restored: [true, true, true], focusedontopbar: 0 });
 });
 
+test("the focused genre button is on screen along the row and after coming back to it", () => {
+    const genres = many(12, (i) => movie(id("g", i), { genres: [id("Genre ", i)] }));
+    const changes = [
+        { label: "moved along the row", change: "" },
+        { label: "moved back", change: `press(["left", "left", "left", "left", "left", "left", "left"])`, genre: "Genre 01" },
+        { label: "returned from its titles", change: `press(["OK"]) : mount(bundle, m.top.appState.screenData)` },
+        { label: "another tab and back", change: `press(["back", "right", "OK", "left", "OK", "down"])` },
+        { label: "library updated", change: "useCatalogBundle(bundle, focusSpot())" },
+    ];
+    const { seen } = run(SCREEN, `
+    bundle = Swarm_CatalogStore_Prepare(${literal(genres)}, invalid)
+    bundle.Append({ ok: true, server: "server-a", family: "off", thumbprint: "one" })
+    result.seen = []${changes.map(({ change }) => `
+    mount(bundle, {})
+    press(["down", "right", "right", "right", "right", "right", "right", "right", "right"])
+    ${change.split(" : ").join("\n    ")}
+    focused = []
+    for each chip in m.genreChips
+        left = m.genreRow.translation[0] + chip.translation[0]
+        if chip.isFocused then focused.Push([chip.text, left >= 43 and left + chip.buttonWidth <= 1237])
+    end for
+    result.seen.Push(focused)`).join("")}`, MOUNT);
+    changes.forEach(({ label, genre = "Genre 08" }, i) => assert.deepStrictEqual(seen[i], [[genre, true]], label));
+});
+
 test("Back from a search result goes up to Search, also before the results are redrawn", () => {
     const result = run(SCREEN, `
     ${prepared}
@@ -611,7 +643,8 @@ test("watching something updates Continue Watching on the way back", () => {
     ${prepared}
     mount(bundle, {})
     result.before = shelves()[0][0]
-    press(["down", "down", "right", "OK"])
+    ' The second title in Top Rated.
+    press(["down", "down", "down", "right", "OK"])
     saved = m.top.appState.screenData
     m.watch = { d01: { positionSecs: 60, durationSecs: 600, watched: false, updatedAt: 5 } }
     mount(bundle, saved)

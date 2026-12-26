@@ -5306,6 +5306,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HiddenDemoButtonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-hidden-demo-button",
+      "name": "Adversarial: issue #769 the remote cannot rest on the demo button while it is hidden",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/HiddenDemoButtonTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SwarmDashboardScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

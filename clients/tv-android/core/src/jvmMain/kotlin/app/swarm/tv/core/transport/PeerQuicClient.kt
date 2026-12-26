@@ -199,6 +199,9 @@ interface PeerConnection {
     /** The peer ended this connection because it doesn't accept our certificate. */
     val refused: Boolean get() = false
 
+    /** The address actually dialed is on the home network. False when that isn't known. */
+    val onHomeNetwork: Boolean get() = false
+
     fun request(
         path: String,
         range: ByteRange? = null,
@@ -212,6 +215,7 @@ interface PeerConnection {
 class PeerQuicClient private constructor(
     private val connection: QuicClientConnection,
     private val ending: ConnectionEnding,
+    override val onHomeNetwork: Boolean,
 ) : PeerConnection, AutoCloseable {
 
     /**
@@ -264,7 +268,8 @@ class PeerQuicClient private constructor(
                 .clientCertificateKey(clientKey)
                 .noServerCertificateCheck() // we verify by fingerprint below, not by CA chain
                 .logger(logger)
-            builder.socketFactory(PeerSocketFactory(localSocketPort))
+            val sockets = PeerSocketFactory(localSocketPort)
+            builder.socketFactory(sockets)
             // Defense in depth for the flow-control leak (see KwikFlowControl.kt):
             // a far larger connection window so residual leaks can't starve a session.
             // The wide stream window needs that room, so a kwik that refuses
@@ -291,7 +296,8 @@ class PeerQuicClient private constructor(
                 connection.close()
                 throw PeerQuicError.FingerprintMismatch(expected = expectedServerFingerprint, actual = actual)
             }
-            return PeerQuicClient(connection, ending)
+            val atHome = sockets.destination?.let(::isHomeNetworkAddress) == true
+            return PeerQuicClient(connection, ending, atHome)
         }
 
         private fun sha256Hex(bytes: ByteArray): String =
@@ -379,7 +385,13 @@ class PeerQuicClient private constructor(
  * quinn's real socket handoff that kwik's `DatagramSocketFactory` hook allows.
  */
 private class PeerSocketFactory(private val port: Int?) : DatagramSocketFactory {
+    /** Where the latest socket was made to send, after any name lookup. */
+    @Volatile
+    var destination: InetAddress? = null
+        private set
+
     override fun createSocket(destination: InetAddress): DatagramSocket {
+        this.destination = destination
         val socket = if (port == null) DatagramSocket() else DatagramSocket(port)
         // A request only: the kernel may clamp it, or refuse on some systems.
         runCatching { socket.receiveBufferSize = STREAM_RECEIVE_WINDOW_BYTES.toInt() }

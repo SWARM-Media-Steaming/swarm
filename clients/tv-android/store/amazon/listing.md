@@ -45,13 +45,36 @@ music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0.
 
 **Support:** support@swarm-media.tv, https://swarm-media.tv/
 
-**Collects or transfers user data:** Yes
-
 **Testing instructions:**
 
 SWARM plays media from the user's own computer. For review, choose *Try the demo server* on the first screen. No account is needed.
 
+## Answers for the Developer Console
+
+Checked against the app and the privacy policy on 2026-12-26. Read them before you submit, because you are
+the one declaring them to Amazon. Update them if the app or the policy changes.
+
+| Question | Answer |
+| --- | --- |
+| Category | Movies & TV, or the closest one offered for Fire TV |
+| Language | English |
+| Price and countries | Free, all countries |
+| Target audience | 13 and over. Not directed to children |
+| Content rating: violence and cartoon violence | Mild. The demo films include science-fiction action (Tears of Steel) and slapstick |
+| Content rating: drugs, nudity, sex, intolerance, profanity | None |
+| Advertisements, location | No |
+| Account creation or personal information | Yes. An optional account, made on the SWARM website |
+| User-generated content or messages between users | No. People play their own files and cannot publish or message |
+| Collects or transfers user data | Yes |
+| What is collected | Device or other IDs: a random installation ID, the device name and the IP address. App info: the app version. Purpose: app functionality |
+| Shared with third parties | No. Hosting is done by a service provider working for us |
+| Can users create an account in or outside the app | Yes. Deletion page: https://stun.swarm-media.tv/ (sign in, then Account) |
+| Apply Amazon DRM | No |
+| Supported devices | Every Fire TV device offered. No tablets or cars |
+
 ## Images
+
+Amazon refuses transparency in the Fire TV icon, background and screenshots. The small and large icons need it.
 
 | Field | File |
 | --- | --- |

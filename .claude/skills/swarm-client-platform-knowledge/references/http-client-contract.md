@@ -57,6 +57,10 @@ must treat this the same way — a stale/revoked token is not a retryable error.
 hole-punches. Skip this section entirely for such a platform; it is not a gap to fill in,
 it's out of scope by construction. (Roku still reads the roster for the demo, see above.)
 
+**Never signal for a server approved on the home network only.** The service never heard of the
+pair and answers `not_swarm_mates`, which reads as "this device was refused". `CatalogSession`
+skips the hole punch for a server marked `lan_only`, so away from home it is reported offline.
+
 **Candidates in a server's `answer`.** `lan` and `reflexive` addresses are punched. A
 `forwarded` one is a port open on the server's router (#711): dial QUIC straight to it, with
 the same pinned certificate, **at the same time as punching**, and keep whichever connects

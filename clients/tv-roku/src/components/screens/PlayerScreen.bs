@@ -213,6 +213,8 @@ function streamFormatForEntry(entry as object) as string
 end function
 
 sub onVideoStateChanged()
+    ' Stopping the failed video can emit more events while /stop is in flight.
+    if m.retryPositionSecs <> invalid and m.sessionId = "" then return
     videoState = m.video.state
     if videoState = "playing" or videoState = "error" then m.pausedSeekLoading = false
     if videoState = "playing"
@@ -286,6 +288,7 @@ sub retryWithH264(positionSecs as float)
 end sub
 
 sub onFailedSessionReleased()
+    if m.releaseTask.negotiateResult = invalid then return
     if not m.torndown then negotiate()
 end sub
 
@@ -299,6 +302,8 @@ sub onPositionChanged()
     if playerPosition = invalid or m.torndown or m.pausedSeekLoading
         return
     end if
+    ' A direct stream can report zero before PlayStart takes effect. A seek
+    ' to zero is recorded at the time we issue it, even while paused.
     if m.hasPlayed and playerPosition > 0 then m.playedToSecs = m.positionOffsetSecs + playerPosition
     now = Swarm.Registry.NowSeconds()
     if now - m.lastSaveAt >= PositionSaveIntervalSecs
@@ -1237,6 +1242,7 @@ sub applyPausedSeek(resumeAfter = false as boolean)
     end if
     m.video.autoplayAfterSeek = resumeAfter
     if relative < 0 then relative = 0
+    m.playedToSecs = m.positionOffsetSecs + relative
     m.video.seek = relative
     if resumeAfter then m.video.control = "resume"
 end sub

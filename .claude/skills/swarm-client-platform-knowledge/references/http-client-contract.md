@@ -197,8 +197,10 @@ A codec token is `codec[:profile][@level]`, such as `hevc:main10@5.1`. The serve
 only the **first** token for each codec. `@level` is the codec's usual level number for
 HEVC too, although scans store ffprobe's raw `level_idc` form (5.1 is `"15.3"`); the
 server converts it. `main10` in the token is required for 10-bit sources, and `hdr: true`
-for PQ, HLG and Dolby Vision profile 5 sources; otherwise they are converted.
-HEVC files scanned by an older server without an HDR answer are rechecked by the next scan.
+for PQ, HLG, Dolby Vision profiles 5 and 7, and Dolby Vision with an HDR10 or HLG
+base layer. Otherwise the server converts the video. Older scans could report
+SDR or leave HDR unknown when the transfer was missing or misleading. The next
+scan checks those HEVC files for Dolby Vision once and saves the result.
 
 ## Artwork caching contract (client-side, but the rules are protocol-shaped)
 

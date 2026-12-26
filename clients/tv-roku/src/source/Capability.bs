@@ -23,6 +23,7 @@ namespace Swarm.Capability
     ' this belongs on a Task thread, never the render thread.
     function FromDevice(deviceInfo as object) as object
         profile = Baseline()
+        if deviceInfo = invalid then return profile
 
         ' HEVC level 5.x is 4K; 4.1 is 1080p.
         level = ""
@@ -41,26 +42,39 @@ namespace Swarm.Capability
         if tenBit then hevcProfile = "main10"
         profile.video_codecs.Push("hevc:" + hevcProfile + "@" + level)
 
-        videoMode = deviceInfo.GetVideoMode()
-        if level <> "4.1" and videoMode <> invalid
-            if Left(videoMode, 5) = "2160p" or Left(videoMode, 5) = "4320p"
-                profile.max_width = 3840
-                profile.max_height = 2160
-                profile.max_bitrate = 60000000
-            end if
+        if level <> "4.1" and IsUhdMode(deviceInfo.GetVideoMode())
+            profile.max_width = 3840
+            profile.max_height = 2160
+            profile.max_bitrate = 60000000
         end if
 
         display = deviceInfo.GetDisplayProperties()
-        if tenBit and display <> invalid and display.Hdr10 <> invalid
-            profile.hdr = display.Hdr10
+        if tenBit and Type(display) = "roAssociativeArray"
+            profile.hdr = Confirmed(display.Hdr10)
         end if
         return profile
+    end function
+
+    ' Only accept complete video modes. A prefix alone can also match an
+    ' incomplete or unrecognised output mode.
+    function IsUhdMode(mode as dynamic) as boolean
+        if Type(mode) <> "String" and Type(mode) <> "roString" then return false
+        if Left(mode, 5) <> "2160p" and Left(mode, 5) <> "4320p" then return false
+        for each suffix in ["", "30", "60", "30b10", "60b10", "30b12", "60b12"]
+            if mode = Left(mode, 5) + suffix then return true
+        end for
+        return false
+    end function
+
+    function Confirmed(value as dynamic) as boolean
+        if Type(value) <> "Boolean" and Type(value) <> "roBoolean" then return false
+        return value
     end function
 
     function CanDecodeHevc(deviceInfo as object, hevcProfile as string, level as string) as boolean
         ' Lower-case quoted keys: older Roku OS versions ignore other spellings.
         answer = deviceInfo.CanDecodeVideo({ "codec": "hevc", "profile": hevcProfile, "level": level })
-        if answer = invalid or answer.result = invalid then return false
-        return answer.result
+        if Type(answer) <> "roAssociativeArray" then return false
+        return Confirmed(answer.result)
     end function
 end namespace

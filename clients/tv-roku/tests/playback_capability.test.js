@@ -31,6 +31,7 @@ function deviceInfo({ decodes = [], videoMode = '1080p', hdr10 = false }) {
     brsMethods: {
       candecodevideo: (format) => {
         if (decodes === null) return null;
+        if (!Array.isArray(decodes)) return fromJson({ result: decodes });
         return fromJson({ result: decodes.includes(`${format.get('profile')} ${format.get('level')}`) });
       },
       getvideomode: () => (decodes === null ? null : videoMode),
@@ -87,6 +88,11 @@ test('the profile sent holds only what the Roku and its screen support', () => {
     ['HDR device on an SDR screen', { decodes: hevc4k, videoMode: '2160p60' },
       { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'], ...UHD }],
     ['4K decoder on a 1080p screen', { decodes: hevc4k }, { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'] }],
+    ['unclear HDR flag', { decodes: hevc4k, videoMode: '2160p60', hdr10: 'unknown' },
+      { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'], ...UHD }],
+    ['incomplete display mode', { decodes: hevc4k, videoMode: '2160p-unknown' },
+      { video_codecs: ['h264:high@4.2', 'hevc:main10@5.1'] }],
+    ['unclear decoder flag', { decodes: 'unknown', videoMode: '2160p60', hdr10: true }, {}],
     ['failed check', { decodes: null }, {}],
   ];
   for (const [label, answers, extra] of cases) {
@@ -144,20 +150,35 @@ test('a decoding failure releases the session and retries once with H.264 at the
     ['fails to start', { resume: 600, played: null, code: -3, at: 600 }],
     ['direct play fails to start', { resume: 600, played: null, code: -1, at: 600, mode: 'direct' }],
     ['decoding error while playing', { resume: 600, played: 90, code: -5, at: 690 }],
+    ['rewound to the start', { resume: 0, played: 15, rewind: true, code: -5, at: 0, mode: 'direct' }],
+    ['rewound to the HLS offset', { resume: 600, played: 15, rewind: true, code: -5, at: 600 }],
   ];
-  for (const [label, { resume, played, code, at, mode }] of cases) {
+  for (const [label, { resume, played, rewind, code, at, mode }] of cases) {
     const h = player({ resumePositionSecs: resume });
+    const loading = h.field('statusLabel', 'text');
     assert.equal(lastRequest(h).getField('h264Only'), false, label);
     answer(h, 'wide', { mode });
     if (played !== null) {
       h.state('playing');
       h.position(played);
     }
+    if (rewind) {
+      h.video.platformSet('duration', movie.duration_secs - resume);
+      h.state('paused');
+      h.interp.callByName('seekBy', [-15], h.m);
+      h.fireTimer('pauseSeekTimer');
+      assert.equal(h.video.getField('seek'), 0, label);
+      h.position(0);
+      h.state('playing');
+    }
     fail(h, code);
 
     assert.deepEqual(stopped(h), ['wide'], label);
     assert.equal(h.negotiateTasks().length, 1, `${label}: waits for the release`);
-    assert.equal(h.field('statusLabel', 'text'), 'Getting your stream ready...', label);
+    assert.equal(h.field('statusLabel', 'text'), loading, label);
+    h.state('error');
+    h.stopTasks()[0].platformSet('negotiateResult', null);
+    assert.equal(h.negotiateTasks().length, 1, label);
     assert.equal(errorNotices(h), 0, label);
     releaseDone(h);
     assert.equal(lastRequest(h).getField('h264Only'), true, label);
@@ -166,11 +187,30 @@ test('a decoding failure releases the session and retries once with H.264 at the
     answer(h, 'h264', { widened: false });
     fail(h, code);
     assert.equal(h.negotiateTasks().length, 2, `${label}: no second retry`);
-    assert.equal(h.field('statusLabel', 'text'), 'Playback error.', label);
+    assert.notEqual(h.field('statusLabel', 'text'), loading, label);
     assert.equal(errorNotices(h), 1, label);
     assert.deepEqual(stopped(h), ['wide', 'h264'], label);
     assert.deepEqual(h.warnings(), [], label);
   }
+});
+
+test('the same title keeps its fallback across plays in this app session', () => {
+  const h = player();
+  answer(h, 'wide');
+  fail(h, -5);
+  releaseDone(h);
+  answer(h, 'h264', { widened: false });
+  h.state('playing');
+  for (const [entry, expected] of [
+    [{ ...movie, entry_key: 'other', fingerprint: 'other' }, false],
+    [movie, true],
+  ]) {
+    h.interp.callByName('startAnotherVideo', [fromJson(entry)], h.m);
+    assert.equal(lastRequest(h).getField('h264Only'), expected, entry.entry_key);
+    answer(h, entry.entry_key, { widened: !expected });
+    h.state('playing');
+  }
+  assert.equal(lastRequest(player()).getField('h264Only'), false);
 });
 
 test('a network error mid-play is not a decoding failure', () => {

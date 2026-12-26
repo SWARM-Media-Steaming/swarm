@@ -147,12 +147,14 @@ subtitles fail.
 - `Swarm.Capability.Baseline()` (H.264 High 4.2, 1080p, 20 Mbps, SDR) is the minimum.
   `FromDevice()` adds HEVC from `CanDecodeVideo()` (lower-case keys for older Roku OS),
   4K and 60 Mbps only with level 5.x **and** a `2160p`/`4320p` video mode, and HDR only
-  with `main 10` and `GetDisplayProperties().Hdr10`. An unclear answer adds nothing.
+  with `main 10` and a boolean true from `GetDisplayProperties().Hdr10`. Unrecognised
+  video modes keep the baseline size and bitrate.
 - `PlaybackTask` asks once per app launch, off the render thread, and keeps the answer in
   `m.global`. Previews and music send the baseline.
 - With a wider profile, a video that fails to start (or the server answering 5xx), or a
   later `errorCode` -3 or -5, releases the session and retries **once** from the same
-  position with the baseline. That title stays on the baseline until the app closes.
+  position with the baseline. A rewind to zero retries at zero for direct playback
+  and at the session offset for HLS. That title stays on the baseline until the app closes.
 - Not yet verified on hardware: HEVC 1080p and 4K 10-bit, HDR on HDR and SDR screens,
   resume and seek in each, and an older Roku without HEVC.
 

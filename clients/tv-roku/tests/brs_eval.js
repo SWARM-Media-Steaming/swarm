@@ -131,6 +131,7 @@ const NODE_FIELDS = {
     position: 'float',
     duration: 'float',
     seek: 'float',
+    autoplayAfterSeek: 'boolean',
     errorCode: 'integer',
     notificationInterval: 'float',
     enableUI: 'boolean',
@@ -706,6 +707,12 @@ class Interpreter {
 
   builtin(name) {
     switch (name.toLowerCase()) {
+      case 'type':
+        return (value) => {
+          if (typeof value === 'boolean') return 'Boolean';
+          if (typeof value === 'string') return 'String';
+          return typeName(value);
+        };
       case 'int':
         return (x) => {
           if (typeof x !== 'number') throw new BrsRuntimeError(`Type Mismatch: Int(${typeName(x)})`);

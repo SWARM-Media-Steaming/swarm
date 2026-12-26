@@ -739,6 +739,7 @@ impl Library {
             ("extra_relative_path", "TEXT"),
             ("extra_category_path", "TEXT"),
             ("added_at_ms", "INTEGER"),
+            ("hevc_hdr_checked", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             ensure_column(&pool, "library_entries", column, ddl_type).await?;
         }
@@ -1056,6 +1057,16 @@ impl Library {
         &self,
         relative_path: &str,
     ) -> sqlx::Result<Option<KnownEntry>> {
+        let (entry, _) = self.known_entry_for_scan(relative_path).await?;
+        Ok(entry)
+    }
+
+    /// Include the need for a Dolby Vision check in the scanner's existing
+    /// lookup. A legacy false describes only the transfer characteristic.
+    pub(crate) async fn known_entry_for_scan(
+        &self,
+        relative_path: &str,
+    ) -> sqlx::Result<(Option<KnownEntry>, bool)> {
         type Row = (
             i64,
             i64,
@@ -1067,43 +1078,47 @@ impl Library {
             Option<String>,
             i64,
             i64,
+            bool,
         );
         let row: Option<Row> = sqlx::query_as(
             "SELECT size, modified_time, fingerprint, poster_relative_path, \
              season_poster_relative_path, backdrop_relative_path, cover_relative_path, \
-             artist_art_relative_path, kind_overridden, available FROM library_entries \
-             WHERE relative_path = ?",
+             artist_art_relative_path, kind_overridden, available, \
+             hevc_hdr_checked = 0 AND json_extract(video_json, '$.codec') IS 'hevc' \
+             AND json_extract(video_json, '$.hdr') IS NOT 1 \
+             FROM library_entries WHERE relative_path = ?",
         )
         .bind(relative_path)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(
-            |(
-                size,
-                modified_time,
-                fingerprint,
-                poster,
-                season_poster,
-                backdrop,
-                cover,
-                artist,
-                kind_overridden,
-                available,
-            )| {
-                KnownEntry {
-                    size: size.max(0) as u64,
-                    modified_time,
-                    fingerprint,
-                    has_artwork: poster.is_some()
-                        || season_poster.is_some()
-                        || backdrop.is_some()
-                        || cover.is_some()
-                        || artist.is_some(),
-                    kind_overridden: kind_overridden != 0,
-                    available: available != 0,
-                }
-            },
-        ))
+        let Some((
+            size,
+            modified_time,
+            fingerprint,
+            poster,
+            season_poster,
+            backdrop,
+            cover,
+            artist,
+            kind_overridden,
+            available,
+            needs_hdr_check,
+        )) = row else {
+            return Ok((None, false));
+        };
+        let entry = KnownEntry {
+            size: size.max(0) as u64,
+            modified_time,
+            fingerprint,
+            has_artwork: poster.is_some()
+                || season_poster.is_some()
+                || backdrop.is_some()
+                || cover.is_some()
+                || artist.is_some(),
+            kind_overridden: kind_overridden != 0,
+            available: available != 0,
+        };
+        Ok((Some(entry), needs_hdr_check))
     }
 
     pub async fn entry_count_with_prefix(&self, prefix: Option<&str>) -> sqlx::Result<usize> {
@@ -1240,20 +1255,39 @@ impl Library {
     }
 
     pub async fn upsert(&self, record: &EntryRecord) -> sqlx::Result<()> {
+        self.upsert_with_probe_status(record, false).await
+    }
+
+    /// Only a fresh probe can distinguish an SDR result from a legacy
+    /// transfer-only check that missed a Dolby Vision configuration record.
+    pub(crate) async fn upsert_scanned(&self, record: &EntryRecord) -> sqlx::Result<()> {
+        let checked = record
+            .video
+            .as_ref()
+            .is_some_and(|video| video.codec == "hevc" && video.hdr.is_some());
+        self.upsert_with_probe_status(record, checked).await
+    }
+
+    async fn upsert_with_probe_status(
+        &self,
+        record: &EntryRecord,
+        checked: bool,
+    ) -> sqlx::Result<()> {
         sqlx::query(
             r#"
             INSERT INTO library_entries
                 (entry_key, relative_path, kind, title, size, modified_time, fingerprint,
                  artist, album, track_number, show_title, season, episode,
                  duration_secs, video_json, audio_json, year, parent_entry_key, extra_type,
-                 extra_title, extra_relative_path, extra_category_path, added_at_ms)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 extra_title, extra_relative_path, extra_category_path, added_at_ms, hevc_hdr_checked)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(entry_key) DO UPDATE SET
                 relative_path = excluded.relative_path, kind = excluded.kind, title = excluded.title,
                 size = excluded.size, modified_time = excluded.modified_time, fingerprint = excluded.fingerprint,
                 artist = excluded.artist, album = excluded.album, track_number = excluded.track_number,
                 show_title = excluded.show_title, season = excluded.season, episode = excluded.episode,
                 duration_secs = excluded.duration_secs, video_json = excluded.video_json,
+                hevc_hdr_checked = excluded.hevc_hdr_checked,
                 audio_json = excluded.audio_json, year = excluded.year,
                 parent_entry_key = excluded.parent_entry_key, extra_type = excluded.extra_type,
                 extra_title = excluded.extra_title, extra_relative_path = excluded.extra_relative_path,
@@ -1285,6 +1319,7 @@ impl Library {
         .bind(&record.extra_relative_path)
         .bind(&record.extra_category_path)
         .bind(record.added_at_ms)
+        .bind(checked)
         .execute(&self.pool)
         .await?;
         sqlx::query(
@@ -1302,38 +1337,49 @@ impl Library {
         Ok(())
     }
 
-    /// True for HEVC video stored without an HDR answer. Older probes missed
-    /// Dolby Vision profile 5, so the scan asks about such a file once more
-    /// although it has not changed.
-    pub async fn hevc_hdr_unchecked(&self, entry_key: &str) -> sqlx::Result<bool> {
-        let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM library_entries WHERE entry_key = ? \
-             AND json_extract(video_json, '$.codec') = 'hevc' \
-             AND json_extract(video_json, '$.hdr') IS NULL",
-        )
-        .bind(entry_key)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some())
-    }
-
-    pub async fn set_video_hdr(&self, entry_key: &str, hdr: bool) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE library_entries SET video_json = json_set(video_json, '$.hdr', json(?)) \
-             WHERE entry_key = ?",
+    pub(crate) async fn finish_hevc_hdr_check(
+        &self,
+        entry_key: &str,
+        fingerprint: &str,
+        hdr: bool,
+    ) -> sqlx::Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE library_entries SET hevc_hdr_checked = 1, \
+             video_json = json_set(video_json, '$.hdr', json(?)) \
+             WHERE entry_key = ? AND fingerprint = ? AND hevc_hdr_checked = 0 \
+             AND json_extract(video_json, '$.hdr') IS NOT ?",
         )
         .bind(if hdr { "true" } else { "false" })
         .bind(entry_key)
-        .execute(&self.pool)
+        .bind(fingerprint)
+        .bind(hdr)
+        .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO library_changes (entry_key, operation) VALUES (?, 'upsert') \
-             ON CONFLICT(entry_key) DO UPDATE SET operation = 'upsert'",
-        )
-        .bind(entry_key)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let changed = updated.rows_affected() != 0;
+        if changed {
+            sqlx::query(
+                "INSERT INTO library_changes (entry_key, operation) VALUES (?, 'upsert') \
+                 ON CONFLICT(entry_key) DO UPDATE SET operation = 'upsert'",
+            )
+            .bind(entry_key)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            // Record the successful check without publishing an unchanged video.
+            sqlx::query(
+                "UPDATE library_entries SET hevc_hdr_checked = 1 \
+                 WHERE entry_key = ? AND fingerprint = ? AND hevc_hdr_checked = 0 \
+                 AND json_extract(video_json, '$.hdr') IS ?",
+            )
+            .bind(entry_key)
+            .bind(fingerprint)
+            .bind(hdr)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     /// Refresh path-derived movie-extra metadata even when the media bytes,

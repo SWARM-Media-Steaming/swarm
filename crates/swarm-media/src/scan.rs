@@ -558,7 +558,7 @@ async fn scan_roots_scoped_inner(
                     report.validation_issues.push(issue);
                 }
             }
-            let known = library.known_entry_by_path(&relative).await?;
+            let (known, needs_hdr_check) = library.known_entry_for_scan(&relative).await?;
             let mut extra_metadata = classified
                 .as_ref()
                 .filter(|entry| {
@@ -645,12 +645,18 @@ async fn scan_roots_scoped_inner(
                         } else {
                             false
                         };
-                        let key = entry_key::entry_key(&relative);
-                        if library.hevc_hdr_unchecked(&key).await? {
+                        if needs_hdr_check {
                             let video = probe::probe(&absolute).await.and_then(|media| media.video);
-                            if let Some(hdr) = video.and_then(|video| video.hdr) {
-                                library.set_video_hdr(&key, hdr).await?;
-                                metadata_changed |= hdr;
+                            check_cancelled(cancel.as_deref())?;
+                            if let Some(hdr) = video.filter(|v| v.codec == "hevc").and_then(|v| v.hdr)
+                            {
+                                metadata_changed |= library
+                                    .finish_hevc_hdr_check(
+                                        &entry_key::entry_key(&relative),
+                                        &known_entry.fingerprint,
+                                        hdr,
+                                    )
+                                    .await?;
                             }
                         }
                         if known_entry.available {
@@ -778,7 +784,7 @@ async fn scan_roots_scoped_inner(
                     record.episode = existing.episode;
                 }
             }
-            library.upsert(&record).await?;
+            library.upsert_scanned(&record).await?;
             if known.as_ref().is_some_and(|entry| entry.available) {
                 library.mark_scrape_stale(&record.entry_key).await?;
             }

@@ -7,6 +7,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.attributes.Attribute
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
@@ -26,10 +27,10 @@ import org.gradle.api.tasks.TaskAction
 /** Writes the assets `credits/open-source.txt` and `credits/demo-credits.txt`. */
 @CacheableTask
 abstract class CreditsTask : DefaultTask() {
-    /** "group:name:version" of each library, in the order of [artifacts]. */
+    /** Each library's [Library.coordinate], in the order of [artifacts]. */
     @get:Input abstract val coordinates: ListProperty<String>
     @get:Classpath abstract val artifacts: ConfigurableFileCollection
-    /** Each library's POM and its parents, by coordinate. */
+    /** Each library's POM and its parents, by coordinate. A library added as a file has none. */
     @get:Input abstract val poms: MapProperty<String, String>
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val demoContent: RegularFileProperty
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val gplText: RegularFileProperty
@@ -43,7 +44,7 @@ abstract class CreditsTask : DefaultTask() {
             var next: String? = coordinate
             var licences = emptyList<app.swarm.tv.credits.DeclaredLicence>()
             while (next != null && licences.isEmpty()) {
-                val (found, parent) = readPom(poms.getValue(next).toByteArray())
+                val (found, parent) = poms[next]?.let { readPom(it.toByteArray()) } ?: break
                 licences = found
                 next = parent
             }
@@ -79,18 +80,15 @@ fun CreditsTask.readFrom(project: Project, classpath: Configuration) {
     val libraries = classpath.incoming.artifactView {
         attributes.attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar")
         // Our own modules are not third-party software; what they pull in still is.
-        componentFilter { it is ModuleComponentIdentifier }
+        componentFilter { it !is ProjectComponentIdentifier }
     }.artifacts
     artifacts.from(libraries.artifactFiles)
-    val found = libraries.resolvedArtifacts.map { results ->
-        results.map { result ->
-            val id = result.id.componentIdentifier as ModuleComponentIdentifier
-            "${id.group}:${id.module}:${id.version}"
-        }
-    }
-    coordinates.set(found)
-    poms.set(found.map { all -> project.pomsFor(all) })
+    val found = libraries.resolvedArtifacts.map { results -> results.map { it.id.componentIdentifier } }
+    coordinates.set(found.map { ids -> ids.map { (it as? ModuleComponentIdentifier)?.coordinate ?: it.displayName } })
+    poms.set(found.map { ids -> project.pomsFor(ids.filterIsInstance<ModuleComponentIdentifier>().map { it.coordinate }) })
 }
+
+private val ModuleComponentIdentifier.coordinate get() = "$group:$module:$version"
 
 private fun Project.pomsFor(coordinates: List<String>): Map<String, String> {
     val poms = sortedMapOf<String, String>()

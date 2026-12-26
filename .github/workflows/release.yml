@@ -75,6 +75,8 @@ jobs:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+      - name: Check that a library with no known licence stops the build
+        run: node --test ../../scripts/ci/open-source-credits.test.mjs
 
   # The phone and tablet app. Built and tested here, but not published: that
   # happens by hand on Google Play.

@@ -1,6 +1,7 @@
 package app.swarm.tv.app
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
@@ -38,6 +39,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Duration
 
@@ -108,7 +111,11 @@ class PlaybackSessionTest {
                 }
                 PublishPlaybackSession(
                     player,
-                    NowPlaying("Sneaky Snitch", "Kevin MacLeod", "Sampler", artworkUrl = null),
+                    // Started part-way: the stream holds only the rest of the song.
+                    NowPlaying(
+                        "Sneaky Snitch", "Kevin MacLeod", "Sampler", artworkUrl = null,
+                        positionOffsetMs = 200_000L, durationMs = 260_000L,
+                    ),
                     presses.controls,
                 )
             }
@@ -118,6 +125,7 @@ class PlaybackSessionTest {
 
         assertEquals("Sneaky Snitch", controller.mediaMetadata.title)
         assertEquals("Kevin MacLeod", controller.mediaMetadata.artist)
+        assertEquals("place in the whole song", 200_000L to 260_000L, controller.currentPosition to controller.duration)
         val item = checkNotNull(controller.currentMediaItem)
         assertNull(item.localConfiguration)
         assertNull(item.requestMetadata.mediaUri)
@@ -141,6 +149,35 @@ class PlaybackSessionTest {
         compose.waitForIdle()
         assertNull("player closed", PlaybackSession.current)
         compose.runOnUiThread { player.release() }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // really decodes the pictures
+    fun `a cover is published, and one that would unpack to a huge picture is shrunk`() {
+        var now = NowPlaying("Song", null, null, artworkUrl = null)
+        lateinit var player: ExoPlayer
+        lateinit var session: PlaybackSession
+        compose.runOnUiThread {
+            player = ExoPlayer.Builder(application).build()
+            player.setMediaItem(MediaItem.fromUri("http://127.0.0.1:1/song"))
+            session = PlaybackSession(application, player, { now }, { Presses().controls })
+            session.inFront = true
+        }
+        val controller = controller()
+
+        mapOf("ordinary" to 320, "huge" to 2_000).forEach { (label, side) ->
+            val file = ByteArrayOutputStream().also {
+                Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565).compress(Bitmap.CompressFormat.PNG, 100, it)
+            }.toByteArray()
+            now = now.copy(artworkUrl = label)
+            compose.runOnUiThread { session.showCover(label, file) }
+            await("$label: never published") { controller.mediaMetadata.artworkData?.contentEquals(file) == true }
+
+            // What the session itself unpacks the cover with, for the system.
+            val shown = PlaybackSession.current!!.bitmapLoader.loadBitmapFromMetadata(controller.mediaMetadata)!!.get()
+            assertTrue("$label: ${shown.width}x${shown.height}", shown.width in 200..512 && shown.height == shown.width)
+        }
+        compose.runOnUiThread { controller.release(); session.close(); player.release() }
     }
 
     @Test

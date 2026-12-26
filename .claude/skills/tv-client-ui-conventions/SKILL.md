@@ -387,7 +387,8 @@ Every video and song player is published with `PublishPlaybackSession`
 `PlaybackControls` the remote uses, so a voice command and a button press run
 one path. The session never carries an address (title, artist and cover bytes
 only), and is released when playback ends, the app loses the front or the player
-closes. While music is in the mini player, `MiniPlayerKeys` takes the media
+closes. Covers are shrunk while decoding (`coverLoader`): a small file can
+unpack to hundreds of megabytes. While music is in the mini player, `MiniPlayerKeys` takes the media
 keys in `MainActivity.dispatchKeyEvent`; a full player screen reads them itself
 and must consume them, or the system passes them to the session a second time.
 Music's actions come from `musicControls`: call those, not the player, because a
@@ -400,7 +401,8 @@ The open-source list and demo credits are generated at build time by
 `buildSrc` (`CreditsTask`) from the variant's runtime classpath and
 `deploy/demo/content.yaml`. Never edit a list by hand. A new dependency with an
 unrecognised licence fails the build: add its text under `licenses/` and teach
-`Credits.kt` the licence. An MIT library also needs its copyright notice in
+`Credits.kt` the licence. A jar added as a file names no licence, so it always
+fails: take the library from a repository. An MIT library also needs its copyright notice in
 `licenses/notices/<group>_<name>.txt`.
 
 ## Side-loaded subtitles

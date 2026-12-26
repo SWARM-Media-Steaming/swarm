@@ -12,7 +12,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 data class DeclaredLicence(val name: String, val url: String)
 
 data class Library(
-    /** "group:name:version". */
+    /** "group:name:version", or the file's name for one added as a file. */
     val coordinate: String,
     val licences: List<DeclaredLicence>,
     /** Licence and notice files found inside the library itself. */
@@ -74,21 +74,22 @@ fun openSourceCredits(
     val problems = mutableListOf<String>()
     val used = sortedSetOf("GPL-3.0")
     val entries = libraries.sortedBy { it.coordinate }.map { library ->
-        val (group, name, version) = library.coordinate.split(':')
+        val name = library.coordinate.substringBeforeLast(':')
+        val noticeFile = name.replace(':', '_')
         val known = library.licences.firstNotNullOfOrNull(::recognise)
-        val notice = notices["${group}_$name"]
+        val notice = notices[noticeFile]
         if (known == null) {
             val declared = library.licences.joinToString { "${it.name} ${it.url}".trim() }.ifEmpty { "none declared" }
             problems += "${library.coordinate}: no known licence ($declared)"
         } else if (known.needsOwnNotice && notice == null) {
-            problems += "${library.coordinate}: ${known.id} needs its copyright notice in licenses/notices/${group}_$name.txt"
+            problems += "${library.coordinate}: ${known.id} needs its copyright notice in licenses/notices/$noticeFile.txt"
         } else {
             used += known.id
         }
         // A notice can put part of a library under another licence.
         if (library.packagedNotices.any { "Mozilla Public License, v. 2.0" in it }) used += KnownLicence.MPL_2.id
         buildString {
-            appendLine("$group:$name $version")
+            appendLine("$name ${library.coordinate.substringAfterLast(':')}")
             append(known?.title.orEmpty())
             (listOfNotNull(notice) + library.packagedNotices).distinct().forEach { append("\n\n").append(it.trim()) }
         }

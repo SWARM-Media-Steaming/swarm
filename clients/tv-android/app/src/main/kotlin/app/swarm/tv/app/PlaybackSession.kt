@@ -21,7 +21,10 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.source.ForwardingTimeline
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.MediaSession
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -46,6 +49,9 @@ internal data class NowPlaying(
 )
 
 private const val MAX_COVER_BYTES = 512 * 1024
+
+/** A few kilobytes can unpack to hundreds of megabytes, so the picture has its own limit. */
+private const val MAX_COVER_SIDE = 512
 
 /**
  * Registers [player] with the system while it plays, which is how voice commands
@@ -128,7 +134,10 @@ internal class PlaybackSession(
             // One at a time: a screen handing over to the next may overlap.
             current?.release()
             // Ids must be unique among sessions not yet released.
-            session = MediaSession.Builder(context, published).setId("swarm-${nextId.incrementAndGet()}").build()
+            session = MediaSession.Builder(context, published)
+                .setId("swarm-${nextId.incrementAndGet()}")
+                .setBitmapLoader(coverLoader(context))
+                .build()
                 .also { current = it }
         } else if (!wanted) {
             session?.let {
@@ -236,7 +245,8 @@ private class Published(
     private class Public(
         timeline: Timeline,
         private val metadata: MediaMetadata,
-        private val durationMs: Long?,
+        // Not "durationMs": below, that name is the window's own.
+        private val realDurationMs: Long?,
     ) : ForwardingTimeline(timeline) {
         override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
             super.getWindow(windowIndex, window, defaultPositionProjectionUs).apply {
@@ -244,10 +254,20 @@ private class Published(
                     .setMediaMetadata(metadata).build()
                 // An HLS manifest names its own address as well.
                 manifest = null
-                durationMs?.let { durationUs = it * 1000L }
+                realDurationMs?.let { durationUs = it * 1000L }
             }
     }
 }
+
+/** Shrinks a cover while decoding it. The session's own loader unpacks it at full size. */
+private fun coverLoader(context: Context) = CacheBitmapLoader(
+    DataSourceBitmapLoader(
+        checkNotNull(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get()),
+        DefaultDataSource.Factory(context),
+        /* options = */ null,
+        MAX_COVER_SIDE,
+    ),
+)
 
 private fun InputStream.readAtMost(limit: Int): ByteArray? {
     val kept = ByteArrayOutputStream()

@@ -5317,6 +5317,43 @@
         "servers": []
       },
       "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/security/issue_778_saved_catalog.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-778-forged-catalog-does-not-persist",
+      "name": "Adversarial security: issue #778 one forged catalog does not keep crashing the Roku library",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_778_saved_catalog.test.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/FamilyMode.bs",
+          "clients/tv-roku/src/source/CatalogStore.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs",
+          "clients/tv-roku/src/source/QuickAccess.bs",
+          "clients/tv-roku/src/source/Registry.bs",
+          "clients/tv-roku/src/components/tasks/CatalogTask.bs",
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ]
 }

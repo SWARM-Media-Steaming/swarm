@@ -204,10 +204,12 @@ class VideoPlayer(
 
     private fun save() {
         val now = state.value ?: return
-        val durationMs = now.durationMs ?: return
         if (now.session == null || now.positionMs <= 0) return
+        // A finished video of unknown length is already saved as watched. Saving again would undo that.
+        if (now.durationMs == null && ended) return
         savedAtMs = now.positionMs
-        library.savePosition(now.entry, now.positionMs / 1_000.0, durationMs / 1_000.0)
+        // A length of zero means unknown: the place is kept, and nothing counts as watched by fraction.
+        library.savePosition(now.entry, now.positionMs / 1_000.0, (now.durationMs ?: 0) / 1_000.0)
     }
 
     private fun describe(session: Session) = PlayerItem(

@@ -32,8 +32,9 @@ unset. The desktop server's Roku HTTP media port defaults to 8546.
 
 ## Test without a Roku
 
-`npm test` in `clients/tv-roku` builds the app and runs the Back and
-forget-server logic in a headless BrightScript runner.
+`npm test` in `clients/tv-roku` builds the app and runs the navigation,
+player, capability profile and H.264 fallback logic in a headless
+BrightScript runner.
 
 ## Test on Backyard 55
 

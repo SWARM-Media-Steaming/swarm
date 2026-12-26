@@ -3,11 +3,9 @@
 ' baseline, never subtract; `containers` must include "hls" or the server
 ' returns 503 Unsupported.
 '
-' v1 simplification (documented, not silent): always the baseline, no real
-' roDeviceInfo.CanDecodeVideo()/display-mode probe yet. This is safe by
-' construction -- under-advertising capability only ever costs the server
-' an unnecessary transcode, it can never cause a played-but-undecodable
-' stream. See platform-notes/roku.md.
+' Baseline() is the minimum every Roku plays. FromDevice() adds only what
+' this Roku says it can decode on the connected display: a check that fails
+' or is unclear leaves that ability out. See platform-notes/roku.md.
 namespace Swarm.Capability
     function Baseline() as object
         return {
@@ -19,5 +17,71 @@ namespace Swarm.Capability
             max_bitrate: 20000000
             hdr: false
         }
+    end function
+
+    ' deviceInfo is an roDeviceInfo. CanDecodeVideo() is slow enough that
+    ' this belongs on a Task thread, never the render thread.
+    function FromDevice(deviceInfo as object) as object
+        profile = Baseline()
+        if deviceInfo = invalid then return profile
+
+        ' HEVC level 5.x is 4K; 4.1 is 1080p.
+        level = ""
+        for each candidate in ["5.1", "5.0", "4.1"]
+            if CanDecodeHevc(deviceInfo, "main", candidate)
+                level = candidate
+                exit for
+            end if
+        end for
+        if level = "" then return profile
+
+        ' The server reads only the first token for a codec, so send one:
+        ' a main10 decoder plays main too.
+        tenBit = CanDecodeHevc(deviceInfo, "main 10", level)
+        hevcProfile = "main"
+        if tenBit then hevcProfile = "main10"
+        profile.video_codecs.Push("hevc:" + hevcProfile + "@" + level)
+
+        if level <> "4.1" and IsUhdMode(deviceInfo.GetVideoMode())
+            profile.max_width = 3840
+            profile.max_height = 2160
+            profile.max_bitrate = 60000000
+        end if
+
+        display = deviceInfo.GetDisplayProperties()
+        if tenBit and Type(display) = "roAssociativeArray"
+            profile.hdr = Confirmed(display.Hdr10)
+        end if
+        return profile
+    end function
+
+    ' Only accept complete video modes: a size and frame rate, then an
+    ' optional bit depth or Dolby Vision output ("2160p24", "2160p60b10",
+    ' "2160p60Dv"). A prefix alone can also match an incomplete or
+    ' unrecognised output mode.
+    function IsUhdMode(mode as dynamic) as boolean
+        if Type(mode) <> "String" and Type(mode) <> "roString" then return false
+        mode = LCase(mode)
+        size = Left(mode, 5)
+        if size <> "2160p" and size <> "4320p" then return false
+        if mode = size then return true
+        for each frameRate in ["24", "25", "30", "50", "60"]
+            for each output in ["", "b10", "b12", "dv"]
+                if mode = size + frameRate + output then return true
+            end for
+        end for
+        return false
+    end function
+
+    function Confirmed(value as dynamic) as boolean
+        if Type(value) <> "Boolean" and Type(value) <> "roBoolean" then return false
+        return value
+    end function
+
+    function CanDecodeHevc(deviceInfo as object, hevcProfile as string, level as string) as boolean
+        ' Lower-case quoted keys: older Roku OS versions ignore other spellings.
+        answer = deviceInfo.CanDecodeVideo({ "codec": "hevc", "profile": hevcProfile, "level": level })
+        if Type(answer) <> "roAssociativeArray" then return false
+        return Confirmed(answer.result)
     end function
 end namespace

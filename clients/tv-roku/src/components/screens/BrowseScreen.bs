@@ -87,20 +87,13 @@ sub maybePopulate()
 end sub
 
 sub saveBrowsePosition()
-    zone = m.focusZone
-    index = m.itemIndex
-    ' Search results that have not arrived yet still hold the viewer's place.
-    if m.pending <> invalid and m.pending.zone <> invalid
-        zone = m.pending.zone
-        index = m.pending.itemIndex
-    end if
     m.appState.screenData = { restoreBrowse: {
         tab: m.tab
         searchQuery: m.searchQuery
-        focusZone: zone
+        focusZone: m.focusZone
         topIndex: m.topIndex
         genreIndex: m.genreIndex
-        itemIndex: index
+        itemIndex: m.itemIndex
     } }
 end sub
 
@@ -997,8 +990,16 @@ function onKeyEvent(key as string, press as boolean) as boolean
     ' While a search is out there is nothing below the top bar yet, so Down
     ' must not leave the page.
     if m.searchTask <> invalid and key = "down" then return true
+    ' A place held for results still on their way is below the top bar, so Back
+    ' from it goes up to Search, as it does once the results are drawn.
+    backFromResult = key = "back" and m.searchTask <> invalid and m.pending <> invalid
     ' The viewer has moved on; do not pull them back when results arrive.
     m.pending = invalid
+    if backFromResult
+        m.topIndex = 0
+        applyFocus()
+        return true
+    end if
     if key = "up"
         moveZone(-1)
         return true

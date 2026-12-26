@@ -534,23 +534,29 @@ test("shelves hold the same titles in the same order for each tab, its genres an
     assert.deepStrictEqual(result.cleared, result.music);
 });
 
-test("a key press changes at most two tiles, and returning to a tab builds none", () => {
+test("a key press writes focus to at most two tiles, and returning to a tab builds none", () => {
     const result = run(SCREEN, `
     ${prepared}
     mount(bundle, {})
     result.most = 0
     keys = ["down", "down", "right", "right", "right", "right", "right", "right", "right", "down", "right", "down", "down", "left", "up", "back"]
     for each key in ["down", "down", "right", "right", "right", "right", "right", "right", "right", "down", "right", "down", "down", "left", "up"]
+        ' Mark every tile: writing the same value again still loses the mark.
         before = []
         for each tile in m.tiles
             before.Push(tile.isFocused)
+            tile.isFocused = "unwritten"
         end for
         press([key])
-        changed = 0
+        written = 0
         for i = 0 to before.Count() - 1
-            if m.tiles[i].isFocused <> before[i] then changed = changed + 1
+            if type(m.tiles[i].isFocused) = "String" or type(m.tiles[i].isFocused) = "roString"
+                m.tiles[i].isFocused = before[i]
+            else
+                written = written + 1
+            end if
         end for
-        if changed > result.most then result.most = changed
+        if written > result.most then result.most = written
     end for
     ' Leave Recently Added scrolled to the right, then go to Shows and back.
     press(["back", "down", "down"])
@@ -570,6 +576,34 @@ test("a key press changes at most two tiles, and returning to a tab builds none"
     end for
     result.focusedontopbar = focused`, MOUNT);
     assert.deepStrictEqual(result, { most: 2, built: 0, restored: [true, true, true], focusedontopbar: 0 });
+});
+
+test("Back from a search result goes up to Search, also before the results are redrawn", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.seen = []
+    for each change in ["shown", "returned", "updated"]
+        mount(bundle, {})
+        runSearch("d0")
+        answerSearch(m.searchTask)
+        press(["down", "right"])
+        if change = "returned"
+            press(["OK"])
+            mount(bundle, m.top.appState.screenData)
+        else if change = "updated"
+            useCatalogBundle(bundle, focusSpot())
+        end if
+        m.top.appState.notified = invalid
+        m.top.appState.left = false
+        m.top.appState.callFunc = sub(name, params)
+            if name = "popScreen" then m.left = true
+        end sub
+        press(["back"])
+        if m.searchTask <> invalid then answerSearch(m.searchTask)
+        result.seen.Push([change, m.top.appState.left, m.focusZone, m.topIndex])
+    end for`, MOUNT);
+    assert.deepStrictEqual(result.seen, ["shown", "returned", "updated"].map((change) => [change, false, "topbar", 0]));
 });
 
 test("watching something updates Continue Watching on the way back", () => {

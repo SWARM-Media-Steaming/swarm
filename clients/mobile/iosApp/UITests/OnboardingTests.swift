@@ -25,12 +25,14 @@ final class OnboardingTests: XCTestCase {
         element(app, "Play").tap()
         // The actual player clock has advanced, not just the loading screen. It
         // shows any one second only briefly, and the controls hide themselves,
-        // so take any time short of the video's length (0:30) and ask again.
+        // so take any time short of the video's length and ask again. The length
+        // is on screen while loading too, so it must be the 0:30 left out here:
+        // any other would pass for elapsed time.
         let clock = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0:(0[1-9]|[12][0-9])")).firstMatch
         let deadline = Date().addingTimeInterval(20)
         var advanced = false
         while !advanced && Date() < deadline {
-            advanced = clock.waitForExistence(timeout: 1)
+            advanced = clock.waitForExistence(timeout: 1) && app.staticTexts["0:30"].exists
             if !advanced && !app.buttons["Back"].exists {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
             }

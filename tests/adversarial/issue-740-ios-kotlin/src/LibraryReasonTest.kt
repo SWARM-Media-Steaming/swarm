@@ -10,10 +10,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import platform.UIKit.UIView
+import platform.posix.usleep
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -71,12 +69,13 @@ class LibraryReasonTest {
             model.saved.homeServers.value = listOf(LanServer("home", "Studio", "192.0.2.10", 8543, 8544, "b".repeat(64)))
             model.refresh()
             var shown: String? = null
-            // Loading hops through a real background thread, so give it real time.
+            // Loading hops through a real background thread, so give it real time. Block this
+            // thread rather than suspend: an idle test clock jumps ahead to the app's timeouts.
             for (attempt in 1..500) {
                 runCurrent()
                 shown = model.servers.rows.value.singleOrNull()?.problem
                 if (shown != null) break
-                withContext(Dispatchers.Default) { delay(10) }
+                usleep(10_000u)
             }
             val expected = connectionFailureMessage(reason, "Studio")
             if (shown != expected) wrong += "$code: expected <$expected> but the user reads <$shown>"

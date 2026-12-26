@@ -166,6 +166,43 @@ namespace Swarm.Registry
         return best
     end function
 
+    ' GetWatchState for a screen that looks up many entries: the history is
+    ' read and parsed once here, then FindWatchState applies the same rules
+    ' to this copy. The copy does not follow later saves.
+    function WatchLookup() as object
+        entries = WatchSnapshot()
+        return { entries: entries, byEpisode: IndexByEpisode(entries) }
+    end function
+
+    ' The most recently updated entry for each show/season/episode identity.
+    function IndexByEpisode(entries as object) as object
+        byEpisode = {}
+        for each fingerprint in entries
+            state = entries[fingerprint]
+            if state.showTitle <> invalid and state.season <> invalid and state.episode <> invalid
+                key = EpisodeIdentityKey(state.showTitle, state.season, state.episode)
+                previous = byEpisode[key]
+                if previous = invalid or state.updatedAt > previous.updatedAt then byEpisode[key] = state
+            end if
+        end for
+        return byEpisode
+    end function
+
+    ' showTitle must already be normalized (lowercase, trimmed).
+    function EpisodeIdentityKey(showTitle as string, season as integer, episode as integer) as string
+        return showTitle + "/" + season.ToStr() + "/" + episode.ToStr()
+    end function
+
+    function FindWatchState(lookup as object, fingerprint as string, showTitle = invalid as dynamic, season = invalid as dynamic, episode = invalid as dynamic) as dynamic
+        if lookup.entries.DoesExist(fingerprint)
+            return lookup.entries[fingerprint]
+        end if
+        if showTitle = invalid or season = invalid or episode = invalid
+            return invalid
+        end if
+        return lookup.byEpisode[EpisodeIdentityKey(LCase(showTitle.Trim()), season, episode)]
+    end function
+
     function MatchesEpisodeIdentity(entry as object, showTitle as string, season as integer, episode as integer) as boolean
         if entry.showTitle = invalid or entry.season = invalid or entry.episode = invalid
             return false

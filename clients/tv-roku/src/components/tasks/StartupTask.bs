@@ -60,9 +60,7 @@ sub doRun()
     response = Swarm.Http.Get(connection.baseUrl + "/catalog/thumbprint", token)
     if response.ok
         ' The library checks its saved catalog against this.
-        if response.json <> invalid and response.json.thumbprint <> invalid
-            appState.catalogThumbprint = response.json.thumbprint
-        end if
+        appState.catalogThumbprint = Swarm.CatalogStore.ThumbprintOf(response.json)
         appState.callFunc("pushScreen", { screen: "catalog", data: {} })
     else
         appState.callFunc("pushScreen", { screen: "dashboard", data: { unreachable: true } })

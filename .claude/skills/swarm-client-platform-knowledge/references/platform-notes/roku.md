@@ -53,13 +53,20 @@ fingerprint and Kid Mode rules match; bump `FormatVersion` whenever the trimmed 
 grouping or layout change. `CatalogTask` sends it first (`savedResult`), then downloads
 only if the thumbprint differs. Forgetting the server or a lapsed demo deletes it.
 
+- LAN answers are plain HTTP and can be forged, and screens read entry fields unchecked: a
+  value of the wrong type crashes the app, at every launch once it is saved. `Prepare` drops
+  such values and entries. A new trimmed field needs its type in `entryFields`.
+- A catalog that needed that is shown but never saved, because its thumbprint may be the
+  real one and the gap would then look up to date. `Load` checks the fields again.
+- When the thumbprint changed but the manifest gets no answer, the page shows the usual
+  unreachable message. The saved copy stays on screen only if the server did answer.
 - Ask for gzip with `roUrlTransfer.EnableEncodings(true)`; it only unpacks a response
   labelled `Content-Encoding: gzip`.
 - `AppState.catalogTask` keeps one load in flight across screen remounts, and
   `catalogUnverified` makes the next mount check a saved copy that was never confirmed.
 - An update rebuilds the page and restores focus by title, not by position.
-- Not yet measured on a Roku: load time and peak memory at 13,000 entries, when the old
-  and new catalogs are briefly both in memory.
+- Not yet measured on a Roku: load time (including the field check) and peak memory at
+  13,000 entries, when the old and new catalogs are briefly both in memory.
 
 ### Artwork: `Poster` can't send an `Authorization` header
 

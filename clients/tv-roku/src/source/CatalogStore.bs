@@ -18,31 +18,115 @@ namespace Swarm.CatalogStore
         return FormatJson({ kinds: family.kinds, genres: family.genres, movie: family.movie, tv: family.tv })
     end function
 
+    ' Whether an answer to /catalog/manifest is one at all.
+    function IsManifest(json as dynamic) as boolean
+        if not isMap(json) then return false
+        return isList(json.entries)
+    end function
+
+    ' The thumbprint in a server's answer, or "" without a usable one.
+    function ThumbprintOf(json as dynamic) as string
+        if not isMap(json) then return ""
+        if not isText(json.thumbprint) then return ""
+        return json.thumbprint
+    end function
+
     ' Fields the Roku client actually reads, audited across CatalogGrouping,
-    ' Catalog/MovieDetail/Player screens, Artwork, and Registry watch state.
+    ' Catalog/MovieDetail/Player screens, Artwork, and Registry watch state,
+    ' with the interface each value must have ("ifInt" is any number).
     ' A real library is 10k+ entries; transferring every server field for
     ' every entry (plus the grouping copies downstream) blew Roku's channel
     ' memory limit and the OS killed the app (EXIT_CHANNEL_MEM_LIMIT_FG,
     ' verified on hardware 2026-12-02).
-    function TrimEntry(e as object) as object
+    function entryFields() as object
+        fields = {}
+        for each key in ["kind", "title", "scraped_title", "entry_key", "fingerprint", "extra_type", "extra_title", "parent_entry_key", "show_title", "episode_title", "artist", "album", "artwork_etag", "relative_path", "overview", "rating"]
+            fields[key] = "ifString"
+        end for
+        for each key in ["year", "community_rating", "season", "episode", "track_number", "duration_secs", "added_at_ms", "video_height"]
+            fields[key] = "ifInt"
+        end for
+        for each key in ["genres", "cast", "skip_segments"]
+            fields[key] = "ifArray"
+        end for
+        return fields
+    end function
+
+    function trimEntry(e as object, fields as object) as object
         t = {}
-        for each key in ["kind", "title", "scraped_title", "year", "genres", "community_rating", "entry_key", "fingerprint", "extra_type", "extra_title", "parent_entry_key", "show_title", "season", "episode", "episode_title", "artist", "album", "track_number", "artwork_etag", "relative_path", "duration_secs", "skip_segments", "added_at_ms", "overview", "cast", "rating"]
+        for each key in fields
             if e.DoesExist(key)
                 t[key] = e[key]
             end if
         end for
-        if e.video <> invalid then t.video_height = e.video.height
+        if isMap(e.video) then t.video_height = e.video.height
         return t
     end function
 
-    ' Applies Kid Mode, trims, groups and sorts. Empties rawEntries so the
-    ' untrimmed parse tree is released before the result is transferred.
+    ' The screens use these fields unchecked, and a value of the wrong type
+    ' there crashes the app. Deletes each such value and returns false if
+    ' there was one. LAN answers are plain HTTP, so anyone there can forge one.
+    function dropWrongTypes(e as object, fields as object) as boolean
+        intact = true
+        for each key in fields
+            value = e[key]
+            if value <> invalid
+                if GetInterface(value, fields[key]) = invalid
+                    fits = fields[key] = "ifInt" and isNumber(value)
+                else
+                    fits = fields[key] <> "ifArray" or isListOf(key, value)
+                end if
+                if not fits
+                    e.Delete(key)
+                    intact = false
+                end if
+            end if
+        end for
+        return intact
+    end function
+
+    ' Whether every item of an entry's genres, cast or skip_segments is usable.
+    function isListOf(key as string, items as object) as boolean
+        for each item in items
+            if key = "genres"
+                if not isText(item) then return false
+            else if key = "cast"
+                if isMap(item)
+                    if item.name <> invalid and not isText(item.name) then return false
+                else if not isText(item)
+                    return false
+                end if
+            else
+                if not isMap(item) then return false
+                if not isText(item.kind) then return false
+                if item.start_ms <> invalid and not isNumber(item.start_ms) then return false
+                if item.end_ms <> invalid and not isNumber(item.end_ms) then return false
+            end if
+        end for
+        return true
+    end function
+
+    ' Whether an entry still has the fields every server sends and every screen
+    ' needs, once dropWrongTypes has been through it.
+    function isComplete(e as object) as boolean
+        return e.kind <> invalid and e.title <> invalid and e.entry_key <> invalid and e.fingerprint <> invalid
+    end function
+
+    ' Checks, applies Kid Mode, trims, groups and sorts. Empties rawEntries so
+    ' the untrimmed parse tree is released before the result is transferred.
     ' catalog_index lets the saved copy refer to an entry or group by position.
+    ' intact is false when something unusable was left out.
     function Prepare(rawEntries as object, family as dynamic) as object
         kept = []
+        intact = true
+        fields = entryFields()
         for each e in rawEntries
-            if Swarm.FamilyMode.Allows(e, family)
-                t = TrimEntry(e)
+            t = {}
+            if isMap(e) then t = trimEntry(e, fields)
+            if not dropWrongTypes(t, fields) then intact = false
+            if not isComplete(t)
+                intact = false
+            else if Swarm.FamilyMode.Allows(t, family)
                 t.catalog_index = kept.Count()
                 kept.Push(t)
             end if
@@ -51,6 +135,7 @@ namespace Swarm.CatalogStore
         showGroups = indexGroups(Swarm.CatalogGrouping.Shows(kept))
         artistGroups = indexGroups(Swarm.CatalogGrouping.Artists(kept))
         return {
+            intact: intact
             entries: kept
             moviesTop: Swarm.CatalogGrouping.TopRatedMovies(kept, 21)
             showGroups: showGroups
@@ -72,8 +157,11 @@ namespace Swarm.CatalogStore
     end function
 
     ' Writes the copy for this server, unless the viewer has since forgotten it.
-    ' Each entry is stored once; the views hold positions.
+    ' Each entry is stored once; the views hold positions. A catalog with
+    ' something left out is never kept: its thumbprint may be the real one, and
+    ' the gap would then look up to date at every launch.
     sub Save(bundle as object, path = SavedPath as string)
+        if not bundle.intact or bundle.thumbprint = "" then return
         if bundle.server = "" or not isSavedServer(bundle.server) then return
         document = {
             format: FormatVersion
@@ -103,16 +191,23 @@ namespace Swarm.CatalogStore
         saved = ParseJson(text)
         text = ""
         if not isMap(saved) then return invalid
-        if not isNumber(saved.format) then return invalid
+        if not isInteger(saved.format) then return invalid
         if saved.format <> FormatVersion then return invalid
         if not isText(saved.server) or not isText(saved.family) or not isText(saved.thumbprint) then return invalid
         if saved.server <> server or saved.family <> family or saved.thumbprint = "" then return invalid
         if not isList(saved.entries) then return invalid
+        fields = entryFields()
+        ' Checked before saving, slow to go through, and not used by the
+        ' library page, where a crash would come back at every launch.
+        fields.Delete("cast")
+        fields.Delete("skip_segments")
         for each e in saved.entries
             if not isMap(e) then return invalid
+            if not dropWrongTypes(e, fields) or not isComplete(e) then return invalid
         end for
-        showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes")
-        artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks")
+        if not isGenreList(saved.movieGenres) or not isGenreList(saved.showGenres) or not isGenreList(saved.musicGenres) then return invalid
+        showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes", "episode")
+        artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks", "track")
         if showGroups = invalid or artistGroups = invalid then return invalid
         bundle = {
             ok: true
@@ -120,19 +215,19 @@ namespace Swarm.CatalogStore
             family: family
             thumbprint: saved.thumbprint
             entries: saved.entries
-            moviesTop: itemsAt(saved.moviesTop, saved.entries)
+            moviesTop: itemsAt(saved.moviesTop, saved.entries, "movie")
             showGroups: showGroups
             artistGroups: artistGroups
             movieGenres: saved.movieGenres
             showGenres: saved.showGenres
             musicGenres: saved.musicGenres
-            recentMovies: itemsAt(saved.recentMovies, saved.entries)
+            recentMovies: itemsAt(saved.recentMovies, saved.entries, "movie")
             recentShows: itemsAt(saved.recentShows, showGroups)
             recentArtists: itemsAt(saved.recentArtists, artistGroups)
             errorMessage: ""
         }
-        for each key in ["moviesTop", "movieGenres", "showGenres", "musicGenres", "recentMovies", "recentShows", "recentArtists"]
-            if not isList(bundle[key]) then return invalid
+        for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
+            if bundle[key] = invalid then return invalid
         end for
         return bundle
     end function
@@ -164,12 +259,12 @@ namespace Swarm.CatalogStore
         return packed
     end function
 
-    function unpackGroups(packed as dynamic, entries as object, nameKey as string, membersKey as string) as dynamic
+    function unpackGroups(packed as dynamic, entries as object, nameKey as string, membersKey as string, kind as string) as dynamic
         if not isList(packed) then return invalid
         groups = []
         for each stored in packed
             if not isMap(stored) then return invalid
-            members = itemsAt(stored.members, entries)
+            members = itemsAt(stored.members, entries, kind)
             if members = invalid or not isText(stored.name) then return invalid
             group = { catalog_index: groups.Count() }
             group[nameKey] = stored.name
@@ -179,16 +274,28 @@ namespace Swarm.CatalogStore
         return groups
     end function
 
-    ' The items at the stored positions, or invalid if any is out of range.
-    function itemsAt(positions as dynamic, items as object) as dynamic
+    ' The items at the stored positions, or invalid if any is out of range or,
+    ' for entries, not of the given kind.
+    function itemsAt(positions as dynamic, items as object, kind = "" as string) as dynamic
         if not isList(positions) then return invalid
         found = []
         for each position in positions
-            if not isNumber(position) then return invalid
+            if not isInteger(position) then return invalid
             if position < 0 or position >= items.Count() then return invalid
+            if kind <> "" and items[position].kind <> kind then return invalid
             found.Push(items[position])
         end for
         return found
+    end function
+
+    ' Whether a value has the shape CatalogGrouping.RankedGenres returns.
+    function isGenreList(value as dynamic) as boolean
+        if not isList(value) then return false
+        for each ranked in value
+            if not isMap(ranked) then return false
+            if not isText(ranked.genre) or not isNumber(ranked.count) then return false
+        end for
+        return true
     end function
 
     function isMap(value as dynamic) as boolean
@@ -203,8 +310,17 @@ namespace Swarm.CatalogStore
         return value <> invalid and GetInterface(value, "ifString") <> invalid
     end function
 
-    function isNumber(value as dynamic) as boolean
+    function isInteger(value as dynamic) as boolean
         return value <> invalid and GetInterface(value, "ifInt") <> invalid
+    end function
+
+    ' ParseJson picks the number type by size and precision.
+    function isNumber(value as dynamic) as boolean
+        if value = invalid then return false
+        for each numeric in ["ifInt", "ifFloat", "ifDouble", "ifLongInt"]
+            if GetInterface(value, numeric) <> invalid then return true
+        end for
+        return false
     end function
 
 end namespace

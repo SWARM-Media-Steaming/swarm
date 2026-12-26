@@ -33,9 +33,7 @@ sub doRun()
         current = m.top.currentThumbprint
         if current = ""
             response = Swarm.Http.Get(m.top.baseUrl + "/catalog/thumbprint", m.top.authToken)
-            if response.ok and response.json <> invalid and response.json.thumbprint <> invalid
-                current = response.json.thumbprint
-            end if
+            if response.ok then current = Swarm.CatalogStore.ThumbprintOf(response.json)
         end if
         if current = ""
             fail(server, familyKey, false)
@@ -51,8 +49,9 @@ sub doRun()
     print "CatalogTask: GET "; m.top.baseUrl; "/catalog/manifest"
     response = Swarm.Http.GetCompressed(m.top.baseUrl + "/catalog/manifest", m.top.authToken)
     print "CatalogTask: status="; response.status; " ok="; response.ok; " jsonInvalid="; (response.json = invalid)
-    if not response.ok or response.json = invalid or response.json.entries = invalid
-        fail(server, familyKey, have <> "")
+    if not response.ok or not Swarm.CatalogStore.IsManifest(response.json)
+        ' Status 0 means no answer, which looks the same as with no saved copy.
+        fail(server, familyKey, have <> "" and response.status > 0)
         return
     end if
     ' The body text is no longer needed once parsed.
@@ -62,12 +61,11 @@ sub doRun()
     bundle.ok = true
     bundle.server = server
     bundle.family = familyKey
-    bundle.thumbprint = ""
-    if response.json.thumbprint <> invalid then bundle.thumbprint = response.json.thumbprint
+    bundle.thumbprint = Swarm.CatalogStore.ThumbprintOf(response.json)
     bundle.errorMessage = ""
     response = invalid
     m.top.result = bundle
-    if bundle.thumbprint <> "" then Swarm.CatalogStore.Save(bundle)
+    Swarm.CatalogStore.Save(bundle)
 end sub
 
 ' keepSaved: the server answered, so a saved copy on screen may stay.

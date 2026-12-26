@@ -5916,6 +5916,105 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.the notice goes*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-notice-clears",
+      "name": "Adversarial: issue #781 the \"can't reach\" notice goes once the server answers",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.a late service answer*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-late-service-answer",
+      "name": "Adversarial: issue #781 a service that answers late is still acted on",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.live data that adds*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-untouched-focus",
+      "name": "Adversarial: issue #781 live data adding a row on top does not move focus",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

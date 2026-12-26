@@ -69,12 +69,29 @@ struct FfprobeStream {
     pix_fmt: Option<String>,
     #[serde(default)]
     color_transfer: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
     channels: Option<u32>,
     bit_rate: Option<String>,
     #[serde(default)]
     tags: FfprobeTags,
     #[serde(default)]
     disposition: FfprobeDisposition,
+}
+
+#[derive(Deserialize)]
+struct FfprobeSideData {
+    dv_profile: Option<u8>,
+}
+
+/// `None` when ffprobe says nothing either way. Dolby Vision profile 5 has no
+/// HDR10 or SDR base layer and usually names no transfer characteristic, so it
+/// is recognised by its configuration record.
+fn stream_is_hdr(stream: &FfprobeStream) -> Option<bool> {
+    if stream.side_data_list.iter().any(|data| data.dv_profile == Some(5)) {
+        return Some(true);
+    }
+    stream.color_transfer.as_deref().map(is_hdr_transfer)
 }
 
 fn deserialize_stringy_option<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -192,6 +209,7 @@ pub async fn probe(path: &Path) -> Option<MediaInfo> {
         .as_ref()
         .and_then(|f| f.bit_rate.as_deref()?.parse().ok());
     for stream in parsed.streams {
+        let hdr = stream_is_hdr(&stream);
         match stream.codec_type.as_deref() {
             Some("video") if info.video.is_none() => {
                 info.video = Some(VideoStreamInfo {
@@ -215,10 +233,7 @@ pub async fn probe(path: &Path) -> Option<MediaInfo> {
                         .pix_fmt
                         .as_deref()
                         .and_then(bit_depth_from_pix_fmt),
-                    hdr: stream
-                        .color_transfer
-                        .as_deref()
-                        .map(is_hdr_transfer),
+                    hdr,
                 });
             }
             Some("audio") if info.audio.is_none() => {
@@ -752,6 +767,24 @@ mod tests {
         assert_eq!(parsed[0].profile.as_deref(), Some("578"));
         assert_eq!(parsed[0].pix_fmt.as_deref(), Some("yuv420p10le"));
         assert_eq!(parsed[0].color_transfer.as_deref(), Some("smpte2084"));
+    }
+
+    #[test]
+    fn hdr_is_read_from_the_transfer_or_a_dolby_vision_profile_5_record() {
+        for (label, stream, expected) in [
+            ("PQ", r#""color_transfer":"smpte2084""#, Some(true)),
+            ("SDR", r#""color_transfer":"bt709""#, Some(false)),
+            ("untagged", r#""width":1920"#, None),
+            ("Dolby Vision 5", r#""side_data_list":[{"dv_profile":5}]"#, Some(true)),
+            (
+                "Dolby Vision 8 over SDR",
+                r#""color_transfer":"bt709","side_data_list":[{"dv_profile":8}]"#,
+                Some(false),
+            ),
+        ] {
+            let parsed = streams(&format!(r#"{{"streams":[{{{stream}}}]}}"#));
+            assert_eq!(stream_is_hdr(&parsed[0]), expected, "{label}");
+        }
     }
 
     #[tokio::test]

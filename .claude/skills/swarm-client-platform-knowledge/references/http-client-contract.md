@@ -143,7 +143,7 @@ Response, `mode` decides everything downstream:
   Fire TV's `resumePositionSecs`/`positionOffsetSecs` split exactly (see state-model.md).
 
 **HLS output format** (`crates/swarm-media/src/transcode.rs`): fMP4/CMAF segments
-(`.m4s` + `init.mp4`), **not MPEG-TS**. `#EXT-X-PLAYLIST-TYPE:EVENT` — the playlist grows
+(`.m4s` + `init.mp4`), **not MPEG-TS**. Copied HEVC video is tagged `hvc1`. `#EXT-X-PLAYLIST-TYPE:EVENT` — the playlist grows
 while a live transcode is in progress and gets `#EXT-X-ENDLIST` appended when done; a
 client's player must tolerate a growing event playlist, not assume VOD-style completeness
 on first fetch. Startup (cold transcode) can take up to ~120s server-side — size any
@@ -192,6 +192,12 @@ state-model.md for the exact merge algorithm (ported field-for-field from
 `CapabilityMapping.kt`, unit-tested there — reuse the same test cases for a new platform's
 port). `containers` must always include `"hls"`. Clamp advertised resolution to the panel's
 actual resolution — never advertise more than the screen can show.
+
+A codec token is `codec[:profile][@level]`, such as `hevc:main10@5.1`. The server reads
+only the **first** token for each codec. `@level` is the codec's usual level number for
+HEVC too, although scans store ffprobe's raw `level_idc` form (5.1 is `"15.3"`); the
+server converts it. `main10` in the token is required for 10-bit sources, and `hdr: true`
+for PQ, HLG and Dolby Vision profile 5 sources; otherwise they are converted.
 
 ## Artwork caching contract (client-side, but the rules are protocol-shaped)
 

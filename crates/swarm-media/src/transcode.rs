@@ -1765,6 +1765,10 @@ impl TranscodeManager {
         let seek = self
             .resolve_seek_plan(media_path, start_position_secs, variants, encoder)
             .await;
+        let hevc_source = entry
+            .video
+            .as_ref()
+            .is_some_and(|video| canonical_video_codec(&video.codec) == "hevc");
         let attempt = self
             .spawn_ffmpeg_attempt(
                 media_path,
@@ -1776,6 +1780,7 @@ impl TranscodeManager {
                 has_audio,
                 &audio_tracks,
                 encoder,
+                hevc_source,
                 client_audio_codecs,
                 cancelled,
             )
@@ -1805,6 +1810,7 @@ impl TranscodeManager {
             has_audio,
             &audio_tracks,
             self.software_video_encoder(variants.len()),
+            hevc_source,
             client_audio_codecs,
             cancelled,
         )
@@ -1951,6 +1957,7 @@ impl TranscodeManager {
         has_audio: bool,
         audio_tracks: &[AudioMapEntry],
         encoder: VideoEncoder,
+        hevc_source: bool,
         client_audio_codecs: &[String],
         cancelled: &Arc<AtomicBool>,
     ) -> Result<Child, TranscodeError> {
@@ -2031,6 +2038,11 @@ impl TranscodeManager {
                     .arg("0:v:0")
                     .arg("-c:v:0")
                     .arg("copy");
+                if hevc_source {
+                    // Some players only accept HEVC in HLS tagged `hvc1`;
+                    // MKV sources carry no tag and MP4 ones may say `hev1`.
+                    command.arg("-tag:v:0").arg("hvc1");
+                }
             } else {
                 let split_labels = (0..variants.len())
                     .map(|index| format!("[split{index}]"))
@@ -2541,6 +2553,9 @@ fn source_level_within(source_level: Option<&str>, client_token: &str) -> bool {
     // `rsplit('@').next()` on a token with no `@` yields the whole token,
     // which `parse_codec_level` rejects — so we only get here with a real cap.
     match source_level.and_then(parse_codec_level) {
+        // ffprobe reports HEVC levels as 30 x the level (5.1 is 153, which the
+        // scan stores as "15.3"). No HEVC level is above 6.2.
+        Some(source) if source > 62 && codec_matches(client_token, "hevc") => source / 3 <= max,
         Some(source) => source <= max,
         None => true,
     }
@@ -3280,6 +3295,21 @@ mod tests {
         ));
     }
 
+    /// Levels are written the way the scan stores ffprobe's HEVC `level_idc`
+    /// (153 -> "15.3"), and the tokens are the ones the Roku sends.
+    #[test]
+    fn hevc_levels_from_a_scan_compare_against_the_client_token() {
+        for (label, source, token, within) in [
+            ("4K 5.1 on a 5.1 decoder", "15.3", "hevc:main10@5.1", true),
+            ("1080p 4.0 on a 4.1 decoder", "12.0", "hevc:main@4.1", true),
+            ("5.1 on a 4.1 decoder", "15.3", "hevc:main@4.1", false),
+            ("plain level form", "5.1", "hevc:main@5.0", false),
+            ("H.264 is not rescaled", "15.3", "h264:high@4.2", false),
+        ] {
+            assert_eq!(source_level_within(Some(source), token), within, "{label}");
+        }
+    }
+
     #[test]
     fn source_level_check_is_permissive_only_when_a_bound_is_known() {
         assert!(source_level_within(Some("4.1"), "h264:high@4.2"));
@@ -3706,6 +3736,62 @@ mod tests {
         assert!(preview_master.contains("preview-540p/index.m3u8"));
         assert_eq!(preview_master.matches("#EXT-X-STREAM-INF").count(), 1);
         manager.finish_use(preview_session);
+        drop(manager);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Some players only accept HEVC in HLS tagged `hvc1`. The `hev1` source
+    /// is copied, so only the tag changes.
+    #[tokio::test]
+    async fn remuxed_hevc_is_copied_and_tagged_hvc1_when_ffmpeg_can_encode_it() {
+        let root = std::env::temp_dir().join(format!("swarm-hvc1-test-{}", session_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.mp4");
+        let generated = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=640x360:rate=30:duration=2")
+            .args(["-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hev1", "-y"])
+            .arg(&source)
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if !generated.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let manager = TranscodeManager::new(TranscodeConfig {
+            enabled: true,
+            ffmpeg_path: "ffmpeg".into(),
+            session_dir: root.join("sessions"),
+            max_upload_bps: 10_000_000,
+            max_sessions: 1,
+            ..Default::default()
+        });
+        let mut hevc = entry();
+        hevc.relative_path = "source.mkv".into();
+        hevc.size = source.metadata().unwrap().len();
+        hevc.duration_secs = Some(2.0);
+        hevc.audio = None;
+        let video = hevc.video.as_mut().unwrap();
+        video.codec = "hevc".into();
+        video.width = 640;
+        video.height = 360;
+        video.level = Some("6.3".into());
+        video.bitrate = Some(1_000_000);
+        let mut prefs = preferences();
+        prefs.capabilities.video_codecs.push("hevc:main@4.1".into());
+
+        let plan = manager.plan(&hevc, &source, &prefs, true, None).await.unwrap();
+        let session = plan.path.split('/').nth(2).unwrap();
+        let master = manager.open_hls(session, "master.m3u8").unwrap();
+        // Only the copied source rung is named this; a conversion is not.
+        let rung = master.path.parent().unwrap().join("vsource");
+        let init = std::fs::read(rung.join("init.mp4")).unwrap();
+        assert!(init.windows(4).any(|tag| tag == b"hvc1"), "init segment must be tagged hvc1");
+        assert!(!init.windows(4).any(|tag| tag == b"hev1"));
+        manager.finish_use(session);
+        manager.release(session);
         drop(manager);
         let _ = std::fs::remove_dir_all(&root);
     }

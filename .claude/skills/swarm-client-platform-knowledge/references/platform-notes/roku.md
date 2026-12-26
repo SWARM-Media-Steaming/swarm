@@ -142,6 +142,20 @@ subtitles fail.
   throwaway CA/leaf and a plain `roUrlTransfer` GET *before* any relay-dependent client code
   is written on top of the assumption that it works.
 
+### Capability profile and H.264 fallback (#779)
+
+- `Swarm.Capability.Baseline()` (H.264 High 4.2, 1080p, 20 Mbps, SDR) is the minimum.
+  `FromDevice()` adds HEVC from `CanDecodeVideo()` (lower-case keys for older Roku OS),
+  4K and 60 Mbps only with level 5.x **and** a `2160p`/`4320p` video mode, and HDR only
+  with `main 10` and `GetDisplayProperties().Hdr10`. An unclear answer adds nothing.
+- `PlaybackTask` asks once per app launch, off the render thread, and keeps the answer in
+  `m.global`. Previews and music send the baseline.
+- With a wider profile, a video that fails to start (or the server answering 5xx), or a
+  later `errorCode` -3 or -5, releases the session and retries **once** from the same
+  position with the baseline. That title stays on the baseline until the app closes.
+- Not yet verified on hardware: HEVC 1080p and 4K 10-bit, HDR on HDR and SDR screens,
+  resume and seek in each, and an older Roku without HEVC.
+
 ## Architecture decisions specific to this port
 
 - **BrighterScript, not raw BrightScript** — compile-time checking (types, unreachable

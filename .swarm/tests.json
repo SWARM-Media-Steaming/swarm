@@ -6114,6 +6114,72 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryUpdateTest.*out of view"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-focus-in-view",
+      "name": "Adversarial: issue #781 live data keeps the focused item on screen",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryUpdateTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryUpdateTest.a server switched on*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-server-on-later",
+      "name": "Adversarial: issue #781 a server switched on after the TV connects the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryUpdateTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

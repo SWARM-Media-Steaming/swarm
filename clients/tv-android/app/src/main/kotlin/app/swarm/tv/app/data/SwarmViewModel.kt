@@ -58,6 +58,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -665,6 +667,15 @@ class SwarmViewModel(
     private val notificationServers = mutableMapOf<String, SwarmDevice>()
     private val playbackConnectionTracker = PlaybackConnectionTracker()
 
+    /** The server list as last written to [connectionStore]. */
+    private var savedServers: List<RosterServer> = emptyList()
+    /** Connecting behind a saved library that is already on screen. */
+    private var startupJob: Job? = null
+    /** Done once a title picked from that saved library can expect to reach its server. */
+    private var startupConnection: Job? = null
+    /** Brings the library on screen up to date without replacing the screen. */
+    private var libraryRefreshJob: Job? = null
+
     private val proxy = PeerLoopbackProxy.start()
     private val catalogSession = CatalogSession(proxy, catalogCache) { serverId ->
         reportServerReconnected(serverId)
@@ -672,40 +683,7 @@ class SwarmViewModel(
 
     init {
         lanDiscovery.start()
-        // Load parental rules before restoring a session. Previously these
-        // launched concurrently, so a fast catalog-cache read could paint an
-        // unrestricted library before Room emitted the enabled Family Mode
-        // row; merely updating the settings flow afterward never re-filtered
-        // those already-visible entries.
-        viewModelScope.launch {
-            _kidModeSettings.value = kidModeStore.get()
-            _disconnectedServerFingerprints.value = disconnectedServerStore.loadDisconnected()
-            removedServers = disconnectedServerStore.loadRemoved()
-            if (testingModeAvailable && initialTestingToken != null) {
-                _state.value = connectionSetupDashboard()
-                enableTestingModeInternal(initialTestingToken)
-            } else {
-                restoreSession()
-            }
-        }
-        viewModelScope.launch {
-            lanDiscovery.servers.collect { discovered ->
-                latestLanServers = discovered
-                val discoveredFingerprints = discovered.mapTo(mutableSetOf()) { normalizeFingerprint(it.certFingerprint) }
-                activeLanRoutes.entries.removeAll { (_, route) -> route.fingerprint !in discoveredFingerprints }
-                val moved = adoptDiscoveredLanRoutes()
-                // A server that just announced a new address is worth trying at once.
-                if (localSession) reachedLanServers = reachedLanServers + moved
-                refreshDashboardDevices()
-                maybeStartTestingPairing()
-            }
-        }
-        viewModelScope.launch {
-            loadPairedLanServers()
-            refreshDashboardDevices()
-        }
-        viewModelScope.launch { _likedFingerprints.value = likedEntriesStore.loadAll() }
-        viewModelScope.launch {
+        val watchHistory = viewModelScope.launch {
             val loaded = watchStateStore.all()
             lastWatchStateUpdatedAt = maxOf(
                 lastWatchStateUpdatedAt,
@@ -719,7 +697,46 @@ class SwarmViewModel(
                     .maxBy { it.updatedAt }
             }
         }
-        viewModelScope.launch { _watchlistKeys.value = watchlistStore.loadAll() }
+        val watchlist = viewModelScope.launch { _watchlistKeys.value = watchlistStore.loadAll() }
+        // Load parental rules before restoring a session. Previously these
+        // launched concurrently, so a fast catalog-cache read could paint an
+        // unrestricted library before Room emitted the enabled Family Mode
+        // row; merely updating the settings flow afterward never re-filtered
+        // those already-visible entries.
+        viewModelScope.launch {
+            _kidModeSettings.value = kidModeStore.get()
+            _disconnectedServerFingerprints.value = disconnectedServerStore.loadDisconnected()
+            removedServers = disconnectedServerStore.loadRemoved()
+            if (testingModeAvailable && initialTestingToken != null) {
+                _state.value = connectionSetupDashboard()
+                enableTestingModeInternal(initialTestingToken)
+            } else {
+                restoreSession(listOf(watchHistory, watchlist))
+            }
+        }
+        viewModelScope.launch {
+            lanDiscovery.servers.collect { discovered ->
+                val known = latestLanServers.mapTo(hashSetOf()) { normalizeFingerprint(it.certFingerprint) }
+                latestLanServers = discovered
+                val discoveredFingerprints = discovered.mapTo(mutableSetOf()) { normalizeFingerprint(it.certFingerprint) }
+                activeLanRoutes.entries.removeAll { (_, route) -> route.fingerprint !in discoveredFingerprints }
+                val moved = adoptDiscoveredLanRoutes()
+                // A server that just announced a new address is worth trying at once.
+                if (localSession) reachedLanServers = reachedLanServers + moved
+                refreshDashboardDevices()
+                // A server the library is missing may just have come back, or moved.
+                val returned = (discoveredFingerprints - known) + moved
+                if (_state.value is UiState.Catalog && returned.any { it in _unreachableServerFingerprints.value }) {
+                    refreshLibraryInPlace()
+                }
+                maybeStartTestingPairing()
+            }
+        }
+        viewModelScope.launch {
+            loadPairedLanServers()
+            refreshDashboardDevices()
+        }
+        viewModelScope.launch { _likedFingerprints.value = likedEntriesStore.loadAll() }
         viewModelScope.launch {
             clientNotificationStore.observe().collect { _resolvedProblemNotifications.value = it }
         }
@@ -747,23 +764,37 @@ class SwarmViewModel(
 
     /**
      * Cold-start session resume, run once from [init] while [UiState.Loading]
-     * is showing. Tries a complete SWARM session first, then the servers
-     * approved over the local network. If neither exists, the normal dashboard opens
-     * in connection-setup mode so first-run and returning users share one UI.
+     * is showing. A library saved on this TV is shown first, and the servers
+     * are connected to behind it. Without one, a complete SWARM session is
+     * tried first, then the servers approved over the local network. If
+     * neither exists, the normal dashboard opens in connection-setup mode so
+     * first-run and returning users share one UI.
      */
-    private suspend fun restoreSession() {
+    private suspend fun restoreSession(history: List<Job>) {
         val token = tokenStore.load()
         val saved = token?.let { connectionStore.get() }
         if (token != null && saved != null && saved.swarms.isNotEmpty()) {
-            val effectiveBaseUrl = resolveSavedBaseUrl(saved, token)
             localSession = false
             accessToken = token
             deviceId = saved.deviceId
-            baseUrl = effectiveBaseUrl
+            baseUrl = saved.baseUrl
             deviceName = saved.deviceName
             cachedSwarms = saved.swarms
-            client = StunApiClient(effectiveBaseUrl)
+            client = StunApiClient(saved.baseUrl)
             loadPairedLanServers()
+            savedServers = connectionStore.servers()
+            val joined = saved.swarms.mapTo(hashSetOf()) { it.id }
+            rosterServers = savedServers.filter { server ->
+                server.fingerprint !in removedServers && server.swarmIds.any { it in joined }
+            }
+            if (showSavedLibrary(history)) {
+                connectSavedSwarmSession(saved, token)
+                return
+            }
+            rosterServers = emptyList()
+            val effectiveBaseUrl = resolveSavedBaseUrl(saved, token)
+            baseUrl = effectiveBaseUrl
+            client = StunApiClient(effectiveBaseUrl)
             establishSignaling(effectiveBaseUrl, token, saved.deviceId)
             loadRoster(openBrowseWhenConnected = true)
             return
@@ -781,12 +812,144 @@ class SwarmViewModel(
             // that may never arrive. Trust remains anchored to the exact same
             // certificate fingerprint, so no new pairing is needed.
             adoptDiscoveredLanRoutes()
+            if (showSavedLibrary(history)) {
+                refreshLibraryInPlace()
+                startupConnection = libraryRefreshJob
+                return
+            }
             val reachable = anyLanServerReachable()
             val dashboard = UiState.Dashboard(dashboardDevices(emptyList()))
             if (reachable) openCatalog(dashboard) else _state.value = dashboard
             return
         }
         _state.value = connectionSetupDashboard()
+    }
+
+    /** Every server this TV uses, as far as it knows right now. */
+    private fun knownDevices(): List<SwarmDevice> = dashboardDevices(rosterServers.map { it.device })
+
+    /** Puts the library stored on this TV on screen, using no network. False if there is none. */
+    private suspend fun showSavedLibrary(history: List<Job>): Boolean {
+        val dashboard = knownDevices()
+        val devices = effectiveCatalogDevices(dashboard)
+        val entries = withContext(Dispatchers.IO) {
+            catalogSession.cachedEntries(devices, clientCertificate, clientKey)
+        }
+        if (entries.isEmpty()) return false
+        // Continue Watching and Watchlist are saved here too; waiting for them
+        // keeps their rows from appearing above the viewer a moment later.
+        history.joinAll()
+        _state.value = UiState.Catalog(
+            devices = devices,
+            dashboardDevices = dashboard,
+            entries = applyKidModeFilter(entries),
+            loading = false,
+        )
+        publishCatalogUpdate(entries)
+        return true
+    }
+
+    /**
+     * Connects to the SWARM service behind a saved library. Servers at home
+     * are asked directly meanwhile, so they don't wait for the service.
+     */
+    private fun connectSavedSwarmSession(saved: SavedConnection, token: String) {
+        var serviceUnreachable = false
+        val service = viewModelScope.launch {
+            val url = resolveSavedBaseUrl(saved, token)
+            if (baseUrl == saved.baseUrl) {
+                baseUrl = url
+                client = StunApiClient(url)
+            }
+            coroutineScope {
+                launch { establishSignaling(url, token, saved.deviceId) }
+                launch { serviceUnreachable = fetchRosters() == true }
+            }
+        }
+        startupConnection = service
+        startupJob = viewModelScope.launch {
+            val generation = catalogLoadGeneration
+            val direct = launch {
+                try {
+                    val devices = effectiveCatalogDevices(knownDevices())
+                    val result = withContext(Dispatchers.IO) {
+                        catalogSession.refresh(devices, clientCertificate, clientKey) { soFar ->
+                            withContext(Dispatchers.Main) { showCatalogEntries(generation, soFar.entries) }
+                        }
+                    }
+                    showCatalogEntries(generation, result.entries)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(logTag, "could not reach the saved servers directly", error)
+                }
+            }
+            service.join()
+            direct.cancel()
+            applyStartupRoster(serviceUnreachable)
+        }
+    }
+
+    /** The service has answered, or failed to, behind a saved library. */
+    private suspend fun applyStartupRoster(serviceUnreachable: Boolean) {
+        if (_testingMode.value != null) return
+        // Between two streams there is no screen to update; wait for the next one.
+        _state.first { it != UiState.PlaybackLoading }
+        val dashboard = knownDevices()
+        settingsReturnDashboard = settingsReturnDashboard?.copy(devices = dashboard)
+        val current = _state.value
+        if (current is UiState.Dashboard) {
+            // Set directly: a viewer who came here is not sent back to the library.
+            if (!current.connectionSetup) {
+                _state.value = current.copy(devices = dashboard, serviceUnreachable = serviceUnreachable)
+            }
+            return
+        }
+        val catalog = openCatalogState() ?: return
+        val devices = effectiveCatalogDevices(dashboard)
+        val kept = devices.mapTo(hashSetOf()) { normalizeFingerprint(it.certFingerprint) }
+        val removed = catalog.devices.filter { normalizeFingerprint(it.certFingerprint) !in kept }
+        if (removed.isEmpty()) {
+            refreshLibraryInPlace()
+            return
+        }
+        // This TV was taken off a server, or its demo ended: that library goes.
+        stopAllStreaming()
+        catalogUpdatesJob?.cancel()
+        catalogLoadGeneration += 1
+        removed.forEach { catalogSession.disconnect(it.deviceId) }
+        val remaining = UiState.Dashboard(dashboard, serviceUnreachable = serviceUnreachable)
+        if (dashboard.any(::isConnectedMediaServer)) openCatalog(remaining) else _state.value = remaining
+    }
+
+    /** Fetches live data for the library on screen. Focus, scrolling and the
+     * screen stay as they are, and a server that doesn't answer is named. */
+    private fun refreshLibraryInPlace() {
+        libraryRefreshJob?.cancel()
+        libraryRefreshJob = viewModelScope.launch {
+            if (openCatalogState() == null) return@launch
+            catalogUpdatesJob?.cancel()
+            catalogLoadGeneration += 1
+            val generation = catalogLoadGeneration
+            fun current() = effectiveCatalogDevices(knownDevices())
+            var devices = current()
+            updateOpenCatalog { it.copy(devices = devices, dashboardDevices = knownDevices()) }
+            loadLiveCatalog(devices, generation)
+            // mDNS may have found a new address while the old one was being tried.
+            val latest = current()
+            val moved = latest.map { it.metadata["peer_addr"] } != devices.map { it.metadata["peer_addr"] }
+            if (moved && _unreachableServerFingerprints.value.isNotEmpty() && generation == catalogLoadGeneration) {
+                devices = latest
+                updateOpenCatalog { it.copy(devices = devices) }
+                loadLiveCatalog(devices, generation)
+            }
+            if (generation != catalogLoadGeneration) return@launch
+            // A viewer now on the dashboard stays there.
+            (_state.value as? UiState.Dashboard)?.takeUnless { it.connectionSetup }?.let {
+                _state.value = it.copy(devices = dashboardDevices(it.devices))
+            }
+            if (openCatalogState() != null) startCatalogChangeFeed(devices)
+        }
     }
 
     /**
@@ -939,6 +1102,7 @@ class SwarmViewModel(
         } else {
             tokenStore.save(membership.accessToken)
             connectionStore.saveNewConnection(url, name, membership.deviceId, membership.swarm)
+            savedServers = emptyList()
         }
         cachedSwarms = swarms
         client = api
@@ -1039,6 +1203,7 @@ class SwarmViewModel(
                         val membership = joined.copy(swarm = joined.swarm.copy(name = DEMO_SERVER_NAME))
                         saveApprovedMembership(StunApiClient(url), url, clientName, membership, reuseToken = false)
                         rosterServers = listOf(RosterServer(server, setOf(membership.swarm.id)))
+                        persistServers()
                         saved = true
                         openCatalog(UiState.Dashboard(dashboardDevices(listOf(server))), entries)
                     }
@@ -1105,6 +1270,9 @@ class SwarmViewModel(
             clearTestingIdentity()
             identityProvider()
         }
+        startupJob?.cancel()
+        startupConnection?.cancel()
+        libraryRefreshJob?.cancel()
         settingsReturnDashboard?.devices?.forEach { catalogSession.disconnect(it.deviceId) }
         approvedLanServers().forEach { catalogSession.disconnect(it.asSwarmDevice().deviceId) }
         activeIdentity = identity
@@ -1514,6 +1682,7 @@ class SwarmViewModel(
             }
             pendingClientErrors.removeAll { normalizeFingerprint(it.device.certFingerprint) == key }
             rosterServers = rosterServers.filterNot { it.fingerprint == key }
+            persistServers()
             forgetLanPairing(key)
             _disconnectedServerFingerprints.value = _disconnectedServerFingerprints.value - key
             _unreachableServerFingerprints.value = _unreachableServerFingerprints.value - key
@@ -1912,18 +2081,32 @@ class SwarmViewModel(
             return
         }
         viewModelScope.launch {
-            try {
             // Paint the last successful per-server snapshots first. On a
             // warm browse this avoids both a blank screen and dependence on
             // a large network response; refresh below only checks a compact
             // fingerprint unless the server's catalog actually changed.
-            val cachedEntries = withContext(Dispatchers.IO) {
-                catalogSession.cachedEntries(connectionDevices, clientCertificate, clientKey)
+            try {
+                val cachedEntries = withContext(Dispatchers.IO) {
+                    catalogSession.cachedEntries(connectionDevices, clientCertificate, clientKey)
+                }
+                if (cachedEntries.isNotEmpty()) {
+                    showCatalogEntries(generation, cachedEntries)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(logTag, "could not read the saved library", error)
             }
-            if (cachedEntries.isNotEmpty()) {
-                showCatalogEntries(generation, cachedEntries)
+            loadLiveCatalog(connectionDevices, generation)
+            if (generation == catalogLoadGeneration && openCatalogState() != null) {
+                startCatalogChangeFeed(connectionDevices)
             }
+        }
+    }
 
+    /** Asks every server in [connectionDevices] for its library and applies the answers. */
+    private suspend fun loadLiveCatalog(connectionDevices: List<SwarmDevice>, generation: Int) {
+        try {
             // CatalogSession.refresh blocks on real network I/O (connect + one
             // request per server) — never run it on the Main dispatcher.
             //
@@ -1999,25 +2182,21 @@ class SwarmViewModel(
                 syncResolutionNotifications(servers - result.unreachable.toSet())
                 if (result.entries.isNotEmpty() || result.unreachable.isEmpty()) flushPendingClientErrors()
             }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                // A saved server can disappear between restoration and the
-                // first catalog request. Network failures normally become
-                // Result.unreachable inside CatalogSession, but guard this
-                // outer coroutine as well so an unexpected transport/cache
-                // exception can never terminate the Android process.
-                Log.e(logTag, "catalog loading failed without a result", error)
-                if (generation == catalogLoadGeneration) {
-                    val servers = connectionDevices.filter { it.deviceType != DeviceType.CLIENT }
-                    noteUnreachable(servers)
-                    updateOpenCatalog { it.copy(loading = false, unreachable = servers) }
-                }
-                notify("The media server is not reachable right now.", ClientNotificationKind.WARNING)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // A saved server can disappear between restoration and the
+            // first catalog request. Network failures normally become
+            // Result.unreachable inside CatalogSession, but guard this
+            // outer coroutine as well so an unexpected transport/cache
+            // exception can never terminate the Android process.
+            Log.e(logTag, "catalog loading failed without a result", error)
+            if (generation == catalogLoadGeneration) {
+                val servers = connectionDevices.filter { it.deviceType != DeviceType.CLIENT }
+                noteUnreachable(servers)
+                updateOpenCatalog { it.copy(loading = false, unreachable = servers) }
             }
-            if (generation == catalogLoadGeneration && openCatalogState() != null) {
-                startCatalogChangeFeed(connectionDevices)
-            }
+            notify("The media server is not reachable right now.", ClientNotificationKind.WARNING)
         }
     }
 
@@ -3086,6 +3265,8 @@ class SwarmViewModel(
             )
         }
         val fingerprint = entry.entry.fingerprint
+        // Picked from a saved library before the connection behind it was ready.
+        val connecting = startupConnection?.takeUnless { it.isCompleted }
         playbackNegotiationJob = viewModelScope.launch {
             // stopBrowsePreview() has already withdrawn the enhancement.
             // Never wait for its blocking network negotiation or best-effort
@@ -3119,7 +3300,16 @@ class SwarmViewModel(
                 ?: watchStateStore.getForEntry(entry.entry)?.takeUnless { it.watched }?.positionSecs
                 ?: 0.0
             val (device, selection) = runCatching {
-                prepareFromAnyServer(entry, catalog, resumePositionSecs.toLong())
+                try {
+                    prepareFromAnyServer(entry, catalog, resumePositionSecs.toLong())
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (connecting == null) throw error
+                    connecting.join()
+                    val devices = effectiveCatalogDevices(knownDevices())
+                    prepareFromAnyServer(entry, catalog.copy(devices = devices), resumePositionSecs.toLong())
+                }
             }.getOrElse { error ->
                 if (requestGeneration != playbackRequestGeneration) return@launch
                 if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) {
@@ -3127,7 +3317,9 @@ class SwarmViewModel(
                 }
                 Log.e(logTag, "playback negotiation failed", error)
                 val message = error.message ?: "Could not prepare playback."
-                _state.value = catalog.copy(playbackError = message)
+                // The cover's copy holds any live data that arrived meanwhile.
+                val latest = (_state.value as? UiState.PreparingPlayback)?.previous?.embeddedCatalog() ?: catalog
+                _state.value = latest.copy(playbackError = message)
                 notify(message, ClientNotificationKind.ERROR)
                 sourcesFor(entry, catalog).firstOrNull()?.let { device ->
                     reportClientError(
@@ -3178,7 +3370,8 @@ class SwarmViewModel(
             // function's own failure branch above) — clear it there so it
             // doesn't reappear on Back after a *successful* play; nothing
             // to clear on the other, richer previousScreen types.
-            val cleanedPrevious = if (previousScreen is UiState.Catalog) previousScreen.copy(playbackError = null) else previousScreen
+            val origin = (_state.value as? UiState.PreparingPlayback)?.previous ?: previousScreen
+            val cleanedPrevious = if (origin is UiState.Catalog) origin.copy(playbackError = null) else origin
             // Remember the track's album so Back from the music player
             // returns focus to its track list (#160).
             val resolvedPrevious = if (entry.entry.kind == MediaKind.TRACK && cleanedPrevious is UiState.ArtistAlbums) {
@@ -3959,16 +4152,17 @@ class SwarmViewModel(
     }
 
     /** Asks SWARM for the device list of every server this TV is on at once:
-     * the servers don't depend on each other, so neither do the answers. */
-    private suspend fun loadRoster(openBrowseWhenConnected: Boolean = false) {
-        val api = client ?: return
-        val token = accessToken ?: return
+     * the servers don't depend on each other, so neither do the answers. Returns
+     * whether the service was unreachable, or null if nothing was asked. */
+    private suspend fun fetchRosters(): Boolean? {
+        val api = client ?: return null
+        val token = accessToken ?: return null
         // A temporary testing identity isn't on any of these lists.
-        if (cachedSwarms.isEmpty() || _testingMode.value != null) return
+        if (cachedSwarms.isEmpty() || _testingMode.value != null) return null
         val fetched = coroutineScope {
             cachedSwarms.map { swarm -> async { swarm.id to fetchRoster(api, token, swarm.id) } }.awaitAll()
         }.toMap().filterKeys { id -> cachedSwarms.any { it.id == id } } // one may have been removed meanwhile
-        if (fetched.isEmpty() || _testingMode.value != null) return
+        if (fetched.isEmpty() || _testingMode.value != null) return null
         // Some installs saved an id made up before SWARM assigned this TV one.
         fetched.values.filterIsInstance<RosterFetch.Loaded>()
             .firstNotNullOfOrNull { list ->
@@ -3985,10 +4179,23 @@ class SwarmViewModel(
                     server
                 }
             }
+        persistServers()
+        return fetched.values.all { it is RosterFetch.Failed }
+    }
+
+    /** Remembered so the saved library can be found before the service answers. */
+    private suspend fun persistServers() {
+        val servers = rosterServers
+        if (_testingMode.value != null || servers == savedServers) return
+        connectionStore.saveServers(servers)
+        savedServers = servers
+    }
+
+    private suspend fun loadRoster(openBrowseWhenConnected: Boolean = false) {
+        val serviceUnreachable = fetchRosters() ?: return
 
         val previous = _state.value as? UiState.Dashboard
         if (previous == null && !openBrowseWhenConnected) return
-        val serviceUnreachable = fetched.values.all { it is RosterFetch.Failed }
         val dashboard = UiState.Dashboard(
             devices = dashboardDevices(rosterServers.map { it.device }),
             joinServerError = previous?.joinServerError?.takeIf { serviceUnreachable },
@@ -4010,6 +4217,13 @@ class SwarmViewModel(
             RosterFetch.Removed
         } else {
             Log.w(logTag, "could not refresh a server's device list", error)
+            // The service no longer knows this TV's sign-in (a demo that ended,
+            // for one), so what it last listed is not to be kept.
+            if (error is StunClientError.Api && error.status == 401) {
+                rosterServers = rosterServers.mapNotNull { server ->
+                    (server.swarmIds - swarmId).takeIf { it.isNotEmpty() }?.let { server.copy(swarmIds = it) }
+                }
+            }
             RosterFetch.Failed(error.message)
         }
     }

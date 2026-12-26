@@ -14,9 +14,11 @@ package app.swarm.tv.app.data
 
 import android.content.Context
 import app.swarm.tv.app.data.db.AppDatabase
+import app.swarm.tv.app.data.db.RosterServerEntity
 import app.swarm.tv.app.data.db.ServerConnectionEntity
 import app.swarm.tv.app.data.db.SwarmEntity
 import app.swarm.tv.app.data.db.SINGLETON_ROW_ID
+import app.swarm.tv.core.rest.SwarmJson
 import app.swarm.tv.core.rest.SwarmSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,6 +35,20 @@ class AndroidConnectionStore(context: Context) {
     private val db = AppDatabase.getInstance(context)
     private val connectionDao = db.serverConnectionDao()
     private val swarmDao = db.swarmDao()
+    private val rosterDao = db.rosterServerDao()
+
+    /** The server list as last saved. An unreadable row is skipped. */
+    suspend fun servers(): List<RosterServer> = withContext(Dispatchers.IO) {
+        rosterDao.list().mapNotNull {
+            runCatching { SwarmJson.decodeFromString(RosterServer.serializer(), it.serverJson) }.getOrNull()
+        }
+    }
+
+    suspend fun saveServers(servers: List<RosterServer>) = withContext(Dispatchers.IO) {
+        rosterDao.replaceAll(
+            servers.map { RosterServerEntity(it.fingerprint, SwarmJson.encodeToString(RosterServer.serializer(), it)) },
+        )
+    }
 
     suspend fun get(): SavedConnection? = withContext(Dispatchers.IO) {
         val connection = connectionDao.get() ?: return@withContext null
@@ -52,6 +68,7 @@ class AndroidConnectionStore(context: Context) {
                 ServerConnectionEntity(baseUrl = baseUrl, deviceName = deviceName, deviceId = deviceId, updatedAt = System.currentTimeMillis()),
             )
             swarmDao.replaceAll(listOf(swarm).toEntities())
+            rosterDao.clear()
         }
 
     /** Replaces the saved list after a server was added or removed. */
@@ -79,6 +96,7 @@ class AndroidConnectionStore(context: Context) {
     /** Forgets the saved connection entirely — cascades to every swarm row via the FK. */
     suspend fun clear() = withContext(Dispatchers.IO) {
         connectionDao.clear()
+        rosterDao.clear()
     }
 
     /** Every swarm is in use at once. `is_active` is only still written so

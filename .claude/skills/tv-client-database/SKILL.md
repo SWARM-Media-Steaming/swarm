@@ -92,6 +92,14 @@ into a `NOT NULL` column and fails the whole statement — use an explicit
 `CASE WHEN :param IS NOT NULL AND ... THEN 1 ELSE 0 END` instead of a
 bare comparison whenever the comparison value can be null.
 
+## The saved server list (`roster_server`)
+
+One row per server the SWARM service last listed, holding the shared
+`RosterServer` as JSON (schema version 5). It exists so a cold start can find
+each server's cached catalog before the service answers (#781). It is replaced
+whole after every roster fetch or removal, and cleared on a new connection.
+Catalog snapshots themselves stay as files (`AndroidCatalogCache`).
+
 ## What deliberately stays OUT of this database
 
 - **Secrets** (`AndroidTokenStore`, the STUN access token) — stays in

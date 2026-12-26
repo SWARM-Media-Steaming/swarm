@@ -1,0 +1,358 @@
+package app.swarm.tv.app
+
+import android.app.Application
+import android.os.Looper
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.test.core.app.ApplicationProvider
+import app.swarm.tv.app.data.AndroidCatalogCache
+import app.swarm.tv.app.data.AndroidClientNotificationStore
+import app.swarm.tv.app.data.AndroidConnectionStore
+import app.swarm.tv.app.data.AndroidDisconnectedServerStore
+import app.swarm.tv.app.data.AndroidKidModeStore
+import app.swarm.tv.app.data.AndroidLanConnectionStore
+import app.swarm.tv.app.data.AndroidLikedEntriesStore
+import app.swarm.tv.app.data.AndroidWatchStateStore
+import app.swarm.tv.app.data.AndroidWatchlistStore
+import app.swarm.tv.app.data.LanDiscoveryManager
+import app.swarm.tv.app.data.LanServer
+import app.swarm.tv.app.data.RosterServer
+import app.swarm.tv.app.data.SwarmViewModel
+import app.swarm.tv.app.data.UiState
+import app.swarm.tv.app.data.db.AppDatabase
+import app.swarm.tv.app.ui.UatTestTags
+import app.swarm.tv.app.ui.screens.CatalogScreen
+import app.swarm.tv.core.catalog.CatalogSession
+import app.swarm.tv.core.peer.ByteRange
+import app.swarm.tv.core.peer.CatalogEntry
+import app.swarm.tv.core.peer.CatalogManifest
+import app.swarm.tv.core.peer.CatalogThumbprint
+import app.swarm.tv.core.peer.ClientErrorReport
+import app.swarm.tv.core.peer.LikeToggle
+import app.swarm.tv.core.peer.MediaKind
+import app.swarm.tv.core.peer.PeerResponseHeader
+import app.swarm.tv.core.peer.PlaybackMode
+import app.swarm.tv.core.peer.PlaybackPlan
+import app.swarm.tv.core.peer.PlaybackPreferences
+import app.swarm.tv.core.proxy.PeerLoopbackProxy
+import app.swarm.tv.core.rest.DeviceType
+import app.swarm.tv.core.rest.SwarmDevice
+import app.swarm.tv.core.rest.SwarmDevicesResponse
+import app.swarm.tv.core.rest.SwarmJson
+import app.swarm.tv.core.rest.SwarmSummary
+import app.swarm.tv.core.token.InMemoryTokenStore
+import app.swarm.tv.core.transport.PeerConnection
+import app.swarm.tv.core.transport.PeerResponse
+import java.io.ByteArrayInputStream
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+
+/**
+ * Issue #781: a cold start shows the library saved on the TV before any
+ * network answer, and connects behind it. The real view model, stores and
+ * library screen; only the SWARM service and the media server's wire are faked.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w960dp-h540dp-land-xhdpi")
+class SavedLibraryStartupTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val application = ApplicationProvider.getApplicationContext<Application>()
+    private val proxy = PeerLoopbackProxy.start()
+
+    private val lanServer = LanServer("swarm", "Den", "192.168.1.2", 8544, 8545, "cd".repeat(32))
+    private val device = SwarmDevice(
+        "server", "Den", DeviceType.SERVER, "cd".repeat(32), online = true,
+        metadata = mapOf("peer_addr" to "192.168.1.2:8544"),
+    )
+
+    /** Closed until a test lets the service and the media server answer. */
+    private val serviceGate = CountDownLatch(1)
+    private val serverGate = CountDownLatch(1)
+
+    /** While false the media server cannot be connected to at all. */
+    @Volatile private var serverUp = true
+    @Volatile private var serviceStatus = 200
+
+    private val saved = listOf(movie("a", "Alpha"), movie("b", "Bravo"), movie("c", "Charlie"))
+    @Volatile private var live = CatalogManifest("v1", saved)
+
+    private val service = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                serviceGate.await(30, TimeUnit.SECONDS)
+                if (request.path?.endsWith("/devices") != true) return MockResponse().setResponseCode(404)
+                val body = when (serviceStatus) {
+                    200 -> SwarmJson.encodeToString(
+                        SwarmDevicesResponse.serializer(),
+                        SwarmDevicesResponse(SwarmSummary("swarm", "Den"), listOf(device)),
+                    )
+                    403 -> """{"code":"forbidden","message":"removed"}"""
+                    else -> """{"code":"unauthorized","message":"unknown access token"}"""
+                }
+                return MockResponse().setResponseCode(serviceStatus).setBody(body)
+            }
+        }
+        start()
+    }
+
+    private val mediaServer = object : PeerConnection {
+        override fun request(
+            path: String, range: ByteRange?, ifNoneMatch: String?, playback: PlaybackPreferences?,
+            errorReport: ClientErrorReport?, like: LikeToggle?,
+        ): PeerResponse {
+            val manifest = live
+            val body = when {
+                path == "/catalog/thumbprint" -> SwarmJson.encodeToString(
+                    CatalogThumbprint.serializer(), CatalogThumbprint(manifest.thumbprint, manifest.entries.size.toLong()),
+                )
+                path == "/catalog/manifest" -> SwarmJson.encodeToString(CatalogManifest.serializer(), manifest)
+                path.startsWith("/play/") -> SwarmJson.encodeToString(
+                    PlaybackPlan.serializer(), PlaybackPlan(PlaybackMode.DIRECT, "/stream", 4_000_000, "session"),
+                )
+                else -> null
+            }
+            val bytes = body.orEmpty().toByteArray()
+            return PeerResponse(
+                PeerResponseHeader(if (body == null) 404 else 200, bytes.size.toLong(), "application/json"),
+                ByteArrayInputStream(bytes),
+            )
+        }
+    }
+
+    @Before
+    fun freshDatabase() = closeDatabase()
+
+    @After
+    fun stop() {
+        serviceGate.countDown()
+        serverGate.countDown()
+        service.shutdown()
+        proxy.close()
+        closeDatabase()
+    }
+
+    /** The database is held for the life of the process, which tests share. */
+    private fun closeDatabase() {
+        val field = AppDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        (field.get(null) as AppDatabase?)?.close()
+        field.set(null, null)
+    }
+
+    private fun movie(key: String, title: String) = CatalogEntry(key, "fp-$key", MediaKind.MOVIE, title, size = 1)
+
+    private fun <T> io(block: suspend () -> T): T = runBlocking { block() }
+
+    private fun saveSwarmSession() = io {
+        val connections = AndroidConnectionStore(application)
+        connections.saveNewConnection(service.url("/").toString().trimEnd('/'), "TV", "tv", SwarmSummary("swarm", "Den"))
+        connections.saveServers(listOf(RosterServer(device, setOf("swarm"))))
+        AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", saved))
+    }
+
+    private fun saveHomeNetworkSession() = io {
+        AndroidLanConnectionStore(application).save(lanServer, "TV")
+        AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved))
+    }
+
+    private fun viewModel(): SwarmViewModel {
+        val certificate = CertificateFactory.getInstance("X.509").generateCertificate(
+            """
+            -----BEGIN CERTIFICATE-----
+            MIIBGjCBwgIJAMA7AJCfOZyTMAoGCCqGSM49BAMCMBUxEzARBgNVBAMMCnN3YXJt
+            LXRlc3QwIBcNMjYxMjI0MTYxMjEyWhgPMjEyNjExMzAxNjEyMTJaMBUxEzARBgNV
+            BAMMCnN3YXJtLXRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASVZnL9nJgP
+            tdogoeESalEQ4u6QbDwqj96jcxzPcq8KuzoZW3lkv27Gv9wU6L+8yuh0+e+etbtT
+            3tJAFkHJCBWLMAoGCCqGSM49BAMCA0cAMEQCIHygbAqwNidHWUFLpVg8kAudBL5W
+            0vTCQKnyqyM1S+eYAiBov3i+CmXtH4UXxwLCnlF2oxRfYsQZiqImTzrcLO9lYA==
+            -----END CERTIFICATE-----
+            """.trimIndent().byteInputStream(),
+        ) as X509Certificate
+        val tokens = InMemoryTokenStore().also { io { it.save("token") } }
+        val viewModel = SwarmViewModel(
+            tokens, "machine", "ab".repeat(32), certificate,
+            KeyPairGenerator.getInstance("EC").generateKeyPair().private,
+            AndroidWatchStateStore(application), AndroidWatchlistStore(application), AndroidConnectionStore(application),
+            AndroidLikedEntriesStore(application), AndroidKidModeStore(application),
+            AndroidClientNotificationStore(application), LanDiscoveryManager(application),
+            AndroidLanConnectionStore(application), AndroidDisconnectedServerStore(application),
+            AndroidCatalogCache(application), "", { "" },
+        )
+        // Replaced before startup gets past its first disk read.
+        val connect = { _: SwarmDevice, _: X509Certificate, _: PrivateKey ->
+            serverGate.await(30, TimeUnit.SECONDS)
+            mediaServer.takeIf { serverUp }
+        }
+        val session = CatalogSession::class.java.declaredConstructors.first { it.parameterCount == 8 }
+            .also { it.isAccessible = true }
+            .newInstance(proxy, AndroidCatalogCache(application), connect, { _: String -> }, null, 60_000L, 60_000L, 5_000L)
+        ReflectionHelpers.setField(viewModel, "catalogSession", session)
+        return viewModel
+    }
+
+    private var shown = false
+
+    private fun idle() {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        if (shown) compose.waitForIdle()
+    }
+
+    private fun await(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 20_000_000_000L
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { what }
+            idle()
+            Thread.sleep(5)
+        }
+    }
+
+    private fun SwarmViewModel.library() = state.value as? UiState.Catalog
+
+    private fun SwarmViewModel.titles() = library()?.entries?.map { it.entry.title }
+
+    private fun awaitLibrary(viewModel: SwarmViewModel) =
+        await("the saved library never appeared") { viewModel.library() != null }
+
+    private fun show(viewModel: SwarmViewModel) {
+        shown = true
+        setLibraryScreen(viewModel)
+    }
+
+    private fun setLibraryScreen(viewModel: SwarmViewModel) = compose.setContent {
+        val state by viewModel.state.collectAsState()
+        val library = state as? UiState.Catalog ?: return@setContent
+        CatalogScreen(
+            entries = library.entries, loading = library.loading, unreachable = library.unreachable,
+            playbackError = null, artworkUrl = { null }, artistPhotoUrl = { null }, onOpenMovie = {},
+            onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
+            onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
+            initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
+            isLiked = { false }, watchStates = emptyMap(), watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
+            preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+        )
+    }
+
+    private fun press(code: Int) {
+        compose.runOnUiThread {
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            compose.activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        compose.waitForIdle()
+    }
+
+    private fun card(key: String) = compose.onNodeWithTag(UatTestTags.CARD_MOVIE_PREFIX + key)
+
+    @Test
+    fun `the saved library shows with every network call blocked, then updates without moving focus`() {
+        saveSwarmSession()
+        val viewModel = viewModel()
+        show(viewModel)
+        awaitLibrary(viewModel)
+        assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        card("b").assertIsFocused()
+
+        // A new title sorts ahead of the focused one, and that one is renamed.
+        live = CatalogManifest("v2", listOf(movie("d", "Able"), saved[0], movie("b", "Bravo Two"), saved[2]))
+        serverGate.countDown()
+        serviceGate.countDown()
+        await("live data never arrived") { viewModel.titles()?.contains("Bravo Two") == true }
+        repeat(10) { idle() }
+
+        assertTrue(compose.onAllNodesWithText("Bravo Two").fetchSemanticsNodes().isNotEmpty())
+        card("b").assertIsFocused()
+        assertEquals(false, viewModel.library()?.loading)
+    }
+
+    @Test
+    fun `with no server answering, a home network TV stays on its saved library and names the server`() {
+        saveHomeNetworkSession()
+        serverUp = false
+        serverGate.countDown()
+        val viewModel = viewModel()
+        await("the server was never reported") { viewModel.library()?.unreachable?.isNotEmpty() == true }
+        assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        assertEquals(listOf("Den"), viewModel.library()?.unreachable?.map { it.name })
+    }
+
+    private fun leavesTheLibrary(status: Int) {
+        saveSwarmSession()
+        serviceStatus = status
+        val viewModel = viewModel()
+        awaitLibrary(viewModel)
+        serverGate.countDown()
+        serviceGate.countDown()
+        await("the library stayed up after $status") { viewModel.state.value is UiState.Dashboard }
+        assertEquals("$status", emptyList<SwarmDevice>(), (viewModel.state.value as UiState.Dashboard).devices)
+        assertEquals("$status", emptyList<RosterServer>(), io { AndroidConnectionStore(application).servers() })
+    }
+
+    @Test
+    fun `a TV the service removed leaves the saved library`() = leavesTheLibrary(403)
+
+    @Test
+    fun `a TV whose demo ended leaves the saved library`() = leavesTheLibrary(401)
+
+    @Test
+    fun `family mode applies to the first thing shown and to the live data after it`() {
+        saveHomeNetworkSession()
+        val song = CatalogEntry("s", "fp-s", MediaKind.TRACK, "Blocked Song", size = 1)
+        io {
+            AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved + song))
+            AndroidKidModeStore(application).enable("1234", setOf(MediaKind.MOVIE), null, null, null)
+        }
+        live = CatalogManifest("v2", saved + song + movie("d", "Delta"))
+        val viewModel = viewModel()
+        awaitLibrary(viewModel)
+        assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        serverGate.countDown()
+        await("live data never arrived") { viewModel.titles()?.contains("Delta") == true }
+        assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
+    }
+
+    @Test
+    fun `a title picked before the connection is ready plays once connected`() {
+        saveSwarmSession()
+        serverUp = false
+        serverGate.countDown()
+        val viewModel = viewModel()
+        awaitLibrary(viewModel)
+
+        compose.runOnUiThread { viewModel.play(viewModel.library()!!.entries.first()) }
+        repeat(20) { idle(); Thread.sleep(10) }
+        assertTrue("${viewModel.state.value}", viewModel.state.value is UiState.PreparingPlayback)
+
+        serverUp = true
+        serviceGate.countDown()
+        await("it never played: ${viewModel.state.value}") { viewModel.state.value is UiState.Player }
+        assertEquals("Alpha", (viewModel.state.value as UiState.Player).title)
+    }
+}

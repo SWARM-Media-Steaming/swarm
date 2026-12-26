@@ -389,7 +389,15 @@ internal fun CatalogScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        // Once the viewer moves, newly arrived data never moves focus or scrolls for them.
+        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && event.key in DIRECTION_KEYS) {
+                automaticInitialFocusEnabled = false
+            }
+            false
+        },
+    ) {
         // Small padding here, not the ~40dp this screen used to carry: MainActivity's
         // contentModifier already reserves the TV-safe overscan margin around every
         // non-Player screen, so a second, separate margin here just doubled up as extra
@@ -578,7 +586,7 @@ internal fun CatalogScreen(
                                 else -> null
                             }
                             LaunchedEffect(restoreSectionIndex) {
-                                if (restoreSectionIndex != null) {
+                                if (restoreSectionIndex != null && automaticInitialFocusEnabled) {
                                     catalogListState.scrollToItem(restoreSectionIndex)
                                 }
                                 // Otherwise a remembered title disappeared after a
@@ -916,6 +924,8 @@ internal fun CatalogScreen(
         topBarWasCovered = searchOpen
     }
 }
+
+private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 
 /**
  * The fixed Netflix-style top bar: search icon, then Movies / Shows / Music
@@ -1547,7 +1557,9 @@ private fun rememberRowFocusTarget(
     val localFocusRequester = remember { FocusRequester() }
     val focusRequester = defaultFocusRequester ?: localFocusRequester
     val targetIndex = restoreFocusIndex ?: (0.takeIf { isDefaultFocusRow })
-    LaunchedEffect(targetIndex, itemCount, requestInitialFocus) {
+    // Not keyed on the count itself, which live data changes under a focused card.
+    val targetPresent = targetIndex != null && targetIndex < itemCount
+    LaunchedEffect(targetIndex, targetPresent, requestInitialFocus) {
         if (requestInitialFocus && targetIndex != null && targetIndex < itemCount) {
             listState.scrollToItem(targetIndex)
             withFrameNanos {}

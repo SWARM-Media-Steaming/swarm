@@ -131,3 +131,14 @@ data class ClientNotificationEntity(
     @ColumnInfo(name = "resolved_at") val resolvedAt: Long,
     val dismissed: Boolean = false,
 )
+
+/**
+ * A media server as the SWARM service last listed it, so a cold start can find
+ * its saved library before the service answers. [serverJson] is a
+ * `RosterServer`: a name, addresses and certificate, never a secret.
+ */
+@Entity(tableName = "roster_server")
+data class RosterServerEntity(
+    @PrimaryKey @ColumnInfo(name = "cert_fingerprint") val certFingerprint: String,
+    @ColumnInfo(name = "server_json") val serverJson: String,
+)

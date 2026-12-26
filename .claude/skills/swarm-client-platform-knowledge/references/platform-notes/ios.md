@@ -1,14 +1,12 @@
 # Platform notes — iPhone and iPad (iOS)
 
-There is no app yet. Its screens and rules are already shared code in `clients/mobile/shared`
-(see [Android phones and tablets](android-mobile.md)). The other part that exists is its
-networking library, `crates/swarm-mobile`: the media server's own Rust connection code behind a
-small C interface, built as `SwarmMobile.xcframework`. Start with that crate's README for the
-interface, error codes, build and App Store notes.
+The iPhone and iPad app lives in `clients/mobile` (#740). It uses the same
+Compose pages, state and playback rules as Android. See the
+[install guide](../../../../../docs/mobile-install/README.md) and the
+[SwarmMobile interface](../../../../../crates/swarm-mobile/README.md).
+The Xcode project builds for Apple silicon, iOS 16 and later.
 
 ## Portable-concept ↔ platform-primitive map
-
-Only what the library settles. Fill in the rest when the app is started.
 
 | Portable concept | iOS primitive |
 |---|---|
@@ -17,6 +15,14 @@ Only what the library settles. Fill in the rest when the app is started.
 | Signaling and presence | `swarm_open_signaling`, which reconnects by itself |
 | Media→player bridge | `swarm_proxy_url`, the Rust port of Fire TV's `PeerLoopbackProxy` |
 | Small requests (catalog, `/play`, likes) | `swarm_request` |
+| Home pairing | `swarm_pair` sends a bounded NDJSON line to a private IP |
+| Local discovery | Bonjour, resolving the peer and pairing ports from TXT |
+| Path changes | NWPathMonitor for notifications only |
+| REST | Ephemeral URLSession, HTTPS without redirects |
+| Storage | Keychain after first unlock, this device only. UserDefaults for settings and a file cache for catalogs |
+| Video | AVPlayerLayer in a Compose UIKitView with the shared controls |
+| Music | AVQueuePlayer, AVAudioSession and MPRemoteCommandCenter |
+| Captions | AVMediaSelectionGroup or a timed WebVTT label over the picture |
 
 ## Hard platform facts
 
@@ -41,8 +47,29 @@ Only what the library settles. Fill in the rest when the app is started.
   TLS 1.3 handshake looks finished to the client, so the library asks for the catalog
   thumbprint before it reports a connection.
 
+## Implementation notes
+
+- The Swift shell owns the C callback context until the terminal reply. Copy
+  JSON and body bytes before returning, then dispatch to the main queue.
+- Detach items during a proxy check. Paused players can still buffer. Rebuild
+  the current and queued items, artwork and captions using fresh URLs, keeping
+  the position and play intent. A later check supersedes an earlier one.
+- Keep the proxy URL out of Now Playing, settings, reports and logs. Share
+  title, artist, artwork and playback state with the system.
+- Advertise MP4, HLS, H.264 High 4.1, AAC and MP3. MKV needs HLS. The shared
+  mobile data setting further restricts the negotiated profile.
+- Local network denial can appear as Bonjour policy denied. Keep the service
+  code available when configured. Use the generic iPhone or iPad name so no
+  entitlement for a personal device name is needed.
+- On IPv6-only networks the HTTPS and WSS service uses DNS. The Rust client
+  supports DNS64 with a /96 NAT64 prefix, using the translated public
+  candidates and the same UDP socket for reflection, punching and QUIC.
+  A network without usable translation or with blocked UDP can prevent
+  remote and demo playback. There is no relay. The app reports a connection
+  failure. The server and reflector still speak IPv4.
+
 ## Not verified on a device yet
 
 - Suspend and resume, a change between Wi-Fi and cellular, and playback through the proxy.
-- Networks with only IPv6 (hole punching is IPv4 only), which App Store review tests.
-- Whether AVPlayer needs `NSAllowsLocalNetworking` for the proxy's plain `http` URLs.
+- Networks with only IPv6, including the DNS64 path used for App Review.
+- AVPlayer over plain HTTP on the numeric loopback address with default ATS.

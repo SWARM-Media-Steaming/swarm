@@ -70,6 +70,9 @@ fun SettingsPage(model: AppModel) {
         }
         Section("About") {
             Text("SWARM ${model.platform.device.appVersion}", color = Swarm.Muted)
+            model.platform.showLicenses?.let { show ->
+                SwarmButton("Third-party licences", show, quiet = true)
+            }
             val links = LocalUriHandler.current
             SwarmButton("Privacy policy", { links.openUri(PRIVACY_POLICY) }, quiet = true)
         }

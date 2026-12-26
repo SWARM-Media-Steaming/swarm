@@ -8,7 +8,7 @@ description: Use whenever you change any client application (clients/tv-android,
 SWARM ships the same product on TVs, phones and tablets. **Any change to one client, or to a
 server API/behavior a client depends on, must trigger an explicit check of every other
 supported client** — Fire TV (`clients/tv-android`), Roku (`clients/tv-roku`), Android
-phones and tablets (`clients/mobile`), and whatever comes after — before the change is
+phones and tablets, iPhone and iPad (`clients/mobile`), and whatever comes after — before the change is
 considered done. This is not "remember to port it eventually." It is a required step of
 the change itself, the same way updating a test is a required step of a code change.
 
@@ -37,10 +37,11 @@ why)?":
 - Any other **behavior change** a user could notice by using two different clients against
   the same server and comparing
 
-**Shared Android code counts as a change to two clients.** `clients/tv-android/core` and
-`clients/tv-android/android-shared` are compiled into both the Fire TV and the phone and
-tablet app. Editing them changes both at once, which is usually what you want, but check
-the behavior and run the tests on both sides.
+**Shared code counts for every app that builds it.** `clients/mobile/shared/src/commonMain`
+affects Android and iOS. Check the Android suite and the independent iOS simulator
+workflow. `clients/tv-android/core` also affects Fire TV. `android-shared` is Android only.
+For iOS changes, check the Bonjour, Keychain, AVPlayer and proxy lifecycle rules in
+[the iOS notes](../swarm-client-platform-knowledge/references/platform-notes/ios.md).
 
 A change that is purely internal to one client's implementation (refactor with no
 observable behavior difference, a platform-specific performance fix, a dependency bump with
@@ -80,7 +81,7 @@ prevent. Recording it is not optional busywork.
 
 - [ ] Did I identify every client this repo currently supports? (Check
       `clients/` — don't rely on memory; a new client can have been added since you last
-      looked. Today: Fire TV, Roku, and Android phones and tablets.)
+      looked. Today: Fire TV, Roku, Android phones and tablets, iPhone and iPad.)
 - [ ] For each *other* client, which of the four outcomes applies to this change?
 - [ ] If "ported together" or "tracked as a gap": is `feature-inventory.md` updated in this
       same change?

@@ -12,6 +12,8 @@ import app.swarm.tv.app.data.ProblemReportDiagnostics
 import app.swarm.tv.core.capability.CapabilityProfile
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.connect.ConnectionAttempt
+import app.swarm.tv.core.connect.ConnectionFailure
+import app.swarm.tv.core.connect.connectionFailureMessage
 import app.swarm.tv.core.peer.ClientErrorReport
 import app.swarm.tv.core.peer.ClientResolutionNotification
 import app.swarm.tv.core.peer.LikeToggle
@@ -43,6 +45,8 @@ interface Platform {
     val music: PlayerEngine
     val diagnostics: ProblemReportDiagnostics
 
+    /** Optional platform-specific settings, for example the iOS acknowledgements. */
+    val showLicenses: (() -> Unit)? get() = null
     fun now(): Long
     fun log(message: String, error: Throwable? = null)
 }
@@ -52,7 +56,7 @@ data class DeviceFacts(
     val defaultName: String,
     val machineId: String,
     val certFingerprint: String,
-    /** Sent when registering: `android` or, later, `ios`. */
+    /** Sent when registering: `android` or `ios`. */
     val platform: String,
     val appVersion: String,
     val capabilities: CapabilityProfile,
@@ -78,8 +82,11 @@ interface NetworkMonitor {
 }
 
 /** Servers advertising themselves on the network this device is on. */
+private val NO_DISCOVERY_PROBLEM = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
 interface ServerDiscovery {
     val servers: StateFlow<List<LanServer>>
+    val problem: StateFlow<String?> get() = NO_DISCOVERY_PROBLEM
     fun start()
     fun stop()
 }
@@ -130,6 +137,10 @@ interface ServerTransport {
 
     /** What the last failed attempt to reach a server found out. */
     fun lastAttempt(serverId: String): ConnectionAttempt?
+
+    /** A platform can have a more specific reason than the common network evidence. */
+    fun failureMessage(server: SwarmDevice, failure: ConnectionFailure): String =
+        connectionFailureMessage(failure, server.name)
 
     /** The network changed: every open connection is useless. */
     suspend fun dropConnections()

@@ -9,7 +9,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use swarm_connect::{initiate_connection, InitiatedRoute, PunchConnectError};
+use swarm_connect::{initiate_with_translation, InitiatedRoute, PunchConnectError};
 use swarm_core::capability::CapabilityProfile;
 use swarm_core::signal::SignalMessage;
 use swarm_p2p::identity::DeviceIdentity;
@@ -256,19 +256,28 @@ impl Signaling {
             let client = self.live().await?;
             let reflectors = self.service.reflectors(&client.reflector_ports).await;
             let reflectors = reflectors.unwrap_or_default();
+            let nat64 = crate::network::translation(&reflectors).await;
+            if reflectors
+                .first()
+                .is_some_and(std::net::SocketAddr::is_ipv6)
+                && nat64.is_none()
+            {
+                return Err(Failure::NETWORK_BLOCKED);
+            }
             let (sender, mut inbound) = mpsc::unbounded_channel();
             *self.attempt() = Some(sender);
             let mut attempt = Attempt {
                 signaling: self,
                 finished: false,
             };
-            let dialed = initiate_connection(
+            let dialed = initiate_with_translation(
                 &client,
                 &mut inbound,
                 &reflectors,
                 &target.server_id,
                 identity,
                 &target.fingerprint,
+                nat64,
             )
             .await;
             attempt.finished = true;

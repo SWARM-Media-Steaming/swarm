@@ -267,7 +267,8 @@ impl Client {
     /// otherwise opens another.
     async fn establish(&self, server: &Server, target: Target) -> Result<Route, Failure> {
         let _attempt = server.attempt.lock().await;
-        let same_server = lock(&server.target).fingerprint == target.fingerprint;
+        let old = lock(&server.target).clone();
+        let same_server = old.fingerprint == target.fingerprint;
         *lock(&server.target) = target.clone();
         // If the caller gives up half way, the proxy must not be left waiting.
         let mut link = SetOnDrop {
@@ -278,7 +279,15 @@ impl Client {
         let attempt = async {
             if let Link::Up(connection, route) = &previous {
                 let limit = STILL_ALIVE_TIMEOUT;
-                let suits = same_server && (target.allow_punch || *route == Route::Lan);
+                let suits = same_server
+                    && match route {
+                        Route::Lan => old.lan_address == target.lan_address,
+                        _ => {
+                            target.allow_punch
+                                && (target.lan_address.is_none()
+                                    || old.lan_address == target.lan_address)
+                        }
+                    };
                 if suits && self.confirm(connection, limit).await.is_ok() {
                     return Ok(*route);
                 }

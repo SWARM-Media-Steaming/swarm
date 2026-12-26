@@ -262,7 +262,7 @@ class Servers(
                 else -> ServerStanding.CHECKING
             },
             onThisNetwork = server.onThisNetwork,
-            problem = failure?.let { connectionFailureMessage(it, server.name) },
+            problem = failure?.let { transport.failureMessage(server, it) },
             homeOnly = server.homeOnly,
         )
     }

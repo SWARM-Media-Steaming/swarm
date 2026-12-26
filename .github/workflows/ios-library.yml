@@ -1,6 +1,6 @@
 name: iOS library
 
-# The library a future iPhone and iPad app uses to reach media servers
+# The iPhone and iPad app and the library it uses to reach media servers
 # (crates/swarm-mobile). Its own workflow and not a job in CI: releases wait for
 # CI, and a macOS runner can take hours to turn up. Its ordinary tests run in CI
 # with the rest of the workspace.
@@ -16,6 +16,13 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/build_ios_framework.sh
+      - scripts/build_ios_app.sh
+      - scripts/deploy_ios.sh
+      - scripts/ci/ios_simulator.py
+      - clients/mobile/**
+      - clients/tv-android/core/**
+      - clients/tv-android/gradle/libs.versions.toml
+      - clients/tv-android/app/src/main/res/drawable/mascot.png
       - .github/workflows/ios-library.yml
   pull_request:
     branches: [main, ai-main]
@@ -28,6 +35,13 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/build_ios_framework.sh
+      - scripts/build_ios_app.sh
+      - scripts/deploy_ios.sh
+      - scripts/ci/ios_simulator.py
+      - clients/mobile/**
+      - clients/tv-android/core/**
+      - clients/tv-android/gradle/libs.versions.toml
+      - clients/tv-android/app/src/main/res/drawable/mascot.png
       - .github/workflows/ios-library.yml
   workflow_dispatch:
 
@@ -67,6 +81,37 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  ios-app:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run the shared and iOS tests
+        working-directory: clients/mobile
+        run: |
+          xcodebuild -version
+          [ "$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')" -ge 26 ]
+          ./gradlew :shared:iosSimulatorArm64Test
+      - name: Build and test the unsigned app on an iPhone simulator
+        env:
+          SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv
+        run: |
+          cargo build --locked -p swarm-p2p --example test_peer
+          python3 -m pip install --target "$RUNNER_TEMP/video" imageio-ffmpeg==0.6.0
+          PYTHONPATH="$RUNNER_TEMP/video" python3 scripts/ci/ios_simulator.py
+
   throughput:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -83,7 +128,7 @@ jobs:
 
   # As in CI: retry-ci.yml reruns a first failure, so only a second one counts.
   report-failure:
-    needs: [ios-framework, throughput]
+    needs: [ios-framework, ios-app, throughput]
     if: failure() && github.run_attempt > 1 && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read

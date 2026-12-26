@@ -5243,6 +5243,69 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-769/test_release_check.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-release-check",
+      "name": "Adversarial: issue #769 the release job accepts a good Fire TV APK and refuses one with the unused permission",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash",
+          "unzip"
+        ],
+        "files": [
+          "tests/adversarial/issue-769/test_release_check.py",
+          ".github/workflows/release-media-server.yml"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.MiniPlayerActivityTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-mini-player",
+      "name": "Adversarial: issue #769 media buttons and pause control the mini player through the real activity",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/MiniPlayerActivityTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

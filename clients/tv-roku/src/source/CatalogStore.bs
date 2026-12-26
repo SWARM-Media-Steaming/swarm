@@ -1,0 +1,353 @@
+' The prepared catalog: what CatalogTask builds from a manifest, and the copy
+' of it kept in cachefs:/ so the next launch can show the library at once.
+' Roku may delete the file at any time, so anything wrong with it means "no
+' copy". The file never holds the access token or the Kid Mode PIN.
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/FamilyMode.bs"
+import "pkg:/source/Registry.bs"
+
+namespace Swarm.CatalogStore
+
+    const SavedPath = "cachefs:/catalog.json"
+    ' Bump when the trimmed fields, the grouping or this layout changes.
+    const FormatVersion = 1
+    ' Added to the copy's path for the mark that says it is being opened.
+    const OpeningSuffix = ".opening"
+
+    ' Identifies the Kid Mode rules a catalog was filtered with.
+    function FamilyKey(family as dynamic) as string
+        if family = invalid then return "off"
+        return FormatJson({ kinds: family.kinds, genres: family.genres, movie: family.movie, tv: family.tv })
+    end function
+
+    ' Whether an answer to /catalog/manifest is one at all.
+    function IsManifest(json as dynamic) as boolean
+        if not isMap(json) then return false
+        return isList(json.entries)
+    end function
+
+    ' The thumbprint in a server's answer, or "" without a usable one.
+    function ThumbprintOf(json as dynamic) as string
+        if not isMap(json) then return ""
+        if not isText(json.thumbprint) then return ""
+        return json.thumbprint
+    end function
+
+    ' Fields the Roku client actually reads, audited across CatalogGrouping,
+    ' Catalog/MovieDetail/Player screens, Artwork, and Registry watch state,
+    ' with the interface each value must have ("ifInt" is any number).
+    ' A real library is 10k+ entries; transferring every server field for
+    ' every entry (plus the grouping copies downstream) blew Roku's channel
+    ' memory limit and the OS killed the app (EXIT_CHANNEL_MEM_LIMIT_FG,
+    ' verified on hardware 2026-12-02).
+    function entryFields() as object
+        fields = {}
+        for each key in ["kind", "title", "scraped_title", "entry_key", "fingerprint", "extra_type", "extra_title", "parent_entry_key", "show_title", "episode_title", "artist", "album", "artwork_etag", "relative_path", "overview", "rating"]
+            fields[key] = "ifString"
+        end for
+        for each key in ["year", "community_rating", "season", "episode", "track_number", "duration_secs", "added_at_ms", "video_height"]
+            fields[key] = "ifInt"
+        end for
+        for each key in ["genres", "cast", "skip_segments"]
+            fields[key] = "ifArray"
+        end for
+        return fields
+    end function
+
+    function trimEntry(e as object, fields as object) as object
+        t = {}
+        for each key in fields
+            if e.DoesExist(key)
+                t[key] = e[key]
+            end if
+        end for
+        if isMap(e.video) then t.video_height = e.video.height
+        return t
+    end function
+
+    ' The screens use these fields unchecked, and a value of the wrong type
+    ' there crashes the app. Deletes each such value and returns false if
+    ' there was one. LAN answers are plain HTTP, so anyone there can forge one.
+    function dropWrongTypes(e as object, fields as object) as boolean
+        intact = true
+        for each key in fields
+            value = e[key]
+            if value <> invalid
+                if GetInterface(value, fields[key]) = invalid
+                    fits = fields[key] = "ifInt" and isNumber(value)
+                else
+                    fits = fields[key] <> "ifArray" or isListOf(key, value)
+                end if
+                if not fits
+                    e.Delete(key)
+                    intact = false
+                end if
+            end if
+        end for
+        return intact
+    end function
+
+    ' Whether every item of an entry's genres, cast or skip_segments is usable.
+    function isListOf(key as string, items as object) as boolean
+        for each item in items
+            if key = "genres"
+                if not isText(item) then return false
+            else if key = "cast"
+                if isMap(item)
+                    if item.name <> invalid and not isText(item.name) then return false
+                else if not isText(item)
+                    return false
+                end if
+            else
+                if not isMap(item) then return false
+                if not isText(item.kind) then return false
+                if item.start_ms <> invalid and not isNumber(item.start_ms) then return false
+                if item.end_ms <> invalid and not isNumber(item.end_ms) then return false
+            end if
+        end for
+        return true
+    end function
+
+    ' Whether an entry still has the fields every server sends and every screen
+    ' needs, once dropWrongTypes has been through it.
+    function isComplete(e as object) as boolean
+        return e.kind <> invalid and e.title <> invalid and e.entry_key <> invalid and e.fingerprint <> invalid
+    end function
+
+    ' Checks, applies Kid Mode, trims, groups and sorts. Empties rawEntries so
+    ' the untrimmed parse tree is released before the result is transferred.
+    ' catalog_index lets the saved copy refer to an entry or group by position.
+    ' intact is false when something unusable was left out.
+    function Prepare(rawEntries as object, family as dynamic) as object
+        kept = []
+        intact = true
+        fields = entryFields()
+        for each e in rawEntries
+            t = {}
+            if isMap(e) then t = trimEntry(e, fields)
+            if not dropWrongTypes(t, fields) then intact = false
+            if not isComplete(t)
+                intact = false
+            else if Swarm.FamilyMode.Allows(t, family)
+                t.catalog_index = kept.Count()
+                kept.Push(t)
+            end if
+        end for
+        rawEntries.Clear()
+        showGroups = indexGroups(Swarm.CatalogGrouping.Shows(kept))
+        artistGroups = indexGroups(Swarm.CatalogGrouping.Artists(kept))
+        return {
+            intact: intact
+            entries: kept
+            moviesTop: Swarm.CatalogGrouping.TopRatedMovies(kept, 21)
+            showGroups: showGroups
+            artistGroups: artistGroups
+            movieGenres: Swarm.CatalogGrouping.WithTitleCounts(Swarm.CatalogGrouping.RankedGenres(kept, "movie"), kept)
+            showGenres: Swarm.CatalogGrouping.WithTitleCounts(Swarm.CatalogGrouping.RankedGenres(kept, "episode"), showGroups)
+            musicGenres: Swarm.CatalogGrouping.RankedGenres(kept, "track")
+            recentMovies: Swarm.CatalogGrouping.RecentMovies(kept, 21)
+            recentShows: Swarm.CatalogGrouping.RecentShows(showGroups, 21)
+            recentArtists: Swarm.CatalogGrouping.RecentArtists(artistGroups, 21)
+        }
+    end function
+
+    function indexGroups(groups as object) as object
+        for i = 0 to groups.Count() - 1
+            groups[i].catalog_index = i
+        end for
+        return groups
+    end function
+
+    ' Writes the copy for this server, unless the viewer has since forgotten it.
+    ' Each entry is stored once; the views hold positions. A catalog with
+    ' something left out is never kept: its thumbprint may be the real one, and
+    ' the gap would then look up to date at every launch.
+    sub Save(bundle as object, path = SavedPath as string)
+        if not bundle.intact or bundle.thumbprint = "" then return
+        if bundle.server = "" or not isSavedServer(bundle.server) then return
+        document = {
+            format: FormatVersion
+            server: bundle.server
+            family: bundle.family
+            thumbprint: bundle.thumbprint
+            entries: bundle.entries
+            moviesTop: positionsOf(bundle.moviesTop)
+            showGroups: packGroups(bundle.showGroups, "title", "episodes")
+            artistGroups: packGroups(bundle.artistGroups, "artist", "tracks")
+            movieGenres: bundle.movieGenres
+            showGenres: bundle.showGenres
+            musicGenres: bundle.musicGenres
+            recentMovies: positionsOf(bundle.recentMovies)
+            recentShows: positionsOf(bundle.recentShows)
+            recentArtists: positionsOf(bundle.recentArtists)
+        }
+        WriteAsciiFile(path, FormatJson(document))
+        ' A mark left by the copy this one replaces says nothing about it.
+        Opened(path)
+        if not isSavedServer(bundle.server) then Forget(path)
+    end sub
+
+    ' The saved bundle for this server and these Kid Mode rules, or invalid.
+    ' The copy stays marked until Opened is called. If the mark is still there
+    ' at the next launch, the app stopped or was closed before the server's
+    ' answer could replace the copy. It is then dropped, so no copy can keep
+    ' the library from opening more than once, whatever is wrong with it.
+    function Load(server as string, family as string, path = SavedPath as string) as dynamic
+        if server = "" then return invalid
+        if ReadAsciiFile(path + OpeningSuffix) <> ""
+            Forget(path)
+            return invalid
+        end if
+        if not WriteAsciiFile(path + OpeningSuffix, "opening") then return invalid
+        bundle = readCopy(server, family, path)
+        if bundle = invalid then Opened(path)
+        return bundle
+    end function
+
+    ' The library got past the copy from Load, so it may be used again.
+    sub Opened(path = SavedPath as string)
+        DeleteFile(path + OpeningSuffix)
+    end sub
+
+    function readCopy(server as string, family as string, path as string) as dynamic
+        text = ReadAsciiFile(path)
+        if text = invalid or text = "" then return invalid
+        saved = ParseJson(text)
+        text = ""
+        if not isMap(saved) then return invalid
+        if not isInteger(saved.format) then return invalid
+        if saved.format <> FormatVersion then return invalid
+        if not isText(saved.server) or not isText(saved.family) or not isText(saved.thumbprint) then return invalid
+        if saved.server <> server or saved.family <> family or saved.thumbprint = "" then return invalid
+        if not isList(saved.entries) then return invalid
+        fields = entryFields()
+        ' Checked before saving, slow to go through, and not used by the
+        ' library page, where a crash would come back at every launch.
+        fields.Delete("cast")
+        fields.Delete("skip_segments")
+        for each e in saved.entries
+            if not isMap(e) then return invalid
+            if not dropWrongTypes(e, fields) or not isComplete(e) then return invalid
+        end for
+        if not isGenreList(saved.movieGenres, true) or not isGenreList(saved.showGenres, true) or not isGenreList(saved.musicGenres) then return invalid
+        showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes", "episode")
+        artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks", "track")
+        if showGroups = invalid or artistGroups = invalid then return invalid
+        bundle = {
+            ok: true
+            server: server
+            family: family
+            thumbprint: saved.thumbprint
+            entries: saved.entries
+            moviesTop: itemsAt(saved.moviesTop, saved.entries, "movie")
+            showGroups: showGroups
+            artistGroups: artistGroups
+            movieGenres: saved.movieGenres
+            showGenres: saved.showGenres
+            musicGenres: saved.musicGenres
+            recentMovies: itemsAt(saved.recentMovies, saved.entries, "movie")
+            recentShows: itemsAt(saved.recentShows, showGroups)
+            recentArtists: itemsAt(saved.recentArtists, artistGroups)
+            errorMessage: ""
+        }
+        for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
+            if bundle[key] = invalid then return invalid
+        end for
+        return bundle
+    end function
+
+    sub Forget(path = SavedPath as string)
+        DeleteFile(path)
+        Opened(path)
+    end sub
+
+    function isSavedServer(server as string) as boolean
+        connection = Swarm.Registry.LoadConnection()
+        if connection = invalid then return false
+        return connection.serverFingerprint = server
+    end function
+
+    function positionsOf(items as object) as object
+        positions = []
+        for each item in items
+            positions.Push(item.catalog_index)
+        end for
+        return positions
+    end function
+
+    function packGroups(groups as object, nameKey as string, membersKey as string) as object
+        packed = []
+        for each group in groups
+            stored = { name: group[nameKey], members: positionsOf(group[membersKey]) }
+            packed.Push(stored)
+        end for
+        return packed
+    end function
+
+    function unpackGroups(packed as dynamic, entries as object, nameKey as string, membersKey as string, kind as string) as dynamic
+        if not isList(packed) then return invalid
+        groups = []
+        for each stored in packed
+            if not isMap(stored) then return invalid
+            members = itemsAt(stored.members, entries, kind)
+            if members = invalid or not isText(stored.name) then return invalid
+            group = { catalog_index: groups.Count() }
+            group[nameKey] = stored.name
+            group[membersKey] = members
+            groups.Push(group)
+        end for
+        return groups
+    end function
+
+    ' The items at the stored positions, or invalid if any is out of range or,
+    ' for entries, not of the given kind.
+    function itemsAt(positions as dynamic, items as object, kind = "" as string) as dynamic
+        if not isList(positions) then return invalid
+        found = []
+        for each position in positions
+            if not isInteger(position) then return invalid
+            if position < 0 or position >= items.Count() then return invalid
+            if kind <> "" and items[position].kind <> kind then return invalid
+            found.Push(items[position])
+        end for
+        return found
+    end function
+
+    ' Whether a value has the shape CatalogGrouping.RankedGenres returns, and
+    ' WithTitleCounts when counted.
+    function isGenreList(value as dynamic, counted = false as boolean) as boolean
+        if not isList(value) then return false
+        for each ranked in value
+            if not isMap(ranked) then return false
+            if not isText(ranked.genre) or not isNumber(ranked.count) then return false
+            if counted and not isNumber(ranked.titles) then return false
+        end for
+        return true
+    end function
+
+    function isMap(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifAssociativeArray") <> invalid
+    end function
+
+    function isList(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifArray") <> invalid
+    end function
+
+    function isText(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifString") <> invalid
+    end function
+
+    function isInteger(value as dynamic) as boolean
+        return value <> invalid and GetInterface(value, "ifInt") <> invalid
+    end function
+
+    ' ParseJson picks the number type by size and precision.
+    function isNumber(value as dynamic) as boolean
+        if value = invalid then return false
+        for each numeric in ["ifInt", "ifFloat", "ifDouble", "ifLongInt"]
+            if GetInterface(value, numeric) <> invalid then return true
+        end for
+        return false
+    end function
+
+end namespace

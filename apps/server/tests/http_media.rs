@@ -417,6 +417,50 @@ async fn browse_catalog_and_fetch_artwork_over_real_http() {
     );
     assert_eq!(manifest.thumbprint, thumbprint.thumbprint);
 
+    // --- gzip on /catalog/manifest, only for a client that accepts it ---
+    let plain = client
+        .get(format!("{base_url}/catalog/manifest"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    for (accept, gzipped) in [
+        (None, false),
+        (Some("identity"), false),
+        (Some("gzip;q=0"), false),
+        (Some("*, gzip;q=0.0"), false),
+        (Some("gzip"), true),
+        (Some("br, GZIP;q=0.5"), true),
+        (Some("*"), true),
+    ] {
+        let mut request = client
+            .get(format!("{base_url}/catalog/manifest"))
+            .bearer_auth(&token);
+        if let Some(accept) = accept {
+            request = request.header("Accept-Encoding", accept);
+        }
+        let response = request.send().await.unwrap();
+        let headers = response.headers().clone();
+        let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap());
+        assert_eq!(header("content-type"), Some("application/json"), "{accept:?}");
+        assert_eq!(header("content-encoding"), gzipped.then_some("gzip"), "{accept:?}");
+        assert_eq!(header("vary"), gzipped.then_some("Accept-Encoding"), "{accept:?}");
+        let body = response.bytes().await.unwrap();
+        assert_eq!(header("content-length"), Some(body.len().to_string().as_str()), "{accept:?}");
+        let mut unpacked = Vec::new();
+        if gzipped {
+            flate2::read::GzDecoder::new(&body[..])
+                .read_to_end(&mut unpacked)
+                .unwrap();
+        } else {
+            unpacked = body.to_vec();
+        }
+        assert_eq!(unpacked, plain, "{accept:?}");
+    }
+
     // --- /catalog/manifest.gz — same content, compressed ---
     let gz_response = client
         .get(format!("{base_url}/catalog/manifest.gz"))

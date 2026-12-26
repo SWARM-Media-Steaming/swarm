@@ -111,7 +111,10 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     freeze the UI for seconds on a 13k library and made Back navigation
     look stuck. `CatalogTask` precomputes groups/sorts/recents/genres;
     screens apply O(n) view filters; remounts reuse the AppState
-    session bundle instead of refetching.
+    session bundle instead of refetching. The bundle is also saved to
+    `cachefs:/` for the next launch (`CatalogStore.bs`), with each entry
+    stored once. Library-sized sorts use `SortByScoresDesc` (stable merge
+    sort), never an insertion sort.
 
 24. **Back with no history closes the app, in `AppState.popScreen`.** A
     saved connection opens the library as the first screen, and a screen that

@@ -1,6 +1,7 @@
 ' Navigation history, forgetting the server and toast dispatch shared by the
 ' screens.
 import "pkg:/source/Registry.bs"
+import "pkg:/source/CatalogStore.bs"
 
 sub init()
     m.navigationHistory = []
@@ -46,6 +47,7 @@ function forgetServer(params = invalid as dynamic) as void
     state.stopMediaRequested = true
     Swarm.Registry.ClearConnection()
     Swarm.Registry.ClearAuthToken()
+    Swarm.CatalogStore.Forget()
     state.serverBaseUrl = ""
     state.serverFingerprint = ""
     state.serverName = ""
@@ -53,6 +55,8 @@ function forgetServer(params = invalid as dynamic) as void
     state.httpCaPem = ""
     state.catalogCache = invalid
     state.catalogEntries = []
+    state.catalogThumbprint = ""
+    state.catalogTask = invalid
     m.navigationHistory.Clear()
     state.screenData = {}
     state.currentScreen = "dashboard"

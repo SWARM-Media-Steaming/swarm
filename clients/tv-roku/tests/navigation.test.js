@@ -18,20 +18,23 @@ function run(body) {
         fs.writeFileSync(main, `sub Main()
     m.top = { currentScreen: "loading", screenData: {}, exitRequested: false }
     m.navigationHistory = []
-    m.saved = { connection: "https://demo.example", token: "token" }
+    m.saved = { connection: "https://demo.example", token: "token", catalog: "saved catalog" }
     result = {}
 ${body}
     print "RESULT " + FormatJson(result)
 end sub
 `);
-        // The headless runner has no roRegistrySection, so stand in for the
-        // two registry calls forgetting makes.
+        // The headless runner has no roRegistrySection or cachefs:/, so stand
+        // in for the three calls forgetting makes.
         const registry = path.join(directory, "registry.brs");
         fs.writeFileSync(registry, `sub Swarm_Registry_ClearConnection()
     m.saved.Delete("connection")
 end sub
 sub Swarm_Registry_ClearAuthToken()
     m.saved.Delete("token")
+end sub
+sub Swarm_CatalogStore_Forget()
+    m.saved.Delete("catalog")
 end sub
 `);
         const output = execFileSync(process.execPath, [brs,

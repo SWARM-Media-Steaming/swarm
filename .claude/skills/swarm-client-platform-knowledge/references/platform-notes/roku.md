@@ -44,6 +44,36 @@ no query language, no migrations framework. Consequences for the port:
   reconstructable from the server, so OS eviction under memory pressure is an acceptable
   (if annoying) failure mode; a lost auth token or watch-state row is not.
 
+### Saved catalog (#778)
+
+`cachefs:/catalog.json` (`source/CatalogStore.bs`) holds the *prepared* catalog: each
+trimmed entry once, with the grouped and sorted views stored as positions, so a launch
+skips trimming, grouping and sorting. It is rejected unless the format version, server
+fingerprint and Kid Mode rules match; bump `FormatVersion` whenever the trimmed fields,
+grouping or layout change. `CatalogTask` sends it first (`savedResult`), then downloads
+only if the thumbprint differs. Forgetting the server or a lapsed demo deletes it.
+
+- LAN answers are plain HTTP and can be forged, and screens read entry fields unchecked: a
+  value of the wrong type crashes the app, at every launch once it is saved. `Prepare` drops
+  such values and entries. A new trimmed field needs its type in `entryFields`.
+- A catalog that needed that is shown but never saved, because its thumbprint may be the
+  real one and the gap would then look up to date. `Load` checks the fields again.
+- `Load` leaves a mark beside the copy (`catalog.json.opening`), and `BrowseScreen` removes
+  it once the page has shown the server's answer. A mark still there at the next launch
+  means the app hung, crashed or was closed first, so the copy is dropped and the library
+  downloads again. This is what recovers from a copy no check anticipated.
+- Never go through the library once per genre on the page: a catalog can list thousands.
+  `Prepare` counts the titles in each genre, and only a genre that fills a shelf is filtered.
+- When the thumbprint changed but the manifest gets no answer, the page shows the usual
+  unreachable message. The saved copy stays on screen only if the server did answer.
+- Ask for gzip with `roUrlTransfer.EnableEncodings(true)`; it only unpacks a response
+  labelled `Content-Encoding: gzip`.
+- `AppState.catalogTask` keeps one load in flight across screen remounts, and
+  `catalogUnverified` makes the next mount check a saved copy that was never confirmed.
+- An update rebuilds the page and restores focus by title, not by position.
+- Not yet measured on a Roku: load time (including the field check) and peak memory at
+  13,000 entries, when the old and new catalogs are briefly both in memory.
+
 ### Artwork: `Poster` can't send an `Authorization` header
 
 `/art/*` requires a bearer token, but SceneGraph's `Poster` node takes a bare `uri` with no

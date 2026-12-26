@@ -13,27 +13,47 @@ namespace Swarm.CatalogGrouping
         return -1
     end function
 
-    ' Stable insertion sort, highest score first. Equal scores keep their
+    ' Stable merge sort, highest score first. Equal scores keep their
     ' incoming order, so ties stay deterministic without a second key.
     function SortByScoresDesc(items as object, scores as object) as object
-        decorated = []
-        i = 0
-        for each item in items
-            decorated.Push({ item: item, score: scores[i] })
-            i = i + 1
+        total = items.Count()
+        order = []
+        merged = []
+        for i = 0 to total - 1
+            order.Push(i)
+            merged.Push(i)
         end for
-        for i = 1 to decorated.Count() - 1
-            current = decorated[i]
-            j = i - 1
-            while j >= 0 and decorated[j].score < current.score
-                decorated[j + 1] = decorated[j]
-                j = j - 1
+        span = 1
+        while span < total
+            lo = 0
+            while lo < total
+                mid = lo + span
+                if mid > total then mid = total
+                hi = mid + span
+                if hi > total then hi = total
+                a = lo
+                b = mid
+                for k = lo to hi - 1
+                    fromSecond = a >= mid
+                    if not fromSecond and b < hi then fromSecond = scores[order[b]] > scores[order[a]]
+                    if fromSecond
+                        merged[k] = order[b]
+                        b = b + 1
+                    else
+                        merged[k] = order[a]
+                        a = a + 1
+                    end if
+                end for
+                lo = hi
             end while
-            decorated[j + 1] = current
-        end for
+            previous = order
+            order = merged
+            merged = previous
+            span = span * 2
+        end while
         result = []
-        for each d in decorated
-            result.Push(d.item)
+        for each index in order
+            result.Push(items[index])
         end for
         return result
     end function
@@ -66,9 +86,8 @@ namespace Swarm.CatalogGrouping
     end function
 
     ' Top-N movies by community score in one O(n) pass (unscored last,
-    ' stable for ties). SortByScoresDesc is insertion sort -- O(n^2),
-    ' which froze the render thread for seconds on a 13k-entry library;
-    ' callers that only show the first screenful must use this instead.
+    ' stable for ties). Callers that only show the first screenful use this
+    ' rather than sorting a whole 13k-entry library on the render thread.
     function TopRatedMovies(entries as object, limit as integer) as object
         best = []
         bestScores = []
@@ -419,6 +438,43 @@ namespace Swarm.CatalogGrouping
         return ranked
     end function
 
+    ' Adds `titles` to each ranked genre: how many movies, or shows when given
+    ' their groups, a shelf for it would hold. Counted in one pass here so the
+    ' page never goes through the library once per genre: a catalog can list
+    ' thousands of them.
+    function WithTitleCounts(ranked as object, items as object) as object
+        counts = {}
+        lastCounted = {}
+        ' Ranking merges "Drama" and "drama"; a shelf matches one spelling.
+        counts.SetModeCaseSensitive()
+        lastCounted.SetModeCaseSensitive()
+        for i = 0 to items.Count() - 1
+            members = items[i].episodes
+            if members = invalid
+                members = []
+                extra = items[i].extra_type
+                if items[i].kind = "movie" and (extra = invalid or extra = "") then members.Push(items[i])
+            end if
+            for each e in members
+                if e.genres <> invalid
+                    for each g in e.genres
+                        if lastCounted[g] = invalid
+                            counts[g] = 1
+                        else if lastCounted[g] <> i
+                            counts[g] = counts[g] + 1
+                        end if
+                        lastCounted[g] = i
+                    end for
+                end if
+            end for
+        end for
+        for each category in ranked
+            category.titles = 0
+            if counts[category.genre] <> invalid then category.titles = counts[category.genre]
+        end for
+        return ranked
+    end function
+
     function EntryMatchesGenre(e as object, genre as string) as boolean
         if e = invalid or e.genres = invalid
             return false
@@ -519,15 +575,15 @@ namespace Swarm.CatalogGrouping
         return result
     end function
 
+    ' Newest first in place, ties in incoming order.
     sub sortByAddedAtDesc(items as object)
-        for i = 1 to items.Count() - 1
-            current = items[i]
-            j = i - 1
-            while j >= 0 and items[j].addedAt < current.addedAt
-                items[j + 1] = items[j]
-                j = j - 1
-            end while
-            items[j + 1] = current
+        dates = []
+        for each item in items
+            dates.Push(item.addedAt)
+        end for
+        ordered = SortByScoresDesc(items, dates)
+        for i = 0 to ordered.Count() - 1
+            items[i] = ordered[i]
         end for
     end sub
 

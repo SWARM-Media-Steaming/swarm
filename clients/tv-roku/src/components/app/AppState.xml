@@ -37,7 +37,14 @@
              and looked stuck on loading. -->
         <field id="catalogCache" type="assocarray" />
         <field id="catalogLoading" type="boolean" value="true" />
+        <!-- The server's thumbprint from StartupTask, used once by the
+             first library load. -->
         <field id="catalogThumbprint" type="string" />
+        <!-- catalogCache is a saved copy the server has not confirmed. -->
+        <field id="catalogUnverified" type="boolean" />
+        <!-- The newest CatalogTask, so a remounted library joins a load in
+             flight instead of starting a second download. -->
+        <field id="catalogTask" type="node" />
         <field id="catalogUnreachable" type="array" />
 
         <!-- Cross-cutting overlay: the toast/notification surface (see

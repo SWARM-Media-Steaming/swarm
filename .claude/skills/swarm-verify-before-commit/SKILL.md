@@ -123,6 +123,11 @@ Same `JAVA_HOME` and `ANDROID_HOME` as above, from `clients/mobile`:
    Without the first command these tests skip. A skip proves nothing.
 
 If you changed `:core` or `android-shared`, also run the Fire TV steps above.
+For iOS or shared code, run `./gradlew :shared:iosSimulatorArm64Test` with
+Xcode 26 or later. The independent [iOS workflow](../../../.github/workflows/ios-library.yml)
+also runs the Xcode tests with a pinned Rust peer. Without Xcode, compile
+`:shared:compileKotlinIosSimulatorArm64` and `:shared:compileTestKotlinIosSimulatorArm64`
+locally and check the simulator results on the pull request.
 
 ## Roku changes (`clients/tv-roku`)
 

@@ -248,13 +248,45 @@ pub async fn initiate_connection(
     identity: &DeviceIdentity,
     expected_fingerprint: &str,
 ) -> Result<(quinn::Connection, InitiatedRoute), InitiateError> {
+    initiate_with_translation(
+        signaling,
+        signal_rx,
+        reflectors,
+        peer_device_id,
+        identity,
+        expected_fingerprint,
+        None,
+    )
+    .await
+}
+
+/// The mobile initiator can have only a DNS64 route to the IPv4 reflector.
+/// Keep the observed address on the wire and translate public destinations
+/// locally, using the network's discovered /96 prefix.
+pub async fn initiate_with_translation(
+    signaling: &SignalingClient,
+    signal_rx: &mut mpsc::UnboundedReceiver<SignalMessage>,
+    reflectors: &[SocketAddr],
+    peer_device_id: &str,
+    identity: &DeviceIdentity,
+    expected_fingerprint: &str,
+    nat64: Option<[u8; 12]>,
+) -> Result<(quinn::Connection, InitiatedRoute), InitiateError> {
     let mut reflector_answered = false;
     let attempt = async {
-        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let bind = if nat64.is_some() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        let socket = UdpSocket::bind(bind).await?;
         let observed = swarm_p2p::reflector::reflexive_addrs(&socket, reflectors, 1).await;
         let reflexive = observed.into_iter().flatten().next();
         reflector_answered = reflexive.is_some();
-        let candidates = gather_candidates(&socket, reflexive)?;
+        let mut candidates = gather_candidates(&socket, reflexive)?;
+        if nat64.is_some() {
+            candidates.retain(|c| c.kind == CandidateKind::Reflexive);
+        }
         let punch_id = random_punch_id();
 
         signaling.send_signal(
@@ -289,7 +321,9 @@ pub async fn initiate_connection(
             });
         }
         answered.truncate(MAX_ANSWER_CANDIDATES);
-
+        if let Some(prefix) = nat64 {
+            translate_candidates(&mut answered, prefix);
+        }
         let (forwarded, punchable): (Vec<_>, Vec<_>) = answered
             .into_iter()
             .partition(|c| c.kind == CandidateKind::Forwarded);
@@ -320,6 +354,46 @@ pub async fn initiate_connection(
         error,
         reflector_answered,
     })
+}
+
+fn translate_candidates(answered: &mut Vec<Candidate>, prefix: [u8; 12]) {
+    answered.retain_mut(|candidate| {
+        let Ok(ip) = candidate.ip.parse::<std::net::Ipv4Addr>() else {
+            return false;
+        };
+        if candidate.kind == CandidateKind::Lan || !swarm_p2p::local_addr::is_public_ipv4(ip) {
+            return false;
+        }
+        let mut bytes = [0; 16];
+        bytes[..12].copy_from_slice(&prefix);
+        bytes[12..].copy_from_slice(&ip.octets());
+        candidate.ip = format!("[{}]", std::net::Ipv6Addr::from(bytes));
+        true
+    });
+}
+
+#[test]
+fn nat64_preserves_public_ports_and_excludes_lan_destinations() {
+    let mut candidates = [
+        (CandidateKind::Lan, "192.168.1.8"),
+        (CandidateKind::Reflexive, "10.0.0.1"),
+        (CandidateKind::Forwarded, "203.0.113.12"),
+        (CandidateKind::Reflexive, "203.0.113.13"),
+    ]
+    .map(|(kind, ip)| Candidate {
+        kind,
+        ip: ip.to_owned(),
+        port: 8543,
+    })
+    .to_vec();
+    translate_candidates(&mut candidates, [0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        candidate_addrs(&candidates),
+        vec![
+            "[64:ff9b::cb00:710c]:8543".parse::<SocketAddr>().unwrap(),
+            "[64:ff9b::cb00:710d]:8543".parse::<SocketAddr>().unwrap(),
+        ]
+    );
 }
 
 enum Path {

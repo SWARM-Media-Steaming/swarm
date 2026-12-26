@@ -13,4 +13,5 @@ pub mod client;
 pub mod error;
 pub mod ffi;
 pub mod network;
+mod pairing;
 pub mod signaling;

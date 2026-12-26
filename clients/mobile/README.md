@@ -1,13 +1,13 @@
 # SWARM for phones and tablets
 
-The Android app, written so an iPhone and iPad app can share its screens and rules. It
+The Android, iPhone and iPad apps share screens and rules. Each app
 plays media from your own SWARM Server, and connects the way the Fire TV app does: the app
 shows a code, and you enter it in SWARM Server.
 
 What it does and how it differs from the TV apps is in the
 [feature list](../../.claude/skills/swarm-client-platform-knowledge/references/feature-inventory.md).
 Design notes and lessons are in the
-[platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/android-mobile.md).
+[Android platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/android-mobile.md).
 
 To put the app on your own phone, see [Install SWARM on a phone](../../docs/mobile-install/README.md).
 The iPhone and Android apps must stay as close as possible, as the
@@ -23,8 +23,9 @@ The iPhone and Android apps must stay as close as possible, as the
 | `store/google-play` | Draft texts for Google Play |
 | [`../tv-android/core`](../tv-android/core) | Protocol and catalog code shared with Fire TV |
 | [`../tv-android/android-shared`](../tv-android/android-shared) | Android code shared with Fire TV |
-
-Changing one of the last two changes the Fire TV app as well.
+| `shared/src/iosMain` | iOS transport, discovery, session and player adapters |
+| `iosApp` | Xcode project, Swift shell, Keychain, Bonjour and AVPlayer |
+| `store/app-store` | Draft iOS listing and review notes |
 
 ## Build and test
 
@@ -46,8 +47,7 @@ To test the real connection against a small Rust server:
 ```
 
 CI runs all of these for every change (`test-mobile` in
-[release.yml](../../.github/workflows/release.yml)), and nothing is released unless they
-pass. No test needs a phone, and the app has not yet been tried on a real one.
+[release.yml](../../.github/workflows/release.yml)), and releases wait for these Android checks. No test needs a phone. Changes to `:core` affect both mobile apps and Fire TV.
 
 ## Settings for a build
 
@@ -72,9 +72,26 @@ Publishing is done by hand. CI builds the App Bundle only to check it.
 4. Upload it to an internal test track, and fill in the listing from
    [`store/google-play`](store/google-play).
 
-## Adding iOS
+## Build and test iOS
 
-Everything in `shared/src/commonMain` already compiles for iPhone and iPad. An iOS app
-needs an `iosMain` that implements `Platform` (connections over QUIC, discovery, Keychain,
-players), an app project, and CI on a Mac. The connections are ready as a library:
-[`crates/swarm-mobile`](../../crates/swarm-mobile/README.md).
+Follow the [install guide](../../docs/mobile-install/README.md) for Xcode 26 or
+later, Apple silicon and Rust targets. The app supports iOS and iPadOS 16 and
+later. Run `scripts/deploy_ios.sh` from the repository root, or add
+`--simulator` for a build that needs no Apple account. The script generates the icon and launch
+image from the Fire TV mascot and builds [SwarmMobile](../../crates/swarm-mobile/README.md)
+and the shared Kotlin framework. The same Gradle properties and environment
+variables above set the service, build number and version. Use a numeric
+version for a store build. With no service, use LAN discovery or enter an IP.
+
+From this folder, `./gradlew :shared:iosSimulatorArm64Test` runs the shared
+rules and iOS tests. From the repository root the
+[iOS workflow](../../.github/workflows/ios-library.yml) also builds the
+test peer, installs `imageio-ffmpeg` for the audio and video fixtures and runs
+`python3 scripts/ci/ios_simulator.py`.
+`python3 -B clients/mobile/iosApp/Tests/Player/player_test.py` tests the real
+player code with the Command Line Tools and `imageio-ffmpeg`.
+The simulator run tests the Keychain, the real Compose onboarding, a pinned connection,
+catalog loading and playback through AVPlayer. It runs independently of releases.
+
+See the [iOS platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/ios.md)
+for limitations and [store drafts](store/app-store) for review preparation.

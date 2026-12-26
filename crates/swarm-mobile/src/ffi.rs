@@ -433,6 +433,31 @@ pub unsafe extern "C" fn swarm_request(
     })
 }
 
+/// One home-network pairing exchange. Only private IP literals and the
+/// info, begin and poll actions are accepted. Returns the server's JSON
+/// object as result. The reply is untrusted until the app validates it.
+///
+/// # Safety
+/// Both strings must be NULL or NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn swarm_pair(
+    client: u64,
+    address: *const c_char,
+    request_json: *const c_char,
+    callback: SwarmCallback,
+    context: *mut c_void,
+) -> u64 {
+    launch(client, callback, context, |_, _| {
+        let address = unsafe { read_text(address) }?;
+        let request = unsafe { read_json(request_json) }?;
+        Ok(async move {
+            crate::pairing::exchange(&address, request)
+                .await
+                .map(Finished::with)
+        })
+    })
+}
+
 /// The URL a player opens for `path` on a server:
 /// `{"result": {"url": "http://127.0.0.1:..."}}`. It holds a secret, so do not
 /// log or store it. It is valid until the client stops or

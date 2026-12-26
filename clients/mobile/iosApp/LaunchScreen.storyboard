@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" launchScreen="YES" initialViewController="launch">
+    <dependencies><plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/></dependencies>
+    <scenes>
+        <scene sceneID="scene">
+            <objects>
+                <viewController id="launch" sceneMemberID="viewController">
+                    <view key="view" id="root">
+                        <rect key="frame" x="0" y="0" width="390" height="844"/>
+                        <subviews>
+                            <imageView image="Mascot" contentMode="scaleAspectFit" translatesAutoresizingMaskIntoConstraints="NO" id="mascot">
+                                <rect key="frame" x="135" y="362" width="120" height="120"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="120" id="width"/>
+                                    <constraint firstAttribute="height" constant="120" id="height"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" red="0.062745" green="0.094118" blue="0.156863" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="mascot" firstAttribute="centerX" secondItem="root" secondAttribute="centerX" id="centerX"/>
+                            <constraint firstItem="mascot" firstAttribute="centerY" secondItem="root" secondAttribute="centerY" id="centerY"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="first" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources><image name="Mascot" width="120" height="120"/></resources>
+</document>

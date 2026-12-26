@@ -394,3 +394,29 @@ fn a_client_can_be_stopped_from_inside_its_own_callback() {
     assert_eq!(code(&inbox.end_of(after)), "internal");
     drop(unsafe { Box::from_raw(context) });
 }
+
+#[test]
+fn pairing_rejects_non_lan_and_non_pairing_requests() {
+    let (client, _) = start();
+    let inbox = Inbox::new();
+    for (address, request) in [
+        ("203.0.113.10:8543", json!({"action":"info"})),
+        (
+            "127.0.0.1:8543",
+            json!({"action":"begin","fingerprint":"x","name":"test"}),
+        ),
+        ("192.168.1.2:8543", json!({"action":"begin_testing"})),
+    ] {
+        let op = unsafe {
+            swarm_pair(
+                client,
+                text(address).as_ptr(),
+                text(request).as_ptr(),
+                Some(record),
+                inbox.context(),
+            )
+        };
+        assert_eq!(code(&inbox.end_of(op)), "internal");
+    }
+    swarm_stop(client);
+}

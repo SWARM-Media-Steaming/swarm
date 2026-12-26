@@ -9,7 +9,6 @@ import app.swarm.mobile.platform.Platform
 import app.swarm.mobile.report.ProblemReporter
 import app.swarm.tv.core.capability.CapabilityProfile
 import app.swarm.tv.core.catalog.MergedEntry
-import app.swarm.tv.core.connect.connectionFailureMessage
 import app.swarm.tv.core.peer.PlaybackMode
 import app.swarm.tv.core.rest.SwarmDevice
 import kotlinx.coroutines.CancellationException
@@ -106,7 +105,7 @@ class Negotiator(
     /** The sentence for a server that stopped answering during playback. */
     fun whyLost(server: SwarmDevice): String {
         servers.noteLost(server)
-        return connectionFailureMessage(servers.explain(server), server.name)
+        return platform.servers.failureMessage(server, servers.explain(server))
     }
 
     /** Frees what the server set aside. Runs to the end whatever the caller does next. */

@@ -1,6 +1,6 @@
 # swarm-mobile
 
-SWARM's connection code as a library for a future iPhone and iPad app: device
+SWARM's connection code as a library for the iPhone and iPad app: device
 identity, signaling, connecting to a server (LAN, forwarded port or hole punch)
 and the local proxy a video player reads through. It is the media server's own
 Rust code (`swarm-p2p`, `swarm-connect`, `swarm-stun-client`) behind a few C
@@ -17,6 +17,7 @@ The generated header `SwarmMobile.h` documents every function and its JSON.
 | `swarm_start`, `swarm_stop` | A client with that identity, and its proxy |
 | `swarm_open_signaling` | Stays connected to the SWARM service, and reports presence and connection state |
 | `swarm_connect`, `swarm_disconnect` | A server, over `lan`, `forwarded` or `punched` |
+| `swarm_pair` | One LAN pairing request (info, begin or poll) to a private IP, with a five-second deadline |
 | `swarm_request` | One small request, such as the catalog |
 | `swarm_proxy_url` | The URL a player opens for a path on a server |
 | `swarm_check_network` | `ok`, `udp_blocked` or `symmetric_nat` (a warning, not a failure) |
@@ -97,9 +98,10 @@ For speed, see [throughput](../../docs/reference/tv-throughput.md).
   GPL does not allow. Publishing there needs the agreement of everyone who holds
   copyright in the code. That is a decision for before the first release.
 
-## Not done yet
+## Network limits
 
-- Hole punching and the reflector are IPv4 only, as on the server and the Fire
-  TV. Apple reviews apps on a network that only has IPv6, where only a LAN
-  connection is certain to work.
+- The server and reflector use IPv4. The mobile initiator supports /96 NAT64
+  on DNS64 networks. It discovers the prefix using ipv4only.arpa, translates
+  public candidates and keeps the original IPv4 address in its offer. Other
+  prefixes and networks blocking UDP can prevent remote access and demo playback.
 - Nothing here has run on a real iPhone.

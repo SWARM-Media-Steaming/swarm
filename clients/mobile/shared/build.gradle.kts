@@ -22,8 +22,13 @@ kotlin {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
     if (providers.gradleProperty("swarmIosTargets").orNull.toBoolean()) {
-        iosArm64()
-        iosSimulatorArm64()
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+            target.binaries.framework {
+                baseName = "SwarmKit"
+                isStatic = true
+                binaryOption("bundleId", "app.swarm.mobile.shared")
+            }
+        }
     }
 
     sourceSets {
@@ -41,6 +46,12 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
+        }
+        if (providers.gradleProperty("swarmIosTargets").orNull.toBoolean()) {
+            iosMain.dependencies {
+                implementation(mobile.coil.network.ktor)
+                implementation(mobile.ktor.darwin)
+            }
         }
         androidMain {
             // Discovery, Keystore, capability and diagnostics code that the
@@ -80,4 +91,38 @@ val brandArtwork by tasks.registering(Copy::class) {
 compose.resources {
     packageOfResClass = "app.swarm.mobile.resources"
     customDirectory("commonMain", brandArtwork.map { layout.buildDirectory.dir("brandArtwork").get() })
+}
+
+// Xcode consumes only checked values. Keep URL slashes out of xcconfig
+// comments and keep the human-readable version separate from the numeric one.
+tasks.register("writeIosSettings") {
+    val output = layout.buildDirectory.file("iosSettings.xcconfig")
+    val service = providers.gradleProperty("swarmRendezvousUrl").orElse(providers.environmentVariable("SWARM_RENDEZVOUS_URL"))
+    val name = providers.gradleProperty("swarmVersionName").orElse(providers.environmentVariable("SWARM_VERSION_NAME"))
+    val number = providers.gradleProperty("swarmVersionCode").orElse(providers.environmentVariable("SWARM_VERSION_CODE"))
+    val height = providers.exec {
+        commandLine("git", "rev-list", "--count", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText
+    doLast {
+        val url = service.orNull.orEmpty().trim().trimEnd('/')
+        require(url.isEmpty() || url.matches(Regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._~/-]+)*"))) {
+            "Set swarmRendezvousUrl to an HTTPS service address."
+        }
+        val version = name.orNull ?: "0.1.0-dev"
+        require(version.matches(Regex("[A-Za-z0-9._-]+"))) { "Use a simple version name." }
+        val code = number.orNull?.toIntOrNull() ?: height.get().trim().toIntOrNull() ?: 1
+        require(code > 0) { "Use a positive version code." }
+        val file = output.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            """
+            SLASH = /
+            SWARM_SERVICE_URL = ${url.replace("/", "$(SLASH)")}
+            SWARM_VERSION_NAME = $version
+            MARKETING_VERSION = ${version.substringBefore('-')}
+            CURRENT_PROJECT_VERSION = $code
+            """.trimIndent() + "\n",
+        )
+    }
 }

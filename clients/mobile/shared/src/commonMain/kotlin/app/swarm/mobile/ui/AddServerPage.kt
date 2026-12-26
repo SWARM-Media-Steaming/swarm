@@ -94,6 +94,7 @@ private fun Choices(model: AppModel, first: Boolean) {
     val nearby by model.servers.nearby.collectAsState()
     val network by model.platform.network.state.collectAsState()
     val demo by model.adder.demoAvailable.collectAsState()
+    val discoveryProblem by model.platform.discovery.problem.collectAsState()
     if (first) {
         Image(painterResource(Res.drawable.mascot), contentDescription = null, Modifier.size(120.dp))
         Text("Welcome to SWARM", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
@@ -109,6 +110,7 @@ private fun Choices(model: AppModel, first: Boolean) {
             !network.online -> Text("You're offline. Check your internet connection.", color = Swarm.Muted)
             network.mobileData ->
                 Text("You're on mobile data. Join your home Wi-Fi to find your server, or use a code.", color = Swarm.Muted)
+            discoveryProblem != null -> Text(discoveryProblem.orEmpty(), color = Swarm.Muted)
             nearby.isEmpty() ->
                 Text("No new servers found yet. Check that SWARM Server is running on a computer on this Wi-Fi.", color = Swarm.Muted)
             else -> nearby.forEach { server -> NearbyServer(server) { model.addServer(AddRequest.Home(server)) } }

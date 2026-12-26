@@ -141,6 +141,23 @@ class CatalogSessionTest {
     )
 
     @Test
+    fun `a server approved on the home network only is never tried through the service`() = runBlocking {
+        val proxy = PeerLoopbackProxy.start()
+        val identity = TestIdentity.generate()
+        val home = oneMovieServer("home").copy(metadata = mapOf("lan_only" to "true"))
+        val listed = oneMovieServer("listed")
+
+        CatalogSession(proxy, directConnector = { _, _, _ -> null }).use { session ->
+            session.refresh(listOf(home, listed), identity.certificate, identity.privateKey)
+
+            // Null means not tried. False means it was tried and there was no link to the service.
+            assertEquals(null, session.lastAttempt(home.deviceId)?.signalingAvailable)
+            assertEquals(false, session.lastAttempt(listed.deviceId)?.signalingAvailable)
+        }
+        proxy.close()
+    }
+
+    @Test
     fun `refresh shows one server's library while another is still loading`() = runBlocking {
         val releaseA = java.util.concurrent.CountDownLatch(1)
         val progress = java.util.concurrent.CopyOnWriteArrayList<List<String>>()

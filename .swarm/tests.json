@@ -5344,6 +5344,113 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/rewind.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-rewind",
+      "name": "Adversarial: issue #779 Roku retries at zero after rewinding to the start",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/rewind.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue_779/unclear_display.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-unclear-display",
+      "name": "Adversarial: issue #779 Roku omits HDR when display support is unclear",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/unclear_display.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/issue_779/Cargo.toml",
+        "--test",
+        "dolby_transfer"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-779-dolby-transfer",
+      "name": "Adversarial: issue #779 SDR playback of Dolby Vision with missing or misleading transfer metadata",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo"
+        ],
+        "files": [
+          "tests/adversarial/issue_779/Cargo.toml",
+          "tests/adversarial/issue_779/Cargo.lock",
+          "tests/adversarial/issue_779/tests/dolby_transfer.rs",
+          "crates/swarm-media/src/probe.rs",
+          "crates/swarm-media/src/scan.rs",
+          "crates/swarm-media/src/store.rs",
+          "crates/swarm-media/src/transcode.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

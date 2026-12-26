@@ -12,7 +12,7 @@ paths:
   without JavaScript. Recommend a desktop OS from browser signals and keep
   every platform choice visible. Offer both Mac installers when architecture
   is ambiguous. Use the latest complete, stable `server-v*` release for
-  download links. Match expected installer formats and ignore TV builds,
+  download links. Match expected installer formats and ignore app builds,
   signatures, and prereleases.
 - Explain local pairing and remote playback with concrete examples. Describe
   Plex compatibility as reading Plex-style folders and filenames for a user's

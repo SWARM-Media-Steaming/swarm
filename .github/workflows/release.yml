@@ -76,8 +76,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 
-  # The phone and tablet app. Built and tested here, but not published: that
-  # happens by hand on Google Play.
+  # The phone and tablet app. Built and tested here. release-media-server.yml
+  # publishes the signed APK; Google Play is by hand.
   test-mobile:
     runs-on: ubuntu-24.04
     defaults:

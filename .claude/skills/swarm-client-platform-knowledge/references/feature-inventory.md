@@ -183,6 +183,7 @@ A dash marks a row that compares only the iPhone and Android apps.
 | Formats the app asks for | — | — | Real device probe | MP4 and HLS with H.264, AAC and MP3 | AVPlayer can't open MKV and other library formats, so the server converts them. |
 | Stream that stops for good | — | — | Says it is trying again, then asks the viewer after 45 s | Says why as soon as AVPlayer fails a stream that had stalled for 30 s | A failed AVPlayer item does not retry. |
 | Default device name | — | — | The phone's name or model | "iPhone" or "iPad" | Apple gives an app the personal device name only with a special entitlement. |
+| Install file in each release | — | — | Signed APK, downloaded and installed on the phone | None; built and installed from a Mac | Apple does not allow installing a downloaded file this way. |
 | Third-party licences in Settings | — | — | Not shown | Listed | The list is generated with the Rust connection library, which only the iOS app contains. |
 
 ## How to update this file

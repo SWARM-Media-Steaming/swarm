@@ -20,15 +20,7 @@ namespace Swarm.QuickAccess
                 end if
             end for
         else if kind = "show"
-            byEpisode = {}
-            for each saved in watch
-                state = watch[saved]
-                if state.showTitle <> invalid
-                    key = state.showTitle + "/" + state.season.ToStr() + "/" + state.episode.ToStr()
-                    previous = byEpisode[key]
-                    if previous = invalid or state.updatedAt > previous.updatedAt then byEpisode[key] = state
-                end if
-            end for
+            byEpisode = Swarm.Registry.IndexByEpisode(watch)
             for each show in groups
                 last = invalid
                 hasRegular = false
@@ -37,7 +29,7 @@ namespace Swarm.QuickAccess
                 for each asset in show.episodes
                     saved = watch[asset.fingerprint]
                     if saved = invalid and asset.season <> invalid and asset.episode <> invalid
-                        saved = byEpisode[titleKey + "/" + asset.season.ToStr() + "/" + asset.episode.ToStr()]
+                        saved = byEpisode[Swarm.Registry.EpisodeIdentityKey(titleKey, asset.season, asset.episode)]
                     end if
                     if Swarm.CatalogGrouping.IsSequentialEpisode(asset)
                         hasRegular = true

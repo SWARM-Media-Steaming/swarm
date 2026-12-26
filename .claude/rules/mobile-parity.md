@@ -29,6 +29,8 @@ Android app is the reference.
   look like this", "it was easier" and "no time" are not reasons. Record each
   difference with its reason in the deviation table of the
   [feature inventory](../skills/swarm-client-platform-knowledge/references/feature-inventory.md).
+  One allowed difference in publishing: every release carries an Android APK,
+  but no iPhone file, because Apple does not let people install a downloaded one.
 - **Test shared behavior in `commonTest`**, so one test covers both apps. Platform
   tests cover only platform code.
 

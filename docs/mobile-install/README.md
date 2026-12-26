@@ -1,87 +1,40 @@
 # Install SWARM on a phone
 
-How to build the SWARM app and put it straight on your own phone or tablet, without an app store.
+How to put the SWARM app on your own phone or tablet, without an app store.
 
-| | Can I install it today? |
+| | How to install it |
 |---|---|
-| **Android phone or tablet** (Android 8 or later) | Yes |
-| **iPhone or iPad** (iOS or iPadOS 16 or later) | Yes, [from a Mac](#iphone-and-ipad) |
+| **Android phone or tablet** (Android 8 or later) | [Download it](#android) on the phone |
+| **iPhone or iPad** (iOS or iPadOS 16 or later) | [From a Mac](#iphone-and-ipad) |
 
-Both apps are new, so you may find rough edges. The Android app has been installed on a real phone this
-way. The iPhone app had only been tried in the simulator when this was written.
+Both apps are new, so you may find rough edges. The Android app has been installed on a real phone. The
+iPhone app had only been tried in the simulator when this was written.
 
 You also need SWARM Server running on the computer that holds your media. Get it from
 [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases).
 
-## Get the latest code
-
-Do this first, every time. The phone apps are new, so an older copy of the code may not contain them.
-Change the first line if you keep the code somewhere else.
-
-```bash
-cd ~/Documents/github/swarm
-git switch main && git pull
-ls clients
-```
-
-The last line should list `mobile`.
-
-No copy yet? Run `git clone https://github.com/SWARM-Media-Steaming/swarm.git`, then `cd swarm`.
-
-Stay in this folder. Every command below runs from here.
-
 ## Android
 
-You build one file on your computer, send it to the phone and open it there. You don't need a cable or any
-developer settings.
+You need no computer, cable or developer settings.
 
-The commands are for a Mac. On Linux or Windows, the two folder paths in step 2 differ, and you open the
-folder yourself instead of using `open -R`. On Windows, also use `gradlew.bat`.
+### 1. Download and install
 
-### 1. Set up your computer (once)
-
-1. Install [Android Studio](https://developer.android.com/studio) and open it once, so it downloads the
-   Android tools.
-2. In Android Studio, open **Settings → Languages & Frameworks → Android SDK** and tick **Android 16
-   (API 36)**.
-3. Install JDK 17: `brew install openjdk@17`
-
-### 2. Build the app
-
-From the main SWARM folder:
-
-```bash
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv && \
-  open -R clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
-```
-
-The last line shows the finished file, `androidApp-debug.apk`, in Finder.
-
-The first build downloads a lot and takes several minutes. Later ones are much faster.
-
-The web address is the SWARM service, which lets the app connect away from home. Leave that part out and
-the app works only on your home network.
-
-### 3. Send it to the phone and install
-
-1. Upload the file to [Google Drive](https://drive.google.com), using the same Google account as the phone.
-2. On the phone, open the **Drive** app and tap the file.
-3. The first time, Android says it can't install apps from this source. Tap **Settings**, turn on **Allow
-   from this source**, go back and tap **Install**.
-4. If Play Protect warns about an unknown app, choose to install anyway. It warns because this is your own
-   build and not from the Play Store.
+1. On the phone, open the [latest release](https://github.com/SWARM-Media-Steaming/swarm/releases/latest).
+2. Under **Assets**, tap the file ending in `_android.apk`. The `_fire-tv.apk` file is for TVs.
+3. Open the downloaded file. The first time, Android says it can't install apps from this source. Tap
+   **Settings**, turn on **Allow from this source**, go back and tap **Install**.
+4. If Play Protect warns about an unknown app, choose to install anyway. It warns because the app is not from
+   the Play Store.
 
 **Samsung says "Unknown app blocked"?** That is Auto Blocker. Open **Settings → Security and privacy → Auto
 Blocker** and turn it off, then open the file again. Turn it back on afterwards, because it protects you from
 harmful apps. You will need to turn it off again for each update. On newer phones it can turn itself back on
 after 30 minutes.
 
-You can send the same file to someone else, and they install it the same way. Only install files from people
-you trust. For Google Play, see the [app's README](../../clients/mobile/README.md#publish-on-google-play).
+**Already have a copy you built yourself?** Uninstall it first, this one time. The two are signed with
+different keys, so one can't install over the other. You will have to add your servers again.
 
-### 4. Connect it to your SWARM Server
+### 2. Connect it to your SWARM Server
 
 1. Open **SWARM** on the phone, on the same Wi-Fi as your computer.
 2. Tap your server under **On this network**. If it isn't there, or you are away from home, tap **Get a
@@ -94,45 +47,59 @@ No server yet? Tap **Try the demo server**, when it is offered.
 
 ### Update the app
 
-[Get the latest code](#get-the-latest-code), then repeat steps 2 and 3. Install over the old app, without
-removing it, and your servers and settings are kept.
+Download the newer file from [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases) and open it.
+Install over the old app, without removing it, and your servers and settings are kept. The app does not
+update itself.
 
-### Install with a cable instead
+### Or build it yourself
 
-This is quicker if you install often. It needs a cable that carries data, not only power.
+You only need this to try changes to the code. Install [Android Studio](https://developer.android.com/studio),
+open it once, add **Android 16 (API 36)** under **Settings → Languages & Frameworks → Android SDK**, and run
+`brew install openjdk@17`. [Get the latest code](#get-the-latest-code), then run this on a Mac:
 
-1. On the phone, open **Settings → About phone** and tap **Build number** seven times. On Samsung it is
-   under **Software information**.
-2. Open **Developer options** (often under **System**) and turn on **USB debugging**.
-3. Plug the phone into the computer, unlock it and tap **Allow** when it asks about USB debugging.
-4. Run the two `export` lines from step 2, then check that the phone is listed as `device`:
+```bash
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17
+clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv && \
+  open -R clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+```
 
-   ```bash
-   "$ANDROID_HOME/platform-tools/adb" devices
-   ```
+Send the file to the phone, for example with Google Drive, and open it there as above. With
+[USB debugging](https://developer.android.com/studio/debug/dev-options) on and the phone plugged in, you can
+instead use `installDebug` in place of `assembleDebug` and leave off the `open` line.
 
-5. Build and install in one go:
-
-   ```bash
-   clients/mobile/gradlew -p clients/mobile :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
-   ```
+A copy you build can't install over a downloaded one, or the other way round. Uninstall first. On Linux or
+Windows, change the two folder paths, and on Windows use `gradlew.bat`.
 
 ### If something goes wrong
 
 | Problem | What to do |
 |---|---|
-| `no such file or directory` for `clients/mobile` or `gradlew` | You are in the wrong folder, or your code is out of date. [Get the latest code](#get-the-latest-code) |
-| `git pull` says your changes would be overwritten | You have edited a file that also changed. Run `git stash`, then `git pull`. `git stash pop` brings your edit back, and Git says so if the two versions need combining by hand |
-| "Unknown app blocked" | On Samsung, turn off **Auto Blocker** while you install. See [step 3](#3-send-it-to-the-phone-and-install) |
-| "App not installed" when you open the file | The app on the phone was probably built on another computer, or is newer. Uninstall it, then try again. You will have to add your servers again |
-| `No connected devices` when using a cable | The computer can't see the phone. Try another cable, plug in without a hub, and unlock the phone. Or [send the file instead](#3-send-it-to-the-phone-and-install) |
-| `adb devices` says `unauthorized` | Unlock the phone and tap **Allow**. If nothing shows, unplug it and plug it in again |
-| `SDK location not found` | Run the two `export` lines again. They last only as long as the terminal window |
-| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | The app on the phone was built on another computer. Uninstall it from the phone, then install again. You will have to add your servers again |
-| `INSTALL_FAILED_VERSION_DOWNGRADE` | The phone has a newer build. Get the latest code and try again |
+| There is no `_android.apk` file | Look for a newer release on the [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases) page |
+| "Unknown app blocked" | On Samsung, turn off **Auto Blocker** while you install. See [step 1](#1-download-and-install) |
+| "App not installed" when you open the file | The phone has a copy you built yourself, or a newer one. Uninstall it, then try again. You will have to add your servers again |
 | The app doesn't find your server | Check that SWARM Server is running and both are on the same Wi-Fi, not a guest network. Or tap **Enter IP address** |
-| There is no **Get a code** button | The app was built without the SWARM service address. Use the full command in step 2 |
 | It works at home but not away | Some mobile networks block direct connections, and the app says so. Try another Wi-Fi network, or check that **My Devices → Remote access → Set up my router automatically** is on in SWARM Server |
+| There is no **Get a code** button in your own build | It was built without the SWARM service address. Use the full command above |
+| `SDK location not found` | Run the two `export` lines again. They last only as long as the terminal window |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` or `INSTALL_FAILED_VERSION_DOWNGRADE` | The phone has a downloaded, newer or differently signed copy. Uninstall it, then install again |
+
+## Get the latest code
+
+You need the code to install on an iPhone or iPad, or to build the Android app yourself. Do this first,
+every time. Change the first line if you keep the code somewhere else.
+
+```bash
+cd ~/Documents/github/swarm
+git switch main && git pull
+ls clients
+```
+
+The last line should list `mobile`.
+
+No copy yet? Run `git clone https://github.com/SWARM-Media-Steaming/swarm.git`, then `cd swarm`.
+
+Stay in this folder. Every command below runs from here.
 
 ## iPhone and iPad
 

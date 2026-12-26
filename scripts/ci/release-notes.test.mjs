@@ -69,3 +69,16 @@ test("the range starts at the last release of the channel", () =>
     assert.equal(notes.split("\n")[0], "Maintenance release.");
     assert.deepEqual(section(releaseNotes({ repo, url, channel: "beta" }), "Other"), ["- fourth"]);
   }));
+
+test("the downloads say which file is for which device", () =>
+  withRepo(({ repo, commit }) => {
+    commit("first", "a");
+    const files = (options) => releaseNotes({ repo, url, ...options }).match(/_[\w-]+\.(apk|zip)/g);
+    for (const [label, options, expected] of [
+      ["server release", { server: true }, ["_android.apk", "_fire-tv.apk", "_roku.zip"]],
+      ["apps only", { server: false }, ["_android.apk", "_fire-tv.apk", "_roku.zip"]],
+      ["beta has no apps", { channel: "beta" }, null],
+    ]) {
+      assert.deepEqual(files(options), expected, label);
+    }
+  }));

@@ -10,6 +10,7 @@ Design notes and lessons are in the
 [Android platform notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/android-mobile.md).
 
 To put the app on your own phone, see [Install SWARM on a phone](../../docs/mobile-install/README.md).
+Every stable [release](../../docs/releasing/README.md) has a signed `SWARM_<version>_android.apk`.
 The iPhone and Android apps must stay as close as possible, as the
 [mobile parity rule](../../.claude/rules/mobile-parity.md) explains.
 
@@ -60,7 +61,7 @@ CI runs all of these for every change (`test-mobile` in
 
 ## Publish on Google Play
 
-Publishing is done by hand. CI builds the App Bundle only to check it.
+Publishing to Google Play is done by hand. CI builds the App Bundle only to check it.
 
 1. Put the upload key at `androidApp/upload.keystore`, which git ignores, and set
    `SWARM_MOBILE_KEYSTORE_PASSWORD` and `SWARM_MOBILE_KEY_ALIAS`. Without the file, the

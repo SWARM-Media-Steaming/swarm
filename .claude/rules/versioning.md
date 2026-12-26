@@ -19,7 +19,7 @@ rules so it stays a strictly increasing plain semver (`MAJOR.MINOR.PATCH`).
   overwrites — do not keep them in sync by hand and do not touch `Cargo.lock`
   for a version.
 - This is a monorepo (STUN server, TV clients, docs). Every push to `main` that
-  passes CI publishes one release holding the TV apps, stamped with the same
+  passes CI publishes one release holding the client apps, stamped with the same
   version. It is tagged `server-v<version>` when the server or what it depends on
   changed since the last server release, and carries the installers. Otherwise it
   is tagged `apps-v<version>`. Published server versions can skip a number, but

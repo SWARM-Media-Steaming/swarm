@@ -20,7 +20,20 @@ Windows, Linux, network drives and settings: [SWARM Server guide](docs/media-ser
 
 ## Install the apps
 
-The apps are not all in stores yet, so you build them from this code. **Get the latest code first**, or the
+The apps are not all in stores yet.
+
+### Android phone or tablet
+
+On the phone, open the [latest release](https://github.com/SWARM-Media-Steaming/swarm/releases/latest),
+download the file ending in `_android.apk` and open it. Allow the install if Android asks. If you built the
+app yourself before, uninstall that copy first.
+
+Samsung's "Unknown app blocked", updates and other problems are covered in the
+[phone install guide](docs/mobile-install/README.md#android).
+
+### Build from the code
+
+For iPhone, iPad, Fire TV and Roku, you build the app from this code. **Get the latest code first**, or the
 commands may not match what you have. Change the first line if you keep the code somewhere else:
 
 ```bash
@@ -30,27 +43,10 @@ git switch main && git pull
 
 Run everything below from that same folder, on a Mac.
 
-### Android phone or tablet
-
-You build one file on your Mac, send it to the phone and open it there. No cable needed. First install
-[Android Studio](https://developer.android.com/studio) and JDK 17 (`brew install openjdk@17`). Then:
-
-```bash
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv && \
-  open -R clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
-```
-
-1. The last line shows the file in Finder. Upload it to Google Drive.
-2. On the phone, open it from the Drive app. Allow installs from Drive if asked, then tap **Install**.
-3. **"Unknown app blocked" on a Samsung?** Turn off **Settings → Security and privacy → Auto Blocker**,
-   install, then turn it back on.
-
 ### iPhone or iPad
 
-You need Android Studio and JDK 17 as above, plus Xcode 26 or later, [Rust](https://rustup.rs/) and an
-Apple Account. Sign in to Xcode, turn on **Developer Mode** on the iPhone and plug it in. Then run this,
+You need [Android Studio](https://developer.android.com/studio), JDK 17 (`brew install openjdk@17`), Xcode 26
+or later, [Rust](https://rustup.rs/) and an Apple Account. Sign in to Xcode, turn on **Developer Mode** on the iPhone and plug it in. Then run this,
 with [your own team ID](docs/mobile-install/README.md#install-on-your-device) in place of `ABCDE12345`:
 
 ```bash

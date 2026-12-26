@@ -40,6 +40,12 @@ function deviceInfo({ decodes = [], videoMode = '1080p', hdr10 = false }) {
   };
 }
 
+function loadPlaybackTask(interp) {
+  for (const file of ['source/Http.bs', 'source/Capability.bs', 'components/tasks/PlaybackTask.bs']) {
+    interp.loadFile(file);
+  }
+}
+
 // Runs PlaybackTask and returns the capabilities it POSTs, with the number of
 // times it asked the device.
 function sentProfiles(answers, requests) {
@@ -55,9 +61,7 @@ function sentProfiles(answers, requests) {
     posted.push(toJson(payload.get('capabilities')));
     return fromJson({ ok: false, status: 429 });
   });
-  for (const file of ['source/Http.bs', 'source/Capability.bs', 'components/tasks/PlaybackTask.bs']) {
-    interp.loadFile(file);
-  }
+  loadPlaybackTask(interp);
   const m = new AA();
   m.set('global', {
     brsMethods: {
@@ -151,6 +155,25 @@ function fail(h, errorCode) {
   h.state('error');
 }
 
+// Runs the real stop Task for the player's latest release. The server answers
+// each request with the next status; 0 is a request that never arrived.
+function runStop(h, statuses) {
+  const interp = new Interpreter();
+  const urls = [];
+  interp.defineNative('Swarm.Http.PostJson', (url) => {
+    const status = statuses[urls.length];
+    urls.push(url);
+    return fromJson({ ok: status === 200, status });
+  });
+  loadPlaybackTask(interp);
+  const task = h.stopTasks().at(-1);
+  const m = new AA();
+  m.set('top', task);
+  interp.callByName('doRun', [], m);
+  task.platformSet('negotiateResult', task.getField('negotiateResult'));
+  return urls;
+}
+
 const stopped = (h) => h.stopTasks().map((t) => t.getField('sessionIdToStop'));
 const errorNotices = (h) => h.appStateCalls.filter((c) => c.name === 'notify').length;
 const lastRequest = (h) => h.negotiateTasks().at(-1);
@@ -210,6 +233,31 @@ test('a decoding failure releases the session and retries once with H.264 at the
     assert.notEqual(h.field('statusLabel', 'text'), loading, label);
     assert.equal(errorNotices(h), 1, label);
     assert.deepEqual(stopped(h), ['wide', 'h264'], label);
+    assert.deepEqual(h.warnings(), [], label);
+  }
+});
+
+test('the H.264 retry starts only once the server confirms the release', () => {
+  for (const [label, statuses, retried] of [
+    ['first request accepted', [200], true],
+    ['first request lost', [0, 200], true],
+    ['both requests lost', [0, 0], false],
+    ['server error', [500, 500], false],
+  ]) {
+    const h = player({ resumePositionSecs: 600 });
+    answer(h, 'wide');
+    h.state('playing');
+    h.position(90);
+    fail(h, -5);
+
+    assert.deepEqual(runStop(h, statuses), statuses.map(() => 'http://127.0.0.1:9/stop/wide'), label);
+    assert.equal(h.negotiateTasks().length, retried ? 2 : 1, label);
+    assert.equal(errorNotices(h), retried ? 0 : 1, label);
+
+    h.key('back');
+    assert.equal(h.popScreenCalls(), 1, label);
+    assert.equal(h.savedPositions.at(-1).positionSecs, 690, label);
+    assert.deepEqual(stopped(h), retried ? ['wide'] : ['wide', 'wide'], `${label}: leaving releases what is still held`);
     assert.deepEqual(h.warnings(), [], label);
   }
 });

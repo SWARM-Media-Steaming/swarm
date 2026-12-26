@@ -235,11 +235,8 @@ sub onVideoStateChanged()
         m.startPaused = m.startPaused or m.pauseOpen
         retryWithH264(positionSecs)
     else if videoState = "error"
-        m.playbackFailed = true
-        hidePauseOverlay()
-        m.statusLabel.text = "Playback error."
         releaseSession()
-        m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
+        showPlaybackError()
     else if videoState = "finished" and not m.torndown and not m.playbackFailed
         hidePauseOverlay()
         if resolveNext() <> invalid
@@ -252,6 +249,13 @@ sub onVideoStateChanged()
             teardown()
         end if
     end if
+end sub
+
+sub showPlaybackError()
+    m.playbackFailed = true
+    hidePauseOverlay()
+    m.statusLabel.text = "Playback error."
+    m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
 end sub
 
 ' A failure to start, or a decoding error (-3 unknown, -5 media format) later
@@ -287,9 +291,18 @@ sub retryWithH264(positionSecs as float)
     end if
 end sub
 
+' Asks for another session only once the server confirms the failed one is
+' gone: one it still holds can take up its only conversion slot.
 sub onFailedSessionReleased()
-    if m.releaseTask.negotiateResult = invalid then return
-    if not m.torndown then negotiate()
+    result = m.releaseTask.negotiateResult
+    if result = invalid or m.torndown then return
+    if result.ok
+        negotiate()
+    else
+        ' Leaving the player tries to release it again.
+        m.sessionId = m.releaseTask.sessionIdToStop
+        showPlaybackError()
+    end if
 end sub
 
 function titleKey() as string

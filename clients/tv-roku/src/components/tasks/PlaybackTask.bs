@@ -57,7 +57,7 @@ sub doNegotiate()
 
     json = response.json
     if m.top.cancelRequested
-        Swarm.Http.PostJson(m.top.baseUrl + "/stop/" + json.session_id, {}, m.top.authToken)
+        stopSession(json.session_id)
         return
     end if
     subtitles = []
@@ -85,6 +85,16 @@ function deviceCapability() as object
 end function
 
 sub doStop()
-    Swarm.Http.PostJson(m.top.baseUrl + "/stop/" + m.top.sessionIdToStop, {}, m.top.authToken)
-    m.top.negotiateResult = { ok: true }
+    m.top.negotiateResult = { ok: stopSession(m.top.sessionIdToStop) }
 end sub
+
+' True only once the server confirms it holds nothing for this session. A
+' lost request is sent once more: stopping a session twice is harmless.
+function stopSession(sessionId as string) as boolean
+    for attempt = 1 to 2
+        response = Swarm.Http.PostJson(m.top.baseUrl + "/stop/" + sessionId, {}, m.top.authToken)
+        if response.ok then return true
+        print "PlaybackTask: stop attempt "; attempt; " failed, status="; response.status
+    end for
+    return false
+end function

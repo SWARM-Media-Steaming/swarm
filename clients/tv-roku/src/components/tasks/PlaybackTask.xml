@@ -19,7 +19,8 @@
         <field id="sessionIdToStop" type="string" />
         <!-- "negotiate" or "stop" -->
         <field id="operation" type="string" value="negotiate" />
-        <!-- negotiate result: { ok, mode, path, maxBitrate, sessionId, subtitles, errorMessage, status, widened } -->
+        <!-- negotiate result: { ok, mode, path, maxBitrate, sessionId, subtitles, errorMessage, status, widened }
+             stop result: { ok }, false when the server never confirmed the release -->
         <field id="negotiateResult" type="assocarray" alwaysNotify="true" />
     </interface>
 </component>

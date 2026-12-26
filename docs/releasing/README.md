@@ -7,8 +7,11 @@ tried once more. Pushes to `ai-main` publish beta versions of the server.
 
 | Release | When | What is in it |
 |---|---|---|
-| `server-v<version>` | The server or something it uses changed | Windows setup program and MSI, Linux Debian package, AppImage and RPM, Mac disk images, and the TV apps |
-| `apps-v<version>` | Only the TV apps changed | The signed Fire TV app (`.apk`) and the Roku package (`.zip`) |
+| `server-v<version>` | The server or something it uses changed | Windows setup program and MSI, Linux Debian package, AppImage and RPM, Mac disk images, and the client apps |
+| `apps-v<version>` | The server did not change | The client apps only |
+
+The client apps are three files: the signed Fire TV app (`_fire-tv.apk`), the signed Android phone and tablet
+app (`_android.apk`) and the Roku package (`_roku.zip`). Both Android apps are signed with the same key.
 
 Installed servers update from the newest server release. Never edit the version by hand. The
 [versioning rules](../../.claude/rules/versioning.md) explain how it is worked out.
@@ -27,7 +30,7 @@ The privacy policy is `https://swarm-media.tv/privacy/`.
 
 ### Amazon Appstore (Fire TV)
 
-1. Download the `.apk` from the newest release. One file covers every Fire TV.
+1. Download the `_fire-tv.apk` file from the newest release. One file covers every Fire TV.
 2. In the Amazon Developer Console, upload it as a new version and select the Fire TV devices.
 3. Submit it. Once Amazon approves it, TVs update by themselves.
 

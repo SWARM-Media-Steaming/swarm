@@ -150,7 +150,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.ButtonDefaults
 import app.swarm.tv.app.OnHdmiOutputRemoved
+import app.swarm.tv.app.NowPlaying
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
+import app.swarm.tv.app.PlaybackControls
+import app.swarm.tv.app.PublishPlaybackSession
 import app.swarm.tv.app.buildWithAudioFocus
 import app.swarm.tv.app.mayBeHeard
 import app.swarm.tv.app.reopenIfExpired
@@ -887,6 +890,30 @@ fun PlayerScreen(
         lastSeekStepEventTimeMs = event?.eventTime ?: nowMs
         queueSeekBy(deltaMs)
     }
+    // The system's media session drives the same actions as the remote.
+    PublishPlaybackSession(
+        player = controllerPlayer,
+        nowPlaying = NowPlaying(
+            title = title,
+            artist = episodeShowTitle,
+            album = null,
+            artworkUrl = artworkUrl(entry),
+            durationMs = mediaDurationSecs?.takeIf { it.isFinite() && it > 0.0 }?.let { (it * 1000.0).toLong() },
+        ),
+        controls = PlaybackControls(
+            play = player::play,
+            pause = player::pause,
+            togglePlayPause = { if (player.playWhenReady) player.pause() else player.play() },
+            seekForward = { queueSeekBy(PLAYBACK_SEEK_STEP_MS) },
+            seekBack = { queueSeekBy(-PLAYBACK_SEEK_STEP_MS) },
+            seekTo = controllerPlayer::seekTo,
+            next = if (hasNext && entry.entry.kind == MediaKind.EPISODE) {
+                { showContinuePrompt = false; onContinue() }
+            } else {
+                null
+            },
+        ),
+    )
     var playbackPositionMs by remember(sessionId) {
         mutableStateOf(controllerPlayer.currentPosition.coerceAtLeast(0L))
     }

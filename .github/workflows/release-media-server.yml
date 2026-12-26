@@ -344,24 +344,9 @@ jobs:
           cp app/build/outputs/apk/release/app-universal-release.apk \
             "$RUNNER_TEMP/out/SWARM_${VERSION}_fire-tv.apk"
       - name: Check the signature and contents
+        working-directory: ${{ github.workspace }}
         run: |
-          set -euo pipefail
-          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          apk="$(ls "$RUNNER_TEMP"/out/*.apk)"
-          "$tools/zipalign" -c 4 "$apk"
-          certs="$("$tools/apksigner" verify --print-certs "$apk")"
-          echo "$certs"
-          if grep -q 'CN=Android Debug' <<< "$certs"; then
-            echo "This APK is debug-signed. Amazon would refuse it." >&2
-            exit 1
-          fi
-          badging="$("$tools/aapt" dump badging "$apk")"
-          grep -E "^package|native-code" <<< "$badging"
-          grep "native-code" <<< "$badging" | grep arm64-v8a | grep -q armeabi-v7a
-          if grep -q application-debuggable <<< "$badging"; then
-            echo "This APK is debuggable." >&2
-            exit 1
-          fi
+          bash scripts/ci/check-fire-tv-apk.sh "$RUNNER_TEMP"/out/*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: app-fire-tv

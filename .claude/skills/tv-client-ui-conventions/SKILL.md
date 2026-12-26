@@ -83,11 +83,13 @@ onto the (still-visible-behind-it) content grid, leaving the overlay on
 screen but functionally unreachable/stuck.
 
 Fix: disable focus on the background content for as long as the
-overlay is showing, via `Modifier.focusProperties { canFocus = ... }`
-on the background's root container:
+overlay is showing, via `Modifier.focusProperties { ... }` on the
+background's root container. Only ever set it to `false`: a container's
+value overrides its children's, so `canFocus = !showOverlay` would make a
+button that blocks its own focus (a hidden one) reachable again:
 
 ```kotlin
-Column(modifier = Modifier.focusProperties { canFocus = !showOverlay }.[...]) { ... }
+Column(modifier = Modifier.focusProperties { if (showOverlay) canFocus = false }.[...]) { ... }
 ```
 
 Pair this with `BackHandler(onBack = onDismiss)` on the overlay itself
@@ -377,6 +379,31 @@ that delay; neither Fire OS itself nor a 4K switch has been confirmed (#696). No
 reconnect. Anything that can start playback by itself (countdowns, pending
 negotiation via `holdPendingPlayback`) must be held too. Robolectric tests:
 `HdmiDisconnectPauseTest`.
+
+## Media session and remote media buttons
+
+Every video and song player is published with `PublishPlaybackSession`
+(`PlaybackSession.kt`); hover previews are not. Give it the same
+`PlaybackControls` the remote uses, so a voice command and a button press run
+one path. The session never carries an address (title, artist and cover bytes
+only), and is released when playback ends, the app loses the front or the player
+closes. Covers are shrunk while decoding (`coverLoader`): a small file can
+unpack to hundreds of megabytes. While music is in the mini player, `MiniPlayerKeys` takes the media
+keys in `MainActivity.dispatchKeyEvent`; a full player screen reads them itself
+and must consume them, or the system passes them to the session a second time.
+Music's actions come from `musicControls`: call those, not the player, because a
+hover preview may have the music on hold and a pause must stop it resuming.
+Robolectric tests: `PlaybackSessionTest`.
+
+## Credits (Settings, About)
+
+The open-source list and demo credits are generated at build time by
+`buildSrc` (`CreditsTask`) from the variant's runtime classpath and
+`deploy/demo/content.yaml`. Never edit a list by hand. A new dependency with an
+unrecognised licence fails the build: add its text under `licenses/` and teach
+`Credits.kt` the licence. A jar added as a file names no licence, so it always
+fails: take the library from a repository. An MIT library also needs its copyright notice in
+`licenses/notices/<group>_<name>.txt`.
 
 ## Side-loaded subtitles
 

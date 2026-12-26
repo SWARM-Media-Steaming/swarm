@@ -5248,6 +5248,201 @@
       "command": [
         "python3",
         "-B",
+        "tests/adversarial/issue-769/test_release_check.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-release-check",
+      "name": "Adversarial: issue #769 the release job accepts a good Fire TV APK and refuses one with the unused permission",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash",
+          "unzip"
+        ],
+        "files": [
+          "tests/adversarial/issue-769/test_release_check.py",
+          ".github/workflows/release-media-server.yml"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.MiniPlayerActivityTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-mini-player",
+      "name": "Adversarial: issue #769 media buttons and pause control the mini player through the real activity",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/MiniPlayerActivityTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/MainActivity.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.HiddenDemoButtonTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-hidden-demo-button",
+      "name": "Adversarial: issue #769 the remote cannot rest on the demo button while it is hidden",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/HiddenDemoButtonTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/SwarmDashboardScreen.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ResumedSongPositionTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-resumed-song-position",
+      "name": "Adversarial: issue #769 the media session shows the place in the whole song after it restarts part-way",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/ResumedSongPositionTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-769/test_unknown_licence_build.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-unknown-licence-build",
+      "name": "Adversarial: issue #769 the build stops for a library with no known licence, however it was added",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/test_unknown_licence_build.py",
+          "clients/tv-android/buildSrc/src/main/kotlin/CreditsTask.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_769_session_cover/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SessionCoverSizeTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-769-session-cover-size",
+      "name": "Adversarial security: issue #769 a small cover file that unpacks to a huge picture is not handed to the system at full size",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_769_session_cover/init.gradle",
+          "tests/adversarial/security/issue_769_session_cover/src/SessionCoverSizeTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
         "tests/adversarial/issue_773_ios_video_check/test_stuck_loading.py"
       ],
       "disruptive": false,

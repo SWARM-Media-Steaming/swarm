@@ -5569,6 +5569,43 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/security/issue_779_fallback_release/stop_timeout.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-779-stop-timeout",
+      "name": "Adversarial security: issue #779 a lost stop must not start a retry with the first HLS session still held",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_779_fallback_release/stop_timeout.test.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/components/tasks/PlaybackTask.bs",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Capability.bs",
+          "clients/tv-roku/src/source/SkipSegments.bs",
+          "clients/tv-roku/src/source/CatalogGrouping.bs",
+          "clients/tv-roku/src/source/Artwork.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
     }
   ]
 }

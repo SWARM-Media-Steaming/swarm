@@ -854,18 +854,17 @@ class SwarmViewModel(
      * are asked directly meanwhile, so they don't wait for the service.
      */
     private fun connectSavedSwarmSession(saved: SavedConnection, token: String) {
-        var serviceUnreachable = false
-        val service = viewModelScope.launch {
+        /** Null if there was nothing to ask, else whether the service was unreachable. */
+        suspend fun askService(): Boolean? = coroutineScope {
             val url = resolveSavedBaseUrl(saved, token)
             if (baseUrl == saved.baseUrl) {
                 baseUrl = url
                 client = StunApiClient(url)
             }
-            coroutineScope {
-                launch { establishSignaling(url, token, saved.deviceId) }
-                launch { serviceUnreachable = fetchRosters() == true }
-            }
+            if (signaling == null) launch { establishSignaling(url, token, saved.deviceId) }
+            fetchRosters()
         }
+        val service = viewModelScope.async { askService() }
         startupConnection = service
         startupJob = viewModelScope.launch {
             val generation = catalogLoadGeneration
@@ -884,9 +883,18 @@ class SwarmViewModel(
                     Log.w(logTag, "could not reach the saved servers directly", error)
                 }
             }
-            service.join()
+            var serviceUnreachable = service.await() == true
             direct.cancel()
             applyStartupRoster(serviceUnreachable)
+            // The dashboard asks again by itself; a library left on screen has to as well.
+            while (serviceUnreachable) {
+                delay(DASHBOARD_PRESENCE_REFRESH_MS)
+                if (_state.value is UiState.Dashboard) continue
+                if (accessToken != token) break // signed in afresh meanwhile
+                val before = rosterServers
+                serviceUnreachable = askService() ?: break
+                if (!serviceUnreachable || rosterServers != before) applyStartupRoster(serviceUnreachable)
+            }
         }
     }
 
@@ -2223,6 +2231,21 @@ class SwarmViewModel(
         _unreachableServerFingerprints.value = _unreachableServerFingerprints.value - fingerprint
     }
 
+    /** A server named as out of reach has replied: take the notice down. */
+    private fun noteAnswered(server: SwarmDevice) {
+        val fingerprint = normalizeFingerprint(server.certFingerprint)
+        if (fingerprint !in _unreachableServerFingerprints.value) return
+        noteReachable(fingerprint)
+        if (server.metadata["lan_only"] == "true") reachedLanServers = reachedLanServers + fingerprint
+        fun same(device: SwarmDevice) = normalizeFingerprint(device.certFingerprint) == fingerprint
+        updateOpenCatalog { catalog ->
+            catalog.copy(
+                devices = catalog.devices.map { if (same(it)) it.copy(online = true) else it },
+                unreachable = catalog.unreachable.filterNot(::same),
+            )
+        }
+    }
+
     private fun isServerReachable(serverId: String): Boolean {
         val unreachable = _unreachableServerFingerprints.value
         return unreachable.isEmpty() ||
@@ -2256,11 +2279,9 @@ class SwarmViewModel(
                             clientCertificate,
                             clientKey,
                         )
+                        if (poll.answered) noteAnswered(server)
                         if (!poll.supported) break
-                        poll.entries?.let {
-                            noteReachable(normalizeFingerprint(server.certFingerprint))
-                            publishCatalogUpdate(it)
-                        }
+                        poll.entries?.let(::publishCatalogUpdate)
                         // A normal quiet poll already waits twenty seconds;
                         // this small floor prevents a failed connection from
                         // becoming a tight reconnect loop.

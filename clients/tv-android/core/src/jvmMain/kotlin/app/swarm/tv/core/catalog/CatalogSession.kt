@@ -277,6 +277,8 @@ class CatalogSession internal constructor(
     data class ChangePoll(
         val entries: List<MergedEntry>? = null,
         val supported: Boolean = true,
+        /** The server replied, whether or not anything had changed. */
+        val answered: Boolean = false,
     )
     data class PlaybackSelection(
         val url: String,
@@ -765,8 +767,8 @@ class CatalogSession internal constructor(
         }.getOrElse { return ChangePoll() }
         attempts.remove(device.deviceId)
 
-        if (outcome.unsupported) return ChangePoll(supported = false)
-        val delta = outcome.manifest ?: return ChangePoll()
+        if (outcome.unsupported) return ChangePoll(supported = false, answered = true)
+        val delta = outcome.manifest ?: return ChangePoll(answered = true)
 
         // Applying the delta, re-serialising the whole manifest to disk, and
         // re-merging every server's catalog are all CPU/IO-bound and grow
@@ -779,7 +781,7 @@ class CatalogSession internal constructor(
             val current = manifests[device.deviceId] ?: baseline
             // Another refresh won the race. Re-poll from its newer version
             // instead of applying a delta based on an obsolete snapshot.
-            if (current.thumbprint != baseline.thumbprint) return@withContext ChangePoll()
+            if (current.thumbprint != baseline.thumbprint) return@withContext ChangePoll(answered = true)
             val next = if (delta.reset) {
                 delta.copy(reset = false)
             } else {
@@ -795,6 +797,7 @@ class CatalogSession internal constructor(
                 .mapTo(hashSetOf()) { it.deviceId }
             ChangePoll(
                 entries = CatalogMerger.merge(manifests.filterKeys { it in activeIds }),
+                answered = true,
             )
         }
     }

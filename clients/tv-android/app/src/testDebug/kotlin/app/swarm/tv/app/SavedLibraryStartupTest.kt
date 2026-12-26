@@ -6,8 +6,10 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ApplicationProvider
@@ -49,6 +51,7 @@ import app.swarm.tv.core.rest.SwarmSummary
 import app.swarm.tv.core.token.InMemoryTokenStore
 import app.swarm.tv.core.transport.PeerConnection
 import app.swarm.tv.core.transport.PeerResponse
+import app.swarm.tv.core.watch.WatchState
 import java.io.ByteArrayInputStream
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -57,6 +60,7 @@ import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -100,6 +104,8 @@ class SavedLibraryStartupTest {
 
     /** While false the media server cannot be connected to at all. */
     @Volatile private var serverUp = true
+    /** The only address the media server answers at, and the one the service lists. */
+    @Volatile private var serverAddress = "192.168.1.2:8544"
     @Volatile private var serviceStatus = 200
 
     private val saved = listOf(movie("a", "Alpha"), movie("b", "Bravo"), movie("c", "Charlie"))
@@ -113,9 +119,13 @@ class SavedLibraryStartupTest {
                 val body = when (serviceStatus) {
                     200 -> SwarmJson.encodeToString(
                         SwarmDevicesResponse.serializer(),
-                        SwarmDevicesResponse(SwarmSummary("swarm", "Den"), listOf(device)),
+                        SwarmDevicesResponse(
+                            SwarmSummary("swarm", "Den"),
+                            listOf(device.copy(metadata = mapOf("peer_addr" to serverAddress))),
+                        ),
                     )
                     403 -> """{"code":"forbidden","message":"removed"}"""
+                    503 -> """{"code":"unavailable","message":"try again later"}"""
                     else -> """{"code":"unauthorized","message":"unknown access token"}"""
                 }
                 return MockResponse().setResponseCode(serviceStatus).setBody(body)
@@ -130,6 +140,11 @@ class SavedLibraryStartupTest {
             errorReport: ClientErrorReport?, like: LikeToggle?,
         ): PeerResponse {
             val manifest = live
+            // A quiet long poll, as a real server holds one.
+            if (path.startsWith("/catalog/changes?") && path.endsWith("=${manifest.thumbprint}")) {
+                Thread.sleep(50)
+                return PeerResponse(PeerResponseHeader(204, 0, "application/json"), ByteArrayInputStream(ByteArray(0)))
+            }
             val body = when {
                 path == "/catalog/thumbprint" -> SwarmJson.encodeToString(
                     CatalogThumbprint.serializer(), CatalogThumbprint(manifest.thumbprint, manifest.entries.size.toLong()),
@@ -207,9 +222,9 @@ class SavedLibraryStartupTest {
             AndroidCatalogCache(application), "", { "" },
         )
         // Replaced before startup gets past its first disk read.
-        val connect = { _: SwarmDevice, _: X509Certificate, _: PrivateKey ->
+        val connect = { target: SwarmDevice, _: X509Certificate, _: PrivateKey ->
             serverGate.await(30, TimeUnit.SECONDS)
-            mediaServer.takeIf { serverUp }
+            mediaServer.takeIf { serverUp && target.metadata["peer_addr"] == serverAddress }
         }
         val session = CatalogSession::class.java.declaredConstructors.first { it.parameterCount == 8 }
             .also { it.isAccessible = true }
@@ -248,6 +263,7 @@ class SavedLibraryStartupTest {
 
     private fun setLibraryScreen(viewModel: SwarmViewModel) = compose.setContent {
         val state by viewModel.state.collectAsState()
+        val watchStates by viewModel.watchStates.collectAsState()
         val library = state as? UiState.Catalog ?: return@setContent
         CatalogScreen(
             entries = library.entries, loading = library.loading, unreachable = library.unreachable,
@@ -255,7 +271,7 @@ class SavedLibraryStartupTest {
             onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
-            isLiked = { false }, watchStates = emptyMap(), watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
+            isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
             preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
         )
     }
@@ -293,6 +309,33 @@ class SavedLibraryStartupTest {
     }
 
     @Test
+    fun `a row arriving above an untouched page moves neither focus nor the focused card`() {
+        // Started earlier on this TV, but missing from the saved copy.
+        io { AndroidWatchStateStore(application).set("fp-z", WatchState(600.0, 6000.0, watched = false, updatedAt = 5)) }
+        saveSwarmSession()
+        // Enough rows under the focused one that the page can hold it in place.
+        val catalogued = (saved + (1..5).map { movie("m$it", "More $it") })
+            .map { it.copy(genres = listOf("Drama", "Comedy")) }
+        io { AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", catalogued)) }
+        val viewModel = viewModel()
+        show(viewModel)
+        awaitLibrary(viewModel)
+        repeat(10) { idle() }
+        // The same title is in a genre shelf further down; the first is the one in view.
+        fun focused() = compose.onAllNodesWithTag(UatTestTags.CARD_MOVIE_PREFIX + "a")[0]
+        focused().assertIsFocused()
+        val before = focused().fetchSemanticsNode().positionInRoot
+
+        live = CatalogManifest("v2", catalogued + movie("z", "Zulu"))
+        serverGate.countDown()
+        serviceGate.countDown()
+        await("live data never arrived") { viewModel.titles()?.contains("Zulu") == true }
+        repeat(10) { idle() }
+        focused().assertIsFocused()
+        assertEquals(before, focused().fetchSemanticsNode().positionInRoot)
+    }
+
+    @Test
     fun `with no server answering, a home network TV stays on its saved library and names the server`() {
         saveHomeNetworkSession()
         serverUp = false
@@ -301,6 +344,39 @@ class SavedLibraryStartupTest {
         await("the server was never reported") { viewModel.library()?.unreachable?.isNotEmpty() == true }
         assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
         assertEquals(listOf("Den"), viewModel.library()?.unreachable?.map { it.name })
+
+        serverUp = true
+        await("the notice stayed after the server came back") { viewModel.library()?.unreachable?.isEmpty() == true }
+    }
+
+    @Test
+    fun `a service that only answers later is still acted on`() {
+        class Late(val label: String, val status: Int, val address: String, val done: (SwarmViewModel) -> Boolean)
+        listOf(
+            Late("this TV was removed", 403, "192.168.1.2:8544") { it.state.value is UiState.Dashboard },
+            Late("the server has a new address", 200, "192.168.1.9:8544") { it.titles()?.contains("Delta") == true },
+        ).forEach { case ->
+            closeDatabase()
+            saveSwarmSession()
+            serviceStatus = 503
+            serverUp = false
+            serverAddress = "192.168.1.2:8544"
+            live = CatalogManifest("v1", saved)
+            serviceGate.countDown()
+            serverGate.countDown()
+            val viewModel = viewModel()
+            await("${case.label}: the server was never reported") {
+                viewModel.library()?.unreachable?.isNotEmpty() == true
+            }
+
+            live = CatalogManifest("v2", saved + movie("d", "Delta"))
+            serverAddress = case.address
+            serverUp = true
+            serviceStatus = case.status
+            await(case.label) { case.done(viewModel) }
+            viewModel.viewModelScope.cancel()
+            repeat(20) { idle(); Thread.sleep(10) }
+        }
     }
 
     private fun leavesTheLibrary(status: Int) {

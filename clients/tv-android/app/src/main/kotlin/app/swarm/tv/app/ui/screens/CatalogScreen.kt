@@ -425,7 +425,11 @@ internal fun CatalogScreen(
                 onFocusChanged = { topBarHasFocus = it },
                 onNavigateDown = enterContentFromTopBar.takeIf { !loading && entries.isNotEmpty() },
             )
-            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                // Initial focus happens once. Rows that arrive later don't take it over.
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .onFocusChanged { if (it.hasFocus) automaticInitialFocusEnabled = false },
+            ) {
                 when {
                     // Same GIF/caption treatment PlayerScreen's own "negotiated,
                     // now waiting" state uses — real feedback from live use:
@@ -594,6 +598,34 @@ internal fun CatalogScreen(
                                 // visible content card.
                             }
                             val restoringSelection = restoreSectionIndex != null
+                            // The page's rows, in the order they are listed below.
+                            val rowKeys = buildList {
+                                if (showCategoryRow) add(CATEGORY_ROW_KEY)
+                                if (continueWatching.isNotEmpty()) add("continue-watching")
+                                if (watchlist.isNotEmpty()) add("watchlist")
+                                if (recentMovies.isNotEmpty()) add("recently-added-movies")
+                                if (movies.isNotEmpty()) add("top-rated-movies")
+                                movieGenreShelves.forEach { add("movie-genre-${it.first}") }
+                                if (recentShows.isNotEmpty()) add("recently-added-shows")
+                                if (shows.isNotEmpty()) add("top-rated-shows")
+                                showGenreShelves.forEach { add("show-genre-${it.first}") }
+                                if (recentArtists.isNotEmpty()) add("recently-added-music")
+                                if (artists.isNotEmpty()) add("top-rated-music")
+                                musicGenreShelves.forEach { add("music-genre-${it.first}") }
+                            }
+                            // Live data can add rows above the one in view; keep that one
+                            // where it is. This runs before the list is measured again.
+                            DisposableEffect(entries) {
+                                if (!topBarHasFocus && genreFilter == null) {
+                                    catalogListState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key != CATEGORY_ROW_KEY }
+                                        ?.let { inView ->
+                                            val index = rowKeys.indexOf(inView.key)
+                                            if (index >= 0) catalogListState.requestScrollToItem(index, -inView.offset)
+                                        }
+                                }
+                                onDispose {}
+                            }
                             // Watch state / watchlist can arrive after the
                             // catalog: the new rows land above the viewport
                             // while the rating-sorted shelf sits at the top.
@@ -661,7 +693,7 @@ internal fun CatalogScreen(
                                     verticalArrangement = Arrangement.spacedBy(28.dp),
                                 ) {
                                     if (showCategoryRow) {
-                                        item(key = "catalog-categories", contentType = "categories") {
+                                        item(key = CATEGORY_ROW_KEY, contentType = "categories") {
                                             categoryRow(navigateToFirstCatalogEntry)
                                         }
                                     }
@@ -673,7 +705,7 @@ internal fun CatalogScreen(
                                                 artworkUrl = artworkUrl,
                                                 onClick = { item -> onPlayPaused(item.representative) },
                                                 isLiked = isLiked,
-                                                isDefaultFocusRow = firstSection == "continue",
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "continue",
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf { !restoringSelection && firstSection == "continue" },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "continue" },
                                                 onNavigateDown = watchlistSectionIndex?.let { sectionIndex ->
@@ -701,7 +733,7 @@ internal fun CatalogScreen(
                                                     else onOpenMovie(item.representative)
                                                 },
                                                 isLiked = isLiked,
-                                                isDefaultFocusRow = firstSection == "watchlist",
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "watchlist",
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf { !restoringSelection && firstSection == "watchlist" },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "watchlist" }
                                                     ?: watchlistRowFocusRequester,
@@ -739,7 +771,7 @@ internal fun CatalogScreen(
                                                 onOpenShelf = { title, rowMovies -> onOpenMovieShelf(title, rowMovies, false) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = movieRestoreIndex,
-                                                isDefaultFocusRow = firstSection == "movies",
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "movies",
                                                 isLiked = isLiked,
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf {
                                                     movieRestoreIndex != null || (!restoringSelection && firstSection == "movies")
@@ -801,7 +833,7 @@ internal fun CatalogScreen(
                                                 onOpenShow = { onOpenShow(it, null) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = showRestoreIndex,
-                                                isDefaultFocusRow = firstSection == "shows",
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "shows",
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf {
                                                     showRestoreIndex != null || (!restoringSelection && firstSection == "shows")
                                                 },
@@ -861,7 +893,7 @@ internal fun CatalogScreen(
                                                 onOpenArtist = { onOpenArtist(it, null) },
                                                 isTopLevel = true,
                                                 restoreFocusIndex = artistRestoreIndex,
-                                                isDefaultFocusRow = firstSection == "music",
+                                                isDefaultFocusRow = !restoringSelection && firstSection == "music",
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf {
                                                     artistRestoreIndex != null || (!restoringSelection && firstSection == "music")
                                                 },
@@ -924,6 +956,8 @@ internal fun CatalogScreen(
         topBarWasCovered = searchOpen
     }
 }
+
+private const val CATEGORY_ROW_KEY = "catalog-categories"
 
 private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 

@@ -5243,6 +5243,39 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue_773_ios_video_check/test_stuck_loading.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-773-ios-video-check",
+      "name": "Adversarial: issue #773 the iOS video check fails when playback never starts",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "cargo",
+          "java",
+          "xcodebuild",
+          "xcrun"
+        ],
+        "files": [
+          "tests/adversarial/issue_773_ios_video_check/test_stuck_loading.py",
+          "clients/mobile/iosApp/UITests/OnboardingTests.swift",
+          "scripts/ci/ios_simulator.py",
+          "crates/swarm-p2p/examples/test_peer.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

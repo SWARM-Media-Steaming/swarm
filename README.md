@@ -32,20 +32,26 @@ Run everything below from that same folder, on a Mac.
 
 ### Android phone or tablet
 
-You need [Android Studio](https://developer.android.com/studio) and JDK 17 (`brew install openjdk@17`). Turn
-on **USB debugging** on the phone and plug it in. Then:
+You build one file on your Mac, send it to the phone and open it there. No cable needed. First install
+[Android Studio](https://developer.android.com/studio) and JDK 17 (`brew install openjdk@17`). Then:
 
 ```bash
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-clients/mobile/gradlew -p clients/mobile :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
+clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv && \
+  open -R clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
+
+1. The last line shows the file in Finder. Upload it to Google Drive.
+2. On the phone, open it from the Drive app. Allow installs from Drive if asked, then tap **Install**.
+3. **"Unknown app blocked" on a Samsung?** Turn off **Settings → Security and privacy → Auto Blocker**,
+   install, then turn it back on.
 
 ### iPhone or iPad
 
-You need the same two things, plus Xcode 26 or later, [Rust](https://rustup.rs/) and an Apple Account. Sign
-in to Xcode, turn on **Developer Mode** on the iPhone and plug it in. Then run this, with
-[your own team ID](docs/mobile-install/README.md#install-on-your-device) in place of `ABCDE12345`:
+You need Android Studio and JDK 17 as above, plus Xcode 26 or later, [Rust](https://rustup.rs/) and an
+Apple Account. Sign in to Xcode, turn on **Developer Mode** on the iPhone and plug it in. Then run this,
+with [your own team ID](docs/mobile-install/README.md#install-on-your-device) in place of `ABCDE12345`:
 
 ```bash
 export ANDROID_HOME="$HOME/Library/Android/sdk"

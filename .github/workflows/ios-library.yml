@@ -111,6 +111,24 @@ jobs:
           scripts/tests/test_deploy_ios.sh
           python3 -m pip install --target "$RUNNER_TEMP/video" imageio-ffmpeg==0.6.0
           PYTHONPATH="$RUNNER_TEMP/video" python3 -B clients/mobile/iosApp/Tests/Player/player_test.py
+      - name: Install with a different Rust first on PATH and check launch for 30 seconds
+        shell: bash
+        run: |
+          # Simulate a Homebrew Rust without iOS targets. The installer must
+          # use the real rustup toolchain even with these commands first.
+          mkdir -p "$RUNNER_TEMP/other-rust"
+          printf '%s\n' '#!/bin/sh' 'exit 1' > "$RUNNER_TEMP/other-rust/cargo"
+          cp "$RUNNER_TEMP/other-rust/cargo" "$RUNNER_TEMP/other-rust/rustc"
+          chmod +x "$RUNNER_TEMP/other-rust/"{cargo,rustc}
+          export PATH="$RUNNER_TEMP/other-rust:$PATH"
+          scripts/deploy_ios.sh --simulator | tee "$RUNNER_TEMP/launch.log"
+          pid=$(awk '$1 == "app.swarm.mobile:" && $2 ~ /^[0-9]+$/ { print $2 }' "$RUNNER_TEMP/launch.log")
+          [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+          sleep 30
+          if [[ "$(ps -p "$pid" -o ucomm=)" != SWARM ]]; then
+            echo "SWARM closed within 30 seconds of launch." >&2
+            exit 1
+          fi
       - name: Build and test the unsigned app on an iPhone simulator
         env:
           SWARM_RENDEZVOUS_URL: https://stun.swarm-media.tv

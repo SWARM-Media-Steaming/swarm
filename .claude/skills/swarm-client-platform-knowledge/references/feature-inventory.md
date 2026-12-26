@@ -75,7 +75,7 @@ with a reason iOS forces. See the
 | Hover/browse preview playback | Complete | Partial | Deviation (none: a touch screen has no hover) | Deviation (none: a touch screen has no hover) | Movies and shows warm the stream at two seconds and start at four seconds or when ready, whichever is later. Both shelves and grids use the shared preview node. Shelves move neighboring cards aside and grids keep their slots while the preview expands from the corresponding left, center or right anchor. Roku applies the width change without Fire TV’s transition animation. |
 | Movie detail screen | Complete | Partial | Complete | Complete | Fire TV layout, year, genres, cast, overview, action buttons and Extras appear on the Roku. The real-device suite opens details and checks key controls. Visual and behavior comparisons remain for report and playback. |
 | Movie detail Extras | Complete | Complete | Complete | Complete | Both clients group by `parent_entry_key`. Roku extras are playable buttons (kind • title, up to ten, horizontal scroll), matching Fire TV's play-from-detail. |
-| Show → season → episode navigation | Complete | Partial | Complete, as one page with season chips | Complete, as one page with season chips | Seasons, Specials, and a Featurettes entry when present on the left. The continuous episode and extras list is on the right. Hardware smoke coverage checks both panes and Back; featurette and special fixtures still need dedicated assertions. |
+| Show → season → episode navigation | Complete | Partial | Complete, as one page with season chips | Complete, as one page with season chips | Seasons, Specials, and a Featurettes entry when present on the left. The continuous episode and extras list is on the right. Hardware smoke coverage checks both panes and Back; featurette and special fixtures still need dedicated assertions. Long shows read watch history once and build only the episode rows near the screen (#777, not yet tried on a real Roku). |
 | Artist → album → track navigation | Complete | Complete | Complete, as one page per artist | Complete, as one page per artist | The highlighted album controls the cover and right-side track list. The hardware test enters tracks and starts the Roku music player. |
 
 ## Playback
@@ -147,6 +147,18 @@ with a reason iOS forces. See the
 | Capability profile | `MediaCodecList`/`Display` probe | `roDeviceInfo` probe, H.264 retry on failure | `MediaCodecList`/`Display` probe | AVPlayer baseline | See "Capability profile sent with negotiation" above |
 
 ---
+
+## Store-review items (#769)
+
+Checked on every client when Fire TV was prepared for the Amazon Appstore.
+Only Fire TV (and Roku's demo button) changed; the other gaps are recorded here.
+
+| Feature | Fire TV | Roku | Android | iOS | Notes |
+|---|---|---|---|---|---|
+| Demo button survives a failed check | Complete: retries at 1, 2, 4, 8, 16, then every 30 s while the setup screen is in front; at once on return to the app or network | Complete: the same waits, and at once when the network link returns. Roku has no background state to return from | Not implemented (checked once when the page opens) | Not implemented (same shared code) | The button's arrival never moves focus. |
+| System media session (voice and system controls) | Complete: films, episodes, songs and the mini player; not previews | Not applicable: Roku OS sends transport commands to the app as key presses | Partial: music only (`MusicService`), not video | Partial: now-playing and remote commands in `Player.swift`; video behaviour not verified here | Never publishes a media address. |
+| Media buttons with the mini player | Complete | Partial: Play only; fast forward and rewind do nothing while docked | Not applicable (no remote; headset and lock-screen buttons use the music session) | Not applicable (same) | |
+| About page: version, privacy, support, licences, demo credits | Complete (Settings, About; generated at build time) | Not implemented | Not implemented | Partial: third-party licences listed; no demo credits | |
 
 ## Recorded intentional platform-specific deviations
 

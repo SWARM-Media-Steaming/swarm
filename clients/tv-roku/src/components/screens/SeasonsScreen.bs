@@ -7,6 +7,8 @@ import "pkg:/source/Theme.bs"
 const SeasonRowH = 65
 const EpisodeRowH = 187
 const EpisodeViewportHeight = 624
+' Rows are only built this far above and below the episode viewport.
+const EpisodeRowMargin = EpisodeRowH
 const FeaturettesSeason = -1
 
 sub init()
@@ -29,6 +31,13 @@ sub init()
     m.epFocus = []
     m.epIndex = 0
     m.epFirstPx = 0
+    ' Range of m.epRows that currently has nodes (empty when last < first).
+    m.liveFirst = 0
+    m.liveLast = -1
+    ' What is highlighted now, so a key press only touches what changed.
+    m.focusedRow = -1
+    m.selectedSeason = -1
+    m.selectedRingColor = ""
     m.top.setFocus(true)
 end sub
 
@@ -63,6 +72,9 @@ sub populate()
     end for
     m.seasons = Swarm.CatalogGrouping.SeasonPaneOrder(Swarm.CatalogGrouping.Seasons(regularEpisodes))
     if featurettes.Count() > 0 then m.seasons.Push({ season: FeaturettesSeason, episodes: featurettes })
+    ' One read for the whole screen. Coming back from the player mounts a new
+    ' screen, so this copy never outlives a save.
+    m.watch = Swarm.Registry.WatchLookup()
     m.resumeEp = findResumeEpisode()
 
     firstEp = Swarm.CatalogGrouping.FirstEpisode(m.show.episodes)
@@ -154,7 +166,7 @@ function findResumeEpisode() as dynamic
     best = invalid
     bestUpdated = -1
     for each e in m.show.episodes
-        saved = Swarm.Registry.GetWatchState(e.fingerprint, e.show_title, e.season, e.episode)
+        saved = watchStateFor(e)
         if saved <> invalid and not saved.watched and saved.positionSecs > 0.0
             updated = -1
             if saved.updatedAt <> invalid
@@ -167,6 +179,10 @@ function findResumeEpisode() as dynamic
         end if
     end for
     return best
+end function
+
+function watchStateFor(entry as object) as dynamic
+    return Swarm.Registry.FindWatchState(m.watch, entry.fingerprint, entry.show_title, entry.season, entry.episode)
 end function
 
 function addPaneButton(text as string, y as integer) as integer
@@ -270,44 +286,84 @@ sub clearGroup(group as object)
     end if
 end sub
 
-' Continuous episode list with season headers across all seasons.
+' Continuous episode list with season headers across all seasons. This only
+' lays the rows out; renderEpisodeWindow creates their nodes.
 sub buildEpisodeRows()
     clearGroup(m.episodeList)
     m.epRows = []
     m.epFocus = []
+    m.liveFirst = 0
+    m.liveLast = -1
+    m.focusedRow = -1
     y = 0
     for each seasonGroup in m.seasons
-        m.epRows.Push({ type: "header", y: y, season: seasonGroup })
+        eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
+        extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
+        m.epRows.Push({ type: "header", y: y, season: seasonGroup, countText: seasonCountLabel(eps.Count(), extras.Count()) })
         y = y + 44
-        for each e in Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
+        for each e in eps
             m.epRows.Push({ type: "episode", y: y, season: seasonGroup, entry: e })
             m.epFocus.Push(m.epRows.Count() - 1)
             y = y + EpisodeRowH
         end for
-        for each e in Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
+        for each e in extras
             m.epRows.Push({ type: "extra", y: y, season: seasonGroup, entry: e })
             m.epFocus.Push(m.epRows.Count() - 1)
             y = y + EpisodeRowH
         end for
     end for
     m.epContentH = y
-    for each row in m.epRows
-        if row.type = "header"
-            node = buildSectionHeader(row.season, row.y)
-            m.episodeList.appendChild(node)
-            row.node = node
-        else
-            built = buildEpisodeRow(row.entry, row.type, row.y)
-            m.episodeList.appendChild(built.group)
-            row.node = built.group
-            row.ring = built.ring
-            row.fill = built.fill
-            row.tile = built.tile
-        end if
-    end for
 end sub
 
-function buildSectionHeader(seasonGroup as object, y as integer) as object
+' Creates nodes (and so loads artwork) for the rows on screen plus a margin,
+' and drops the ones that scrolled away.
+sub renderEpisodeWindow()
+    windowTop = m.epFirstPx - EpisodeRowMargin
+    windowBottom = m.epFirstPx + EpisodeViewportHeight + EpisodeRowMargin
+    rowCount = m.epRows.Count()
+    first = 0
+    while first < rowCount - 1 and m.epRows[first].y + EpisodeRowH <= windowTop
+        first = first + 1
+    end while
+    last = first - 1
+    while last < rowCount - 1 and m.epRows[last + 1].y < windowBottom
+        last = last + 1
+    end while
+    for i = m.liveFirst to m.liveLast
+        if i < first or i > last then releaseEpisodeRow(m.epRows[i])
+    end for
+    for i = first to last
+        if m.epRows[i].node = invalid then createEpisodeRowNodes(i)
+    end for
+    m.liveFirst = first
+    m.liveLast = last
+end sub
+
+sub createEpisodeRowNodes(index as integer)
+    row = m.epRows[index]
+    if row.type = "header"
+        row.node = buildSectionHeader(row.season, row.countText, row.y)
+        m.episodeList.appendChild(row.node)
+        return
+    end if
+    built = buildEpisodeRow(row.entry, row.type, row.y)
+    m.episodeList.appendChild(built.group)
+    row.node = built.group
+    row.ring = built.ring
+    row.fill = built.fill
+    url = episodeThumbUrl(row.entry)
+    if url <> invalid then built.tile.entryUrl = url
+    if index = m.focusedRow then styleEpisodeRow(index, true)
+end sub
+
+sub releaseEpisodeRow(row as object)
+    m.episodeList.removeChild(row.node)
+    row.node = invalid
+    row.ring = invalid
+    row.fill = invalid
+end sub
+
+function buildSectionHeader(seasonGroup as object, countText as string, y as integer) as object
     group = CreateObject("roSGNode", "Group")
     group.translation = [0, y]
     titleLabel = CreateObject("roSGNode", "Label")
@@ -317,15 +373,13 @@ function buildSectionHeader(seasonGroup as object, y as integer) as object
     titleLabel.width = Len(titleLabel.text) * 16 + 12
     titleLabel.height = 34
     group.appendChild(titleLabel)
-    eps = Swarm.CatalogGrouping.SeasonEpisodes(seasonGroup.episodes)
-    extras = Swarm.CatalogGrouping.SeasonExtras(seasonGroup.episodes)
     countLabel = CreateObject("roSGNode", "Label")
     countLabel.translation = [titleLabel.width + 12, 6]
     countLabel.font = "font:SmallSystemFont"
     countLabel.width = 330
     countLabel.height = 24
     countLabel.color = "0x9FB0C9FF"
-    countLabel.text = seasonCountLabel(eps.Count(), extras.Count())
+    countLabel.text = countText
     group.appendChild(countLabel)
     return group
 end function
@@ -475,7 +529,7 @@ function episodeThumbUrl(entry as object) as dynamic
 end function
 
 function episodeProgress(entry as object) as float
-    saved = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
+    saved = watchStateFor(entry)
     if saved = invalid
         return 0.0
     end if
@@ -539,27 +593,46 @@ sub applyFocus()
         m.seasonFirst = 0
     end if
     m.seasonList.translation = [0, -m.seasonFirst * SeasonRowH]
-    for i = 0 to m.seasonRowNodes.Count() - 1
-        nodes = m.seasonRowNodes[i]
-        selected = m.displaySeason <> invalid and m.seasons[i].season = m.displaySeason.season
-        nodes.ring.visible = selected
-        nodes.fill.color = "0x10182800"
-        if selected
+    selected = -1
+    if m.displaySeason <> invalid then selected = seasonIndexOf(m.displaySeason)
+    ringColor = Swarm.Theme.MutedColor
+    if m.pane = "seasons" and m.leftIndex - buttonCount = selected then ringColor = Swarm.Theme.Accent
+    if selected <> m.selectedSeason or ringColor <> m.selectedRingColor
+        if m.selectedSeason >= 0 and selected <> m.selectedSeason
+            previous = m.seasonRowNodes[m.selectedSeason]
+            previous.ring.visible = false
+            previous.fill.color = "0x10182800"
+        end if
+        if selected >= 0
+            nodes = m.seasonRowNodes[selected]
+            nodes.ring.visible = true
+            nodes.ring.color = ringColor
             nodes.fill.color = Swarm.Theme.SurfaceMuted
-            nodes.ring.color = Swarm.Theme.MutedColor
-            if m.pane = "seasons" and m.leftIndex - buttonCount = i then nodes.ring.color = Swarm.Theme.Accent
         end if
-    end for
-    for i = 0 to m.epFocus.Count() - 1
-        row = m.epRows[m.epFocus[i]]
-        if row.ring <> invalid
-            focused = m.pane = "episodes" and i = m.epIndex
-            row.ring.visible = focused
-            row.fill.color = "0x10182800"
-            if focused then row.fill.color = Swarm.Theme.Surface
-        end if
-    end for
+        m.selectedSeason = selected
+        m.selectedRingColor = ringColor
+    end if
     ensureEpVisible()
+    updateEpisodeFocus()
+end sub
+
+sub updateEpisodeFocus()
+    target = -1
+    if m.pane = "episodes" and m.epFocus.Count() > 0 then target = m.epFocus[m.epIndex]
+    if target = m.focusedRow then return
+    styleEpisodeRow(m.focusedRow, false)
+    m.focusedRow = target
+    styleEpisodeRow(target, true)
+end sub
+
+' A row outside the window has no nodes; it is styled when it is created.
+sub styleEpisodeRow(index as integer, focused as boolean)
+    if index < 0 then return
+    row = m.epRows[index]
+    if row.ring = invalid then return
+    row.ring.visible = focused
+    row.fill.color = "0x10182800"
+    if focused then row.fill.color = Swarm.Theme.Surface
 end sub
 
 function seasonIndexOf(seasonGroup as dynamic) as integer
@@ -575,9 +648,11 @@ function seasonIndexOf(seasonGroup as dynamic) as integer
 end function
 
 sub ensureEpVisible()
-    if m.epFocus.Count() = 0
-        return
-    end if
+    if m.epFocus.Count() > 0 then scrollToFocusedEpisode()
+    renderEpisodeWindow()
+end sub
+
+sub scrollToFocusedEpisode()
     if m.epIndex < 0
         m.epIndex = 0
     end if
@@ -604,14 +679,6 @@ sub ensureEpVisible()
         m.epFirstPx = maxPx
     end if
     m.episodeList.translation = [0, -m.epFirstPx]
-    for each item in m.epRows
-        if item.tile <> invalid and item.y + EpisodeRowH >= m.epFirstPx and item.y <= m.epFirstPx + EpisodeViewportHeight
-            if item.tile.entryUrl = ""
-                url = episodeThumbUrl(item.entry)
-                if url <> invalid then item.tile.entryUrl = url
-            end if
-        end if
-    end for
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
@@ -722,7 +789,7 @@ end sub
 
 sub playEntry(entry as object)
     positionSecs = 0.0
-    saved = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
+    saved = watchStateFor(entry)
     if saved <> invalid and not saved.watched and saved.positionSecs <> invalid and saved.positionSecs > 0.0
         positionSecs = saved.positionSecs
     end if

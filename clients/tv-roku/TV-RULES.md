@@ -124,6 +124,21 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     the H.264 baseline needs a one-time retry with the baseline when playback
     fails (`PlayerScreen.retryWithH264`, #779).
 
+## Long lists (#777)
+
+- **Read a registry-backed history once per screen.** Every `GetWatchState`
+  call reads and parses the whole history on the render thread. A screen that
+  looks up many entries takes `Swarm.Registry.WatchLookup()` once and uses
+  `FindWatchState`, which applies the same matching rules. A screen is mounted
+  again on return from the player, so the copy is read fresh.
+- **Build only the rows near the screen.** Keep every row as plain data and
+  create nodes for the visible window plus one row of margin
+  (`SeasonsScreen.renderEpisodeWindow`). Focus changes restyle only the old
+  and new row.
+- Parity (#777): no change elsewhere. Fire TV, Android, iPhone and iPad
+  already hold watch state in memory and draw these lists lazily. Nothing
+  visible changes on Roku. Not measured or tried on a real Roku.
+
 ## Test rig (no hands on the remote needed for these)
 
 20. **Screenshots:** submit the Screenshot action to the developer

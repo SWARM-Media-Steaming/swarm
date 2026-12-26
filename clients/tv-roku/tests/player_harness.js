@@ -49,6 +49,31 @@ const DEFAULTS = {
   SwarmButton: { visible: true, text: '', buttonWidth: 220, buttonHeight: 50, isFocused: false, isPressed: false, isEnabled: true },
 };
 
+// The node tree of a screen, from its real XML.
+function buildChildren(interp, top, screen) {
+  const xml = fs.readFileSync(path.join(ROKU, `src/components/screens/${screen}.xml`), 'utf8');
+
+  const body = xml.slice(xml.indexOf('<children>') + '<children>'.length, xml.indexOf('</children>'));
+  const stack = [top];
+  const re = /<(\/?)([A-Za-z]+)([^>]*?)(\/?)>/g;
+  let match;
+  while ((match = re.exec(body))) {
+    const [, closing, type, attrText, selfClosing] = match;
+    if (closing) {
+      stack.pop();
+      continue;
+    }
+    const node = interp.nodeFactory(type);
+    for (const [name, raw] of Object.entries(parseAttributes(attrText))) {
+      const fieldType = node.fieldType(name);
+      if (fieldType === undefined) throw new Error(`${screen}.xml sets undeclared ${type}.${name}`);
+      node.fields.set(name, attributeValue(fieldType, raw));
+    }
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+}
+
 class PlayerHarness {
   constructor({ entry, catalog, resumePositionSecs, watchState }) {
     this.entryJson = entry;
@@ -113,26 +138,7 @@ class PlayerHarness {
   }
 
   buildChildren(top) {
-    const xml = fs.readFileSync(path.join(ROKU, 'src/components/screens/PlayerScreen.xml'), 'utf8');
-    const body = xml.slice(xml.indexOf('<children>') + '<children>'.length, xml.indexOf('</children>'));
-    const stack = [top];
-    const re = /<(\/?)([A-Za-z]+)([^>]*?)(\/?)>/g;
-    let match;
-    while ((match = re.exec(body))) {
-      const [, closing, type, attrText, selfClosing] = match;
-      if (closing) {
-        stack.pop();
-        continue;
-      }
-      const node = this.interp.nodeFactory(type);
-      for (const [name, raw] of Object.entries(parseAttributes(attrText))) {
-        const fieldType = node.fieldType(name);
-        if (fieldType === undefined) throw new Error(`PlayerScreen.xml sets undeclared ${type}.${name}`);
-        node.fields.set(name, attributeValue(fieldType, raw));
-      }
-      stack[stack.length - 1].children.push(node);
-      if (!selfClosing) stack.push(node);
-    }
+    buildChildren(this.interp, top, 'PlayerScreen');
   }
 
   node(id) {
@@ -219,4 +225,4 @@ function runNextEpisode(currentJson, catalogJson) {
   return result === null ? null : result.get('fingerprint');
 }
 
-module.exports = { PlayerHarness, runNextEpisode };
+module.exports = { PlayerHarness, runNextEpisode, buildChildren };

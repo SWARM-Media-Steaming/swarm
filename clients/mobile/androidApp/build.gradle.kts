@@ -1,5 +1,5 @@
 // The Android shell around :shared: an activity, the manifest, and packaging
-// for Google Play. Everything the viewer sees comes from :shared.
+// for releases and Google Play. Everything the viewer sees comes from :shared.
 import com.android.build.api.artifact.SingleArtifact
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -41,8 +41,9 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // Google Play wants an upload key. The store file is put here by whoever
-    // publishes, never committed; without it release builds are left unsigned.
+    // The release workflow (with the Fire TV app's key) and whoever publishes to
+    // Google Play put the store file here. It is never committed; without it
+    // release builds are left unsigned.
     val uploadKey = file("upload.keystore")
     signingConfigs {
         if (uploadKey.exists()) {

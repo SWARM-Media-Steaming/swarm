@@ -63,6 +63,9 @@ screens and rules affect both apps.
   `POST_NOTIFICATIONS` for them.
 - **16 KB pages:** native libraries come with dependencies, so any update can bring in one
   Google Play refuses. `:androidApp:checkPageSize` reads the finished bundle, in CI too.
+- **Releases carry the APK.** `release-media-server.yml` signs it with the Fire TV app's
+  key (never change that key: installed copies could not update) and checks it. A
+  self-built copy has another signature and must be uninstalled first.
 - **Release lint only runs on a release build.** A debug build and all tests passed while
   the bundle could not be built. Run `checkPageSize` after manifest or resource changes.
 - **`:core` is compiled by two Kotlin versions.** The language features you use must work

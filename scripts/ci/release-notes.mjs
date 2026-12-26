@@ -93,8 +93,9 @@ export function releaseNotes({ repo = ".", ref = "HEAD", channel = "stable", ser
     lines.push(`- **SWARM Server:** unchanged. Get it from the [latest server release](${url}/releases/latest)`);
   }
   if (channel !== "beta") {
-    lines.push("- **Fire TV:** the signed `.apk`, for every Fire TV");
-    lines.push("- **Roku:** the `.zip`, for a Roku in developer mode");
+    lines.push("- **Android phone or tablet:** the file ending in `_android.apk` (Android 8 or later)");
+    lines.push("- **Fire TV:** the file ending in `_fire-tv.apk`, for every Fire TV");
+    lines.push("- **Roku:** the file ending in `_roku.zip`, for a Roku in developer mode");
   }
   return `${lines.join("\n")}\n`;
 }

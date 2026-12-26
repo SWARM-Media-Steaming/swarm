@@ -60,3 +60,4 @@ clients/mobile/iosApp/team-id.local
 clients/mobile/iosApp/**/xcuserdata/
 clients/mobile/iosApp/**/*.xcuserstate
 clients/mobile/iosApp/*.mobileprovision
+*.env

@@ -1,13 +1,14 @@
 name: Release
 
 # Every push to `main` gets one GitHub release, once its tests pass (the CI
-# workflow calls this one). It holds the signed Fire TV app, the Roku package
-# and release notes written from the commits.
+# workflow calls this one). It holds the signed Fire TV app, the signed Android
+# phone and tablet app, the Roku package and release notes written from the
+# commits.
 #
 # Issue #309: the signed, auto-updatable SWARM Server installers are added only
 # when the push touches the server or something it depends on:
 #   - `server-v<version>` has the installers and becomes the "latest" release.
-#   - `apps-v<version>` has only the TV apps and must never become "latest":
+#   - `apps-v<version>` has only the client apps and must never become "latest":
 #     installed servers and the demo droplet update from that endpoint.
 # `ai-main` publishes server betas only.
 #
@@ -163,7 +164,7 @@ jobs:
           if [[ -z "$release" ]]; then
             title="SWARM $VERSION"
             channel=stable
-            if [[ "$SERVER" != true ]]; then title="SWARM TV apps $VERSION"; fi
+            if [[ "$SERVER" != true ]]; then title="SWARM apps $VERSION"; fi
             if [[ "$PRERELEASE" == true ]]; then
               title="SWARM Server $VERSION — Beta"
               channel=beta
@@ -348,7 +349,7 @@ jobs:
           bash scripts/ci/check-fire-tv-apk.sh "$RUNNER_TEMP"/out/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: tv-app-fire-tv
+          name: app-fire-tv
           path: ${{ runner.temp }}/out/*.apk
           if-no-files-found: error
 
@@ -384,18 +385,103 @@ jobs:
           cp out/swarm-tv-roku.zip "$RUNNER_TEMP/out/SWARM_${VERSION}_roku.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: tv-app-roku
+          name: app-roku
           path: ${{ runner.temp }}/out/*.zip
           if-no-files-found: error
 
+  # One APK for every supported phone and tablet, installed straight from the
+  # release. It shares the Fire TV app's signing key. Google Play is by hand.
+  android:
+    needs: [version, prepare-release]
+    if: needs.prepare-release.outputs.is-draft == 'true' && needs.version.outputs.apps == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version code is the commit count.
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SWARM_ANDROID_KEYSTORE_BASE64 }}
+          SWARM_MOBILE_KEYSTORE_PASSWORD: ${{ secrets.SWARM_ANDROID_KEYSTORE_PASSWORD }}
+          SWARM_MOBILE_KEY_ALIAS: ${{ secrets.SWARM_ANDROID_KEY_ALIAS }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 SWARM_MOBILE_KEYSTORE_PASSWORD SWARM_MOBILE_KEY_ALIAS; do
+            if [ -z "${!name}" ]; then
+              echo "The Android signing secrets are not configured ($name is empty)" >&2
+              exit 1
+            fi
+          done
+          trap 'rm -f androidApp/upload.keystore' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE_BASE64" | base64 --decode > androidApp/upload.keystore)
+          ./gradlew :androidApp:assembleRelease -PswarmIosTargets=false \
+            -PswarmRendezvousUrl=https://stun.swarm-media.tv \
+            -PswarmVersionCode="$(git rev-list --count HEAD)" -PswarmVersionName="$VERSION"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp androidApp/build/outputs/apk/release/androidApp-release.apk \
+            "$RUNNER_TEMP/out/SWARM_${VERSION}_android.apk"
+      - name: Check the signature and contents
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          apk="$RUNNER_TEMP/out/SWARM_${VERSION}_android.apk"
+          "$tools/zipalign" -c 4 "$apk"
+          certs="$("$tools/apksigner" verify --print-certs "$apk")"
+          echo "$certs"
+          if grep -q 'CN=Android Debug' <<< "$certs"; then
+            echo "This APK is debug-signed." >&2
+            exit 1
+          fi
+          badging="$("$tools/aapt" dump badging "$apk")"
+          grep -E "^package|native-code" <<< "$badging"
+          expected="package: name='app.swarm.mobile' versionCode='$(git rev-list --count HEAD)' versionName='$VERSION' "
+          if ! grep -qF "$expected" <<< "$badging"; then
+            echo "Wrong package name or version. Expected: $expected" >&2
+            exit 1
+          fi
+          if grep -q application-debuggable <<< "$badging"; then
+            echo "This APK is debuggable." >&2
+            exit 1
+          fi
+          # The address compiled into the app's own BuildConfig.
+          dex="$("$tools/dexdump" "$apk")"
+          address="$(LC_ALL=C awk '/Class descriptor/ { own = index($0, "Lapp/swarm/mobile/BuildConfig;") }
+            own && /name +:/ { field = $3 }
+            own && field == "\047SWARM_SERVICE_URL\047" && /value +:/ { print $3; field = "" }' <<< "$dex")"
+          if [[ "$address" != '"https://stun.swarm-media.tv"' ]]; then
+            echo "Wrong service address: ${address:-none}" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-android
+          path: ${{ runner.temp }}/out/*.apk
+          if-no-files-found: error
+
   publish:
-    needs: [version, prepare-release, build, fire-tv, roku]
+    needs: [version, prepare-release, build, fire-tv, android, roku]
     # Jobs this release does not need are skipped; the others must have passed.
     if: >-
       !cancelled() && needs.prepare-release.outputs.is-draft == 'true' &&
       (needs.version.outputs.server != 'true' || needs.build.result == 'success') &&
       (needs.version.outputs.apps != 'true' ||
-      (needs.fire-tv.result == 'success' && needs.roku.result == 'success'))
+      (needs.fire-tv.result == 'success' && needs.android.result == 'success' &&
+      needs.roku.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -407,15 +493,15 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.version.outputs.apps == 'true'
         with:
-          pattern: tv-app-*
-          path: tv-apps
+          pattern: app-*
+          path: client-apps
           merge-multiple: true
-      - name: Add the TV apps
+      - name: Add the client apps
         if: needs.version.outputs.apps == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: gh release upload "$TAG" tv-apps/*.apk tv-apps/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$TAG" client-apps/*.apk client-apps/*.zip --repo "$GITHUB_REPOSITORY" --clobber
       - name: Verify installers and upload the updater manifest
         if: needs.version.outputs.server == 'true'
         env:

@@ -5340,6 +5340,70 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-769/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ResumedSongPositionTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-resumed-song-position",
+      "name": "Adversarial: issue #769 the media session shows the place in the whole song after it restarts part-way",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/kotlin/ResumedSongPositionTest.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/PlaybackSession.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-769/test_unknown_licence_build.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-769-unknown-licence-build",
+      "name": "Adversarial: issue #769 the build stops for a library with no known licence, however it was added",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-769/init.gradle",
+          "tests/adversarial/issue-769/test_unknown_licence_build.py",
+          "clients/tv-android/buildSrc/src/main/kotlin/CreditsTask.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -119,6 +119,11 @@ function FakeNode(kind)
 end function
 `;
 
+// The pure Registry helpers the screens call, taken from the app itself: the
+// rest of Registry is stood in for above.
+const registryHelpers = () => fs.readFileSync(path.join(staging, "source/Registry.brs"), "utf8")
+    .match(/^function Swarm_Registry_(IndexByEpisode|EpisodeIdentityKey)\(.*?^end function/gms).join("\n");
+
 function run(files, body) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
     try {
@@ -133,7 +138,8 @@ function run(files, body) {
             return copy;
         });
         const main = path.join(directory, "main.brs");
-        fs.writeFileSync(main, `${STUBS}${READ}${SUMMARY}${NODES}
+        fs.writeFileSync(main, `${STUBS}${registryHelpers()}
+${READ}${SUMMARY}${NODES}
 sub Main()
     m.family = invalid
     m.savedServer = "server-a"

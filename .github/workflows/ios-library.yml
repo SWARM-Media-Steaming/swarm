@@ -125,7 +125,8 @@ jobs:
           pid=$(awk '$1 == "app.swarm.mobile:" && $2 ~ /^[0-9]+$/ { print $2 }' "$RUNNER_TEMP/launch.log")
           [[ "$pid" =~ ^[1-9][0-9]*$ ]]
           sleep 30
-          if [[ "$(ps -p "$pid" -o ucomm=)" != SWARM ]]; then
+          # ps pads the name with spaces.
+          if [[ "$(ps -p "$pid" -o ucomm= | tr -d ' ')" != SWARM ]]; then
             echo "SWARM closed within 30 seconds of launch." >&2
             exit 1
           fi

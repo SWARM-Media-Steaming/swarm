@@ -21,7 +21,7 @@ disabled, every section is shown and the switch is inert.
 
 ## Keeping it honest
 
-The guide restates facts owned by `README.md`, `docs/PROTOCOL.md`, the
+The guide restates facts owned by `docs/media-server/README.md`, `docs/PROTOCOL.md`, the
 client/deploy READMEs, and `scripts/tests/TV_TESTING.md`. `tests/docs/`
 (`cargo test -p swarm-docs`, also part of `cargo test --workspace`) fails if the
 guide loses its audience switch, grows a broken in-page link, gains an external

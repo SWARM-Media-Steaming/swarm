@@ -13,6 +13,23 @@ edges.
 You also need SWARM Server running on the computer that holds your media. Get it from
 [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases).
 
+## Get the latest code
+
+Do this first, every time. The phone apps are new, so an older copy of the code may not contain them.
+Change the first line if you keep the code somewhere else.
+
+```bash
+cd ~/Documents/github/swarm
+git switch main && git pull
+ls clients
+```
+
+The last line should list `mobile`.
+
+No copy yet? Run `git clone https://github.com/SWARM-Media-Steaming/swarm.git`, then `cd swarm`.
+
+Stay in this folder. Every command below runs from here.
+
 ## Android
 
 The commands are for a Mac. On Linux or Windows, only the two folder paths in step 3 differ (and on
@@ -35,16 +52,18 @@ Windows, use `gradlew.bat`).
 
 ### 3. Build and install
 
-From the folder that holds this repository:
+From the main SWARM folder:
 
 ```bash
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-"$ANDROID_HOME/platform-tools/adb" devices      # your phone should be listed as "device"
+"$ANDROID_HOME/platform-tools/adb" devices
 
-cd clients/mobile
-./gradlew :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
+clients/mobile/gradlew -p clients/mobile :androidApp:installDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
 ```
+
+The `adb devices` line should list your phone as `device`. If it doesn't, see
+[If something goes wrong](#if-something-goes-wrong).
 
 The first build downloads a lot and takes several minutes. Later ones are much faster.
 
@@ -64,7 +83,7 @@ No server yet? Tap **Try the demo server**, when it is offered.
 
 ### Update the app
 
-Get the latest code and run the install command again. Your servers and settings are kept.
+[Get the latest code](#get-the-latest-code) and run the install command again. Your servers and settings are kept.
 
 ### Install without a cable
 
@@ -84,10 +103,10 @@ Then run the install command from step 3.
 Build a file instead of installing:
 
 ```bash
-./gradlew :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
+clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv
 ```
 
-Send them `androidApp/build/outputs/apk/debug/androidApp-debug.apk`. They open it on their phone and allow
+Send them `clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk`. They open it on their phone and allow
 the install when Android asks. This is a test build. For Google Play, see the
 [app's README](../../clients/mobile/README.md#publish-on-google-play).
 
@@ -95,6 +114,8 @@ the install when Android asks. This is a test build. For Google Play, see the
 
 | Problem | What to do |
 |---|---|
+| `no such file or directory` for `clients/mobile` or `gradlew` | You are in the wrong folder, or your code is out of date. [Get the latest code](#get-the-latest-code) |
+| `git pull` says your changes would be overwritten | You have edited a file that also changed. Run `git stash`, then `git pull`. `git stash pop` brings your edit back, and Git says so if the two versions need combining by hand |
 | The phone isn't listed | Use a cable that carries data, not only power. Unlock the phone and accept the prompt |
 | It says `unauthorized` | Unlock the phone and tap **Allow**. If nothing shows, unplug it and plug it in again |
 | `SDK location not found` | Run the two `export` lines again. They last only as long as the terminal window |
@@ -120,9 +141,9 @@ simulator you only need the Mac.
    Install [Android Studio](https://developer.android.com/studio) and use
    its SDK Manager to install Android SDK Platform 36. The shared project
    uses the Android build tools too.
-3. Install [Rust with rustup](https://rustup.rs/). Download the
-   [SWARM source](https://github.com/SWARM-Media-Steaming/swarm) with Git.
-   Open Terminal in the SWARM folder and set up the build tools.
+3. Install [Rust with rustup](https://rustup.rs/).
+   [Get the latest code](#get-the-latest-code), then set up the build tools from
+   the main SWARM folder.
 
    ```sh
    export JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || echo /opt/homebrew/opt/openjdk@17)"

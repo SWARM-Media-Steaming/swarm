@@ -1226,7 +1226,7 @@ curl --fail "https://&lt;your-domain&gt;/health"</code></pre>
     <li data-audience="engineer">This guide has its own unit-style check —
       <code>cargo test -p swarm-docs</code> — that fails if the guide loses its audience switch,
       grows a broken in-page link, ships a CDN dependency, or drifts from the facts in
-      <code>README.md</code> / <code>PROTOCOL.md</code>.</li>
+      <code>docs/media-server/README.md</code> / <code>PROTOCOL.md</code>.</li>
   </ul>
 
   <h3 id="testing-uat">UAT (user acceptance)</h3>
@@ -1320,7 +1320,7 @@ curl --fail "https://&lt;your-domain&gt;/health"</code></pre>
 </div>
 
 <footer class="pagefoot">
-  SWARM System Guide — generated from <code>README.md</code>, <code>docs/PROTOCOL.md</code>, the
+  SWARM System Guide — generated from <code>docs/media-server/README.md</code>, <code>docs/PROTOCOL.md</code>, the
   client/deploy READMEs, and <code>scripts/tests/TV_TESTING.md</code>. Keep it in sync when those
   change; <code>cargo test -p swarm-docs</code> guards the structural and factual invariants.
   Switch audiences with the control in the header.

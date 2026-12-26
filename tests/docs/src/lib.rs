@@ -2,7 +2,7 @@
 //! Guide added for issue #130.
 //!
 //! The guide is a single self-contained HTML file that restates facts owned by
-//! `README.md`, `docs/PROTOCOL.md`, the client/deploy READMEs, and
+//! `docs/media-server/README.md`, `docs/PROTOCOL.md`, the client/deploy READMEs, and
 //! `scripts/tests/TV_TESTING.md`. Prose drifts silently; these tests fail loudly
 //! when it does. See `tests/guide.rs`.
 //!

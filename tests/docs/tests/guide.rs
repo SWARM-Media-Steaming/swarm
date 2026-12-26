@@ -4,7 +4,7 @@
 //!   1. The interactive shell keeps working — audience switch, self-contained
 //!      assets, no broken in-page links.
 //!   2. The prose stays honest — key facts still match their source of truth in
-//!      `README.md` / `docs/PROTOCOL.md` / `scripts/tests/TV_TESTING.md`.
+//!      `docs/media-server/README.md` / `docs/PROTOCOL.md` / `scripts/tests/TV_TESTING.md`.
 
 use swarm_docs::{anchor_refs, ids, read, repo_root};
 
@@ -162,9 +162,9 @@ fn security_facts_match_protocol_spec() {
 }
 
 #[test]
-fn env_var_overrides_stay_in_sync_with_readme() {
+fn env_var_overrides_stay_in_sync_with_server_guide() {
     let html = guide();
-    let readme = read("README.md");
+    let server_guide = read("docs/media-server/README.md");
     for var in [
         "SWARM_PEER_BIND",
         "SWARM_RENDEZVOUS_URL",
@@ -174,7 +174,10 @@ fn env_var_overrides_stay_in_sync_with_readme() {
         "SWARM_FFMPEG_PATH",
         "SWARM_TRANSCODING_DISABLED",
     ] {
-        assert!(readme.contains(var), "README no longer documents {var} — update the guide");
+        assert!(
+            server_guide.contains(var),
+            "docs/media-server/README.md no longer documents {var} — update the guide"
+        );
         assert!(html.contains(var), "guide is missing env override {var}");
     }
 }

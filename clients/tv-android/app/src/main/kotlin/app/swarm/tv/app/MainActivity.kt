@@ -91,7 +91,6 @@ import app.swarm.tv.app.ui.screens.BuzzScreen
 import app.swarm.tv.app.ui.screens.CatalogBrowseState
 import app.swarm.tv.app.ui.screens.ExitConfirmOverlay
 import app.swarm.tv.app.ui.screens.MiniPlayerBar
-import app.swarm.tv.app.ui.screens.MUSIC_SEEK_STEP_MS
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
 import app.swarm.tv.app.ui.screens.MusicPlayerScreen
@@ -99,8 +98,6 @@ import app.swarm.tv.app.ui.screens.ActivationCodeScreen
 import app.swarm.tv.app.ui.screens.ActivationRequestScreen
 import app.swarm.tv.app.ui.screens.PlayerScreen
 import app.swarm.tv.app.ui.screens.PlaybackOutageTracker
-import app.swarm.tv.app.ui.screens.PreviousButtonAction
-import app.swarm.tv.app.ui.screens.previousButtonAction
 import app.swarm.tv.app.ui.screens.PreparingPlaybackScreen
 import app.swarm.tv.app.ui.screens.isServerOfflineLoadError
 import app.swarm.tv.app.ui.screens.serverOfflineMediaSourceFactory
@@ -748,29 +745,14 @@ private fun SwarmApp(
 
     // One set of actions for the music screen, the mini player's media keys
     // and the system's media session.
-    fun seekMusicBy(deltaMs: Long) {
-        musicPlayer?.let { player ->
-            val target = (player.currentPosition + deltaMs).coerceAtLeast(0L)
-            val end = player.duration.takeIf { it != C.TIME_UNSET }
-            player.seekTo(if (end != null) target.coerceAtMost(end) else target)
-        }
-    }
     val musicOffsetMs = ((activeMusicSession?.positionOffsetSecs ?: 0.0) * 1000.0).toLong()
-    val musicControls = PlaybackControls(
-        play = { musicPlayer?.play() },
-        pause = { musicPlayer?.pause() },
-        togglePlayPause = { musicPlayer?.let { it.playWhenReady = !it.playWhenReady } },
-        seekForward = { seekMusicBy(MUSIC_SEEK_STEP_MS) },
-        seekBack = { seekMusicBy(-MUSIC_SEEK_STEP_MS) },
-        seekTo = { positionMs -> musicPlayer?.seekTo((positionMs - musicOffsetMs).coerceAtLeast(0L)) },
+    val musicControls = musicControls(
+        player = musicPlayer,
+        offsetMs = musicOffsetMs,
+        handoff = musicPreviewHandoff,
+        stopPreview = onStopBrowsePreview,
         next = onPlayNext,
-        previous = {
-            val positionMs = musicOffsetMs + (musicPlayer?.currentPosition ?: 0L)
-            when (previousButtonAction(positionMs)) {
-                PreviousButtonAction.RESTART_CURRENT -> musicPlayer?.seekTo(0L)
-                PreviousButtonAction.PREVIOUS_TRACK -> onPlayPrevious()
-            }
-        },
+        previousTrack = onPlayPrevious,
     )
     PublishPlaybackSession(
         player = musicPlayer,

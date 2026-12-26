@@ -55,7 +55,7 @@ jobs:
         env:
           SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       - name: Release script tests
-        run: node --test scripts/ci/compute-release-version.test.mjs scripts/ci/stamp-media-server-version.test.mjs scripts/ci/release-notes.test.mjs
+        run: node --test scripts/ci/compute-release-version.test.mjs scripts/ci/stamp-media-server-version.test.mjs scripts/ci/release-notes.test.mjs scripts/ci/check-fire-tv-apk.test.mjs
 
   test-android:
     runs-on: ubuntu-latest

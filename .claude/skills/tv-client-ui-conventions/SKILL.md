@@ -388,6 +388,8 @@ only), and is released when playback ends, the app loses the front or the player
 closes. While music is in the mini player, `MiniPlayerKeys` takes the media
 keys in `MainActivity.dispatchKeyEvent`; a full player screen reads them itself
 and must consume them, or the system passes them to the session a second time.
+Music's actions come from `musicControls`: call those, not the player, because a
+hover preview may have the music on hold and a pause must stop it resuming.
 Robolectric tests: `PlaybackSessionTest`.
 
 ## Credits (Settings, About)

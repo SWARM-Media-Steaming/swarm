@@ -84,7 +84,10 @@ class ArtworkCache internal constructor(context: Context, private val hash: (Str
         return lastFetch == 0L || now - lastFetch >= ttlMillis
     }
 
-    private fun timestampKey(key: String): String = timestampKeys.getOrPut(key) { hash(key) }
+    // ConcurrentMap.getOrPut can run its default twice when prefetch races a card.
+    private fun timestampKey(key: String): String = timestampKeys[key] ?: synchronized(timestampKeys) {
+        timestampKeys.getOrPut(key) { hash(key) }
+    }
 }
 
 private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

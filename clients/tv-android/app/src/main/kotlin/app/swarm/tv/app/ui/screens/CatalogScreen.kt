@@ -266,19 +266,21 @@ internal fun CatalogScreen(
     val scopeKind = kindFilter.takeUnless { searchActive }
     // The shelves, filters and groups are prepared in the background. The last
     // finished page stays up meanwhile, and everything below describes that
-    // page, not the choice still being prepared. A page filtered with other
-    // Kid Mode rules is never shown.
+    // page, not the choice still being prepared.
     val wanted = CatalogPageInput(entries, kindFilter, genreFilter, appliedSearchQuery, watchStates, watchlistKeys, restriction)
     val latestWanted by rememberUpdatedState(wanted)
     LaunchedEffect(pages) {
         snapshotFlow { latestWanted }
-            .mapNewest(pages.dispatcher) { prepareCatalogPage(it, pages.page) }
-            .collect { pages.page = it }
+            .mapNewest(pages.dispatcher) { prepareCatalogPage(it, pages.visiblePage(it)) }
+            .collect {
+                // A newer catalog may have arrived before snapshotFlow picked it up.
+                if (it.input == latestWanted) {
+                    pages.page = it
+                    pages.refreshed = null
+                }
+            }
     }
-    // Nor is one made before the library arrived, which would claim there is nothing in it.
-    val page = pages.page?.takeIf {
-        it.input.restriction == restriction && it.input.entries.isNotEmpty() && entries.isNotEmpty()
-    }
+    val page = pages.visiblePage(wanted)
     val shownKind = page?.input?.kind ?: kindFilter
     val shownGenre = if (page != null) page.input.genre else genreFilter
     // Coming back, the last page is up at once but may be older than what is

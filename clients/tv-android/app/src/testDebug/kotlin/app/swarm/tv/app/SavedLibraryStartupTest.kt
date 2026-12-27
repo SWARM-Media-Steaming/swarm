@@ -9,7 +9,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.test.assertIsFocused
@@ -36,7 +35,6 @@ import app.swarm.tv.app.data.UiState
 import app.swarm.tv.app.data.db.AppDatabase
 import app.swarm.tv.app.data.db.RosterServerEntity
 import app.swarm.tv.app.ui.UatTestTags
-import app.swarm.tv.app.ui.screens.CatalogPageCache
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
@@ -74,7 +72,6 @@ import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -337,7 +334,7 @@ class SavedLibraryStartupTest {
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
             isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
             preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
-            restriction = library.restriction, pages = remember { CatalogPageCache(Dispatchers.Unconfined) },
+            restriction = library.restriction, pages = viewModel.catalogPages,
         )
     }
 
@@ -731,17 +728,29 @@ class SavedLibraryStartupTest {
     fun `family mode applies to the first thing shown and to the live data after it`() {
         saveHomeNetworkSession()
         val song = song("s", "Blocked Song")
+        val rated = saved.map { it.copy(rating = "PG") }
         io {
-            AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved + song))
-            AndroidKidModeStore(application).enable("1234", setOf(MediaKind.MOVIE), null, null, null)
+            AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", rated + song))
+            AndroidKidModeStore(application).enable("1234", setOf(MediaKind.MOVIE), null, "PG", null)
         }
-        live = CatalogManifest("v2", saved + song + movie("d", "Delta"))
+        val corrected = rated.map { if (it.entryKey == "c") it.copy(rating = "R") else it }
+        live = CatalogManifest("v2", corrected + song + movie("d", "Delta").copy(rating = "PG"))
         val viewModel = viewModel()
         awaitLibrary(viewModel)
         assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        show(viewModel)
+        await("the saved movie never appeared") {
+            compose.onAllNodes(hasTestTag(UatTestTags.CARD_MOVIE_PREFIX + "c")).fetchSemanticsNodes().isNotEmpty()
+        }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        card("b").assertIsFocused()
         serverGate.countDown()
         await("live data never arrived") { viewModel.titles()?.contains("Delta") == true }
-        assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
+        assertEquals(listOf("Alpha", "Bravo", "Delta"), viewModel.titles())
+        compose.waitForIdle()
+        card("b").assertIsFocused()
+        card("c").assertDoesNotExist()
+        card("d").assertExists()
     }
 
     @Test

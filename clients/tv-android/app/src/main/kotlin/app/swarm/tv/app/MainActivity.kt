@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
                     SwarmApp(
                         miniPlayerKeys = miniPlayerKeys,
                         state = state,
+                        catalogPages = viewModel.catalogPages,
                         defaultDeviceName = defaultDeviceName,
                         lanServers = lanServers,
                         lanPairingBusy = lanPairingBusy,
@@ -479,6 +480,7 @@ class MainActivity : ComponentActivity() {
 private fun SwarmApp(
     miniPlayerKeys: MiniPlayerKeys,
     state: UiState,
+    catalogPages: CatalogPageCache,
     defaultDeviceName: String,
     lanServers: List<LanServer>,
     lanPairingBusy: Boolean,
@@ -609,7 +611,6 @@ private fun SwarmApp(
     var lastFocusedShowKey by remember { mutableStateOf<String?>(null) }
     var lastFocusedArtistKey by remember { mutableStateOf<String?>(null) }
     var catalogBrowseState by remember { mutableStateOf(CatalogBrowseState()) }
-    val catalogPages = remember { CatalogPageCache() }
     var showCatalogExitConfirm by remember { mutableStateOf(false) }
 
     // The one track session actually live right now, whichever of the two

@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.test.core.app.ApplicationProvider
 import app.swarm.tv.app.data.KidModeSettings
+import app.swarm.tv.app.data.applyKidMode
 import app.swarm.tv.app.ui.ArtworkCache
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.artworkRequestCacheKey
@@ -29,6 +30,12 @@ import coil.request.ImageResult
 import coil.request.SuccessResult
 import coil.size.Size
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -75,13 +82,18 @@ class BrowseSmoothnessTest {
     }
 
     @Test
-    fun `the page stays up while the next is prepared, but never one from other family mode rules`() {
+    fun `the page stays up during preparation unless Kid Mode could hide a title`() {
         val scheduler = TestCoroutineScheduler()
         val pages = CatalogPageCache(StandardTestDispatcher(scheduler))
-        var entries by mutableStateOf(listOf(movie("allowed"), movie("blocked")))
+        fun library(rating: String) = listOf("allowed" to "PG", "blocked" to rating).map { (key, rated) ->
+            val movie = movie(key)
+            movie.copy(entry = movie.entry.copy(rating = rated))
+        }
+        var entries by mutableStateOf(library("PG"))
         var restriction by mutableStateOf<KidModeSettings?>(null)
+        var onScreen by mutableStateOf(true)
         compose.setContent {
-            CatalogScreen(
+            if (onScreen) CatalogScreen(
                 entries = entries, loading = false, unreachable = emptyList(), playbackError = null,
                 artworkUrl = { null }, artistPhotoUrl = { null }, onOpenMovie = {},
                 onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
@@ -101,20 +113,33 @@ class BrowseSmoothnessTest {
         prepare()
         assertEquals(1, cards("blocked"))
 
-        entries = listOf(movie("allowed"), movie("blocked"), movie("new"))
+        entries = library("PG") + movie("new")
         compose.waitForIdle()
         assertEquals(listOf(1, 0), listOf(cards("blocked"), cards("new")))
         prepare()
         assertEquals(1, cards("new"))
 
-        compose.runOnUiThread {
-            restriction = KidModeSettings(true, "hash", "salt", emptySet(), null, null, null)
-            entries = listOf(movie("allowed"))
+        val rules = KidModeSettings(true, "hash", "salt", setOf(MediaKind.MOVIE), null, "PG", null)
+        for (case in listOf("stricter rules", "rating corrected while browsing", "rating corrected while away")) {
+            if (case != "stricter rules") {
+                entries = applyKidMode(library("PG"), rules)
+                prepare()
+                assertEquals(case, 1, cards("blocked"))
+            }
+            if (case == "rating corrected while away") {
+                compose.runOnUiThread { onScreen = false }
+                compose.waitForIdle()
+            }
+            compose.runOnUiThread {
+                restriction = rules
+                entries = applyKidMode(library("R"), rules)
+                onScreen = true
+            }
+            compose.waitForIdle()
+            assertEquals(case, 0, cards("blocked"))
+            prepare()
+            assertEquals(case, listOf(0, 1), listOf(cards("blocked"), cards("allowed")))
         }
-        compose.waitForIdle()
-        assertEquals(listOf(0, 0), listOf(cards("blocked"), cards("allowed")))
-        prepare()
-        assertEquals(listOf(0, 1), listOf(cards("blocked"), cards("allowed")))
     }
 
     @Test
@@ -189,9 +214,15 @@ class BrowseSmoothnessTest {
         context.getSharedPreferences("swarm_artwork_fetch_times", Context.MODE_PRIVATE)
             .edit().putLong(savedName, System.currentTimeMillis()).commit()
 
-        var hashes = 0
+        val hashes = AtomicInteger()
+        val firstHash = CountDownLatch(1)
+        val secondRequest = CountDownLatch(1)
         val cache = ArtworkCache(context) { key ->
-            hashes++
+            hashes.incrementAndGet()
+            if (key == artworkRequestCacheKey(url("prefetched"))) {
+                firstHash.countDown()
+                secondRequest.await(5, TimeUnit.SECONDS)
+            }
             MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
         }
         fun load(name: String): CachePolicy {
@@ -218,6 +249,19 @@ class BrowseSmoothnessTest {
         assertEquals(CachePolicy.WRITE_ONLY, load("unseen"))
         assertEquals(CachePolicy.ENABLED, load("unseen"))
         load("saved")
-        assertEquals(2, hashes)
+        assertEquals(2, hashes.get())
+
+        // A visible card may request the same image while prefetch is hashing it.
+        val policies = runBlocking {
+            val prefetch = async(Dispatchers.IO) { load("prefetched") }
+            check(firstHash.await(5, TimeUnit.SECONDS))
+            val card = async(Dispatchers.IO) {
+                secondRequest.countDown()
+                load("prefetched")
+            }
+            awaitAll(prefetch, card)
+        }
+        assertEquals(setOf(CachePolicy.WRITE_ONLY, CachePolicy.ENABLED), policies.toSet())
+        assertEquals(3, hashes.get())
     }
 }

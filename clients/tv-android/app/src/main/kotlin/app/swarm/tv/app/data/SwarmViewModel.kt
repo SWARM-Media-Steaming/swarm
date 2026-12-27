@@ -4,6 +4,8 @@ import android.util.Log
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.swarm.tv.app.ui.screens.CatalogPageCache
+import app.swarm.tv.app.ui.screens.prepareCatalogPage
 import app.swarm.tv.core.catalog.ArtistGroup
 import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.capability.CapabilityProfile
@@ -568,6 +570,7 @@ class SwarmViewModel(
     private var catalogApplied = 0
     private var latestCatalogGeneration = 0
     private val catalogApplyLock = Mutex()
+    internal val catalogPages = CatalogPageCache()
 
     /** Music-only "keep playing but pick something else" mode — see [CatalogGrouping.nextTrack] and [toggleShuffle]. */
     private val _shuffleMode = MutableStateFlow(ShuffleMode.OFF)
@@ -2396,34 +2399,45 @@ class SwarmViewModel(
         val genres = withContext(Dispatchers.Default) {
             entries.flatMap { it.entry.genres }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
         }
-        while (generation == catalogLoadGeneration) {
+        while (generation == catalogLoadGeneration && taking == catalogReceived) {
             val open = openCatalogState() ?: break
             val restriction = _kidModeSettings.value
             val screen = _state.value
             val music = _minimizedPlayer.value
             val starting = pendingPlaybackReplacement
-            val updated = withContext(Dispatchers.Default) {
+            val previousPage = catalogPages.page.takeIf { restriction?.enabled == true }
+            val (screens, refreshed) = withContext(Dispatchers.Default) {
                 val catalog = open.copy(
                     entries = applyKidMode(entries, restriction),
                     loading = false,
                     restriction = restriction,
                 )
+                // A rating correction can remove a title without changing the rules.
+                // Prepare a safe page before the new library becomes visible, even
+                // if the viewer is away from the library when the correction arrives.
+                val page = previousPage?.let {
+                    val input = it.input.copy(entries = catalog.entries, restriction = restriction)
+                    prepareCatalogPage(input, it)
+                }
                 fun updated(player: UiState.Player) = player.copy(previous = replaceEmbeddedCatalog(player.previous, catalog))
                 Triple(
                     replaceEmbeddedCatalog(screen, catalog),
                     music?.let(::updated),
                     starting?.let { it.copy(player = updated(it.player)) },
-                )
+                ) to page
             }
+            if (generation != catalogLoadGeneration || taking != catalogReceived) break
             // The viewer may have moved on meanwhile: start over from where they are now.
             if (screen !== _state.value || music !== _minimizedPlayer.value ||
-                starting !== pendingPlaybackReplacement || restriction != _kidModeSettings.value
+                starting !== pendingPlaybackReplacement || restriction != _kidModeSettings.value ||
+                (restriction?.enabled == true && previousPage !== catalogPages.page)
             ) {
                 continue
             }
-            _minimizedPlayer.value = updated.second
-            pendingPlaybackReplacement = updated.third
-            _state.value = updated.first
+            catalogPages.refreshed = refreshed
+            _minimizedPlayer.value = screens.second
+            pendingPlaybackReplacement = screens.third
+            _state.value = screens.first
             break
         }
         lastKnownGenres = genres

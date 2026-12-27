@@ -62,6 +62,7 @@ internal class CatalogPage(
  */
 internal fun prepareCatalogPage(input: CatalogPageInput, previous: CatalogPage? = null): CatalogPage {
     val before = previous?.input
+    if (before != null && before.entries === input.entries && before == input) return previous
     val shelves = if (
         before != null && before.entries === input.entries && before.kind == input.kind &&
         before.genre == input.genre && before.query == input.query
@@ -114,7 +115,21 @@ private fun prepareShelves(input: CatalogPageInput): CatalogShelfSet {
 internal fun <T, R> Flow<T>.mapNewest(dispatcher: CoroutineDispatcher, transform: (T) -> R): Flow<R> =
     mapLatest { value -> withContext(dispatcher) { transform(value) } }
 
-/** The last finished page. Held above the screen, so coming back to it shows it at once. */
+/** The last finished page, kept across visits to the library. */
 internal class CatalogPageCache(val dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     var page: CatalogPage? by mutableStateOf(null)
+
+    // A protected library can lose titles even under unchanged rules. Keep its
+    // replacement ready alongside the old page until Compose sees the new catalog.
+    var refreshed: CatalogPage? by mutableStateOf(null)
+
+    fun visiblePage(wanted: CatalogPageInput): CatalogPage? {
+        if (wanted.entries.isEmpty()) return null
+        fun safe(candidate: CatalogPage?): Boolean {
+            val input = candidate?.input ?: return false
+            return input.entries.isNotEmpty() && input.restriction == wanted.restriction &&
+                (wanted.restriction?.enabled != true || input.entries === wanted.entries)
+        }
+        return page?.takeIf(::safe) ?: refreshed?.takeIf(::safe)
+    }
 }

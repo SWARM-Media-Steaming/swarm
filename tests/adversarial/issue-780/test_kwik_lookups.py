@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -20,13 +19,9 @@ CHECK = ROOT / "scripts/ci/check-fire-tv-kwik.mjs"
 
 class KwikLookupTest(unittest.TestCase):
     def test_release_check_rejects_failed_reflection_with_intact_kwik(self):
-        # A fresh checkout has no local.properties and the shell may not set
-        # ANDROID_HOME, so give Gradle the same SDK that dexdump comes from.
-        sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
-                   or Path.home() / ("Library/Android/sdk" if sys.platform == "darwin" else "Android/Sdk"))
         if not APK.is_file():
-            subprocess.run(["./gradlew", ":app:assembleRelease", "-PswarmUniversalApk"], cwd=TV, check=True,
-                           env={**os.environ, "ANDROID_HOME": str(sdk)})
+            subprocess.run(["./gradlew", ":app:assembleRelease", "-PswarmUniversalApk"], cwd=TV, check=True)
+        sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
         tools = sdk / "build-tools"
         dexdump = max(tools.glob("*/dexdump"), key=lambda p: tuple(map(int, p.parent.name.split("."))))
         command = ["node", CHECK, dexdump]

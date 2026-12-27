@@ -1,0 +1,216 @@
+// Issue #786: runs the transpiled Registry.bs in the BrightScript interpreter
+// against a registry stand-in with a size limit, like the device's.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const staging = path.resolve(__dirname, "../out/.roku-deploy-staging");
+const brs = path.resolve(__dirname, "../node_modules/@rokucommunity/brs/bin/cli.js");
+
+// Writes are visible at once and last only once a flush succeeds. A flush
+// fails when everything no longer fits, or while m.failFlushes is above zero.
+const STAND_IN = `
+function RegistryUsed()
+    used = 0
+    for each name in m.staged
+        for each key in m.staged[name]
+            used = used + Len(key) + Len(m.staged[name][key])
+        end for
+    end for
+    return used
+end function
+' FormatJson in this interpreter does not escape quotes inside strings, so
+' stores are copied and printed value by value.
+function CopyStore(store)
+    copy = {}
+    for each name in store
+        copy[name] = {}
+        for each key in store[name]
+            copy[name][key] = store[name][key]
+        end for
+    end for
+    return copy
+end function
+sub PrintStore(tag, store)
+    for each name in store
+        for each key in store[name]
+            print tag; " "; name; " "; key; " "; store[name][key]
+        end for
+    end for
+end sub
+function FakeRegistry()
+    return { GetSpaceAvailable: function()
+        root = GetGlobalAA()
+        if root.reported <> invalid then return root.reported
+        return root.limit - RegistryUsed()
+    end function }
+end function
+function FakeSection(name)
+    if m.staged[name] = invalid then m.staged[name] = {}
+    return {
+        name: name
+        Exists: function(key)
+            root = GetGlobalAA()
+            return root.staged[m.name].DoesExist(key)
+        end function
+        Read: function(key)
+            root = GetGlobalAA()
+            return root.staged[m.name][key]
+        end function
+        Write: function(key, value)
+            root = GetGlobalAA()
+            root.staged[m.name][key] = value
+            return true
+        end function
+        Delete: function(key)
+            root = GetGlobalAA()
+            return root.staged[m.name].Delete(key)
+        end function
+        Flush: function()
+            root = GetGlobalAA()
+            if root.failFlushes > 0
+                root.failFlushes = root.failFlushes - 1
+                return false
+            end if
+            if RegistryUsed() > root.limit then return false
+            root.disk = CopyStore(root.staged)
+            return true
+        end function
+    }
+end function
+`;
+
+// Records exactly as the version before this change wrote them.
+const record = (updatedAt, watched) => ({ positionsecs: watched ? 990 : 120, durationsecs: 1000, watched, updatedat: updatedAt, showtitle: null, season: null, episode: null });
+const stamps = (...names) => Object.fromEntries(names.map((name, i) => [name, { updatedAt: i + 1 }]));
+
+function saved() {
+    return {
+        swarm_auth: { token: "secret-token" },
+        swarm_conn: { connection: JSON.stringify({ baseUrl: "http://192.0.2.1", httpCaPem: "secret-pem" }) },
+        swarm_settings: { settings: JSON.stringify({ deviceName: "Den" }) },
+        swarm_watch: { entries: JSON.stringify({
+            oldUnfinished: record(1, false), oldDone: record(2, true), newDone: record(3, true), newUnfinished: record(4, false),
+        }) },
+        swarm_lists: { liked: JSON.stringify(stamps("likedOne")), watchlist: JSON.stringify(stamps("movie:listed")) },
+        swarm_notify: { resolved: JSON.stringify(stamps("noticeOne", "noticeTwo")) },
+    };
+}
+const sizeOf = (store) => Object.values(store).flatMap(Object.entries).reduce((n, [k, v]) => n + k.length + v.length, 0);
+
+// Runs `body` over a registry holding `store`, with `spare` bytes unused.
+function run({ store = saved(), spare = 100000, failFlushes = 0, body }) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
+    try {
+        const source = path.join(directory, "Registry.brs");
+        fs.writeFileSync(source, fs.readFileSync(path.join(staging, "source/Registry.brs"), "utf8")
+            .replace(/CreateObject\("roRegistrySection", /g, "FakeSection(")
+            .replace(/CreateObject\("roRegistry"\)/g, "FakeRegistry()"));
+        const main = path.join(directory, "main.brs");
+        fs.writeFileSync(main, `${STAND_IN}
+sub Main()
+    m.staged = ParseJson(ReadAsciiFile("tmp:/seed.json"))
+    m.disk = CopyStore(m.staged)
+    m.limit = ${sizeOf(store) + spare}
+    m.failFlushes = ${failFlushes}
+    result = {}
+${body}
+    PrintStore("DISK", m.disk)
+    PrintStore("STAGED", m.staged)
+    print "RESULT " + FormatJson(result)
+end sub
+`.replace('ReadAsciiFile("tmp:/seed.json")', () => `"${JSON.stringify(store).replace(/"/g, '""')}"`));
+        const output = execFileSync(process.execPath, [brs, source, main], { encoding: "utf8", maxBuffer: 1 << 26 });
+        const lines = output.split("\n");
+        const read = (tag) => {
+            const store = {};
+            for (const text of lines.filter((text) => text.startsWith(tag + " "))) {
+                const [, section, key, value] = text.match(/^\S+ (\S+) (\S+) (.*)$/);
+                (store[section] ??= {})[key] = value;
+            }
+            return store;
+        };
+        const result = lines.find((text) => text.startsWith("RESULT "));
+        assert.ok(result, `BrightScript printed no result:\n${output}`);
+        const parse = (store) => {
+            const map = (section, key) => JSON.parse(store[section][key] ?? "{}");
+            return {
+                raw: store,
+                watch: Object.keys(map("swarm_watch", "entries")).sort(),
+                liked: Object.keys(map("swarm_lists", "liked")),
+                watchlist: Object.keys(map("swarm_lists", "watchlist")),
+                notices: Object.keys(map("swarm_notify", "resolved")),
+            };
+        };
+        return { disk: parse(read("DISK")), staged: parse(read("STAGED")), result: JSON.parse(result.slice(7)), output };
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+}
+
+const PROGRESS = `    Swarm_Registry_SetWatchState("fresh", 30.0, 1000.0)`;
+const assertKeptPrivate = (store) => {
+    for (const section of ["swarm_auth", "swarm_conn", "swarm_settings"]) assert.deepEqual(store.raw[section], saved()[section]);
+};
+
+test("with storage nearly full, new progress is saved and the least useful records go first", () => {
+    // `spare` is what is free before the save; the app keeps 4096 bytes free.
+    const cases = [
+        { label: "room to spare", spare: 8000, gone: [] },
+        { label: "old notification", spare: 4210, gone: ["noticeOne"] },
+        { label: "all notifications, then the oldest finished title", spare: 4130, gone: ["noticeOne", "noticeTwo", "oldDone"] },
+        { label: "finished before older unfinished", spare: 3960, gone: ["noticeOne", "noticeTwo", "oldDone", "newDone"] },
+        { label: "unfinished before likes and watchlist", spare: 3700, gone: ["noticeOne", "noticeTwo", "oldDone", "newDone", "oldUnfinished", "newUnfinished"] },
+        { label: "likes and watchlist last", spare: 3000, gone: ["noticeOne", "noticeTwo", "oldDone", "newDone", "oldUnfinished", "newUnfinished", "likedOne", "movie:listed"] },
+    ];
+    const all = ["noticeOne", "noticeTwo", "oldDone", "newDone", "oldUnfinished", "newUnfinished", "likedOne", "movie:listed"];
+    for (const { label, spare, gone } of cases) {
+        const { disk } = run({ spare, body: PROGRESS });
+        const left = [...disk.notices, ...disk.watch, ...disk.liked, ...disk.watchlist];
+        assert.ok(disk.watch.includes("fresh"), label);
+        assert.deepEqual(all.filter((name) => !left.includes(name)), gone, label);
+        assertKeptPrivate(disk);
+    }
+});
+
+test("a failed flush makes room and tries once more", () => {
+    // Once by chance, and because the save does not really fit.
+    for (const [label, options] of [["one failure", { failFlushes: 1 }], ["over the limit", { spare: 20, body: `    m.reported = 100000
+${PROGRESS}` }]]) {
+        const { disk, output } = run({ body: PROGRESS, ...options });
+        assert.ok(disk.watch.includes("fresh"), label);
+        assert.ok(!output.includes("could not"), label);
+        assertKeptPrivate(disk);
+    }
+});
+
+test("a save that keeps failing leaves earlier data readable and logs no secrets", () => {
+    const cases = [
+        ["progress", PROGRESS],
+        ["like", `    Swarm_Registry_SetLiked("another", true)`],
+        ["token", `    Swarm_Registry_SaveAuthToken("new-secret")`],
+        ["pairing", `    Swarm_Registry_SaveConnection({ httpCaPem: "new-secret" })`],
+        ["settings", `    Swarm_Registry_SaveSettings({ deviceName: "Attic" })`],
+    ];
+    for (const [label, body] of cases) {
+        const { disk, staged, output } = run({ failFlushes: 1000, body });
+        for (const store of [disk, staged]) assert.deepEqual(store.raw, saved(), label);
+        assert.match(output, /Registry: could not save swarm_/, label);
+        assert.doesNotMatch(output.split("\n").filter((text) => text.startsWith("Registry:")).join(), /secret/, label);
+    }
+});
+
+test("records saved by the previous version are read after the update", () => {
+    const store = saved();
+    store.swarm_watch.entries = JSON.stringify({ old: record(5, false), done: record(6, true) });
+    const { result, disk } = run({ store, body: `    result.position = Swarm_Registry_GetWatchState("old").positionSecs
+    result.done = Swarm_Registry_GetWatchState("done").watched
+    result.liked = Swarm_Registry_IsLiked("likedOne")
+    result.listed = Swarm_Registry_IsWatchlisted("movie:listed")
+${PROGRESS}` });
+    assert.deepEqual(result, { position: 120, done: true, liked: true, listed: true });
+    assert.deepEqual(disk.watch, ["done", "fresh", "old"]);
+});

@@ -277,7 +277,7 @@ async fn connecting_through_the_service_ends_for_the_right_reason() {
         ),
         (
             "never answers",
-            Err(ErrorCode::ServerOffline),
+            Err(ErrorCode::NoAnswer),
             attempt(&service, Box::new(|_| Some(Answer::Nothing))),
         ),
         (

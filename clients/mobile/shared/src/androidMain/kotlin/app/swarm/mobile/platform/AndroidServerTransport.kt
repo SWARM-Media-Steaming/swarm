@@ -23,14 +23,15 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.security.SecureRandom
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,42 +60,84 @@ class AndroidServerTransport(
         val deviceId: String,
         val signaling: SignalingClient,
         private val inbound: ReceiveChannel<SignalMessage>,
+        /** [networks] when this was opened. */
+        val network: Int,
     ) {
         @OptIn(DelicateCoroutinesApi::class)
         val closed: Boolean get() = inbound.isClosedForReceive
     }
 
     private val linking = Mutex()
+
+    /** Counts network changes. A link opened before the latest one no longer works. */
+    private val networks = MutableStateFlow(0)
+
+    /** Guards [networks] against a link being installed while the network changes. */
+    private val installing = Any()
+
+    @Volatile
     private var link: Link? = null
     private val mayFail = MutableStateFlow(false)
     override val remoteMayFail: StateFlow<Boolean> = mayFail.asStateFlow()
+
+    init {
+        // Every way of reaching a server, the players' own reconnects included, goes past this.
+        session.beforePunch = ::relinkIfUnusable
+    }
 
     override suspend fun linkToService(accessToken: String, deviceId: String): ServiceLink =
         linking.withLock { open(accessToken, deviceId) }
 
     private suspend fun open(accessToken: String, deviceId: String): ServiceLink = withContext(Dispatchers.IO) {
         val url = serviceUrl ?: return@withContext ServiceLink.UNREACHABLE
-        val (signaling, inbound) = try {
-            SignalingClient.connect(url, accessToken, deviceId, capabilities)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: SignalingError.Rejected) {
-            return@withContext ServiceLink.REFUSED
-        } catch (error: Exception) {
-            return@withContext ServiceLink.UNREACHABLE
+        var result: ServiceLink?
+        // Null means the network changed meanwhile, so what was opened is on the old one.
+        do {
+            result = openOn(networks.value, url, accessToken, deviceId)
+        } while (result == null)
+        result
+    }
+
+    private suspend fun openOn(network: Int, url: String, accessToken: String, deviceId: String): ServiceLink? {
+        var connected: kotlin.Result<Pair<SignalingClient, ReceiveChannel<SignalMessage>>>? = null
+        coroutineScope {
+            val connecting = launch {
+                connected = runCatching { SignalingClient.connect(url, accessToken, deviceId, capabilities) }
+            }
+            // No use waiting out a handshake on a network that is gone.
+            val changed = launch {
+                networks.first { it != network }
+                connecting.cancel()
+            }
+            connecting.join()
+            changed.cancel()
+        }
+        if (networks.value != network) {
+            connected?.getOrNull()?.first?.abort()
+            return null
+        }
+        val (signaling, inbound) = connected?.getOrNull() ?: return when (connected?.exceptionOrNull()) {
+            is SignalingError.Rejected -> ServiceLink.REFUSED
+            else -> ServiceLink.UNREACHABLE
         }
         // The reflector runs next to the service, on the ports it just named.
         val host = runCatching { URI(url).host?.let(InetAddress::getByName) }.getOrNull()
         val port = signaling.reflectorPorts.firstOrNull()
         if (host == null || port == null) {
             signaling.close()
-            return@withContext ServiceLink.UNREACHABLE
+            return ServiceLink.UNREACHABLE
         }
-        link?.signaling?.close()
-        link = Link(accessToken, deviceId, signaling, inbound)
-        session.punchFallback = PunchFallback(signaling, inbound, InetSocketAddress(host, port), identity.fingerprint)
+        synchronized(installing) {
+            if (networks.value != network) {
+                signaling.abort()
+                return null
+            }
+            link?.signaling?.close()
+            link = Link(accessToken, deviceId, signaling, inbound, network)
+            session.punchFallback = PunchFallback(signaling, inbound, InetSocketAddress(host, port), identity.fingerprint)
+        }
         checkMapping(host, signaling.reflectorPorts)
-        ServiceLink.CONNECTED
+        return ServiceLink.CONNECTED
     }
 
     private fun checkMapping(host: InetAddress, ports: List<Int>) {
@@ -111,11 +154,16 @@ class AndroidServerTransport(
         link = null
     }
 
-    /** The service may have hung up since. Without it, a server away from home can't be reached again. */
-    private suspend fun relinkIfClosed() {
-        if (link?.closed != true) return
+    private fun usable(link: Link) = !link.closed && link.network == networks.value
+
+    /**
+     * The service may have hung up since, or the network the link was made on is
+     * gone. Without a new one, a server away from home can't be reached again.
+     */
+    private suspend fun relinkIfUnusable() {
+        if (link?.let(::usable) != false) return
         linking.withLock {
-            link?.takeIf { it.closed }?.let { open(it.accessToken, it.deviceId) }
+            link?.takeUnless(::usable)?.let { open(it.accessToken, it.deviceId) }
         }
     }
 
@@ -137,14 +185,20 @@ class AndroidServerTransport(
             session.pollChanges(server, all, certificate, key).let { LibraryChange(it.entries, it.supported) }
         }
 
-    override suspend fun canReach(server: SwarmDevice): Boolean = withContext(Dispatchers.IO) {
-        relinkIfClosed()
-        session.probe(server, certificate, key)
-    }
+    override suspend fun canReach(server: SwarmDevice): Boolean =
+        withContext(Dispatchers.IO) { session.probe(server, certificate, key) }
 
     override fun lastAttempt(serverId: String): ConnectionAttempt? = session.lastAttempt(serverId)
 
-    override suspend fun dropConnections() = withContext(Dispatchers.IO) { session.dropConnections() }
+    override suspend fun dropConnections() = withContext(Dispatchers.IO) {
+        synchronized(installing) {
+            networks.value += 1
+            session.punchFallback = null
+            // Not closed: that waits for an answer a network that is gone never gives.
+            link?.signaling?.abort()
+        }
+        session.dropConnections()
+    }
 
     override suspend fun preferDirect(serverId: String) = withContext(Dispatchers.IO) { session.preferDirect(serverId) }
 
@@ -156,7 +210,6 @@ class AndroidServerTransport(
         startSecs: Long,
         capabilities: CapabilityProfile,
     ): PlaybackSource = withContext(Dispatchers.IO) {
-        relinkIfClosed()
         val chosen = session.preparePlayback(server, entryKey, startSecs, certificate, key, capabilities)
         PlaybackSource(chosen.url, chosen.mode, chosen.maxBitrate, chosen.sessionId, chosen.lyrics, chosen.subtitles)
     }

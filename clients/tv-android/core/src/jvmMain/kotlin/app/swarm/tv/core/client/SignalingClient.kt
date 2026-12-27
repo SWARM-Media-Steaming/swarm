@@ -74,6 +74,7 @@ class SignalingClient private constructor(
     val reflectorPorts: List<Int>,
     private val webSocket: WebSocket,
     private val scope: CoroutineScope,
+    private val inbound: Channel<SignalMessage>,
 ) {
     companion object {
         private val defaultClient = OkHttpClient.Builder()
@@ -167,7 +168,7 @@ class SignalingClient private constructor(
                 }
             }
 
-            return SignalingClient(ack.sessionId, ack.observedAddr, ack.reflectorPorts, webSocket, scope) to inbound
+            return SignalingClient(ack.sessionId, ack.observedAddr, ack.reflectorPorts, webSocket, scope, inbound) to inbound
         }
 
         private fun toWsUrl(baseUrl: String): String {
@@ -200,5 +201,15 @@ class SignalingClient private constructor(
     fun close() {
         scope.cancel()
         webSocket.close(1000, null)
+    }
+
+    /**
+     * Ends the session without the closing handshake, which a network that is
+     * gone never answers. The receive channel is closed by the time this returns.
+     */
+    fun abort() {
+        scope.cancel()
+        inbound.close()
+        webSocket.cancel()
     }
 }

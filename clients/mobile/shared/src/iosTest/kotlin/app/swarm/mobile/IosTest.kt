@@ -30,17 +30,18 @@ class IosTest {
             "offline" to ConnectionFailure.DEVICE_OFFLINE,
             "service_unreachable" to ConnectionFailure.SERVICE_DOWN,
             "server_offline" to ConnectionFailure.SERVER_OFF,
+            "no_answer" to ConnectionFailure.NO_ANSWER,
             "udp_blocked" to ConnectionFailure.NETWORK_BLOCKED,
             "network_blocked" to ConnectionFailure.NETWORK_BLOCKED,
             "not_authorized" to ConnectionFailure.NOT_APPROVED,
             "identity_mismatch" to ConnectionFailure.NOT_APPROVED,
-            "cancelled" to ConnectionFailure.SERVER_OFF,
-            "internal" to ConnectionFailure.SERVER_OFF,
+            "cancelled" to ConnectionFailure.NO_ANSWER,
+            "internal" to ConnectionFailure.NO_ANSWER,
         )
         cases.forEach { (code, expected) ->
             assertEquals(expected, failureOf(code), code)
             // What the screen shows comes from the attempt, with the phone's monitor still saying online.
-            val evidence = ConnectionEvidence(online = true, serviceReachable = true, attempt = attemptFor(code))
+            val evidence = ConnectionEvidence(online = true, serviceReachable = true, serverOnline = true, attempt = attemptFor(code))
             assertEquals(expected, classifyConnectionFailure(evidence), code)
             assertTrue(messageFor(code, "Home").isNotBlank(), code)
         }

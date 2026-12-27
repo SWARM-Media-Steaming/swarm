@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "app.swarm.tv"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.swarm.tv"
@@ -16,7 +16,9 @@ android {
         // plan for why the floor isn't lower: Fire OS 5 predates the modern
         // Keystore/Compose/Media3 stack this app is built on.
         minSdk = 25
-        targetSdk = 35
+        // Amazon requires 36 for Fire OS 16 and refuses new apps and updates
+        // below its minimum.
+        targetSdk = 36
         // CI passes -PswarmVersionCode=<git height> / -PswarmVersionName=0.1.<h>
         // (same monotonic number the server release uses). Local builds also
         // default to the git height (commit count of HEAD), never a fixed
@@ -242,9 +244,9 @@ dependencies {
 
     // Artwork over the same peer QUIC connection as media, via the loopback
     // proxy. Coil 2.x, not 3.x: Coil 3's own dependencies need Kotlin
-    // 2.2+/compileSdk 36, both ahead of what this project is pinned to —
-    // 2.x needs neither and needs no separate network-engine artifact
-    // either (bundles OkHttp fetching by default).
+    // 2.2+, ahead of what this project is pinned to — 2.x does not, and
+    // needs no separate network-engine artifact either (bundles OkHttp
+    // fetching by default).
     implementation(libs.coil.compose)
     // Coil's GIF frame decoder — the base coil-compose artifact only handles
     // static formats, so an animated GIF (the player's loading indicator)

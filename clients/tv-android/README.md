@@ -31,7 +31,7 @@ media-peer coverage should use an explicitly test-only Rust harness rather
 than restoring a production headless server.
 
 `local.properties` (gitignored) must point `sdk.dir` at an installed Android SDK
-with `platforms;android-35` + `build-tools;35.0.0`.
+with `platforms;android-36` + `build-tools;35.0.0`.
 
 `:app:lintDebug` currently crashes on this AGP 8.7.3 / Kotlin 2.0.21 combination
 — an `IncompatibleClassChangeError` inside stock lint detectors
@@ -214,14 +214,12 @@ tracks — served over the exact same peer connection and loopback proxy as
 media, just a different path (`swarm-media`'s `/art/` route uses the same
 `PeerRequest`/`PeerResponseHeader` shape as `/media/`, Range and ETag
 included). Rendered with Coil's `AsyncImage`. **Coil 2.7.0, deliberately
-not 3.x**: Coil 3's own dependencies need Kotlin 2.2+ and compileSdk 36,
-both ahead of what this project is pinned to (Kotlin 2.0.21, compileSdk
-35, AGP 8.7.3 — bumping any of that to fit an image-loading library wasn't
-a trade worth making, especially with the AGP/Kotlin lint bug already on
-file). Tried 3.5.0 first (needs compileSdk 36, hard Gradle error), then
-3.4.0 (compiles against a newer Kotlin stdlib than 2.0.21 can load —
-"Module was compiled with an incompatible version of Kotlin"); 2.x needs
-neither bump and needs no separate network-engine artifact or
+not 3.x**: Coil 3's own dependencies need Kotlin 2.2+, ahead of what this
+project is pinned to (Kotlin 2.0.21, AGP 8.7.3 — bumping either to fit an
+image-loading library wasn't a trade worth making, especially with the
+AGP/Kotlin lint bug already on file). Tried 3.4.0 (compiles against a newer
+Kotlin stdlib than 2.0.21 can load — "Module was compiled with an
+incompatible version of Kotlin"); 2.x needs no bump and needs no separate network-engine artifact or
 `SingletonImageLoader` wiring either, so it's genuinely the better fit
 here, not just the fallback.
 

@@ -2,7 +2,7 @@
 
 `clients/tv-android`. Kotlin, Jetpack Compose for TV (`tv-material3`), Media3/ExoPlayer,
 Room, `androidx.security.crypto` (Keystore-backed encrypted prefs), Coil, OkHttp, kwik
-(pure-JVM QUIC), Coroutines/`StateFlow`. `minSdk 25`, `targetSdk 35`.
+(pure-JVM QUIC), Coroutines/`StateFlow`. `minSdk 25`, `targetSdk 36`.
 
 This is the **reference implementation** — every other platform-notes file describes a
 delta from this one. See `.claude/skills/tv-client-ui-conventions` and

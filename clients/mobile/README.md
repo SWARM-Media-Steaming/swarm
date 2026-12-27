@@ -93,7 +93,8 @@ From this folder, `./gradlew :shared:iosSimulatorArm64Test` runs the shared
 rules and iOS tests. From the repository root the
 [iOS workflow](../../.github/workflows/ios-library.yml) also builds the
 test peer, installs `imageio-ffmpeg` for the audio and video fixtures and runs
-`python3 scripts/ci/ios_simulator.py`.
+`python3 scripts/ci/ios_simulator.py`. It waits for any other checkout's run on the
+same computer, because they share the simulators and the test server's port.
 `python3 -B clients/mobile/iosApp/Tests/Player/player_test.py` tests the real
 player code with the Command Line Tools and `imageio-ffmpeg`.
 The simulator run tests the Keychain, the real Compose onboarding, a pinned connection,

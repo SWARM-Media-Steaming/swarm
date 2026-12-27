@@ -6504,6 +6504,72 @@
         "servers": []
       },
       "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue-785/pause_scan.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-785-pause-scan",
+      "name": "Adversarial: issue #785 pressing pause on the Roku does not scan the library",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-785/pause_scan.test.js",
+          "clients/tv-roku/tests/player_harness.js",
+          "clients/tv-roku/tests/brs_eval.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/PlayerScreen.bs",
+          "clients/tv-roku/src/components/screens/PlayerScreen.xml",
+          "clients/tv-roku/src/components/app/MediaLibrary.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 180
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue-785/grid_update.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-785-grid-update",
+      "name": "Adversarial: issue #785 a Roku grid previews the title in focus after a newer library arrives",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-785/grid_update.test.js",
+          "clients/tv-roku/tests/fake_library.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/components/screens/BrowseAllScreen.bs",
+          "clients/tv-roku/src/components/app/MediaLibrary.bs",
+          "clients/tv-roku/src/source/CatalogStore.bs",
+          "clients/tv-roku/src/source/CatalogCards.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 180
     }
   ]
 }

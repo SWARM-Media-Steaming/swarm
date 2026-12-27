@@ -177,7 +177,7 @@ class CraftedLibraryTest {
                     onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {},
                     onBack = {}, initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
                     isLiked = { false }, watchStates = emptyMap(), watchlistKeys = emptySet(), onPlay = {},
-                    onPlayPaused = {}, preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+                    onPlayPaused = {}, preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
                 )
             }
         }

@@ -511,6 +511,7 @@
           "tests/adversarial/test_search_zero_season_shows.py",
           "tests/adversarial/SearchZeroSeasonDriver.kt",
           "clients/tv-android/gradlew",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogPage.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
           "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
@@ -1134,6 +1135,7 @@
           "clients/tv-android/gradlew",
           "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogPage.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
           "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],
@@ -1438,6 +1440,7 @@
           "tests/adversarial/TopLevelShowBrowseAllRefreshDriver.kt",
           "clients/tv-android/gradlew",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/data/SwarmViewModel.kt",
+          "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogPage.kt",
           "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt",
           "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
         ],

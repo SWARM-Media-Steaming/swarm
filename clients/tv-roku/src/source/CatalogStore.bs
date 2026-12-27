@@ -217,29 +217,51 @@ namespace Swarm.CatalogStore
         return groups
     end function
 
+    ' A bundle with each entry once and every view as positions. A field copies
+    ' everything put in it, so this is how a bundle leaves CatalogTask.
+    function Pack(bundle as object) as object
+        packed = {}
+        packed.Append(bundle)
+        for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
+            packed[key] = positionsOf(bundle[key])
+        end for
+        packed.showGroups = packGroups(bundle.showGroups, "title", "episodes")
+        packed.artistGroups = packGroups(bundle.artistGroups, "artist", "tracks")
+        return packed
+    end function
+
+    ' The bundle a packed one stands for, its views sharing the entries, or
+    ' invalid if a position is wrong.
+    function Unpack(packed as object) as dynamic
+        showGroups = unpackGroups(packed.showGroups, packed.entries, "title", "episodes", "episode")
+        artistGroups = unpackGroups(packed.artistGroups, packed.entries, "artist", "tracks", "track")
+        if showGroups = invalid or artistGroups = invalid then return invalid
+        bundle = {}
+        bundle.Append(packed)
+        bundle.showGroups = showGroups
+        bundle.artistGroups = artistGroups
+        bundle.moviesTop = itemsAt(packed.moviesTop, packed.entries, "movie")
+        bundle.recentMovies = itemsAt(packed.recentMovies, packed.entries, "movie")
+        bundle.recentShows = itemsAt(packed.recentShows, showGroups)
+        bundle.recentArtists = itemsAt(packed.recentArtists, artistGroups)
+        for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
+            if bundle[key] = invalid then return invalid
+        end for
+        return bundle
+    end function
+
     ' Writes the copy for this server, unless the viewer has since forgotten it.
-    ' Each entry is stored once; the views hold positions. A catalog with
+    ' It holds the packed bundle without the genre shelves. A catalog with
     ' something left out is never kept: its thumbprint may be the real one, and
     ' the gap would then look up to date at every launch.
     sub Save(bundle as object, path = SavedPath as string)
         if not bundle.intact or bundle.thumbprint = "" then return
         if bundle.server = "" or not isSavedServer(bundle.server) then return
-        document = {
-            format: FormatVersion
-            server: bundle.server
-            family: bundle.family
-            thumbprint: bundle.thumbprint
-            entries: bundle.entries
-            moviesTop: positionsOf(bundle.moviesTop)
-            showGroups: packGroups(bundle.showGroups, "title", "episodes")
-            artistGroups: packGroups(bundle.artistGroups, "artist", "tracks")
-            movieGenres: bundle.movieGenres
-            showGenres: bundle.showGenres
-            musicGenres: bundle.musicGenres
-            recentMovies: positionsOf(bundle.recentMovies)
-            recentShows: positionsOf(bundle.recentShows)
-            recentArtists: positionsOf(bundle.recentArtists)
-        }
+        document = Pack(bundle)
+        document.format = FormatVersion
+        for each key in ["ok", "intact", "errorMessage", "movieGenreShelves", "showGenreShelves"]
+            document.Delete(key)
+        end for
         WriteAsciiFile(path, FormatJson(document))
         ' A mark left by the copy this one replaces says nothing about it.
         Opened(path)
@@ -292,29 +314,11 @@ namespace Swarm.CatalogStore
             e.catalog_index = i
         end for
         if not isGenreList(saved.movieGenres, true) or not isGenreList(saved.showGenres, true) or not isGenreList(saved.musicGenres) then return invalid
-        showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes", "episode")
-        artistGroups = unpackGroups(saved.artistGroups, saved.entries, "artist", "tracks", "track")
-        if showGroups = invalid or artistGroups = invalid then return invalid
-        bundle = {
-            ok: true
-            server: server
-            family: family
-            thumbprint: saved.thumbprint
-            entries: saved.entries
-            moviesTop: itemsAt(saved.moviesTop, saved.entries, "movie")
-            showGroups: showGroups
-            artistGroups: artistGroups
-            movieGenres: saved.movieGenres
-            showGenres: saved.showGenres
-            musicGenres: saved.musicGenres
-            recentMovies: itemsAt(saved.recentMovies, saved.entries, "movie")
-            recentShows: itemsAt(saved.recentShows, showGroups)
-            recentArtists: itemsAt(saved.recentArtists, artistGroups)
-            errorMessage: ""
-        }
-        for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
-            if bundle[key] = invalid then return invalid
-        end for
+        bundle = Unpack(saved)
+        if bundle = invalid then return invalid
+        bundle.Delete("format")
+        bundle.ok = true
+        bundle.errorMessage = ""
         prepareGenreShelves(bundle)
         return bundle
     end function

@@ -173,12 +173,7 @@ function extraTypeLabel(extraType as dynamic) as string
 end function
 
 sub buildExtras()
-    m.extras = []
-    for each candidate in m.appState.catalogEntries
-        if candidate.extra_type <> invalid and candidate.parent_entry_key = m.entry.entry_key
-            m.extras.Push(candidate)
-        end if
-    end for
+    m.extras = m.appState.mediaLibrary.callFunc("libraryExtras", { key: m.entry.entry_key })
     if m.extras.Count() = 0
         return
     end if

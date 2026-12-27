@@ -14,6 +14,7 @@ const { createRequire } = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { FAKE_LIBRARY } = require("../../../clients/tv-roku/tests/fake_library");
 
 const roku = path.resolve(__dirname, "../../../clients/tv-roku");
 const local = createRequire(path.join(roku, "package.json"));
@@ -22,7 +23,7 @@ const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.jso
 const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
     "source/CatalogCards.bs", "source/QuickAccess.bs", "source/Registry.bs", "components/tasks/CatalogTask.bs",
-    "components/screens/BrowseScreen.bs",
+    "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 // Twice what drawing an ordinary 13,000-title library takes (measured: 38 passes
 // a title). The forged catalog below needs about 25 million.
@@ -122,7 +123,7 @@ function launch()
     m.top = NodeFor("BrowseScreen")
     m.screen = m.top
     m.top.appState = NodeFor("AppState")
-    m.top.appState.Append({ serverFingerprint: "home", serverBaseUrl: "http://tv", authToken: "token", catalogThumbprint: "real" })
+    m.top.appState.Append({ serverFingerprint: "home", serverBaseUrl: "http://tv", authToken: "token", catalogThumbprint: "real", mediaLibrary: FakeLibrary() })
     m.top.screenData = {}
     m.savedFirst = false
     try
@@ -136,7 +137,7 @@ function launch()
         return { stuck: problem.message }
     end try
     titles = []
-    for each shown in m.entries
+    for each shown in LibraryEntries()
         titles.Push(shown.title)
     end for
     return { titles: titles, savedfirst: m.savedFirst }
@@ -182,7 +183,7 @@ function reopenAfter(entries) {
         fs.writeFileSync(path.join(dir, "first.json"), JSON.stringify({ thumbprint: "first", entries }));
         fs.writeFileSync(path.join(dir, "real.json"), JSON.stringify(real));
         const script = path.join(dir, "main.brs");
-        fs.writeFileSync(script, [PLATFORM, `
+        fs.writeFileSync(script, [PLATFORM, FAKE_LIBRARY, `
 sub Main()
     Swarm_Registry_SaveConnection({ serverFingerprint: "home" })
     ' The viewer has opened Settings meanwhile, so this only saves the answer.

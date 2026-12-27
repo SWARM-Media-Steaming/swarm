@@ -12,7 +12,7 @@ whole client speaks plain HTTPS to `apps/server/src/http_media.rs` (see
 | Observable app state | One SceneGraph node (`AppState.xml`/`.bs`) with fields per piece of state; screens `observeField`/`observeFieldScoped` |
 | Async I/O | Task nodes (`HttpTask`, `CatalogTask`, `PlaybackTask`, `PairingTask`, `MdnsDiscoveryTask`, `ArtworkTask`, `ChangeFeedTask`) — the render thread must never block |
 | Screen focus/D-pad | `setFocus(true)`, `focusable` fields, `onKeyEvent()` handlers |
-| Durable relational storage | **None available** — `roRegistrySection`, ~32KB/section cap, flat string KV only. See "Storage" below. |
+| Durable relational storage | **None available** — `roRegistrySection`, ~32KB for the whole app, flat string KV only. See "Storage" below. |
 | Durable flat KV storage | `roRegistrySection`, JSON-encoded blobs per key, LRU-capped where unbounded on Fire TV |
 | Secrets | Same registry (Roku's registry is not readable off-device by another app or a file browser the way a rooted Android's filesystem is) |
 | Device identity | No persistent hardware cert equivalent — see "Identity & pairing" below |
@@ -28,18 +28,30 @@ whole client speaks plain HTTPS to `apps/server/src/http_media.rs` (see
 
 ### Storage: the registry is small, flat, and per-channel
 
-`roRegistrySection` sections are capped at roughly 32KB each. There is no relational store,
+Roku allows about 32KB, compressed, for the whole app's registry, shared by every
+`roRegistrySection`. There is no relational store,
 no query language, no migrations framework. Consequences for the port:
 - Split state into multiple sections by concern (`swarm.auth`, `swarm.conn`,
-  `swarm.settings`, `swarm.watch`, `swarm.lists`, `swarm.notify`) rather than one big blob —
-  smaller independent budgets are easier to reason about and a corrupt/oversized one section
-  doesn't take down every other kind of state.
+  `swarm.settings`, `swarm.watch`, `swarm.lists`, `swarm.notify`) rather than one big blob, so
+  a corrupt section doesn't take down every other kind of state. Sections do **not** have
+  separate budgets.
 - Anything **unbounded on Fire TV** (watch state keyed by fingerprint, likes, watchlist,
   resolved-notification tombstones) needs an explicit LRU cap on Roku — this is a real,
   intentional platform deviation, not an oversight. Record the cap value once chosen in the
   feature-inventory row for "on-device state persistence."
-- Guard every registry write with a size check (`GetSize()`) before `Flush()` — silently
-  failing to persist state is worse than refusing an update and logging it.
+- The entry caps (500 watch, 500 likes, 300 watchlist, 100 notifications) are upper bounds,
+  not what fits. Full lists with realistic records are about 140KB of JSON, about 41KB
+  compressed (estimated with zlib, not measured on a device) (#786).
+- `Registry.bs` keeps 4KB free using `roRegistry.GetSpaceAvailable()`, checks every write and
+  flush, and on failure restores the earlier value, makes room and tries once more. It drops
+  notifications, then finished titles, then unfinished titles, then likes and watchlist,
+  oldest first. It never removes the pairing, token or settings. Save through its helpers.
+- If a save still fails, or could not fit whatever was dropped, all history is kept. Values
+  that come from a server have a maximum length, because a hostile server could otherwise
+  push out the history with one large certificate, token or title.
+- Measure a value with `FormatJson` before limiting it, keys included: Roku writes each
+  non-ASCII character as six (`\u00e9`). The test interpreter does not, so tests stand in for it.
+- Name `SortBy` fields in lowercase. The test interpreter did not sort by a mixed-case name.
 - Catalog manifest and artwork stay in `cachefs:/`, not the registry — they're
   reconstructable from the server, so OS eviction under memory pressure is an acceptable
   (if annoying) failure mode; a lost auth token or watch-state row is not.
@@ -77,6 +89,28 @@ only if the thumbprint differs. Forgetting the server or a lapsed demo deletes i
   grouped by `SearchTask` (#783). See `TV-RULES.md`, "Library page speed".
 - Not yet measured on a Roku: load time (including the field check) and peak memory at
   13,000 entries, when the old and new catalogs are briefly both in memory.
+
+### One copy of the library (#785)
+
+Roku [copies arrays and associative arrays in full](https://developer.roku.com/dev/docs/data-management)
+each time they pass through a field, in either direction, and a value listed in several
+places is copied once per place. Object sharing only survives inside one component.
+
+- `components/app/MediaLibrary` holds the only library, in its own `m`. MainScene hands it
+  out as `AppState.mediaLibrary`. Never put entries or grouped lists back in a field.
+- Screens use `callFunc`, which also copies its argument and answer, so each question
+  answers with something small: one title, one show, a shelf's first cards or one grid page.
+  Show and artist cards carry a `ref` that `libraryGroup` turns back into the group.
+- `CatalogTask` answers with a packed bundle (`CatalogStore.Pack`: each entry once, views
+  as positions). `libraryAdopt` reads it from the task node, so no screen holds it.
+- `setRef`, `getRef` and `moveIntoField` need Roku OS 15, so they are not used.
+- Pause suggestions are scored after playback starts, a slice per `suggestTimer` tick,
+  once per title. The next episode and the Seasons button are looked up while the
+  stream loads. Pausing asks the library nothing.
+- A newer library can arrive while a screen is open, so never remember a title by its
+  position in a list.
+- Not yet measured on a Roku: memory at 13,000 entries, the time of one suggestion slice
+  and of the first search, grid or next-episode question.
 
 ### Artwork: `Poster` can't send an `Authorization` header
 
@@ -208,7 +242,8 @@ subtitles fail.
 - **One `AppState` node mirrors the Fire TV `UiState` sealed hierarchy** field-for-field in
   spirit: current screen + its data, `previous` reference for back-navigation, and the same
   set of global flows (notifications, minimized player, kid-mode settings, etc.) as
-  observable fields instead of `StateFlow`s. Screens read `AppState` fields and call
+  observable fields instead of `StateFlow`s. The library is the exception: it lives in
+  `MediaLibrary`, not in a field. Screens read `AppState` fields and call
   intent-equivalent functions; they never own transport/storage logic directly — same
   discipline as `MainActivity`/`SwarmViewModel`'s split.
 
@@ -218,9 +253,8 @@ subtitles fail.
 - [ ] Confirm `HttpHeaders` reaches HLS segment requests, not just the manifest.
 - [ ] Confirm CA-signed-leaf + `HTTPCertificatesFile` satisfies hostname verification for
       the relay path.
-- [ ] Measure registry write volume against the ~32KB/section cap with a real large
-      library's worth of watch-state/likes/watchlist entries; tune the LRU caps from
-      measurement, not guesswork.
+- [ ] Confirm on a real Roku how `GetSpaceAvailable()` counts compressed data and how a full
+      registry fails.
 - [ ] Confirm the `ArtworkTask` pool keeps a 5-wide scrolling grid populated acceptably;
       revisit the query-token fallback idea only if it doesn't.
 

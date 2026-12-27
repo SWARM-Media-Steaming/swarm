@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Owns the one copy of the library, in this component's own memory. Roku copies
+  an array or associative array in full whenever it passes through a field, so
+  the library never does: screens ask small questions through callFunc.
+  MainScene creates it and hands it out as AppState.mediaLibrary.
+-->
+<component name="MediaLibrary" extends="Node">
+    <interface>
+        <function name="libraryAdopt" />
+        <function name="libraryStatus" />
+        <function name="libraryClear" />
+        <function name="libraryPage" />
+        <function name="librarySearch" />
+        <function name="libraryCards" />
+        <function name="libraryGrid" />
+        <function name="libraryGroup" />
+        <function name="libraryPreviewEntry" />
+        <function name="libraryEntry" />
+        <function name="libraryExtras" />
+        <function name="libraryNextEpisode" />
+        <function name="libraryHasShow" />
+        <function name="librarySuggest" />
+    </interface>
+</component>

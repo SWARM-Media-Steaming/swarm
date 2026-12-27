@@ -95,6 +95,7 @@ android {
             isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                "../proguard-shared.pro",
                 "proguard-rules.pro",
             )
             buildConfigField("boolean", "TESTING_HOOKS", "false")

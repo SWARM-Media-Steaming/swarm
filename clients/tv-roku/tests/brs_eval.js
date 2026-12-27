@@ -15,17 +15,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const { installRokuDependencies } = require('./dependencies');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ROKU = path.join(ROOT, 'clients', 'tv-roku');
 
 function loadBrighterscript() {
   const modPath = path.join(ROKU, 'node_modules', 'brighterscript');
-  // A fresh checkout has not installed the Roku project's locked dependencies.
-  if (!require('node:fs').existsSync(path.join(modPath, 'package.json'))) {
-    require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-      { cwd: ROKU, stdio: 'inherit' });
-  }
+  installRokuDependencies();
   try {
     return require(modPath);
   } catch (error) {
@@ -108,7 +105,7 @@ const GROUP_FIELDS = {
 const NODE_FIELDS = {
   Group: { ...GROUP_FIELDS, clippingRect: 'array' },
   SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
-  PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
+  PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', scaleRotateCenter: 'array', isFocused: 'boolean', placeholderTitle: 'string', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
   LandscapeTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderTitle: 'string', entryUrl: 'string', authToken: 'string' },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
   Label: {
@@ -137,6 +134,8 @@ const NODE_FIELDS = {
     autoplayAfterSeek: 'boolean',
     errorCode: 'integer',
     notificationInterval: 'float',
+    availableAudioTracks: 'array',
+    availableSubtitleTracks: 'array',
     enableUI: 'boolean',
   },
   Timer: { id: 'string', control: 'string', fire: 'any', duration: 'float', repeat: 'boolean' },
@@ -149,6 +148,8 @@ const NODE_FIELDS = {
     rounded: 'boolean',
     isPressed: 'boolean',
     isEnabled: 'boolean',
+    iconUri: 'string',
+    quiet: 'boolean',
   },
   Poster: { ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
   ContentNode: null, // ContentNode accepts arbitrary content meta-data.
@@ -182,7 +183,7 @@ const NODE_FIELDS = {
     serverFingerprint: 'string',
     serverName: 'string',
     httpCaPem: 'string',
-    catalogEntries: 'array',
+    mediaLibrary: 'node',
     catalogLoading: 'boolean',
     catalogThumbprint: 'string',
     catalogUnreachable: 'array',
@@ -191,6 +192,7 @@ const NODE_FIELDS = {
     activeServerBaseUrl: 'string',
     h264OnlyTitles: 'assocarray',
   },
+  MediaLibrary: {},
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
 };
 
@@ -717,6 +719,11 @@ class Interpreter {
           if (typeof value === 'string') return 'String';
           return typeName(value);
         };
+      case 'abs':
+        return (x) => {
+          if (typeof x !== 'number') throw new BrsRuntimeError(`Type Mismatch: Abs(${typeName(x)})`);
+          return Math.abs(x);
+        };
       case 'int':
         return (x) => {
           if (typeof x !== 'number') throw new BrsRuntimeError(`Type Mismatch: Int(${typeName(x)})`);
@@ -814,6 +821,8 @@ class Interpreter {
           return null;
         case 'count':
           return target.length;
+        case 'join':
+          return target.join(args[0]);
         case 'pop':
           return target.length ? target.pop() : null;
         case 'isempty':

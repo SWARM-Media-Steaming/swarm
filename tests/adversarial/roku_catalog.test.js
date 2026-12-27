@@ -4,9 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const test = require("node:test");
+const { FAKE_LIBRARY } = require("../../clients/tv-roku/tests/fake_library");
+const { installRokuDependencies } = require("../../clients/tv-roku/tests/dependencies");
 
 const roku = path.resolve(__dirname, "../../clients/tv-roku");
 const local = createRequire(path.join(roku, "package.json"));
+installRokuDependencies();
 const { Program } = local("brighterscript");
 const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.json")), "bin/cli.js");
 const rootDir = path.join(roku, "src");
@@ -14,7 +17,7 @@ const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs",
     "source/Http.bs", "source/Demo.bs", "source/Artwork.bs", "source/CatalogCards.bs",
     "source/QuickAccess.bs", "components/tasks/CatalogTask.bs", "components/tasks/StartupTask.bs",
-    "components/app/AppState.bs", "components/screens/BrowseScreen.bs",
+    "components/app/AppState.bs", "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 
 // Compile in memory so concurrent suites never share a staging directory.
@@ -147,6 +150,7 @@ function loadLibrary(current)
 end function
 sub mountLibrary(state)
     m.top = NodeFor("BrowseScreen")
+    state.mediaLibrary = FakeLibrary()
     m.top.appState = state
     m.top.screenData = {}
     init_BrowseScreen()
@@ -169,7 +173,7 @@ function run(body) {
     const dir = fs.mkdtempSync(path.join(process.env.CHOMP_SCRATCH_DIR || require("node:os").tmpdir(), "ZzTempRoku"));
     const script = path.join(dir, "ZzTempCatalog.brs");
     try {
-        fs.writeFileSync(script, [platform, body, '    print "RESULT " + FormatJson(result)\nend sub', ...scripts].join("\n"));
+        fs.writeFileSync(script, [FAKE_LIBRARY, platform, body, '    print "RESULT " + FormatJson(result)\nend sub', ...scripts].join("\n"));
         const output = execFileSync(process.execPath, [brs, "-r", dir, script], { encoding: "utf8" });
         const line = output.split("\n").find(line => line.startsWith("RESULT "));
         assert.ok(line, output);
@@ -189,7 +193,7 @@ test("damaged but parseable saved catalogs are rejected before publication", () 
         WriteAsciiFile(file, FormatJson(doc))
         task = loadLibrary("one")
         movie = invalid
-        if task.result.moviesTop <> invalid then movie = task.result.moviesTop[0].entry_key
+        if task.result.moviesTop <> invalid then movie = Swarm_CatalogStore_Unpack(task.result).moviesTop[0].entry_key
         result[label] = { published: task.savedResult <> invalid, requests: m.requests, movie: movie }
     end for`);
     const expected = { published: false, requests: [{ url: "http://fixture/catalog/manifest", gzip: true }], movie: "film" };
@@ -212,7 +216,7 @@ test("a plain manifest works with encodings enabled and a stricter Kid Mode bloc
     result.saved = m.catalogTask.savedResult.entries[0].entry_key
     m.family = { kinds: { movie: true }, genres: {}, movie: 2, tv: 0 }
     onSavedCatalog()
-    result.displayed = m.entries
+    result.displayed = LibraryEntries()
     task = loadLibrary("one")
     result.published = task.savedResult <> invalid
     result.filtered = task.result.entries
@@ -231,6 +235,7 @@ test("forgetting a server or losing demo membership deletes the saved file", () 
     const result = run(`
     result.saved = ReadAsciiFile(file) <> ""
     m.top = NodeFor("AppState")
+    m.top.mediaLibrary = FakeLibrary()
     init_AppState()
     forgetServer()
     result.forgotten = ReadIfPresent(file)
@@ -250,7 +255,7 @@ test("an unanswered manifest after a changed startup thumbprint shows the same e
     const result = run(`
     m.body = FormatJson({ thumbprint: "two", entry_count: 2 })
     for each label in ["cold", "warm"]
-        if label = "cold" then DeleteFile(file) else Swarm_CatalogStore_Save(first.result)
+        if label = "cold" then DeleteFile(file) else Swarm_CatalogStore_Save(Swarm_CatalogStore_Unpack(first.result))
         state = NodeFor("AppState")
         m.top = { appState: state }
         m.requests = []
@@ -263,7 +268,7 @@ test("an unanswered manifest after a changed startup thumbprint shows the same e
         doRun_CatalogTask()
         m.top = screen
         onSavedCatalog()
-        shown = m.entries.Count()
+        shown = m.entryCount
         onCatalogResult()
         result[label] = { shown: shown, requests: m.requests, shelves: m.shelves.Count(), error: m.emptyLabel.visible, loading: m.loadingLabel.visible }
     end for`);

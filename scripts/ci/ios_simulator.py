@@ -1,6 +1,18 @@
 """Keep the loopback-only test peer alive for the simulator test run."""
+import fcntl
 import json
 import subprocess
+
+# The app has the test server's port built in, and simulators belong to the whole
+# machine, so only one checkout can use them at a time.
+LOCK = "/tmp/swarm-ios-simulator.lock"
+
+
+def exclusive(path=LOCK):
+    """Waits for any other run to finish. Closing the returned file lets the next one in."""
+    lock = open(path, "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
 
 
 def make_video(path):
@@ -8,12 +20,17 @@ def make_video(path):
 
     subprocess.run([
         imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-y", "-f", "lavfi",
-        "-i", "testsrc2=size=320x180:rate=24:duration=30", "-c:v", "libx264",
+        "-i", "testsrc2=size=320x180:rate=24:duration=300", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", path,
     ], check=True)
 
 
 def main():
+    with exclusive():
+        run_on_new_phone()
+
+
+def run_on_new_phone():
     devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
     phones = [
         (device["deviceTypeIdentifier"], runtime)

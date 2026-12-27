@@ -117,6 +117,14 @@ jobs:
         run: ./gradlew :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64
       - name: Build the App Bundle and check it for 16 KB page support
         run: ./gradlew :androidApp:checkPageSize
+      # The optimized build owners install: R8 can break it in ways the debug
+      # build does not show. Unsigned, as there is no key here.
+      - name: Build and check the optimized release APK
+        run: |
+          ./gradlew :androidApp:assembleRelease -PswarmRendezvousUrl=https://stun.swarm-media.tv \
+            -PswarmVersionName=0.0.0-ci -PswarmVersionCode=1
+          bash ../../scripts/ci/check-android-apk.sh \
+            androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk 0.0.0-ci 1 --unsigned-ok
 
   test-roku:
     runs-on: ubuntu-latest

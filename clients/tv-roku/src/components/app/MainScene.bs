@@ -14,6 +14,7 @@ sub init()
         backdrop.gradientStops = [0, 0.3, 0.72, 1]
     end if
     m.appState = m.top.findNode("appState")
+    m.appState.mediaLibrary = m.top.findNode("mediaLibrary")
     m.screenContainer = m.top.findNode("screenContainer")
     m.toastHost = m.top.findNode("toastHost")
     m.toastHost.appState = m.appState

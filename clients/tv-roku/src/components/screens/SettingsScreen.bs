@@ -480,8 +480,7 @@ sub saveFamilySettings(rules as dynamic)
         settings.family = rules
     end if
     Swarm.Registry.SaveSettings(settings)
-    m.appState.catalogCache = invalid
-    m.appState.catalogEntries = []
+    m.appState.mediaLibrary.callFunc("libraryClear", {})
     m.familyDraft = invalid
     m.settingsFieldIndex = 0
     drawFamilySettings()

@@ -21,10 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +64,8 @@ import app.swarm.tv.app.ui.theme.SwarmAccentHot
 import app.swarm.tv.app.ui.theme.SwarmSurface
 import app.swarm.tv.core.catalog.MergedEntry
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 private const val PREVIEW_PLAY_TIME_MS = 30_000L
 private const val PREVIEW_VISIBLE_STARTUP_TIMEOUT_MS = 20_000L
@@ -78,77 +84,89 @@ private const val BROWSE_PREVIEW_POSTER_ASPECT_RATIO = 2f / 3f
 private const val BROWSE_PREVIEW_VIDEO_ASPECT_RATIO = 16f / 9f
 
 /**
- * The per-screen state machine behind hover previews, extracted from
- * [CatalogScreen] so [MovieShelfScreen]/[ShowShelfScreen] can drive the same
- * two-stage warm-up/expand flow against the same [BrowsePreview] the
- * ViewModel negotiates (#159). Recreated cheaply on every recomposition; the
- * actual state lives in the [rememberBrowsePreviewCoordinator] `remember`s.
+ * The per-screen state machine behind hover previews, shared by
+ * [CatalogScreen] and the "Browse All" grids (#159). One instance lasts as
+ * long as its screen. Cards read its state only while they hold focus, so
+ * moving focus redraws just the card that lost it and the one that gained it
+ * (#784).
  */
 @Stable
 internal class BrowsePreviewCoordinator(
+    private val previewSource: () -> BrowsePreview?,
+    private val finished: (String) -> Unit,
+) {
+    var focusedEntry by mutableStateOf<MergedEntry?>(null)
+        private set
+
     /** Entry key of the card currently showing (or about to show) its
      * expanded inline preview, or null while nothing is expanded. */
-    val expandedPreviewEntryKey: String?,
+    var expandedPreviewEntryKey by mutableStateOf<String?>(null)
+        internal set
+
+    /** The preview the ViewModel has negotiated, if any. */
+    val preview: BrowsePreview? get() = previewSource()
+
     /** A browse card calls this from its own `onFocusChanged`. */
-    val onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
+    fun onPreviewFocusChanged(entry: MergedEntry, focused: Boolean) {
+        if (focused) {
+            focusedEntry = entry
+        } else if (focusedEntry?.entry?.entryKey == entry.entry.entryKey) {
+            focusedEntry = null
+        }
+    }
+
     /** Forwarded to [BrowsePreviewPlayer.onFinished]; also collapses the card. */
-    val onPreviewFinished: (String) -> Unit,
-)
+    fun onPreviewFinished(sessionId: String) {
+        val current = preview
+        if (current?.sessionId == sessionId && current.entryKey == expandedPreviewEntryKey) {
+            expandedPreviewEntryKey = null
+        }
+        finished(sessionId)
+    }
+}
 
 @Composable
 internal fun rememberBrowsePreviewCoordinator(
-    preview: BrowsePreview?,
+    preview: () -> BrowsePreview?,
     onStartPreview: (MergedEntry) -> Unit,
     onStopPreview: () -> Unit,
     onPreviewFinished: (String) -> Unit,
 ): BrowsePreviewCoordinator {
-    var focusedPreviewEntry by remember { mutableStateOf<MergedEntry?>(null) }
-    var previewExpansionEligibleEntryKey by remember { mutableStateOf<String?>(null) }
-    var expandedPreviewEntryKey by remember { mutableStateOf<String?>(null) }
+    val currentPreview by rememberUpdatedState(preview)
+    val start by rememberUpdatedState(onStartPreview)
+    val stop by rememberUpdatedState(onStopPreview)
+    val finished by rememberUpdatedState(onPreviewFinished)
+    val coordinator = remember { BrowsePreviewCoordinator({ currentPreview() }, { finished(it) }) }
 
     // Warm the stream halfway through the dwell, but keep the card at poster
     // width/art and the player hidden until the full dwell has elapsed.
     // Moving focus cancels both stages and releases any session already made.
-    LaunchedEffect(focusedPreviewEntry?.entry?.entryKey) {
-        onStopPreview()
-        previewExpansionEligibleEntryKey = null
-        expandedPreviewEntryKey = null
-        val entry = focusedPreviewEntry ?: return@LaunchedEffect
-        delay(BROWSE_PREVIEW_WARMUP_MS)
-        onStartPreview(entry)
-        delay(BROWSE_PREVIEW_EXPAND_MS)
-        previewExpansionEligibleEntryKey = entry.entry.entryKey
-    }
-
-    // Expand only after both dwell and negotiation have completed. Failed or
-    // stalled negotiation therefore leaves the poster visible rather than
-    // turning the card into an unbounded loading indicator.
-    LaunchedEffect(previewExpansionEligibleEntryKey, preview?.entryKey) {
-        expandedPreviewEntryKey = previewExpansionEntryKey(
-            previewExpansionEligibleEntryKey,
-            preview?.entryKey,
-        )
+    // Focus is watched from here, not while composing, so it redraws nothing.
+    LaunchedEffect(coordinator) {
+        var eligibleEntryKey by mutableStateOf<String?>(null)
+        launch {
+            // Expand only after both dwell and negotiation have completed. Failed or
+            // stalled negotiation therefore leaves the poster visible rather than
+            // turning the card into an unbounded loading indicator.
+            snapshotFlow { eligibleEntryKey to coordinator.preview?.entryKey }.collect { (eligible, negotiated) ->
+                coordinator.expandedPreviewEntryKey = previewExpansionEntryKey(eligible, negotiated)
+            }
+        }
+        snapshotFlow { coordinator.focusedEntry?.entry?.entryKey }.collectLatest {
+            stop()
+            eligibleEntryKey = null
+            coordinator.expandedPreviewEntryKey = null
+            val entry = coordinator.focusedEntry ?: return@collectLatest
+            delay(BROWSE_PREVIEW_WARMUP_MS)
+            start(entry)
+            delay(BROWSE_PREVIEW_EXPAND_MS)
+            eligibleEntryKey = entry.entry.entryKey
+        }
     }
     DisposableEffect(Unit) {
-        onDispose { onStopPreview() }
+        onDispose { stop() }
     }
-
-    return BrowsePreviewCoordinator(
-        expandedPreviewEntryKey = expandedPreviewEntryKey,
-        onPreviewFocusChanged = { entry, focused ->
-            if (focused) {
-                focusedPreviewEntry = entry
-            } else if (focusedPreviewEntry?.entry?.entryKey == entry.entry.entryKey) {
-                focusedPreviewEntry = null
-            }
-        },
-        onPreviewFinished = { sessionId ->
-            if (preview?.sessionId == sessionId && preview.entryKey == expandedPreviewEntryKey) {
-                expandedPreviewEntryKey = null
-            }
-            onPreviewFinished(sessionId)
-        },
-    )
+    return coordinator
 }
 
 /** Animates a grid card's width while keeping its resting poster height
@@ -211,6 +229,9 @@ internal fun BoxScope.BrowsePreviewGridOverlay(
     }
 }
 
+/** Told each time a grid card is redrawn, so a test can count how many one focus move costs (#784). */
+internal val LocalGridCardDrawn = staticCompositionLocalOf<(entryKey: String?) -> Unit> { {} }
+
 /**
  * A full-grid poster card that expands to a 16:9 hover preview: the poster
  * slot (`aspectRatio(2/3)`, sized by the grid cell) keeps its resting size
@@ -231,7 +252,6 @@ internal fun BrowsePreviewGridCard(
     columnIndex: Int,
     previewEntry: MergedEntry?,
     coordinator: BrowsePreviewCoordinator,
-    preview: BrowsePreview?,
     onClick: () -> Unit,
     cardModifier: Modifier = Modifier,
     artwork: @Composable BoxScope.() -> Unit,
@@ -239,6 +259,8 @@ internal fun BrowsePreviewGridCard(
     val previewKey = previewEntry?.entry?.entryKey
     var isFocused by remember(previewKey) { mutableStateOf(false) }
     val isPreviewExpanded = isFocused && previewKey != null && coordinator.expandedPreviewEntryKey == previewKey
+    val drawn = LocalGridCardDrawn.current
+    SideEffect { drawn(previewKey) }
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().aspectRatio(BROWSE_PREVIEW_POSTER_ASPECT_RATIO)
             .zIndex(if (isFocused) 1f else 0f),
@@ -264,8 +286,8 @@ internal fun BrowsePreviewGridCard(
                         entryKey = previewKey,
                         isFocused = isFocused,
                         isExpanded = isPreviewExpanded,
-                        preview = preview,
-                        onFinished = coordinator.onPreviewFinished,
+                        preview = if (isFocused) coordinator.preview else null,
+                        onFinished = coordinator::onPreviewFinished,
                     )
                 }
             }

@@ -580,3 +580,31 @@ A lazy list only follows its first visible item, so anything added between that
 one and the focused one pushes focus away. Give every item in a browse list or
 grid a key and track it with `rememberFocusedItem` (`FocusedItem.kt`), which
 holds the focused item where it is when the contents change.
+
+## Browsing stays off the main thread (#784)
+
+- `CatalogScreen` draws a finished `CatalogPage` (`CatalogPage.kt`), prepared in
+  the background. Add new shelves, filters or groups there, never in a
+  `remember` while composing. Render from the page's own `input` (tab, category,
+  search), which can lag the viewer's latest choice.
+- The last page stays up while the next is prepared. A page made under other Kid
+  Mode rules is dropped: keep `UiState.Catalog.restriction` set wherever
+  `entries` are filtered.
+- With Kid Mode on, a page or stream whose title leaves the library closes: a
+  corrected rating may be why it left. A new `UiState` that holds a title must
+  do so too, in `replaceEmbeddedCatalog` and `stopWhatKidModeHides`.
+- Minimized music and a stream being replaced hold the library too, and lead back
+  to it from any screen, Settings included. Anything new that holds one belongs in
+  `LibraryHolders`. Kid Mode rules change only through `applyKidModeRules`, which
+  filters every copy in the same step.
+- An arrow pressed before a picked tab or category is up waits for that page.
+  Moving through the page about to be replaced loses the press.
+- Coming back to the library, that last page can be out of date (the title just
+  watched has moved or gone). Rows and grids take an `InitialFocus`: they may
+  scroll at once, but take focus only when the page has caught up.
+- One `BrowsePreviewCoordinator` lasts as long as its screen. Read its state and
+  `preview` only in the focused card, and pass the preview down as `() -> BrowsePreview?`.
+  Reading either at screen level redraws every card on each remote press.
+- `publishCatalogUpdate` filters and regroups on `Dispatchers.Default`, newest
+  catalog wins. Don't group the whole library on the main thread. A
+  change that keeps the same titles (a server's status) reuses the groups.

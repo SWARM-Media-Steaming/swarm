@@ -9,6 +9,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import app.swarm.tv.app.data.AndroidCatalogCache
@@ -177,7 +178,7 @@ class CraftedLibraryTest {
                     onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {},
                     onBack = {}, initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
                     isLiked = { false }, watchStates = emptyMap(), watchlistKeys = emptySet(), onPlay = {},
-                    onPlayPaused = {}, preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+                    onPlayPaused = {}, preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
                 )
             }
         }
@@ -214,6 +215,10 @@ class CraftedLibraryTest {
             val result = runCatching {
                 onScreen = after
                 await("still on the loading screen") { after.state.value != UiState.Loading }
+                // The page is prepared in the background, so wait until a card is really drawn.
+                await("the saved library was never drawn") {
+                    compose.onAllNodesWithText("A0", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
                 repeat(20) { pass(); compose.waitForIdle() }
             }
             onScreen = null

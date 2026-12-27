@@ -969,7 +969,9 @@ internal fun CatalogScreen(
 }
 
 private const val CATEGORY_ROW_KEY = "catalog-categories"
-private const val BROWSE_ALL_KEY = "browse-all"
+// Not a String: a row's other items are keyed by what a server listed (entry
+// keys, show and artist names), and a repeated key crashes the app.
+private const val BROWSE_ALL_KEY = 0
 
 private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 

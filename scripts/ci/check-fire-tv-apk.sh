@@ -37,13 +37,15 @@ permissions="$("$tools/aapt" dump permissions "$apk")"
 [[ "$permissions" != *android.permission.FOREGROUND_SERVICE* ]] ||
   refuse "This APK asks for FOREGROUND_SERVICE, which it does not use."
 
-contents="$(unzip -l "$apk")"
+contents="$(unzip -Z1 "$apk")"
 # Without it, startup and browsing run interpreted until Android compiles them.
-[[ "$contents" == *assets/dexopt/baseline.prof$'\n'* && "$contents" == *assets/dexopt/baseline.profm* ]] ||
-  refuse "This APK has no baseline profile."
+for profile in baseline.prof baseline.profm; do
+  grep -Fxq "assets/dexopt/$profile" <<< "$contents" ||
+    refuse "This APK has no baseline profile at assets/dexopt/$profile."
+done
 
 for credits in open-source demo-credits; do
-  [[ "$contents" == *"assets/credits/$credits.txt"* ]] || refuse "This APK has no credits/$credits.txt."
+  grep -Fxq "assets/credits/$credits.txt" <<< "$contents" || refuse "This APK has no credits/$credits.txt."
 done
 
 node "$(dirname "$0")/check-fire-tv-kwik.mjs" "$tools/dexdump" "$apk"

@@ -20,9 +20,9 @@ case "$(basename "$0") $1 $2" in
     [ -z "\${DEBUGGABLE:-}" ] || echo application-debuggable ;;
   "aapt dump permissions") [ -z "\${PERMISSION:-}" ] || echo "uses-permission: name='$PERMISSION'"
     filler uses-permission ;;
-  "unzip -l "*) for name in \${CREDITS-open-source demo-credits}; do echo "9 assets/credits/$name.txt"; done
-    for name in \${PROFILE-baseline.prof baseline.profm}; do echo "9 assets/dexopt/$name"; done
-    filler 9 ;;
+  "unzip -Z1 "*) for name in \${CREDITS-open-source demo-credits}; do echo "assets/credits/$name.txt"; done
+    for path in \${PROFILE-assets/dexopt/baseline.prof assets/dexopt/baseline.profm}; do echo "$path"; done
+    filler assets ;;
   "dexdump -d "*) cat "$DEX_DUMP" ;;
 esac
 `;
@@ -76,6 +76,12 @@ test("a release APK is accepted, and one that is broken or could be flagged is r
       ["no open-source credits", { CREDITS: "demo-credits" }, /open-source/],
       ["no demo credits", { CREDITS: "open-source" }, /demo-credits/],
       ["no baseline profile", { PROFILE: "" }, /baseline profile/],
+      ["profile only in backup", {
+        PROFILE: "assets/backup/assets/dexopt/baseline.prof assets/dexopt/baseline.profm",
+      }, /baseline profile/],
+      ["metadata only in backup", {
+        PROFILE: "assets/dexopt/baseline.prof assets/backup/assets/dexopt/baseline.profm",
+      }, /baseline profile/],
       ["unsigned CI build", { SIGNER: "Android Debug" }, null, { args: ["--debug-signed-ok"] }],
       ["kwik field removed", {}, /waitForNextFrameTimeout:J is gone/, { dump: { declared: others } }],
       ["kwik field made final", {}, /is final/, {

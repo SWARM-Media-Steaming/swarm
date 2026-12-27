@@ -150,7 +150,7 @@ abstract class HdmiAppHarness {
         val connect = { _: SwarmDevice, _: X509Certificate, _: PrivateKey -> server }
         val session = CatalogSession::class.java.declaredConstructors.first { it.parameterCount == 8 }
             .also { it.isAccessible = true }
-            .newInstance(proxy, null, connect, { _: String -> }, null, 60_000L, 60_000L, 5_000L)
+            .newInstance(proxy, null, connect, { _: String -> }, null, NEVER_STALLS_MS, NEVER_STALLS_MS, 5_000L)
         ReflectionHelpers.setField(viewModel, "catalogSession", session)
         ReflectionHelpers.getField<MutableStateFlow<UiState>>(viewModel, "_state").value = UiState.Catalog(
             devices = listOf(SwarmDevice(SERVER_ID, "Server", DeviceType.SERVER, "cd".repeat(32), online = true)),
@@ -232,6 +232,9 @@ abstract class HdmiAppHarness {
     protected companion object {
         const val SERVER_ID = "server"
         const val MEDIA_SECS = 36_000
+        // The app's "preparation stalled" timeout runs on the test clock, which pump() moves many
+        // times faster than the real one the server answers on, so a busy machine tripped it.
+        const val NEVER_STALLS_MS = 24 * 60 * 60 * 1_000L
     }
 
     /** Serves ten hours of silent PCM for every title. */

@@ -1,0 +1,66 @@
+import "pkg:/source/CatalogGrouping.bs"
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    matches = m.top.matches
+    shelves = []
+    addResultShelves(shelves, matches.movie, "movie", "movie")
+    addResultShelves(shelves, matches.episode, "episode", "show")
+    addResultShelves(shelves, matches.track, "track", "artist")
+    m.top.result = { seq: m.top.seq, shelves: shelves }
+end sub
+
+' A Top Rated shelf for one kind, then up to three genres with six results.
+sub addResultShelves(shelves as object, entries as object, entryKind as string, cardKind as string)
+    results = groupMatches(entries, cardKind)
+    if results.Count() = 0 then return
+    shelves.Push(resultShelf(cardKind + "Results", "Top Rated", "", cardKind, results))
+    shelfCount = 0
+    for each category in Swarm.CatalogGrouping.RankedGenres(entries, entryKind)
+        if category.genre.Trim() = "" or category.count < 6 then continue for
+        genreEntries = []
+        for each entry in entries
+            if Swarm.CatalogGrouping.EntryMatchesGenre(entry, category.genre) then genreEntries.Push(entry)
+        end for
+        genreResults = groupMatches(genreEntries, cardKind)
+        if genreResults.Count() >= 6
+            shelves.Push(resultShelf(cardKind + "ResultsGenre" + shelfCount.ToStr(), category.genre, category.genre, cardKind, genreResults))
+            shelfCount = shelfCount + 1
+            if shelfCount = 3 then exit for
+        end if
+    end for
+end sub
+
+function groupMatches(entries as object, kind as string) as object
+    if kind = "show" then return Swarm.CatalogGrouping.Shows(entries)
+    if kind = "artist" then return Swarm.CatalogGrouping.Artists(entries)
+    return Swarm.CatalogGrouping.TopRatedMovies(entries, 21)
+end function
+
+' Cards as catalog positions (see CatalogStore.ShelfItems), at most the twenty
+' a shelf shows and one more to say there is a Browse All.
+function resultShelf(id as string, title as string, genre as string, kind as string, results as object) as object
+    items = []
+    for each result in results
+        if items.Count() = 21 then exit for
+        if kind = "movie"
+            items.Push(result.catalog_index)
+        else
+            name = result.title
+            members = result.episodes
+            if kind = "artist"
+                name = result.artist
+                members = result.tracks
+            end if
+            positions = []
+            for each entry in members
+                positions.Push(entry.catalog_index)
+            end for
+            items.Push({ name: name, members: positions })
+        end if
+    end for
+    return { id: id, title: title, genre: genre, kind: kind, items: items }
+end function

@@ -17,6 +17,8 @@
         <field id="captionDetail" type="string" value="" onChange="render" />
         <field id="placeholderTitle" type="string" value="" onChange="render" />
         <field id="placeholderType" type="string" value="" onChange="render" />
+        <!-- The fetch for entryUrl has finished, with or without an image. -->
+        <field id="artworkFetched" type="boolean" />
         <field id="artworkReady" type="boolean" />
         <field id="artworkFailed" type="boolean" />
         <field id="localArtworkPath" type="string" />

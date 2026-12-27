@@ -5410,10 +5410,14 @@
         "executables": [
           "python3",
           "bash",
+          "node",
           "unzip"
         ],
         "files": [
           "tests/adversarial/issue-769/test_release_check.py",
+          "tests/adversarial/issue-780/test_baseline_location.py",
+          "scripts/ci/check-fire-tv-apk.sh",
+          "scripts/ci/check-fire-tv-kwik.mjs",
           ".github/workflows/release-media-server.yml"
         ],
         "mounts": [],
@@ -5947,6 +5951,40 @@
         "servers": []
       },
       "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-780/test_kwik_lookups.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-780-kwik-lookups",
+      "name": "Adversarial: issue #780 reject broken timeout and connection window lookups in the optimized Fire TV APK",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java",
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-780/test_kwik_lookups.py",
+          "scripts/ci/check-fire-tv-kwik.mjs",
+          "clients/tv-android/gradlew",
+          "clients/tv-android/app/build.gradle.kts",
+          "clients/tv-android/app/proguard-rules.pro",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/KwikFlowControl.kt",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/PeerQuicClient.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     }
   ]
 }

@@ -15,17 +15,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const { installRokuDependencies } = require('./dependencies');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ROKU = path.join(ROOT, 'clients', 'tv-roku');
 
 function loadBrighterscript() {
   const modPath = path.join(ROKU, 'node_modules', 'brighterscript');
-  // A fresh checkout has not installed the Roku project's locked dependencies.
-  if (!require('node:fs').existsSync(path.join(modPath, 'package.json'))) {
-    require('node:child_process').execFileSync('npm', ['ci', '--no-audit', '--no-fund'],
-      { cwd: ROKU, stdio: 'inherit' });
-  }
+  installRokuDependencies();
   try {
     return require(modPath);
   } catch (error) {

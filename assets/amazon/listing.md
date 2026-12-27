@@ -76,9 +76,16 @@ the one declaring them to Amazon. Update them if the app or the policy changes.
 
 Amazon refuses transparency in the Fire TV icon, background and screenshots. The small and large icons need it.
 
-| Field | File |
-| --- | --- |
-| Fire TV app icon | `fire-tv-icon-1280x720.png` |
-| Fire TV background | `fire-tv-background-1920x1080.png` |
-| Fire TV screenshots | `screenshot-1` to `screenshot-6` |
-| Small and large icon, if asked | `icon-114x114.png`, `icon-512x512.png` |
+| Section in the Developer Console | Field | File |
+| --- | --- | --- |
+| Tablet assets | Icons | `tablet/app-icon-large-512x512-transparent.png`, `tablet/app-icon-small-114x114-transparent.png` |
+| Tablet assets | Screenshots | All 6 in `screenshots/` |
+| Tablet assets | Promotional image (optional) | `tablet/promotional-image-optional-1024x500.png` |
+| Tablet assets | Video (optional) | `tablet/video-optional-1024x576-26s.mp4` |
+| FireTV Assets | App icon | `fire-tv/app-icon-1280x720.png` |
+| FireTV Assets | Screenshots | All 6 in `screenshots/` |
+| FireTV Assets | Background image | `fire-tv/background-image-1920x1080.png` |
+| FireTV Assets | Featured content logo (optional) | `fire-tv/featured-logo-optional-640x260-transparent.png` |
+| FireTV Assets | Featured content background (optional) | `fire-tv/featured-background-optional-1920x720.png` |
+
+SWARM is not offered on tablets, but Amazon's guide marks the tablet icons and screenshots as required.

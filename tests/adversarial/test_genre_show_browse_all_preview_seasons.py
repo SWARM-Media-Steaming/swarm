@@ -27,6 +27,8 @@ CORE = ROOT / "clients/tv-android/core"
 # Shelf and search rules are shared with the phone and tablet app since #709.
 SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
+# CatalogScreen's shelves are prepared here, off the main thread, since #784.
+CATALOG_PAGE = APP / "ui/screens/CatalogPage.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
 BROWSE_ALL = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/data/BrowseAllShelf.kt"
 GROUPING = CORE / "src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
@@ -56,15 +58,10 @@ def function_body(source: str, name: str) -> str:
 
 def assert_genre_shelf_drops_empty_preview_groups() -> None:
     catalog = CATALOG.read_text()
-    genre_block = re.search(
-        r"val showGenreShelves = remember\(filtered, genreFilter\) \{(?P<body>.*?)\n                        \}",
-        catalog,
-        re.S,
-    )
-    if not genre_block:
-        fail("CatalogScreen is missing showGenreShelves")
-    body = genre_block.group("body")
-    if "genreShelvesForShows(filtered)" not in body:
+    if "val showGenreShelves = shelves.showGenreShelves" not in catalog:
+        fail("CatalogScreen's genre show shelves are not the prepared page's")
+    page = function_body(CATALOG_PAGE.read_text(), "prepareShelves")
+    if "showGenreShelves = if (genreRows) genreShelvesForShows(filtered)" not in page:
         fail("genre show shelves are not built from the filtered catalog")
     shared = SHELVES.read_text()
     body = function_body(shared, "genreShelvesForShows")

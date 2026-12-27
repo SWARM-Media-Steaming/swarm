@@ -38,6 +38,8 @@ CORE = ROOT / "clients/tv-android/core"
 # Shelf and search rules are shared with the phone and tablet app since #709.
 SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 CATALOG = APP / "ui/screens/CatalogScreen.kt"
+# CatalogScreen's shelves are prepared here, off the main thread, since #784.
+CATALOG_PAGE = APP / "ui/screens/CatalogPage.kt"
 VIEW_MODEL = APP / "data/SwarmViewModel.kt"
 GROUPING = CORE / "src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
 DRIVER = Path(__file__).with_name("TopLevelShowBrowseAllRefreshDriver.kt")
@@ -81,15 +83,10 @@ def assert_browsable_shows_helper_is_the_composition() -> None:
 
 def assert_catalog_screen_top_level_grid_uses_browsable_shows() -> None:
     catalog = CATALOG.read_text()
-    match = re.search(
-        r"val shows = remember\(filtered\) \{(?P<body>.*?)\n\s*\}",
-        catalog,
-        re.S,
-    )
-    if not match:
-        fail("CatalogScreen is missing the top-level `val shows` grid")
-    body = match.group("body")
-    if "showsByRating(filtered)" not in body or "CatalogGrouping.browsableShows(entries)" not in function_body(
+    page = function_body(CATALOG_PAGE.read_text(), "prepareShelves")
+    if "val shows = shelves.shows" not in catalog or "shows = shows," not in page:
+        fail("CatalogScreen's top-level Shows grid is not the prepared page's shows")
+    if "val shows = showsByRating(filtered)" not in page or "CatalogGrouping.browsableShows(entries)" not in function_body(
         SHELVES.read_text(), "showsByRating"
     ):
         fail(

@@ -6510,6 +6510,247 @@
     },
     {
       "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-784/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ui.screens.ReturnToLibraryFocusTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-784-return-focus",
+      "name": "Adversarial: issue #784 focus after playing from Continue Watching matches the old behaviour",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-784/init.gradle",
+          "tests/adversarial/issue-784/kotlin/ReturnToLibraryFocusTest.kt",
+          "tests/adversarial/issue-784/kotlin/StatusChangeRegroupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-784/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.StatusChangeRegroupTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-784-status-change-regroup",
+      "name": "Adversarial: issue #784 a server answering during playback does not regroup the library on the main thread",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-784/init.gradle",
+          "tests/adversarial/issue-784/kotlin/ReturnToLibraryFocusTest.kt",
+          "tests/adversarial/issue-784/kotlin/StatusChangeRegroupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-784/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ui.screens.BlockedTitleReturnTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-784-blocked-title-return",
+      "name": "Adversarial: issue #784 a title Kid Mode came to block is not shown on the way back to the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-784/init.gradle",
+          "tests/adversarial/issue-784/kotlin/ReturnToLibraryFocusTest.kt",
+          "tests/adversarial/issue-784/kotlin/StatusChangeRegroupTest.kt",
+          "tests/adversarial/issue-784/kotlin/BlockedTitleReturnTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-784/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ui.screens.CategoryPickDownTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-784-category-pick-down",
+      "name": "Adversarial: issue #784 DOWN after changing the category works while the new page is still being prepared",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-784/init.gradle",
+          "tests/adversarial/issue-784/kotlin/ReturnToLibraryFocusTest.kt",
+          "tests/adversarial/issue-784/kotlin/StatusChangeRegroupTest.kt",
+          "tests/adversarial/issue-784/kotlin/BlockedTitleReturnTest.kt",
+          "tests/adversarial/issue-784/kotlin/CategoryPickDownTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_784_kid_mode/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.KidModeOpenDetailTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-784-kid-mode-open-detail",
+      "name": "Kid Mode hides an open movie after a live rating correction",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_784_kid_mode/init.gradle",
+          "tests/adversarial/security/issue_784_kid_mode/src/KidModeOpenDetailTest.kt",
+          "clients/tv-android/app/src/testDebug/kotlin/app/swarm/tv/app/SavedLibraryStartupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_784_kid_mode/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.KidModeBehindMusicTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-784-kid-mode-behind-music",
+      "name": "Kid Mode rules turned on while music plays also cover the library behind it",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_784_kid_mode/init.gradle",
+          "tests/adversarial/security/issue_784_kid_mode/src/KidModeBehindMusicTest.kt",
+          "clients/tv-android/app/src/testDebug/kotlin/app/swarm/tv/app/SavedLibraryStartupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_784_kid_mode/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.KidModeDroppedPageTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-784-kid-mode-dropped-page",
+      "name": "Kid Mode still covers the library behind a stream after the page it was played from is closed",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_784_kid_mode/init.gradle",
+          "tests/adversarial/security/issue_784_kid_mode/src/KidModeDroppedPageTest.kt",
+          "clients/tv-android/app/src/testDebug/kotlin/app/swarm/tv/app/SavedLibraryStartupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
         "node",
         "--test",
         "tests/adversarial/issue-785/pause_scan.test.js"

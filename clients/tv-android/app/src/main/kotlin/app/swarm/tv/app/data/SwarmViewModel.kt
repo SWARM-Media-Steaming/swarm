@@ -4,6 +4,8 @@ import android.util.Log
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.swarm.tv.app.ui.screens.CatalogPageCache
+import app.swarm.tv.app.ui.screens.prepareCatalogPage
 import app.swarm.tv.core.catalog.ArtistGroup
 import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.capability.CapabilityProfile
@@ -40,6 +42,7 @@ import app.swarm.tv.core.watch.getForEntry
 import app.swarm.tv.core.watch.stateFor
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
@@ -61,6 +64,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
@@ -121,6 +126,27 @@ private data class PendingPlaybackReplacement(
     val requestGeneration: Long,
     val player: UiState.Player,
 )
+
+/** Everything that holds a copy of the library, and so can lead back to it. */
+private class LibraryHolders(
+    val screen: UiState,
+    val music: UiState.Player?,
+    val starting: PendingPlaybackReplacement?,
+) {
+    /** The library behind whatever screen is up, if one is open. */
+    val open: UiState.Catalog?
+        // Between two streams the screen itself holds nothing.
+        get() = (starting?.player?.takeIf { screen == UiState.PlaybackLoading } ?: screen).heldCatalog()
+
+    fun map(change: (UiState) -> UiState) = LibraryHolders(
+        change(screen),
+        music?.let { change(it) as UiState.Player },
+        starting?.let { it.copy(player = change(it.player) as UiState.Player) },
+    )
+
+    fun sameAs(other: LibraryHolders) =
+        screen === other.screen && music === other.music && starting === other.starting
+}
 
 /** A next-episode (or next-track) session negotiated ahead of time.
  *
@@ -184,6 +210,7 @@ sealed class UiState {
      * the instant the session is ready.
      */
     data class PreparingPlayback(
+        val entry: MergedEntry,
         val title: String,
         val artworkUrl: String?,
         val previous: UiState,
@@ -235,6 +262,8 @@ sealed class UiState {
         val loading: Boolean = true,
         val unreachable: List<SwarmDevice> = emptyList(),
         val playbackError: String? = null,
+        /** The Kid Mode rules [entries] were filtered with, so nothing prepared under others is shown. */
+        val restriction: KidModeSettings? = null,
     ) : UiState()
     data class Buzz(
         val catalog: Catalog,
@@ -345,6 +374,12 @@ sealed class UiState {
     ) : UiState()
 }
 
+private const val KID_MODE_BLOCKED_MESSAGE = "Family mode does not allow that title."
+
+private fun ShowGroup.episodes(): List<MergedEntry> = seasons.flatMap { it.episodes }
+
+private fun ArtistGroup.tracks(): List<MergedEntry> = albums.flatMap { it.tracks }
+
 private const val DEMO_RETRY_FIRST_MS = 1_000L
 private const val DEMO_RETRY_MAX_MS = 30_000L
 
@@ -430,6 +465,9 @@ private fun UiState.diagnosticCatalog(): UiState.Catalog? = when (this) {
     is UiState.PreparingPlayback -> previous.embeddedCatalog()
     else -> embeddedCatalog()
 }
+
+/** The library this screen holds a copy of, whichever kind of screen it is. */
+private fun UiState.heldCatalog(): UiState.Catalog? = diagnosticCatalog() ?: browsePreviewCatalog()
 
 /** Restores the dashboard that launched STUN activation and surfaces the
  * failure in its existing error area. */
@@ -548,7 +586,7 @@ class SwarmViewModel(
     private val _watchlistKeys = MutableStateFlow<Set<String>>(emptySet())
     val watchlistKeys: StateFlow<Set<String>> = _watchlistKeys.asStateFlow()
 
-    /** Loaded once in [init], refreshed on every [enableKidMode]/[updateKidModeRules]/[disableKidMode] — [browseCatalog] filters through this every time it applies a fresh manifest, see that function. */
+    /** The rules every held copy of the library is filtered by. Only [applyKidModeRules] changes them, once those copies are ready to change too. */
     private val _kidModeSettings = MutableStateFlow<KidModeSettings?>(null)
     val kidModeSettings: StateFlow<KidModeSettings?> = _kidModeSettings.asStateFlow()
 
@@ -559,6 +597,12 @@ class SwarmViewModel(
     private var lastKnownGenres: List<String> = emptyList()
     /** Unfiltered catalog snapshot used to decide when every real episode of a watchlisted show has been watched. */
     private var latestCatalogEntries: List<MergedEntry> = emptyList()
+    /** Counts the catalogs received and applied, so an older one never replaces a newer one. */
+    private var catalogReceived = 0
+    private var catalogApplied = 0
+    private var latestCatalogGeneration = 0
+    private val catalogApplyLock = Mutex()
+    internal val catalogPages = CatalogPageCache()
 
     /** Music-only "keep playing but pick something else" mode — see [CatalogGrouping.nextTrack] and [toggleShuffle]. */
     private val _shuffleMode = MutableStateFlow(ShuffleMode.OFF)
@@ -713,7 +757,7 @@ class SwarmViewModel(
         // row; merely updating the settings flow afterward never re-filtered
         // those already-visible entries.
         viewModelScope.launch {
-            _kidModeSettings.value = kidModeStore.get()
+            applyKidModeRules()
             _disconnectedServerFingerprints.value = disconnectedServerStore.loadDisconnected()
             removedServers = disconnectedServerStore.loadRemoved()
             if (testingModeAvailable && initialTestingToken != null) {
@@ -756,10 +800,7 @@ class SwarmViewModel(
         // navigation and application restarts as soon as the transaction
         // commits.
         viewModelScope.launch {
-            kidModeStore.observe().collect {
-                _kidModeSettings.value = it
-                reapplyKidModeToCurrentCatalog()
-            }
+            kidModeStore.observe().collect { applyKidModeRules() }
         }
         // Presence is live state, not a manual maintenance action. Refresh
         // it only while the dashboard is visible so server online/offline
@@ -849,13 +890,23 @@ class SwarmViewModel(
         // Continue Watching and Watchlist are saved here too; waiting for them
         // keeps their rows from appearing above the viewer a moment later.
         history.joinAll()
+        // Filtered again if the rules change while this is away from the main thread.
+        var restriction: KidModeSettings?
+        var allowed: List<MergedEntry>
+        do {
+            restriction = _kidModeSettings.value
+            allowed = withContext(Dispatchers.Default) { applyKidMode(entries, restriction) }
+        } while (restriction != _kidModeSettings.value)
         _state.value = UiState.Catalog(
             devices = devices,
             dashboardDevices = dashboard,
-            entries = applyKidModeFilter(entries),
+            entries = allowed,
             loading = false,
+            restriction = restriction,
         )
-        publishCatalogUpdate(entries)
+        // Not awaited: a title can be picked as soon as the library is up, so
+        // the caller must start connecting without giving up the main thread.
+        viewModelScope.launch { publishCatalogUpdate(entries) }
         return true
     }
 
@@ -970,7 +1021,7 @@ class SwarmViewModel(
                     (entry.sources - removed).takeIf { it.isNotEmpty() }?.let { entry.copy(sources = it) }
                 },
             )
-            _minimizedPlayer.value = music.copy(previous = replaceEmbeddedCatalog(music.previous, remaining))
+            _minimizedPlayer.value = replaceEmbeddedCatalog(music, remaining) as UiState.Player
             recomputeActiveTrackSuccessor()
         }
         removed.forEach(catalogSession::disconnect)
@@ -2134,11 +2185,14 @@ class SwarmViewModel(
         _state.value = UiState.Catalog(
             devices = connectionDevices,
             dashboardDevices = current.devices,
-            loading = loadedEntries == null,
         )
         if (loadedEntries != null) {
-            showCatalogEntries(generation, loadedEntries)
-            startCatalogChangeFeed(connectionDevices)
+            viewModelScope.launch {
+                showCatalogEntries(generation, loadedEntries)
+                if (generation == catalogLoadGeneration && openCatalogState() != null) {
+                    startCatalogChangeFeed(connectionDevices)
+                }
+            }
             return
         }
         viewModelScope.launch {
@@ -2261,24 +2315,31 @@ class SwarmViewModel(
         }
     }
 
-    /** The library behind whatever screen is up, if one is open. */
-    private fun openCatalogState(): UiState.Catalog? {
-        // Between two streams the screen itself holds nothing.
-        val holder = pendingPlaybackReplacement?.player?.takeIf { _state.value == UiState.PlaybackLoading } ?: _state.value
-        return holder.diagnosticCatalog() ?: holder.browsePreviewCatalog()
+    private fun libraryHolders() = LibraryHolders(_state.value, _minimizedPlayer.value, pendingPlaybackReplacement)
+
+    private fun replaceHolders(holders: LibraryHolders) {
+        _minimizedPlayer.value = holders.music
+        pendingPlaybackReplacement = holders.starting
+        _state.value = holders.screen
     }
+
+    /** The library behind whatever screen is up, if one is open. */
+    private fun openCatalogState(): UiState.Catalog? = libraryHolders().open
+
+    /** The library as it is now for the request to play numbered [request], which can
+     * outlast the screen it was made from. Null if nothing holds a copy any more. */
+    private fun libraryBehindRequest(request: Long): UiState.Catalog? = openCatalogState()
+        ?: pendingPlaybackReplacement?.takeIf { it.requestGeneration == request }?.player?.heldCatalog()
 
     /** Changes the open library everywhere a copy is held, so that no way back
      * to it (from a page, a stream or minimized music) shows an older one. */
     private fun updateOpenCatalog(change: (UiState.Catalog) -> UiState.Catalog) {
-        val catalog = change(openCatalogState() ?: return)
-        fun updated(player: UiState.Player) = player.copy(previous = replaceEmbeddedCatalog(player.previous, catalog))
-        _minimizedPlayer.value = _minimizedPlayer.value?.let(::updated)
-        pendingPlaybackReplacement = pendingPlaybackReplacement?.let { it.copy(player = updated(it.player)) }
-        _state.value = replaceEmbeddedCatalog(_state.value, catalog)
+        val holders = libraryHolders()
+        val catalog = change(holders.open ?: return)
+        replaceHolders(holders.map { replaceEmbeddedCatalog(it, catalog) })
     }
 
-    private fun showCatalogEntries(generation: Int, entries: List<MergedEntry>) {
+    private suspend fun showCatalogEntries(generation: Int, entries: List<MergedEntry>) {
         if (generation == catalogLoadGeneration) publishCatalogUpdate(entries)
     }
 
@@ -2342,7 +2403,7 @@ class SwarmViewModel(
                         )
                         if (poll.answered) noteAnswered(server)
                         if (!poll.supported) break
-                        poll.entries?.let(::publishCatalogUpdate)
+                        poll.entries?.let { publishCatalogUpdate(it) }
                         // A normal quiet poll already waits twenty seconds;
                         // this small floor prevents a failed connection from
                         // becoming a tight reconnect loop.
@@ -2353,75 +2414,189 @@ class SwarmViewModel(
         }
     }
 
-    private fun publishCatalogUpdate(entries: List<MergedEntry>) {
+    /**
+     * Puts [entries] into every screen that holds the library. The filtering and
+     * regrouping happen off the main thread, and the screens change only once
+     * they are ready. Returns when a catalog at least this new is in place.
+     */
+    private suspend fun publishCatalogUpdate(entries: List<MergedEntry>) {
+        val received = ++catalogReceived
         latestCatalogEntries = entries
-        lastKnownGenres = entries.flatMap { it.entry.genres }
-            .distinct()
-            .sortedWith(String.CASE_INSENSITIVE_ORDER)
-        updateOpenCatalog { it.copy(entries = applyKidModeFilter(entries), loading = false) }
+        latestCatalogGeneration = catalogLoadGeneration
+        // Leaving the library ends the caller, but minimized music still has a
+        // copy that needs this.
+        withContext(NonCancellable) {
+            catalogApplyLock.withLock {
+                while (catalogApplied < received) applyLatestCatalog()
+            }
+        }
+    }
+
+    private suspend fun applyLatestCatalog() {
+        val taking = catalogReceived
+        val generation = latestCatalogGeneration
+        val entries = latestCatalogEntries
+        val genres = withContext(Dispatchers.Default) {
+            entries.flatMap { it.entry.genres }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+        }
+        val restriction = _kidModeSettings.value
+        swapLibraries(restriction, { generation == catalogLoadGeneration && taking == catalogReceived }) { holders ->
+            val open = holders.open
+            if (open == null) {
+                // Minimized music still leads back to the library it was started
+                // from. That one gains nothing, but may have to lose a title.
+                withoutBlocked(holders, restriction, entries)
+            } else {
+                val catalog = open.copy(
+                    entries = applyKidMode(entries, restriction),
+                    loading = false,
+                    restriction = restriction,
+                )
+                holders.map { replaceEmbeddedCatalog(it, catalog) }
+            }
+        }
+        lastKnownGenres = genres
+        catalogApplied = taking
+    }
+
+    /**
+     * Works out off the main thread what [change] makes of everything that holds
+     * the library, then puts it all in place together with [rules], the Kid Mode
+     * rules it was made under. So nothing made under other rules is left to show
+     * once they count. Gives up if [wanted] stops being true meanwhile. Call it
+     * holding [catalogApplyLock].
+     */
+    private suspend fun swapLibraries(
+        rules: KidModeSettings?,
+        wanted: () -> Boolean = { true },
+        change: (LibraryHolders) -> LibraryHolders,
+    ) {
+        while (wanted()) {
+            val before = libraryHolders()
+            val previousPage = catalogPages.page.takeIf { rules?.enabled == true }
+            val (after, refreshed) = withContext(Dispatchers.Default) {
+                val after = change(before)
+                // A rating correction can remove a title without changing the rules.
+                // Prepare a safe page before the new library becomes visible, even
+                // if the viewer is away from the library when the correction arrives.
+                val next = after.open ?: after.music?.heldCatalog()
+                after to if (next == null) null else previousPage?.let {
+                    prepareCatalogPage(it.input.copy(entries = next.entries, restriction = rules), it)
+                }
+            }
+            if (!wanted()) return
+            // The viewer may have moved on meanwhile: start over from where they are now.
+            if (!before.sameAs(libraryHolders()) || (rules?.enabled == true && previousPage !== catalogPages.page)) continue
+            _kidModeSettings.value = rules
+            catalogPages.refreshed = refreshed
+            replaceHolders(after)
+            stopWhatKidModeHides()
+            return
+        }
     }
 
     /** Rebuilds derived shelves around a new catalog while preserving the
-     * viewer's current screen, selected artist/show/season, and playback. */
-    private fun replaceEmbeddedCatalog(state: UiState, catalog: UiState.Catalog): UiState = when (state) {
-        is UiState.Catalog -> catalog
-        is UiState.ArtistShelf -> state.copy(
-            catalog = catalog,
-            artists = if (state.scopedToGenre) artistsForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.groupTracksByArtistAlbum(catalog.entries),
-        )
-        is UiState.MovieShelf -> state.copy(
-            catalog = catalog,
-            movies = if (state.scopedToGenre) moviesForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.movies(catalog.entries),
-        )
-        is UiState.ShowShelf -> state.copy(
-            catalog = catalog,
-            shows = if (state.scopedToGenre) showsForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.browsableShows(catalog.entries),
-        )
-        is UiState.ArtistAlbums -> {
-            val artists = state.genreScope?.let { artistsForBrowseAll(catalog.entries, it) }
-                ?: CatalogGrouping.groupTracksByArtistAlbum(catalog.entries)
-            state.copy(
-                previous = replaceEmbeddedCatalog(state.previous, catalog),
+     * viewer's current screen, selected artist/show/season, and playback.
+     * With Kid Mode on, a page whose title has left the library gives way to
+     * the one it was opened from: its rating may be why it left. */
+    private fun replaceEmbeddedCatalog(state: UiState, catalog: UiState.Catalog): UiState {
+        // The same titles group the same way. A server's status can change on
+        // the main thread, so that alone must never regroup the library.
+        val sameTitles = (state.embeddedCatalog() ?: state.browsePreviewCatalog())?.entries === catalog.entries
+        val keepMissing = catalog.restriction?.enabled != true
+        return when (state) {
+            is UiState.Catalog -> catalog
+            is UiState.ArtistShelf -> state.copy(
                 catalog = catalog,
-                artists = artists,
-                artist = artists.find { it.artist == state.artist.artist } ?: state.artist,
+                artists = if (sameTitles) state.artists
+                else if (state.scopedToGenre) artistsForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.groupTracksByArtistAlbum(catalog.entries),
             )
-        }
-        is UiState.ShowSeasons -> {
-            // Unscoped fallback (no genre) routes through CatalogGrouping.browsableShows,
-            // the previewSeasons-filtered composition of
-            // CatalogGrouping.groupEpisodesByShowSeason(catalog.entries).
-            val shows = state.genreScope?.let { showsForBrowseAll(catalog.entries, it) }
-                ?: CatalogGrouping.browsableShows(catalog.entries)
-            val show = shows.find { it.show == state.show.show } ?: state.show
-            state.copy(
-                previous = replaceEmbeddedCatalog(state.previous, catalog),
+            is UiState.MovieShelf -> state.copy(
                 catalog = catalog,
-                shows = shows,
-                show = show,
-                selectedSeason = state.selectedSeason?.let { selected ->
-                    show.seasons.find { it.season == selected.season } ?: selected
-                },
+                movies = if (sameTitles) state.movies
+                else if (state.scopedToGenre) moviesForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.movies(catalog.entries),
             )
-        }
-        is UiState.MovieDetail -> {
-            val entry = catalog.entries.find { it.fingerprint == state.entry.fingerprint } ?: state.entry
-            state.copy(
+            is UiState.ShowShelf -> state.copy(
+                catalog = catalog,
+                shows = if (sameTitles) state.shows
+                else if (state.scopedToGenre) showsForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.browsableShows(catalog.entries),
+            )
+            is UiState.ArtistAlbums -> {
+                val artists = if (sameTitles) state.artists
+                else state.genreScope?.let { artistsForBrowseAll(catalog.entries, it) }
+                    ?: CatalogGrouping.groupTracksByArtistAlbum(catalog.entries)
+                val previous = replaceEmbeddedCatalog(state.previous, catalog)
+                state.copy(
+                    previous = previous,
+                    catalog = catalog,
+                    artists = artists,
+                    artist = if (sameTitles) state.artist
+                    else artists.find { it.artist == state.artist.artist }
+                        ?: state.artist.takeIf { keepMissing }
+                        ?: return previous,
+                )
+            }
+            is UiState.ShowSeasons -> {
+                // Unscoped fallback (no genre) routes through CatalogGrouping.browsableShows,
+                // the previewSeasons-filtered composition of
+                // CatalogGrouping.groupEpisodesByShowSeason(catalog.entries).
+                val shows = if (sameTitles) state.shows
+                else state.genreScope?.let { showsForBrowseAll(catalog.entries, it) }
+                    ?: CatalogGrouping.browsableShows(catalog.entries)
+                val previous = replaceEmbeddedCatalog(state.previous, catalog)
+                val show = if (sameTitles) state.show
+                else shows.find { it.show == state.show.show }
+                    ?: state.show.takeIf { keepMissing }
+                    ?: return previous
+                state.copy(
+                    previous = previous,
+                    catalog = catalog,
+                    shows = shows,
+                    show = show,
+                    selectedSeason = if (sameTitles) state.selectedSeason else state.selectedSeason?.let { selected ->
+                        show.seasons.find { it.season == selected.season } ?: selected.takeIf { keepMissing }
+                    },
+                )
+            }
+            is UiState.MovieDetail -> {
+                val previous = replaceEmbeddedCatalog(state.previous, catalog)
+                val entry = if (sameTitles) state.entry
+                else catalog.entries.find { it.fingerprint == state.entry.fingerprint }
+                    ?: state.entry.takeIf { keepMissing }
+                    ?: return previous
+                state.copy(
+                    previous = previous,
+                    entry = entry,
+                    extras = if (sameTitles) state.extras else CatalogGrouping.movieExtras(entry, catalog.entries),
+                )
+            }
+            is UiState.Buzz -> state.copy(catalog = catalog)
+            is UiState.PreparingPlayback -> state.copy(
                 previous = replaceEmbeddedCatalog(state.previous, catalog),
-                entry = entry,
-                extras = CatalogGrouping.movieExtras(entry, catalog.entries),
+                prepared = state.prepared?.let { replaceEmbeddedCatalog(it, catalog) as? UiState.Player },
             )
+            is UiState.Player ->
+                queueOnlyListed(state, catalog).copy(previous = replaceEmbeddedCatalog(state.previous, catalog))
+            else -> state
         }
-        is UiState.Buzz -> state.copy(catalog = catalog)
-        is UiState.PreparingPlayback -> state.copy(
-            previous = replaceEmbeddedCatalog(state.previous, catalog),
-            prepared = state.prepared?.let { replaceEmbeddedCatalog(it, catalog) as? UiState.Player },
+    }
+
+    /** With Kid Mode on, only what is in [catalog] can still play after [player] or be suggested beside it. */
+    private fun queueOnlyListed(player: UiState.Player, catalog: UiState.Catalog): UiState.Player {
+        val sameTitles = player.previous.embeddedCatalog()?.entries === catalog.entries
+        if (sameTitles || catalog.restriction?.enabled != true) return player
+        val listed = catalog.entries.mapTo(hashSetOf()) { it.fingerprint }
+        fun after(entry: MergedEntry, next: MergedEntry?) = next?.let {
+            if (it.fingerprint in listed) it else nextInQueue(entry, player.previous, catalog.entries)
+        }
+        return player.copy(
+            nextEntry = after(player.entry, player.nextEntry),
+            preloadedNext = player.preloadedNext?.let { it.copy(nextEntry = after(it.entry, it.nextEntry)) },
+            recommendations = player.recommendations.filter { it.fingerprint in listed },
         )
-        is UiState.Player -> state.copy(previous = replaceEmbeddedCatalog(state.previous, catalog))
-        else -> state
     }
 
     /** [entry]'s artwork from a server that has it and can be reached, if any. */
@@ -2509,7 +2684,7 @@ class SwarmViewModel(
 
         browsePreviewWorker = viewModelScope.launch {
             while (true) {
-                val requested = requestedBrowsePreview ?: return@launch
+                val requested = requestedBrowsePreview?.takeUnless(::kidModeHides) ?: return@launch
                 if (_browsePreview.value?.entryKey == requested.entry.entryKey) return@launch
                 browsePreviewReleaseJob?.join()
 
@@ -2548,7 +2723,7 @@ class SwarmViewModel(
                 }
 
                 if (requestedBrowsePreview?.entry?.entryKey != requested.entry.entryKey ||
-                    _state.value.browsePreviewCatalog() == null
+                    _state.value.browsePreviewCatalog() == null || kidModeHides(requested)
                 ) {
                     runCatching {
                         releasePlaybackSessionNow(catalog, serverId, selection.sessionId)
@@ -2615,7 +2790,7 @@ class SwarmViewModel(
      */
     fun preloadNextEpisode(sessionId: String) {
         val current = _state.value as? UiState.Player ?: return
-        val next = current.nextEntry ?: return
+        val next = current.nextEntry?.takeUnless(::kidModeHides) ?: return
         if (current.sessionId != sessionId || current.entry.entry.kind != MediaKind.EPISODE) return
         if (current.preloadedNext != null || nextEpisodePreloadJob?.isActive == true) return
         val catalog = current.previous.embeddedCatalog() ?: return
@@ -2669,10 +2844,12 @@ class SwarmViewModel(
             }
 
             val isHls = selection.mode == PlaybackMode.HLS
+            // The library may have changed meanwhile.
+            val library = currentAfterNegotiation.previous.embeddedCatalog() ?: catalog
             val followingEntry = CatalogGrouping.nextEpisode(
                 next,
                 CatalogGrouping.groupEpisodesByShowSeason(
-                    playbackQueueEntries(current.previous, catalog.entries, MediaKind.EPISODE),
+                    playbackQueueEntries(current.previous, library.entries, MediaKind.EPISODE),
                 ),
             )
             _state.value = currentAfterNegotiation.copy(
@@ -2728,7 +2905,7 @@ class SwarmViewModel(
         // there is nothing to negotiate ahead — don't reserve a spare
         // server slot for a track that won't play until the user skips.
         if (_repeatMode.value == RepeatMode.ONE) return
-        val next = current.nextEntry ?: return
+        val next = current.nextEntry?.takeUnless(::kidModeHides) ?: return
         if (next.entry.fingerprint == current.entry.entry.fingerprint) return
         if (current.preloadedNext != null || nextTrackPreloadJob?.isActive == true) return
         val catalog = current.previous.embeddedCatalog() ?: return
@@ -2764,10 +2941,11 @@ class SwarmViewModel(
                 return@launch
             }
             val isHls = selection.mode == PlaybackMode.HLS
+            val library = stillCurrent.previous.embeddedCatalog() ?: catalog
             val following = CatalogGrouping.nextTrack(
                 next,
                 CatalogGrouping.groupTracksByArtistAlbum(
-                    playbackQueueEntries(current.previous, catalog.entries, MediaKind.TRACK),
+                    playbackQueueEntries(current.previous, library.entries, MediaKind.TRACK),
                 ),
                 _shuffleMode.value,
                 _repeatMode.value,
@@ -3310,6 +3488,10 @@ class SwarmViewModel(
         // state, both callbacks otherwise see the same old `nextEntry` and
         // reserve duplicate transcode sessions for it.
         if (playbackNegotiationJob?.isActive == true) return
+        if (kidModeHides(entry)) {
+            notify(KID_MODE_BLOCKED_MESSAGE, ClientNotificationKind.WARNING)
+            return
+        }
         val requestGeneration = ++playbackRequestGeneration
         preparingResumeRequested = false
         holdPlaybackRequested = false
@@ -3339,6 +3521,7 @@ class SwarmViewModel(
             // negotiation-plus-buffer wait (#122).
             (_state.value as? UiState.PreparingPlayback)?.prepared?.let(::releaseHeldPlayback)
             _state.value = UiState.PreparingPlayback(
+                entry = entry,
                 title = entry.entry.displayTitle(),
                 artworkUrl = backdropUrl(entry) ?: fullArtworkUrl(entry),
                 previous = previousScreen,
@@ -3394,7 +3577,7 @@ class SwarmViewModel(
             }.getOrElse { error ->
                 if (requestGeneration != playbackRequestGeneration) return@launch
                 // Holds any live data that arrived meanwhile.
-                val latest = openCatalogState() ?: catalog
+                val latest = libraryBehindRequest(requestGeneration) ?: catalog
                 if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) {
                     pendingPlaybackReplacement = null
                 }
@@ -3424,36 +3607,57 @@ class SwarmViewModel(
             // Both of these group and sort the playback queue. Keep them off
             // the main thread so the browse→player hand-off doesn't stutter
             // on a large library right as the screen swaps in (#122).
-            val shuffleMode = _shuffleMode.value
-            val repeatMode = _repeatMode.value
             val (nextEntry, recommendations) = withContext(Dispatchers.Default) {
-                val next = when (entry.entry.kind) {
-                    MediaKind.EPISODE -> CatalogGrouping.nextEpisode(
-                        entry,
-                        CatalogGrouping.groupEpisodesByShowSeason(
-                            playbackQueueEntries(previousScreen, catalog.entries, MediaKind.EPISODE),
-                        ),
-                    )
-                    MediaKind.TRACK -> CatalogGrouping.nextTrack(
-                        entry,
-                        CatalogGrouping.groupTracksByArtistAlbum(
-                            playbackQueueEntries(previousScreen, catalog.entries, MediaKind.TRACK),
-                        ),
-                        shuffleMode,
-                        repeatMode,
-                    )
-                    MediaKind.MOVIE -> null
+                nextInQueue(entry, previousScreen, catalog.entries) to pauseRecommendations(entry, catalog.entries)
+            }
+            var ready = UiState.Player(
+                url = selection.url,
+                title = entry.entry.displayTitle(),
+                playbackMode = selection.mode,
+                fingerprint = fingerprint,
+                resumePositionSecs = if (isHls) 0.0 else resumePositionSecs,
+                positionOffsetSecs = if (isHls) resumePositionSecs else 0.0,
+                maxBitrate = selection.maxBitrate,
+                mediaDurationSecs = entry.entry.durationSecs,
+                entry = entry,
+                nextEntry = nextEntry,
+                previous = previousScreen,
+                serverId = serverId,
+                sessionId = selection.sessionId,
+                lyrics = selection.lyrics,
+                subtitles = selection.subtitles,
+                onHomeNetwork = selection.onHomeNetwork,
+                recommendations = recommendations,
+                musicQueueId = if (entry.entry.kind == MediaKind.TRACK) {
+                    continueMusicQueueId ?: UUID.randomUUID().toString()
+                } else {
+                    null
+                },
+            )
+            // Live data may have arrived since this was picked.
+            var library = catalog
+            while (true) {
+                val latest = libraryBehindRequest(requestGeneration)?.takeIf { it !== library } ?: break
+                ready = withContext(Dispatchers.Default) { replaceEmbeddedCatalog(ready, latest) as UiState.Player }
+                library = latest
+            }
+            if (kidModeHides(entry)) {
+                if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) pendingPlaybackReplacement = null
+                releasePlaybackSession(library, serverId, selection.sessionId)
+                when (val waiting = _state.value) {
+                    is UiState.PreparingPlayback -> _state.value = waiting.previous
+                    is UiState.PlaybackLoading -> _state.value = ready.previous
+                    else -> Unit
                 }
-                next to pauseRecommendations(entry, catalog.entries)
+                notify(KID_MODE_BLOCKED_MESSAGE, ClientNotificationKind.WARNING)
+                return@launch
             }
             // A stale error only ever lives on a flat Catalog screen (the
             // only state playbackError is ever set on — see this
             // function's own failure branch above) — clear it there so it
             // doesn't reappear on Back after a *successful* play; nothing
             // to clear on the other, richer previousScreen types.
-            // Live data may have arrived since this was picked.
-            val origin = openCatalogState()?.takeIf { it !== catalog }
-                ?.let { replaceEmbeddedCatalog(previousScreen, it) } ?: previousScreen
+            val origin = ready.previous
             val cleanedPrevious = if (origin is UiState.Catalog) origin.copy(playbackError = null) else origin
             // Remember the track's album so Back from the music player
             // returns focus to its track list (#160).
@@ -3472,32 +3676,11 @@ class SwarmViewModel(
             } else {
                 cleanedPrevious
             }
-            val playerState = UiState.Player(
-                url = selection.url,
-                title = entry.entry.displayTitle(),
-                playbackMode = selection.mode,
-                fingerprint = fingerprint,
-                resumePositionSecs = if (isHls) 0.0 else resumePositionSecs,
-                positionOffsetSecs = if (isHls) resumePositionSecs else 0.0,
-                maxBitrate = selection.maxBitrate,
-                mediaDurationSecs = entry.entry.durationSecs,
-                entry = entry,
-                nextEntry = nextEntry,
+            val playerState = ready.copy(
                 previous = resolvedPrevious,
-                serverId = serverId,
-                sessionId = selection.sessionId,
-                lyrics = selection.lyrics,
-                subtitles = selection.subtitles,
-                onHomeNetwork = selection.onHomeNetwork,
-                recommendations = recommendations,
                 // A Resume press on the PreparingPlayback cover cancels the
                 // "open paused" behavior so the stream just starts (#122).
                 startPaused = startPaused && !preparingResumeRequested || holdPlaybackRequested,
-                musicQueueId = if (entry.entry.kind == MediaKind.TRACK) {
-                    continueMusicQueueId ?: UUID.randomUUID().toString()
-                } else {
-                    null
-                },
             )
             // keepMinimized: an autoplay-to-next-track that started while
             // the mini-bar (not the full screen) was showing stays in the
@@ -3525,6 +3708,18 @@ class SwarmViewModel(
             if (pendingPlaybackReplacement?.requestGeneration == requestGeneration) pendingPlaybackReplacement = null
         }
         trackPendingPlayback(playbackNegotiationJob)
+    }
+
+    /** The episode or track that follows [entry] among [entries], within what [origin] covers. */
+    private fun nextInQueue(entry: MergedEntry, origin: UiState, entries: List<MergedEntry>): MergedEntry? {
+        val queue = playbackQueueEntries(origin, entries, entry.entry.kind)
+        return when (entry.entry.kind) {
+            MediaKind.EPISODE -> CatalogGrouping.nextEpisode(entry, CatalogGrouping.groupEpisodesByShowSeason(queue))
+            MediaKind.TRACK -> CatalogGrouping.nextTrack(
+                entry, CatalogGrouping.groupTracksByArtistAlbum(queue), _shuffleMode.value, _repeatMode.value,
+            )
+            MediaKind.MOVIE -> null
+        }
     }
 
     private fun trackPendingPlayback(job: Job?) {
@@ -3778,16 +3973,81 @@ class SwarmViewModel(
 
     // --- Kid Mode ---
 
-    /** No-op (returns [entries] unchanged) when Kid Mode isn't enabled — the single chokepoint [browseCatalog] filters every fresh manifest through, so restricted content can't surface via search, genre shelves, or any "Browse all" grid just because one screen forgot to re-check. */
-    private fun applyKidModeFilter(entries: List<MergedEntry>): List<MergedEntry> =
-        applyKidMode(entries, _kidModeSettings.value)
+    /**
+     * The fingerprints among [titles] that [rules] block, by what the newest
+     * [library] says of them. A press, a wait or a stream can outlast the library
+     * it started from, so the copy it holds may still carry an older rating.
+     */
+    private fun hiddenByKidMode(
+        titles: List<MergedEntry>,
+        rules: KidModeSettings? = _kidModeSettings.value,
+        library: List<MergedEntry> = latestCatalogEntries,
+    ): Set<String> {
+        if (rules?.enabled != true || titles.isEmpty()) return emptySet()
+        val newest = titles.associateByTo(hashMapOf()) { it.fingerprint }
+        library.forEach { if (it.fingerprint in newest) newest[it.fingerprint] = it }
+        return newest.values.filterNot { kidModeAllows(it, rules) }.mapTo(hashSetOf()) { it.fingerprint }
+    }
 
-    /** Turns Kid Mode on for the first time (or fully replaces the PIN + rules of an already-on one) — see [AndroidKidModeStore.enable]. Immediately re-filters the currently-browsed catalog, if any, so the new restriction takes effect without waiting for the next [browseCatalog]. */
+    /** Every copy of the library with its own titles, less those [rules] block going by the [newest] library. */
+    private fun withoutBlocked(
+        holders: LibraryHolders,
+        rules: KidModeSettings?,
+        newest: List<MergedEntry>,
+    ): LibraryHolders {
+        // Copies of the same titles stay the same list, so that a later change of status needn't regroup them.
+        val filtered = IdentityHashMap<List<MergedEntry>, List<MergedEntry>>()
+        return holders.map { holder ->
+            val library = holder.heldCatalog() ?: return@map holder
+            val entries = if (rules?.enabled != true) library.entries else filtered.getOrPut(library.entries) {
+                val hidden = hiddenByKidMode(library.entries, rules, newest)
+                library.entries.filterNot { it.fingerprint in hidden }
+            }
+            replaceEmbeddedCatalog(holder, library.copy(entries = entries, restriction = rules))
+        }
+    }
+
+    private fun kidModeHides(title: MergedEntry): Boolean = kidModeHidesAny(listOf(title))
+
+    private fun kidModeHidesAny(titles: List<MergedEntry>): Boolean = hiddenByKidMode(titles).isNotEmpty()
+
+    /** Ends what is playing, or on its way, once new rules or a library update have made Kid Mode block it. */
+    private fun stopWhatKidModeHides() {
+        val onScreen = when (val screen = _state.value) {
+            is UiState.Player -> screen.entry
+            is UiState.PreparingPlayback -> screen.entry
+            else -> null
+        }
+        val music = _minimizedPlayer.value?.entry
+        val preview = requestedBrowsePreview
+        val following = activePlayerSession()?.preloadedNext
+        val hidden = hiddenByKidMode(listOfNotNull(onScreen, music, preview, following?.entry))
+        if (hidden.isEmpty()) return
+
+        if (preview?.fingerprint in hidden) stopBrowsePreview()
+        if (onScreen?.fingerprint in hidden) {
+            // Each does nothing unless its own screen is up.
+            stopPlayback()
+            cancelPlaybackPreparation()
+        }
+        if (music?.fingerprint in hidden) stopMinimizedPlayback()
+        if (onScreen?.fingerprint in hidden || music?.fingerprint in hidden) {
+            notify(KID_MODE_BLOCKED_MESSAGE, ClientNotificationKind.WARNING)
+        }
+
+        // What plays on may have had a blocked title buffered to follow it.
+        val playing = activePlayerSession() ?: return
+        if (following == null || following.entry.fingerprint !in hidden) return
+        playing.previous.embeddedCatalog()?.let { releasePlaybackSession(it, following.serverId, following.sessionId) }
+        val updated = playing.copy(preloadedNext = null)
+        if (_minimizedPlayer.value != null) _minimizedPlayer.value = updated else _state.value = updated
+    }
+
+    /** Turns Kid Mode on for the first time (or fully replaces the PIN + rules of an already-on one) — see [AndroidKidModeStore.enable]. Takes effect at once, see [applyKidModeRules]. */
     fun enableKidMode(pin: String, allowedKinds: Set<MediaKind>, allowedGenres: Set<String>?, maxMovieRating: String?, maxTvRating: String?) {
         viewModelScope.launch {
             kidModeStore.enable(pin, allowedKinds, allowedGenres, maxMovieRating, maxTvRating)
-            _kidModeSettings.value = kidModeStore.get()
-            reapplyKidModeToCurrentCatalog()
+            applyKidModeRules()
             notify("Family mode enabled.", ClientNotificationKind.SUCCESS)
         }
     }
@@ -3796,8 +4056,7 @@ class SwarmViewModel(
     fun updateKidModeRules(allowedKinds: Set<MediaKind>, allowedGenres: Set<String>?, maxMovieRating: String?, maxTvRating: String?) {
         viewModelScope.launch {
             kidModeStore.updateRules(allowedKinds, allowedGenres, maxMovieRating, maxTvRating)
-            _kidModeSettings.value = kidModeStore.get()
-            reapplyKidModeToCurrentCatalog()
+            applyKidModeRules()
             notify("Family mode settings saved.", ClientNotificationKind.SUCCESS)
         }
     }
@@ -3805,28 +4064,25 @@ class SwarmViewModel(
     fun disableKidMode() {
         viewModelScope.launch {
             kidModeStore.disable()
-            _kidModeSettings.value = null
-            reapplyKidModeToCurrentCatalog()
+            applyKidModeRules()
             notify("Family mode disabled.", ClientNotificationKind.WARNING)
         }
     }
 
     /**
-     * Re-applies the Kid Mode filter to whatever's *currently* shown in
-     * [UiState.Catalog.entries] — the full unfiltered manifest isn't kept
-     * around separately, so this can only re-filter what's already there,
-     * not restore something already filtered out. Correct for tightening a
-     * restriction (strictly removes entries) but a newly-*widened* one
-     * (raising a max rating, adding a genre back) only fully reflects
-     * everything again after the next manual resync/re-browse. Acceptable
-     * trade-off: Kid Mode is managed from the Settings screen, reached from
-     * Dashboard, not mid-browse, so the common case is "browse fresh right
-     * after," not "watch this list retroactively grow while already
-     * looking at it."
+     * Puts the saved Kid Mode rules into effect, and nothing else does. Settings
+     * is on screen when they change, but minimized music, or a stream on its
+     * way, can still lead back to a library, so every copy is filtered in the
+     * same step and what may no longer play is stopped.
+     *
+     * Copies are only ever narrowed: titles that looser rules allow again are
+     * back the next time the library is opened from the dashboard.
      */
-    private fun reapplyKidModeToCurrentCatalog() {
-        val current = _state.value
-        if (current is UiState.Catalog) _state.value = current.copy(entries = applyKidModeFilter(current.entries))
+    private suspend fun applyKidModeRules() = catalogApplyLock.withLock {
+        // Read here, so that of two changes in a row the later one is what stays.
+        val rules = kidModeStore.get()
+        if (rules == _kidModeSettings.value) return@withLock
+        swapLibraries(rules) { withoutBlocked(it, rules, latestCatalogEntries) }
     }
 
     // --- Hierarchical browsing: Music (Artist -> Album -> Track) ---
@@ -3842,7 +4098,7 @@ class SwarmViewModel(
         scopedToGenre: Boolean = false,
     ) {
         val current = _state.value
-        if (current !is UiState.Catalog) return
+        if (current !is UiState.Catalog || kidModeHidesAny(artists.orEmpty().flatMap { it.tracks() })) return
         _state.value = UiState.ArtistShelf(
             current,
             artists ?: if (scopedToGenre) artistsForBrowseAll(current.entries, title)
@@ -3858,6 +4114,7 @@ class SwarmViewModel(
      * catalog delta would rebuild this artist's albums from the whole
      * Music catalog instead of just that genre. */
     fun openArtistAlbums(artist: ArtistGroup, genreScope: String? = null) {
+        if (kidModeHidesAny(artist.tracks())) return
         val previous = _state.value
         val (catalog, artists) = when (previous) {
             is UiState.Catalog -> previous to CatalogGrouping.groupTracksByArtistAlbum(previous.entries)
@@ -3890,6 +4147,7 @@ class SwarmViewModel(
     fun openMovieDetail(entry: MergedEntry) {
         val current = _state.value
         if (current !is UiState.Catalog && current !is UiState.MovieShelf) return
+        if (kidModeHides(entry)) return
         val catalog = current.embeddedCatalog() ?: return
         _state.value = UiState.MovieDetail(current, entry, CatalogGrouping.movieExtras(entry, catalog.entries))
     }
@@ -3908,7 +4166,7 @@ class SwarmViewModel(
         scopedToGenre: Boolean = false,
     ) {
         val current = _state.value
-        if (current !is UiState.Catalog) return
+        if (current !is UiState.Catalog || kidModeHidesAny(movies.orEmpty())) return
         _state.value = UiState.MovieShelf(
             current,
             movies ?: if (scopedToGenre) moviesForBrowseAll(current.entries, title)
@@ -3934,7 +4192,7 @@ class SwarmViewModel(
         scopedToGenre: Boolean = false,
     ) {
         val current = _state.value
-        if (current !is UiState.Catalog) return
+        if (current !is UiState.Catalog || kidModeHidesAny(shows.orEmpty().flatMap { it.episodes() })) return
         _state.value = UiState.ShowShelf(
             current,
             shows ?: if (scopedToGenre) showsForBrowseAll(current.entries, title)
@@ -3950,6 +4208,7 @@ class SwarmViewModel(
      * delta would rebuild this show's seasons from the whole Shows catalog
      * instead of just that genre. */
     fun openShowSeasons(show: ShowGroup, genreScope: String? = null) {
+        if (kidModeHidesAny(show.episodes())) return
         val previous = _state.value
         val (catalog, shows) = when (previous) {
             is UiState.Catalog -> previous to CatalogGrouping.browsableShows(previous.entries)
@@ -4042,10 +4301,15 @@ class SwarmViewModel(
             if (saved.watched) {
                 val completedKey = when (entry.entry.kind) {
                     MediaKind.MOVIE -> WatchlistKeys.movie(entry)
-                    MediaKind.EPISODE -> CatalogGrouping.groupEpisodesByShowSeason(latestCatalogEntries)
-                        .firstOrNull { show -> show.seasons.any { season -> season.episodes.any { it.entry.fingerprint == fingerprint } } }
-                        ?.takeIf { showIsWatched(it, states) }
-                        ?.let(WatchlistKeys::show)
+                    MediaKind.EPISODE -> latestCatalogEntries.let { library ->
+                        // Grouping the whole library is too slow for the main thread.
+                        withContext(Dispatchers.Default) {
+                            CatalogGrouping.groupEpisodesByShowSeason(library)
+                                .firstOrNull { show -> show.seasons.any { season -> season.episodes.any { it.entry.fingerprint == fingerprint } } }
+                                ?.takeIf { showIsWatched(it, states) }
+                                ?.let(WatchlistKeys::show)
+                        }
+                    }
                     MediaKind.TRACK -> null
                 }
                 if (completedKey != null && completedKey in _watchlistKeys.value) {

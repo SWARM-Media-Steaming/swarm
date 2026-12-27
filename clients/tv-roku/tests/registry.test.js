@@ -102,7 +102,8 @@ function saved() {
 const sizeOf = (store) => Object.values(store).flatMap(Object.entries).reduce((n, [k, v]) => n + k.length + v.length, 0);
 
 // Runs `body` over a registry holding `store`, with `spare` bytes unused.
-function run({ store = saved(), spare = 100000, failFlushes = 0, body }) {
+// `extra` is more BrightScript to load beside it.
+function run({ store = saved(), spare = 100000, failFlushes = 0, extra = "", body }) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
     try {
         const source = path.join(directory, "Registry.brs");
@@ -111,6 +112,7 @@ function run({ store = saved(), spare = 100000, failFlushes = 0, body }) {
             .replace(/CreateObject\("roRegistry"\)/g, "FakeRegistry()"));
         const main = path.join(directory, "main.brs");
         fs.writeFileSync(main, `${STAND_IN}
+${extra}
 sub Main()
     m.staged = ParseJson(ReadAsciiFile("tmp:/seed.json"))
     m.disk = CopyStore(m.staged)
@@ -183,7 +185,57 @@ ${PROGRESS}` }]]) {
         const { disk, output } = run({ body: PROGRESS, ...options });
         assert.ok(disk.watch.includes("fresh"), label);
         assert.ok(!output.includes("could not"), label);
+        // The registry reports plenty of room, so only the least useful go.
+        assert.deepEqual(disk.watch, ["fresh", "newUnfinished", "oldUnfinished"], label);
+        assert.deepEqual([disk.liked, disk.watchlist], [["likedOne"], ["movie:listed"]], label);
         assertKeptPrivate(disk);
+    }
+});
+
+test("a save that cannot work costs no history", () => {
+    const pair = (length) => `    Swarm_Registry_SaveConnection({ httpCaPem: String(${length}, "x") })`;
+    const title = (length) => `    Swarm_Registry_SetWatchState("fresh", 30.0, 1000.0, String(${length}, "x"), 1, 1)`;
+    const cases = [
+        // Values a hostile server could send. All but the first fit, but only
+        // in the space kept free, so history would be dropped to restore it.
+        ["huge certificate", { spare: 5000, body: pair(40000) }],
+        ["large certificate", { spare: 5000, body: pair(5000) }],
+        ["large token", { spare: 5000, body: `    Swarm_Registry_SaveAuthToken(String(5000, "x"))` }],
+        ["large show title", { spare: 5000, body: title(5000) }],
+        ["large liked fingerprint", { spare: 5000, body: `    Swarm_Registry_SetLiked(String(5000, "x"), true)` }],
+        // Larger than everything that could be dropped.
+        ["settings that cannot fit", { spare: 100, body: `    Swarm_Registry_SaveSettings({ deviceName: String(9000, "x") })` }],
+        // The dropped records are flushed, then the save itself fails again.
+        ["retry fails after room was made", { spare: 20, body: `    m.reported = 100000\n${title(1500)}` }],
+    ];
+    for (const [label, options] of cases) {
+        const { disk, staged, output } = run(options);
+        for (const store of [disk, staged]) {
+            for (const [section, values] of Object.entries(saved())) {
+                for (const [key, value] of Object.entries(values)) assert.equal(store.raw[section][key], value, `${label}: ${section}`);
+            }
+        }
+        assert.match(output, /Registry: could not save swarm_/, label);
+    }
+});
+
+test("pairing refuses a server reply that is too large to save", () => {
+    const cases = [
+        ["usual size", 1400, 64, "approved"],
+        ["large certificate", 5000, 64, "error"],
+        ["large token", 1400, 5000, "error"],
+    ];
+    const task = fs.readFileSync(path.join(staging, "components/tasks/PairingTask.brs"), "utf8").replace("sleep(2000)", "sleep(1)");
+    for (const [label, certificate, token, status] of cases) {
+        const { result } = run({ extra: `${task}
+function Swarm_Http_PostJson(url, body)
+    if Right(url, 6) = "/begin" then return { ok: true, status: 200, json: { activation_id: "a", poll_token: "p", code: "12345678", expires_in_seconds: 60 } }
+    return { ok: true, status: 200, json: { status: "approved", http_ca_pem: String(${certificate}, "x"), token: String(${token}, "x") } }
+end function
+`, body: `    m.top = { baseUrl: "http://192.0.2.66", deviceName: "Den", cancelRequested: false }
+    doRun()
+    result.status = m.top.pairingState.status` });
+        assert.equal(result.status, status, label);
     }
 });
 

@@ -46,6 +46,9 @@ no query language, no migrations framework. Consequences for the port:
   flush, and on failure restores the earlier value, makes room and tries once more. It drops
   notifications, then finished titles, then unfinished titles, then likes and watchlist,
   oldest first. It never removes the pairing, token or settings. Save through its helpers.
+- If a save still fails, or could not fit whatever was dropped, all history is kept. Values
+  that come from a server have a maximum length, because a hostile server could otherwise
+  push out the history with one large certificate, token or title.
 - Name `SortBy` fields in lowercase. The test interpreter did not sort by a mixed-case name.
 - Catalog manifest and artwork stay in `cachefs:/`, not the registry — they're
   reconstructable from the server, so OS eviction under memory pressure is an acceptable

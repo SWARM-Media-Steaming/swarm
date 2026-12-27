@@ -19,8 +19,15 @@ namespace Swarm.Registry
     const MaxNotifications = 100
     ' Kept free so that the pairing, token and settings can always be saved.
     const ReserveBytes = 4096
-    ' Extra history dropped before a failed save is tried again.
+    ' Extra notifications and finished titles dropped before a failed save is
+    ' tried again.
     const RetryBytes = 4096
+    ' Largest values taken from a server. Real ones are far smaller. Without
+    ' a limit, a hostile server could push out the history with one value.
+    const MaxRecordBytes = 2048
+    const MaxConnectionBytes = 4096
+    const MaxCertificateBytes = 3072
+    const MaxTokenBytes = 1024
 
     ' ---- generic helpers ----
 
@@ -38,44 +45,28 @@ namespace Swarm.Registry
 
     ' protectKey is the record being saved, which is never dropped for room.
     sub WriteJson(sectionName as string, key as string, data as dynamic, protectKey = "" as string)
-        ' History maps may themselves lose records to make the save fit.
-        history = invalid
-        if sectionName = SectionWatch or sectionName = SectionLists or sectionName = SectionNotify
-            history = data
-        end if
-        WriteText(sectionName, key, FormatJson(data), history, protectKey)
-    end sub
-
-    sub WriteText(sectionName as string, key as string, text as string, history as dynamic, protectKey as string)
-        previous = ReadText(sectionName, key)
-        growth = Len(text)
-        if previous <> invalid
-            growth = growth - Len(previous)
-        end if
-        if growth > 0
-            shortfall = ReserveBytes + growth - CreateObject("roRegistry").GetSpaceAvailable()
-            if shortfall > 0
-                MakeRoom(shortfall, sectionName, key, history, protectKey)
-                if history <> invalid
-                    text = FormatJson(history)
-                end if
+        if protectKey <> "" and data.DoesExist(protectKey)
+            if Len(protectKey) + Len(FormatJson(data[protectKey])) > MaxRecordBytes
+                LogNotSaved(sectionName, key)
+                return
             end if
         end if
-        if StoreText(sectionName, key, text)
+        SaveText(sectionName, key, FormatJson(data), protectKey)
+    end sub
+
+    ' text = invalid deletes the key.
+    sub SaveText(sectionName as string, key as string, text as dynamic, protectKey = "" as string)
+        if StoreChanges(PlanSave(sectionName, key, text, protectKey, 0))
             return
         end if
-        retryBytesNeeded = RetryBytes
-        if growth > 0
-            retryBytesNeeded = retryBytesNeeded + growth
+        if not StoreChanges(PlanSave(sectionName, key, text, protectKey, RetryBytes))
+            LogNotSaved(sectionName, key)
         end if
-        MakeRoom(retryBytesNeeded, sectionName, key, history, protectKey)
-        if history <> invalid
-            text = FormatJson(history)
-        end if
-        if not StoreText(sectionName, key, text)
-            ' Names only: values can hold the token or pairing details.
-            print "Registry: could not save "; sectionName; "/"; key
-        end if
+    end sub
+
+    ' Names only: values can hold the token or pairing details.
+    sub LogNotSaved(sectionName as string, key as string)
+        print "Registry: could not save "; sectionName; "/"; key
     end sub
 
     function ReadText(sectionName as string, key as string) as dynamic
@@ -86,87 +77,125 @@ namespace Swarm.Registry
         return section.Read(key)
     end function
 
-    ' One write and flush. On failure the earlier value is put back, so it
-    ' stays readable and an unsaved value cannot block later flushes.
-    function StoreText(sectionName as string, key as string, text as string) as boolean
-        section = CreateObject("roRegistrySection", sectionName)
-        previous = ReadText(sectionName, key)
-        if section.Write(key, text)
-            if section.Flush()
-                return true
+    ' Writes and flushes each { section, key, text } in turn. If one fails,
+    ' the earlier values are all put back, so nothing is dropped for a save
+    ' that did not work. A deleted value (text = invalid) stays deleted.
+    function StoreChanges(changes as object) as boolean
+        for i = 0 to changes.Count() - 1
+            change = changes[i]
+            change.previous = ReadText(change.section, change.key)
+            if not StoreText(change.section, change.key, change.text)
+                ' Newest first: the value that did not fit goes before the
+                ' history that was dropped for it comes back.
+                for j = i to 0 step -1
+                    if changes[j].text <> invalid
+                        StoreText(changes[j].section, changes[j].key, changes[j].previous)
+                    end if
+                end for
+                return false
             end if
-        end if
-        if previous = invalid
-            section.Delete(key)
-        else
-            section.Write(key, previous)
-        end if
-        section.Flush()
-        return false
+        end for
+        return true
     end function
 
-    ' Drops about bytesNeeded of history, least useful first: notifications,
-    ' finished titles, unfinished titles, then likes and watchlist, oldest
-    ' first within each. pending is the unsaved copy of the map at
-    ' sectionName/key (or invalid); it is trimmed in place for the caller to
-    ' save. Other maps are saved here.
-    sub MakeRoom(bytesNeeded as integer, sectionName as string, key as string, pending as dynamic, protectKey as string)
-        tiers = [
-            { sources: [{ section: SectionNotify, key: "resolved" }], finished: invalid }
-            { sources: [{ section: SectionWatch, key: "entries" }], finished: true }
-            { sources: [{ section: SectionWatch, key: "entries" }], finished: false }
-            { sources: [{ section: SectionLists, key: "liked" }, { section: SectionLists, key: "watchlist" }], finished: invalid }
-        ]
-        freed = 0
-        for each tier in tiers
-            if freed >= bytesNeeded
-                return
+    function StoreText(sectionName as string, key as string, text as dynamic) as boolean
+        section = CreateObject("roRegistrySection", sectionName)
+        if text = invalid
+            section.Delete(key)
+        else if not section.Write(key, text)
+            return false
+        end if
+        return section.Flush()
+    end function
+
+    ' The changes that save text and keep ReserveBytes free, for StoreChanges:
+    ' history maps with records dropped, then the value itself. Records go
+    ' least useful first: notifications, finished titles, unfinished titles,
+    ' then likes and watchlist, oldest first within each. extraBytes more is
+    ' dropped from notifications and finished titles only. If the value cannot
+    ' fit whatever is dropped, nothing is.
+    function PlanSave(sectionName as string, key as string, text as dynamic, protectKey as string, extraBytes as integer) as object
+        target = { section: sectionName, key: key, text: text }
+        needed = 0
+        growth = TextLength(text) - TextLength(ReadText(sectionName, key))
+        if growth > 0
+            shortfall = ReserveBytes + growth - CreateObject("roRegistry").GetSpaceAvailable()
+            if shortfall > 0
+                needed = shortfall
             end if
+        end if
+        if needed + extraBytes = 0
+            return [target]
+        end if
+
+        notices = { section: SectionNotify, key: "resolved" }
+        watch = { section: SectionWatch, key: "entries" }
+        liked = { section: SectionLists, key: "liked" }
+        watchlist = { section: SectionLists, key: "watchlist" }
+        maps = [notices, watch, liked, watchlist]
+        for each map in maps
+            map.isTarget = map.section = sectionName and map.key = key
+            map.changed = false
+            if map.isTarget
+                map.data = ParseJson(text)
+                map.keep = protectKey
+            else
+                map.data = ReadMap(map.section, map.key)
+                map.keep = ""
+            end if
+        end for
+
+        freed = 0
+        tiers = [
+            { maps: [notices], finished: invalid, goal: needed + extraBytes }
+            { maps: [watch], finished: true, goal: needed + extraBytes }
+            { maps: [watch], finished: false, goal: needed }
+            { maps: [liked, watchlist], finished: invalid, goal: needed }
+        ]
+        for each tier in tiers
             candidates = []
-            maps = []
-            for each source in tier.sources
-                isPending = pending <> invalid and source.section = sectionName and source.key = key
-                if isPending
-                    stored = pending
-                    keep = protectKey
-                else
-                    stored = ReadMap(source.section, source.key)
-                    keep = ""
-                end if
-                for each candidate in OldestFirst(stored, tier.finished, keep)
-                    candidate.source = maps.Count()
+            for each map in tier.maps
+                for each candidate in OldestFirst(map.data, tier.finished, map.keep)
+                    candidate.map = map
                     candidates.Push(candidate)
                 end for
-                maps.Push({ section: source.section, key: source.key, data: stored, isPending: isPending, changed: false })
             end for
             candidates.SortBy("age")
             for each candidate in candidates
-                if freed >= bytesNeeded
+                if freed >= tier.goal
                     exit for
                 end if
-                target = maps[candidate.source]
-                freed = freed + Len(candidate.key) + Len(FormatJson(target.data[candidate.key])) + 4
-                target.data.Delete(candidate.key)
-                target.changed = true
-            end for
-            for each target in maps
-                if target.changed and not target.isPending
-                    StoreText(target.section, target.key, FormatJson(target.data))
-                end if
+                map = candidate.map
+                freed = freed + Len(candidate.key) + Len(FormatJson(map.data[candidate.key])) + 4
+                map.data.Delete(candidate.key)
+                map.changed = true
             end for
         end for
-    end sub
+        if freed < needed - ReserveBytes
+            return [target]
+        end if
+
+        changes = []
+        for each map in maps
+            if map.changed and map.isTarget
+                target.text = FormatJson(map.data)
+            else if map.changed
+                changes.Push({ section: map.section, key: map.key, text: FormatJson(map.data) })
+            end if
+        end for
+        changes.Push(target)
+        return changes
+    end function
+
+    function TextLength(text as dynamic) as integer
+        if text = invalid
+            return 0
+        end if
+        return Len(text)
+    end function
 
     sub DeleteKey(sectionName as string, key as string)
-        section = CreateObject("roRegistrySection", sectionName)
-        section.Delete(key)
-        if section.Flush()
-            return
-        end if
-        MakeRoom(RetryBytes, sectionName, key, invalid, "")
-        if not section.Flush()
-            print "Registry: could not delete "; sectionName; "/"; key
-        end if
+        SaveText(sectionName, key, invalid)
     end sub
 
     function ReadMap(sectionName as string, key as string) as object
@@ -233,7 +262,11 @@ namespace Swarm.Registry
     end function
 
     sub SaveAuthToken(token as string)
-        WriteText(SectionAuth, "token", token, invalid, "")
+        if Len(token) > MaxTokenBytes
+            LogNotSaved(SectionAuth, "token")
+            return
+        end if
+        SaveText(SectionAuth, "token", token)
     end sub
 
     sub ClearAuthToken()
@@ -248,8 +281,19 @@ namespace Swarm.Registry
     end function
 
     sub SaveConnection(connection as object)
-        WriteJson(SectionConn, "connection", connection)
+        text = FormatJson(connection)
+        if Len(text) > MaxConnectionBytes
+            LogNotSaved(SectionConn, "connection")
+            return
+        end if
+        SaveText(SectionConn, "connection", text)
     end sub
+
+    ' Pairing checks this first, so that a new connection is never saved
+    ' beside the token of the server before it.
+    function PairingFits(httpCaPem as string, token as string) as boolean
+        return Len(FormatJson(httpCaPem)) <= MaxCertificateBytes and Len(token) <= MaxTokenBytes
+    end function
 
     sub ClearConnection()
         DeleteKey(SectionConn, "connection")

@@ -2432,71 +2432,77 @@ class SwarmViewModel(
 
     /** Rebuilds derived shelves around a new catalog while preserving the
      * viewer's current screen, selected artist/show/season, and playback. */
-    private fun replaceEmbeddedCatalog(state: UiState, catalog: UiState.Catalog): UiState = when (state) {
-        is UiState.Catalog -> catalog
-        is UiState.ArtistShelf -> state.copy(
-            catalog = catalog,
-            // The same titles group the same way: only the rest of the catalog changed.
-            artists = if (state.catalog.entries === catalog.entries) state.artists
-            else if (state.scopedToGenre) artistsForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.groupTracksByArtistAlbum(catalog.entries),
-        )
-        is UiState.MovieShelf -> state.copy(
-            catalog = catalog,
-            // The same titles group the same way: only the rest of the catalog changed.
-            movies = if (state.catalog.entries === catalog.entries) state.movies
-            else if (state.scopedToGenre) moviesForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.movies(catalog.entries),
-        )
-        is UiState.ShowShelf -> state.copy(
-            catalog = catalog,
-            // The same titles group the same way: only the rest of the catalog changed.
-            shows = if (state.catalog.entries === catalog.entries) state.shows
-            else if (state.scopedToGenre) showsForBrowseAll(catalog.entries, state.title)
-            else CatalogGrouping.browsableShows(catalog.entries),
-        )
-        is UiState.ArtistAlbums -> {
-            val artists = state.genreScope?.let { artistsForBrowseAll(catalog.entries, it) }
-                ?: CatalogGrouping.groupTracksByArtistAlbum(catalog.entries)
-            state.copy(
-                previous = replaceEmbeddedCatalog(state.previous, catalog),
+    private fun replaceEmbeddedCatalog(state: UiState, catalog: UiState.Catalog): UiState {
+        // The same titles group the same way. A server's status can change on
+        // the main thread, so that alone must never regroup the library.
+        val sameTitles = (state.embeddedCatalog() ?: state.browsePreviewCatalog())?.entries === catalog.entries
+        return when (state) {
+            is UiState.Catalog -> catalog
+            is UiState.ArtistShelf -> state.copy(
                 catalog = catalog,
-                artists = artists,
-                artist = artists.find { it.artist == state.artist.artist } ?: state.artist,
+                artists = if (sameTitles) state.artists
+                else if (state.scopedToGenre) artistsForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.groupTracksByArtistAlbum(catalog.entries),
             )
-        }
-        is UiState.ShowSeasons -> {
-            // Unscoped fallback (no genre) routes through CatalogGrouping.browsableShows,
-            // the previewSeasons-filtered composition of
-            // CatalogGrouping.groupEpisodesByShowSeason(catalog.entries).
-            val shows = state.genreScope?.let { showsForBrowseAll(catalog.entries, it) }
-                ?: CatalogGrouping.browsableShows(catalog.entries)
-            val show = shows.find { it.show == state.show.show } ?: state.show
-            state.copy(
-                previous = replaceEmbeddedCatalog(state.previous, catalog),
+            is UiState.MovieShelf -> state.copy(
                 catalog = catalog,
-                shows = shows,
-                show = show,
-                selectedSeason = state.selectedSeason?.let { selected ->
-                    show.seasons.find { it.season == selected.season } ?: selected
-                },
+                movies = if (sameTitles) state.movies
+                else if (state.scopedToGenre) moviesForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.movies(catalog.entries),
             )
-        }
-        is UiState.MovieDetail -> {
-            val entry = catalog.entries.find { it.fingerprint == state.entry.fingerprint } ?: state.entry
-            state.copy(
+            is UiState.ShowShelf -> state.copy(
+                catalog = catalog,
+                shows = if (sameTitles) state.shows
+                else if (state.scopedToGenre) showsForBrowseAll(catalog.entries, state.title)
+                else CatalogGrouping.browsableShows(catalog.entries),
+            )
+            is UiState.ArtistAlbums -> {
+                val artists = if (sameTitles) state.artists
+                else state.genreScope?.let { artistsForBrowseAll(catalog.entries, it) }
+                    ?: CatalogGrouping.groupTracksByArtistAlbum(catalog.entries)
+                state.copy(
+                    previous = replaceEmbeddedCatalog(state.previous, catalog),
+                    catalog = catalog,
+                    artists = artists,
+                    artist = if (sameTitles) state.artist
+                    else artists.find { it.artist == state.artist.artist } ?: state.artist,
+                )
+            }
+            is UiState.ShowSeasons -> {
+                // Unscoped fallback (no genre) routes through CatalogGrouping.browsableShows,
+                // the previewSeasons-filtered composition of
+                // CatalogGrouping.groupEpisodesByShowSeason(catalog.entries).
+                val shows = if (sameTitles) state.shows
+                else state.genreScope?.let { showsForBrowseAll(catalog.entries, it) }
+                    ?: CatalogGrouping.browsableShows(catalog.entries)
+                val show = if (sameTitles) state.show else shows.find { it.show == state.show.show } ?: state.show
+                state.copy(
+                    previous = replaceEmbeddedCatalog(state.previous, catalog),
+                    catalog = catalog,
+                    shows = shows,
+                    show = show,
+                    selectedSeason = if (sameTitles) state.selectedSeason else state.selectedSeason?.let { selected ->
+                        show.seasons.find { it.season == selected.season } ?: selected
+                    },
+                )
+            }
+            is UiState.MovieDetail -> {
+                val entry = if (sameTitles) state.entry
+                else catalog.entries.find { it.fingerprint == state.entry.fingerprint } ?: state.entry
+                state.copy(
+                    previous = replaceEmbeddedCatalog(state.previous, catalog),
+                    entry = entry,
+                    extras = if (sameTitles) state.extras else CatalogGrouping.movieExtras(entry, catalog.entries),
+                )
+            }
+            is UiState.Buzz -> state.copy(catalog = catalog)
+            is UiState.PreparingPlayback -> state.copy(
                 previous = replaceEmbeddedCatalog(state.previous, catalog),
-                entry = entry,
-                extras = CatalogGrouping.movieExtras(entry, catalog.entries),
+                prepared = state.prepared?.let { replaceEmbeddedCatalog(it, catalog) as? UiState.Player },
             )
+            is UiState.Player -> state.copy(previous = replaceEmbeddedCatalog(state.previous, catalog))
+            else -> state
         }
-        is UiState.Buzz -> state.copy(catalog = catalog)
-        is UiState.PreparingPlayback -> state.copy(
-            previous = replaceEmbeddedCatalog(state.previous, catalog),
-            prepared = state.prepared?.let { replaceEmbeddedCatalog(it, catalog) as? UiState.Player },
-        )
-        is UiState.Player -> state.copy(previous = replaceEmbeddedCatalog(state.previous, catalog))
-        else -> state
     }
 
     /** [entry]'s artwork from a server that has it and can be reached, if any. */
@@ -3527,8 +3533,13 @@ class SwarmViewModel(
             // doesn't reappear on Back after a *successful* play; nothing
             // to clear on the other, richer previousScreen types.
             // Live data may have arrived since this was picked.
-            val origin = openCatalogState()?.takeIf { it !== catalog }
-                ?.let { replaceEmbeddedCatalog(previousScreen, it) } ?: previousScreen
+            var origin = previousScreen
+            var library = catalog
+            while (true) {
+                val latest = openCatalogState()?.takeIf { it !== library } ?: break
+                origin = withContext(Dispatchers.Default) { replaceEmbeddedCatalog(previousScreen, latest) }
+                library = latest
+            }
             val cleanedPrevious = if (origin is UiState.Catalog) origin.copy(playbackError = null) else origin
             // Remember the track's album so Back from the music player
             // returns focus to its track list (#160).

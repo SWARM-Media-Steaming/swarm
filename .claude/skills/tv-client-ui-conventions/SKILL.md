@@ -590,8 +590,12 @@ holds the focused item where it is when the contents change.
 - The last page stays up while the next is prepared. A page made under other Kid
   Mode rules is dropped: keep `UiState.Catalog.restriction` set wherever
   `entries` are filtered.
+- Coming back to the library, that last page can be out of date (the title just
+  watched has moved or gone). Rows and grids take an `InitialFocus`: they may
+  scroll at once, but take focus only when the page has caught up.
 - One `BrowsePreviewCoordinator` lasts as long as its screen. Read its state and
   `preview` only in the focused card, and pass the preview down as `() -> BrowsePreview?`.
   Reading either at screen level redraws every card on each remote press.
 - `publishCatalogUpdate` filters and regroups on `Dispatchers.Default`, newest
-  catalog wins. Don't group the whole library on the main thread.
+  catalog wins. Don't group the whole library on the main thread. A
+  change that keeps the same titles (a server's status) reuses the groups.

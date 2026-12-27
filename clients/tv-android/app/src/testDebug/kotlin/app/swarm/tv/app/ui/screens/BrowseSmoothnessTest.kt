@@ -8,6 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.test.core.app.ApplicationProvider
@@ -18,6 +21,7 @@ import app.swarm.tv.app.ui.artworkRequestCacheKey
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.peer.CatalogEntry
 import app.swarm.tv.core.peer.MediaKind
+import app.swarm.tv.core.watch.WatchState
 import coil.intercept.Interceptor
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -111,6 +115,67 @@ class BrowseSmoothnessTest {
         assertEquals(listOf(0, 0), listOf(cards("blocked"), cards("allowed")))
         prepare()
         assertEquals(listOf(0, 1), listOf(cards("blocked"), cards("allowed")))
+    }
+
+    @Test
+    fun `coming back to the library focuses the title that belongs first now, or the one left from`() {
+        fun progress(updatedAt: Long, watched: Boolean = false) = WatchState(10.0, 100.0, watched, updatedAt)
+        fun continuing(key: String) = UatTestTags.CARD_QUICK_ACCESS_PREFIX + "continue-movie-" + key
+        fun card(key: String) = UatTestTags.CARD_MOVIE_PREFIX + key
+        class Case(
+            val label: String, val before: Map<String, WatchState>, val after: Map<String, WatchState>,
+            val focus: String, val leftFrom: String? = null,
+        )
+        val cases = listOf(
+            Case("moved to the front", mapOf("a" to progress(1), "b" to progress(2)),
+                mapOf("a" to progress(3), "b" to progress(2)), continuing("a")),
+            Case("finished, so its row is gone", mapOf("a" to progress(1)),
+                mapOf("a" to progress(3, watched = true)), card("a")),
+            Case("started, so its row is new", emptyMap(), mapOf("c" to progress(3)), continuing("c")),
+            Case("left from a card further down", emptyMap(), mapOf("c" to progress(3)), card("c"), leftFrom = "c"),
+        )
+        val scheduler = TestCoroutineScheduler()
+        val pages = cases.map { CatalogPageCache(StandardTestDispatcher(scheduler)) }
+        var current by mutableStateOf(0)
+        var onScreen by mutableStateOf(false)
+        var watched by mutableStateOf(emptyMap<String, WatchState>())
+        compose.setContent {
+            if (onScreen) key(current) {
+                CatalogScreen(
+                    entries = listOf(movie("a"), movie("b"), movie("c")), loading = false, unreachable = emptyList(),
+                    playbackError = null, artworkUrl = { null }, artistPhotoUrl = { null }, onOpenMovie = {},
+                    onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
+                    onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {},
+                    onBack = {}, initialFocusMovieKey = cases[current].leftFrom, watchStates = watched,
+                    watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
+                    preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+                    pages = pages[current],
+                )
+            }
+        }
+        fun visit(index: Int, states: Map<String, WatchState>) {
+            compose.runOnUiThread {
+                current = index
+                watched = states
+                onScreen = true
+            }
+            repeat(4) {
+                compose.waitForIdle()
+                scheduler.advanceUntilIdle()
+            }
+            compose.waitForIdle()
+        }
+        cases.forEachIndexed { index, case ->
+            visit(index, case.before)
+            compose.runOnUiThread { onScreen = false }
+            compose.waitForIdle()
+            visit(index, case.after)
+            val focused = compose.onAllNodes(isFocused()).fetchSemanticsNodes()
+                .map { it.config.getOrNull(SemanticsProperties.TestTag) }
+            assertEquals(case.label, listOf(case.focus), focused)
+            compose.runOnUiThread { onScreen = false }
+            compose.waitForIdle()
+        }
     }
 
     @Test

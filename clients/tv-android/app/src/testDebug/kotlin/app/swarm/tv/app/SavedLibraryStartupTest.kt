@@ -40,6 +40,7 @@ import app.swarm.tv.app.ui.screens.CatalogPageCache
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
+import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.catalog.CatalogSession
 import app.swarm.tv.core.peer.ByteRange
 import app.swarm.tv.core.peer.CatalogEntry
@@ -243,9 +244,9 @@ class SavedLibraryStartupTest {
         AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", library))
     }
 
-    private fun saveHomeNetworkSession() = io {
+    private fun saveHomeNetworkSession(library: List<CatalogEntry> = saved) = io {
         AndroidLanConnectionStore(application).save(lanServer, "TV")
-        AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved))
+        AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", library))
     }
 
     private val discovery = LanDiscoveryManager(application)
@@ -583,6 +584,37 @@ class SavedLibraryStartupTest {
 
         serverUp = true
         await("the notice stayed after the server came back") { viewModel.library()?.unreachable?.isEmpty() == true }
+    }
+
+    @Test
+    fun `a server coming back leaves the groups of an open show or artist as they were`() {
+        val episode = CatalogEntry("e", "fp-e", MediaKind.EPISODE, "Pilot", size = 1, showTitle = "Show", season = 1, episode = 1)
+        val track = song("s", "Song").copy(artist = "Artist", album = "Album", trackNumber = 1)
+        val library = listOf(episode, track)
+        // Regrouping, which is too slow for the main thread, would make new lists.
+        class Page(val label: String, val open: (SwarmViewModel) -> Unit, val groups: (UiState) -> List<Any>?)
+        listOf(
+            Page("a show", {
+                it.openShowSeasons(CatalogGrouping.browsableShows(it.library()!!.entries).single())
+            }) { (it as? UiState.ShowSeasons)?.shows },
+            Page("an artist", {
+                it.openArtistAlbums(CatalogGrouping.groupTracksByArtistAlbum(it.library()!!.entries).single())
+            }) { (it as? UiState.ArtistAlbums)?.artists },
+        ).forEach { page ->
+            saveHomeNetworkSession(library)
+            live = CatalogManifest("v1", library)
+            serverUp = false
+            serverGate.countDown()
+            val viewModel = viewModel()
+            await("${page.label}: the server was never reported") { viewModel.library()?.unreachable?.isNotEmpty() == true }
+            page.open(viewModel)
+            val before = page.groups(viewModel.state.value)
+
+            serverUp = true
+            await("${page.label}: the server never came back") { viewModel.unreachableServerFingerprints.value.isEmpty() }
+            assertTrue(page.label, before != null && before === page.groups(viewModel.state.value))
+            finish(viewModel)
+        }
     }
 
     @Test

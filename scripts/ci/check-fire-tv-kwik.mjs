@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks that the optimized Fire TV APK still holds what SWARM changes inside
+// Checks that an optimized Android APK (Fire TV, or phone and tablet) still holds what SWARM changes inside
 // kwik by reflection (core/.../transport/KwikFlowControl.kt and
 // configureKwikStreamReadTimeout in PeerQuicClient.kt). Both carry on silently
 // when a lookup fails, so an R8 rule that no longer covers kwik would only show
@@ -144,7 +144,7 @@ if (status !== 0) {
   process.exit(1);
 }
 if (missing.length) {
-  console.error("SWARM's kwik settings may not apply in this APK. Check app/proguard-rules.pro and the lookups:");
+  console.error("SWARM's kwik settings may not apply in this APK. Check clients/tv-android/proguard-shared.pro and the lookups:");
   for (const problem of missing) console.error(`  ${problem}`);
   process.exit(1);
 }

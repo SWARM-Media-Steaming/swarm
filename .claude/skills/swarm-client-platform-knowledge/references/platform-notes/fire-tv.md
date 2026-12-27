@@ -86,7 +86,7 @@ duplicate.
 kwik (the pure-JVM QUIC stack) has no public hook for these, so
 `core/.../transport/PeerQuicClient.kt` and `KwikFlowControl.kt` patch them via reflection
 (each step is non-fatal; unsupported kwik versions just keep stock behavior). R8 optimizes
-`release` and `uat`, so `scripts/ci/check-fire-tv-kwik.mjs` fails CI and the release if the APK
+`release` and `uat` (and the phone app's `release`), so `scripts/ci/check-fire-tv-kwik.mjs` fails CI and the release if an APK
 loses a member these reach, or if the shipped lookups differ from its list; add new reflection
 targets to it:
 

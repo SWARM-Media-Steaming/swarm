@@ -36,27 +36,31 @@ enum class ConnectionFailure {
     DEVICE_OFFLINE,
     SERVICE_DOWN,
     SERVER_OFF,
+    /** The service has the server connected, but nothing came back from it. */
+    NO_ANSWER,
     NETWORK_BLOCKED,
     NOT_APPROVED,
 }
 
 /**
  * The first cause that explains the failure, ordered so the advice is right:
- * a phone with no network knows nothing about the server, and a server that
- * never answers an offer (which goes over the service, not UDP) is off
- * whatever the network does to UDP.
+ * a phone with no network knows nothing about the server, and an offer that is
+ * never answered (it goes over the service, not UDP) says nothing about what
+ * the network does to UDP. A server is only called offline when the service
+ * says so, or when there is no service view of it and it stays silent.
  */
 fun classifyConnectionFailure(evidence: ConnectionEvidence): ConnectionFailure {
     val attempt = evidence.attempt
+    val silent = if (evidence.serverOnline == true) ConnectionFailure.NO_ANSWER else ConnectionFailure.SERVER_OFF
     return when {
         !evidence.online || attempt.deviceOffline -> ConnectionFailure.DEVICE_OFFLINE
         evidence.removed || attempt.refusedByServer || attempt.refusedByService -> ConnectionFailure.NOT_APPROVED
         evidence.serviceReachable == false -> ConnectionFailure.SERVICE_DOWN
         evidence.serverOnline == false || attempt.listedOffline -> ConnectionFailure.SERVER_OFF
-        attempt.offerAnswered == false -> ConnectionFailure.SERVER_OFF
+        attempt.offerAnswered == false -> silent
         attempt.reflectorAnswered == false || attempt.offerAnswered == true -> ConnectionFailure.NETWORK_BLOCKED
         attempt.signalingAvailable == false && evidence.serviceReachable == true -> ConnectionFailure.SERVICE_DOWN
-        else -> ConnectionFailure.SERVER_OFF
+        else -> silent
     }
 }
 
@@ -65,6 +69,7 @@ fun connectionFailureMessage(failure: ConnectionFailure, serverName: String): St
     ConnectionFailure.SERVICE_DOWN -> "Can't reach the SWARM service. Servers on your home network still work."
     ConnectionFailure.SERVER_OFF ->
         "\"$serverName\" is offline. Check that the computer is on and SWARM Server is running."
+    ConnectionFailure.NO_ANSWER -> "\"$serverName\" is online but didn't answer. Try again."
     ConnectionFailure.NETWORK_BLOCKED ->
         "This network is blocking the connection to \"$serverName\". Try Wi-Fi, or turn on automatic " +
             "router setup in SWARM Server on your computer."

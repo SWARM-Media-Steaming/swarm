@@ -7015,6 +7015,43 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "python3",
+        "-c",
+        "import os, shutil, subprocess as s, sys, time\nif os.environ.get('SWARM_TEST_DATABASE_URL') or not shutil.which('docker'):\n    sys.exit(s.call(sys.argv[1:]))\ndocker = lambda *a: s.check_output(['docker', *a], text=True, timeout=300).strip()\nc = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres', '-p', '127.0.0.1::5432', 'postgres:16-alpine')\ntry:\n    end = time.monotonic() + 60\n    while s.call(['docker', 'exec', c, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'], stdout=s.DEVNULL):\n        if time.monotonic() > end:\n            sys.exit('the throwaway Postgres did not become ready')\n        time.sleep(0.2)\n    port = docker('port', c, '5432/tcp').splitlines()[0].rsplit(':', 1)[1]\n    url = 'postgres://postgres:postgres@127.0.0.1:%s/postgres' % port\n    sys.exit(s.call(sys.argv[1:], env=dict(os.environ, SWARM_TEST_DATABASE_URL=url)))\nfinally:\n    docker('rm', '-f', c)\n",
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "tests/adversarial/security/issue_861_account_linking/Cargo.toml",
+        "--test",
+        "in_flight_password_change"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-861-in-flight-password-change",
+      "name": "Security: issue #861 a password change already in flight cannot undo the removal of an unconfirmed account's password",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "cargo",
+          "python3"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_861_account_linking/Cargo.toml",
+          "tests/adversarial/security/issue_861_account_linking/Cargo.lock",
+          "tests/adversarial/security/issue_861_account_linking/tests/in_flight_password_change.rs",
+          "apps/stun-server/tests/support/fake_provider.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

@@ -55,9 +55,24 @@ const member = ([owner, name, type, access = "PRIVATE"]) =>
   `      type          : '${type}'\n      access        : 0x0002 (${access})\n`;
 const get = ([owner, name, type]) =>
   `4ea760: 5320 0000 |0000: iget-wide v0, v2, L${owner};.${name}:${type} // field@0000\n`;
-const dex = ({ declared = fields, read = fields, called = methods } = {}) =>
-  [...declared.map(member), ...called.map(member), ...read.map(get)].join("");
-const [timeout, ...others] = fields;
+// SWARM's own code, asking for each member by name. The class is only spelled out
+// for the read timeout; the rest go through a helper with an object's class.
+const lookup = ([owner, name, type]) =>
+  "406174:            |[406174] app.swarm.tv.core.transport.PeerQuicClientKt.lookUp:()V\n" +
+  (name === "waitForNextFrameTimeout"
+    ? `4078cc: 1a00 ddad |0008: const-string v0, "${owner.replaceAll("/", ".")}" // string@addd\n` +
+      "4078d0: 7110 f484 |000a: invoke-static {v0}, Ljava/lang/Class;.forName:(Ljava/lang/String;)Ljava/lang/Class; // method@84f4\n"
+    : "4061a2: 6e10 b285 |000a: invoke-virtual {v7}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@85b2\n") +
+  "4078d6: 0c00      |000d: move-result-object v0\n" +
+  `4078d8: 1a02 6ab4 |000e: const-string v2, "${name}" // string@b46a\n` +
+  (type.startsWith("(")
+    ? "4061dc: 7130 e076 |0010: invoke-static {v0, v2, v4}, Lapp/swarm/tv/core/transport/KwikFlowControlKt;.findMethod:"
+    : "4078dc: 6e20 fd84 |0010: invoke-virtual {v0, v2}, Ljava/lang/Class;.getDeclaredField:") +
+  "(Ljava/lang/String;) // method@84fd\n";
+const dex = ({ declared = fields, read = fields, called = methods, lookedUp = [...fields, ...methods] } = {}) =>
+  [...declared.map(member), ...called.map(member), ...read.map(get), ...lookedUp.map(lookup)].join("");
+const [timeout, connectionWindow, ...rest] = fields;
+const others = [connectionWindow, ...rest];
 
 test("a release APK is accepted, and one that is broken or could be flagged is refused", () => {
   const sdk = mkdtempSync(join(tmpdir(), "fire-tv-apk-"));
@@ -90,6 +105,19 @@ test("a release APK is accepted, and one that is broken or could be flagged is r
       ["kwik field no longer read", {}, /waitForNextFrameTimeout:J is never read/, { dump: { read: others } }],
       ["kwik method removed", {}, /updateConnectionFlowControl/, {
         dump: { called: methods.filter(([, name]) => name !== "updateConnectionFlowControl") },
+      }],
+      // kwik is intact in these, but SWARM asks it for the wrong thing.
+      ["read timeout looked up by another name", {}, /waitForNextFrameTimeout is never looked up/, {
+        dump: { lookedUp: [connectionWindow, ...others, ...methods] },
+      }],
+      ["read timeout looked up on another class", {}, /waitForNextFrameTimeout is never looked up/, {
+        dump: { lookedUp: [[quicStream, ...timeout.slice(1)], ...others, ...methods] },
+      }],
+      ["connection window looked up by another name", {}, /connectionProperties is never looked up/, {
+        dump: { lookedUp: [timeout, timeout, ...rest, ...methods] },
+      }],
+      ["lookup this check does not list", {}, /newKwikField is looked up but not listed/, {
+        dump: { lookedUp: [...fields, [stream, "newKwikField", "J"], ...methods] },
       }],
     ];
     const dump = join(sdk, "dex.txt");

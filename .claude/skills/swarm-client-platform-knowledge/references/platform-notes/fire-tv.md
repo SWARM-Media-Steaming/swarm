@@ -87,7 +87,8 @@ kwik (the pure-JVM QUIC stack) has no public hook for these, so
 `core/.../transport/PeerQuicClient.kt` and `KwikFlowControl.kt` patch them via reflection
 (each step is non-fatal; unsupported kwik versions just keep stock behavior). R8 optimizes
 `release` and `uat`, so `scripts/ci/check-fire-tv-kwik.mjs` fails CI and the release if the APK
-loses a member these reach; add new reflection targets to it:
+loses a member these reach, or if the shipped lookups differ from its list; add new reflection
+targets to it:
 
 - **Read timeout:** kwik waits `Long.MAX_VALUE` for the next stream frame; the client
   sets `waitForNextFrameTimeout` to `STREAM_READ_TIMEOUT_MS`.

@@ -1,10 +1,10 @@
 ' On-device persistence. roRegistrySection is Roku's only durable store
-' (~32KB per section, flat string keys) -- there is no relational/SQLite
-' equivalent, so state is split into small independent sections by concern
-' rather than one big blob, and anything unbounded on the Fire TV client
-' (watch state, likes, watchlist, resolved-notification tombstones) is
-' explicitly LRU-capped here. This is a real, intentional platform
-' deviation -- see feature-inventory.md and platform-notes/roku.md.
+' (flat string keys, no database), so state is split into small sections by
+' concern. Roku allows about 32KB, compressed, for the WHOLE app, not for
+' each section. The entry caps below are upper bounds only: full lists do not
+' fit, so every save keeps some space free, checks that it worked, and drops
+' the least useful history first. The pairing, token and settings are never
+' removed. See feature-inventory.md and platform-notes/roku.md.
 namespace Swarm.Registry
     const SectionAuth = "swarm_auth"
     const SectionConn = "swarm_conn"
@@ -17,6 +17,17 @@ namespace Swarm.Registry
     const MaxLikedEntries = 500
     const MaxWatchlistEntries = 300
     const MaxNotifications = 100
+    ' Kept free so that the pairing, token and settings can always be saved.
+    const ReserveBytes = 4096
+    ' Extra notifications and finished titles dropped before a failed save is
+    ' tried again.
+    const RetryBytes = 4096
+    ' Largest values taken from a server. Real ones are far smaller. Without
+    ' a limit, a hostile server could push out the history with one value.
+    const MaxRecordBytes = 2048
+    const MaxConnectionBytes = 4096
+    const MaxCertificateBytes = 3072
+    const MaxTokenBytes = 1024
 
     ' ---- generic helpers ----
 
@@ -32,16 +43,174 @@ namespace Swarm.Registry
         return ParseJson(raw)
     end function
 
-    sub WriteJson(sectionName as string, key as string, data as dynamic)
-        section = CreateObject("roRegistrySection", sectionName)
-        section.Write(key, FormatJson(data))
-        section.Flush()
+    ' protectKey is the record being saved, which is never dropped for room.
+    sub WriteJson(sectionName as string, key as string, data as dynamic, protectKey = "" as string)
+        if protectKey <> "" and data.DoesExist(protectKey)
+            if StoredLength(protectKey, data[protectKey]) > MaxRecordBytes
+                LogNotSaved(sectionName, key)
+                return
+            end if
+        end if
+        SaveText(sectionName, key, FormatJson(data), protectKey)
     end sub
 
-    sub DeleteKey(sectionName as string, key as string)
+    ' text = invalid deletes the key.
+    sub SaveText(sectionName as string, key as string, text as dynamic, protectKey = "" as string)
+        if StoreChanges(PlanSave(sectionName, key, text, protectKey, 0))
+            return
+        end if
+        if not StoreChanges(PlanSave(sectionName, key, text, protectKey, RetryBytes))
+            LogNotSaved(sectionName, key)
+        end if
+    end sub
+
+    ' Names only: values can hold the token or pairing details.
+    sub LogNotSaved(sectionName as string, key as string)
+        print "Registry: could not save "; sectionName; "/"; key
+    end sub
+
+    function ReadText(sectionName as string, key as string) as dynamic
         section = CreateObject("roRegistrySection", sectionName)
-        section.Delete(key)
-        section.Flush()
+        if not section.Exists(key)
+            return invalid
+        end if
+        return section.Read(key)
+    end function
+
+    ' Writes and flushes each { section, key, text } in turn. If one fails,
+    ' the earlier values are all put back, so nothing is dropped for a save
+    ' that did not work. A deleted value (text = invalid) stays deleted.
+    function StoreChanges(changes as object) as boolean
+        for i = 0 to changes.Count() - 1
+            change = changes[i]
+            change.previous = ReadText(change.section, change.key)
+            if not StoreText(change.section, change.key, change.text)
+                ' Newest first: the value that did not fit goes before the
+                ' history that was dropped for it comes back.
+                for j = i to 0 step -1
+                    if changes[j].text <> invalid
+                        StoreText(changes[j].section, changes[j].key, changes[j].previous)
+                    end if
+                end for
+                return false
+            end if
+        end for
+        return true
+    end function
+
+    function StoreText(sectionName as string, key as string, text as dynamic) as boolean
+        section = CreateObject("roRegistrySection", sectionName)
+        if text = invalid
+            section.Delete(key)
+        else if not section.Write(key, text)
+            return false
+        end if
+        return section.Flush()
+    end function
+
+    ' The changes that save text and keep ReserveBytes free, for StoreChanges:
+    ' history maps with records dropped, then the value itself. Records go
+    ' least useful first: notifications, finished titles, unfinished titles,
+    ' then likes and watchlist, oldest first within each. extraBytes more is
+    ' dropped from notifications and finished titles only. If the value cannot
+    ' fit whatever is dropped, nothing is.
+    function PlanSave(sectionName as string, key as string, text as dynamic, protectKey as string, extraBytes as integer) as object
+        target = { section: sectionName, key: key, text: text }
+        needed = SpaceShortfall(TextLength(text) - TextLength(ReadText(sectionName, key)))
+        if needed + extraBytes = 0
+            return [target]
+        end if
+
+        notices = { section: SectionNotify, key: "resolved" }
+        watch = { section: SectionWatch, key: "entries" }
+        liked = { section: SectionLists, key: "liked" }
+        watchlist = { section: SectionLists, key: "watchlist" }
+        maps = [notices, watch, liked, watchlist]
+        for each map in maps
+            map.isTarget = map.section = sectionName and map.key = key
+            map.changed = false
+            if map.isTarget
+                map.data = ParseJson(text)
+                map.keep = protectKey
+            else
+                map.data = ReadMap(map.section, map.key)
+                map.keep = ""
+            end if
+        end for
+
+        freed = 0
+        tiers = [
+            { maps: [notices], finished: invalid, goal: needed + extraBytes }
+            { maps: [watch], finished: true, goal: needed + extraBytes }
+            { maps: [watch], finished: false, goal: needed }
+            { maps: [liked, watchlist], finished: invalid, goal: needed }
+        ]
+        for each tier in tiers
+            candidates = []
+            for each map in tier.maps
+                for each candidate in OldestFirst(map.data, tier.finished, map.keep)
+                    candidate.map = map
+                    candidates.Push(candidate)
+                end for
+            end for
+            candidates.SortBy("age")
+            for each candidate in candidates
+                if freed >= tier.goal
+                    exit for
+                end if
+                map = candidate.map
+                ' Plus the colon and comma around it.
+                freed = freed + StoredLength(candidate.key, map.data[candidate.key]) + 2
+                map.data.Delete(candidate.key)
+                map.changed = true
+            end for
+        end for
+        if freed < needed - ReserveBytes
+            return [target]
+        end if
+
+        changes = []
+        for each map in maps
+            if map.changed and map.isTarget
+                target.text = FormatJson(map.data)
+            else if map.changed
+                changes.Push({ section: map.section, key: map.key, text: FormatJson(map.data) })
+            end if
+        end for
+        changes.Push(target)
+        return changes
+    end function
+
+    ' Bytes to free so that growth more fits beside ReserveBytes. If the free
+    ' space cannot be read, the save still goes ahead: SaveText makes room if
+    ' it fails.
+    function SpaceShortfall(growth as integer) as integer
+        registry = CreateObject("roRegistry")
+        if growth <= 0 or registry = invalid
+            return 0
+        end if
+        shortfall = ReserveBytes + growth - registry.GetSpaceAvailable()
+        if shortfall < 0
+            return 0
+        end if
+        return shortfall
+    end function
+
+    ' Size of one record in a saved map. FormatJson can write one character of
+    ' a key or value as six ("\u00e9"), so both are measured as stored.
+    function StoredLength(key as string, record as object) as integer
+        return Len(FormatJson(key)) + Len(FormatJson(record))
+    end function
+
+    function TextLength(text as dynamic) as integer
+        if text = invalid
+            return 0
+        end if
+        return Len(text)
+    end function
+
+    sub DeleteKey(sectionName as string, key as string)
+        SaveText(sectionName, key, invalid)
     end sub
 
     function ReadMap(sectionName as string, key as string) as object
@@ -52,20 +221,41 @@ namespace Swarm.Registry
         return parsed
     end function
 
-    ' Drops the oldest entries (by `.updatedAt`, ascending) once a map
-    ' exceeds maxEntries. Every capped map in this file stores records with
-    ' an `updatedAt` (unix seconds) field for exactly this purpose.
-    function EnforceLru(dataMap as object, maxEntries as integer) as object
-        keyList = dataMap.Keys()
-        if keyList.Count() <= maxEntries
+    ' Records as { key, updatedAt }, oldest first, without protectKey.
+    ' finished = true or false limits them to finished or other records.
+    function OldestFirst(dataMap as object, finished as dynamic, protectKey as string) as object
+        ordered = []
+        for each k in dataMap.Keys()
+            if LCase(k) <> LCase(protectKey)
+                wanted = true
+                if finished <> invalid
+                    wanted = IsFinished(dataMap[k]) = finished
+                end if
+                if wanted
+                    ordered.Push({ key: k, age: dataMap[k].updatedAt })
+                end if
+            end if
+        end for
+        ordered.SortBy("age")
+        return ordered
+    end function
+
+    function IsFinished(record as object) as boolean
+        if record.watched = invalid
+            return false
+        end if
+        return record.watched
+    end function
+
+    ' Holds a map to maxEntries, dropping finished titles first and then the
+    ' oldest (by `.updatedAt`, which every record has).
+    function EnforceLru(dataMap as object, maxEntries as integer, protectKey as string) as object
+        dropCount = dataMap.Count() - maxEntries
+        if dropCount <= 0
             return dataMap
         end if
-        ordered = []
-        for each k in keyList
-            ordered.Push({ key: k, updatedAt: dataMap[k].updatedAt })
-        end for
-        ordered.SortBy("updatedAt")
-        dropCount = ordered.Count() - maxEntries
+        ordered = OldestFirst(dataMap, true, protectKey)
+        ordered.Append(OldestFirst(dataMap, false, protectKey))
         for i = 0 to dropCount - 1
             dataMap.Delete(ordered[i].key)
         end for
@@ -87,9 +277,11 @@ namespace Swarm.Registry
     end function
 
     sub SaveAuthToken(token as string)
-        section = CreateObject("roRegistrySection", SectionAuth)
-        section.Write("token", token)
-        section.Flush()
+        if Len(token) > MaxTokenBytes
+            LogNotSaved(SectionAuth, "token")
+            return
+        end if
+        SaveText(SectionAuth, "token", token)
     end sub
 
     sub ClearAuthToken()
@@ -104,8 +296,19 @@ namespace Swarm.Registry
     end function
 
     sub SaveConnection(connection as object)
-        WriteJson(SectionConn, "connection", connection)
+        text = FormatJson(connection)
+        if Len(text) > MaxConnectionBytes
+            LogNotSaved(SectionConn, "connection")
+            return
+        end if
+        SaveText(SectionConn, "connection", text)
     end sub
+
+    ' Pairing checks this first, so that a new connection is never saved
+    ' beside the token of the server before it.
+    function PairingFits(httpCaPem as string, token as string) as boolean
+        return Len(FormatJson(httpCaPem)) <= MaxCertificateBytes and Len(token) <= MaxTokenBytes
+    end function
 
     sub ClearConnection()
         DeleteKey(SectionConn, "connection")
@@ -228,8 +431,8 @@ namespace Swarm.Registry
             record.episode = episode
         end if
         all[fingerprint] = record
-        all = EnforceLru(all, MaxWatchStateEntries)
-        WriteJson(SectionWatch, "entries", all)
+        all = EnforceLru(all, MaxWatchStateEntries, fingerprint)
+        WriteJson(SectionWatch, "entries", all, fingerprint)
     end sub
 
     ' ---- likes / watchlist ----
@@ -246,11 +449,11 @@ namespace Swarm.Registry
         all = ReadMap(SectionLists, "liked")
         if liked
             all[fingerprint] = { updatedAt: NowSeconds() }
-            all = EnforceLru(all, MaxLikedEntries)
+            all = EnforceLru(all, MaxLikedEntries, fingerprint)
         else
             all.Delete(fingerprint)
         end if
-        WriteJson(SectionLists, "liked", all)
+        WriteJson(SectionLists, "liked", all, fingerprint)
     end sub
 
     function IsWatchlisted(watchlistKey as string) as boolean
@@ -262,11 +465,11 @@ namespace Swarm.Registry
         all = ReadMap(SectionLists, "watchlist")
         if listed
             all[watchlistKey] = { updatedAt: NowSeconds() }
-            all = EnforceLru(all, MaxWatchlistEntries)
+            all = EnforceLru(all, MaxWatchlistEntries, watchlistKey)
         else
             all.Delete(watchlistKey)
         end if
-        WriteJson(SectionLists, "watchlist", all)
+        WriteJson(SectionLists, "watchlist", all, watchlistKey)
     end sub
 
     ' ---- resolved-problem notification tombstones ----
@@ -278,8 +481,8 @@ namespace Swarm.Registry
     sub MarkNotificationSeen(notificationKey as string)
         all = ReadMap(SectionNotify, "resolved")
         all[notificationKey] = { updatedAt: NowSeconds(), dismissed: false }
-        all = EnforceLru(all, MaxNotifications)
-        WriteJson(SectionNotify, "resolved", all)
+        all = EnforceLru(all, MaxNotifications, notificationKey)
+        WriteJson(SectionNotify, "resolved", all, notificationKey)
     end sub
 
     sub DismissNotification(notificationKey as string)
@@ -288,7 +491,7 @@ namespace Swarm.Registry
             all[notificationKey].dismissed = true
             all[notificationKey].updatedAt = NowSeconds()
         end if
-        WriteJson(SectionNotify, "resolved", all)
+        WriteJson(SectionNotify, "resolved", all, notificationKey)
     end sub
 
 end namespace

@@ -182,10 +182,7 @@ end sub
 // has extra code at the start of one function (of the screen unless another
 // source file is named). Without a function, as shipped.
 async function rokuTestsPass(functionName, code, file = "components/screens/BrowseScreen.bs") {
-    // Laid out as in the repository: some tests find the toolchain from there.
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-"));
-    const copy = path.join(root, "clients/tv-roku");
-    fs.mkdirSync(copy, { recursive: true });
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-"));
     // Inside a test run, node would skip the tests of a nested one.
     const { NODE_TEST_CONTEXT, ...env } = process.env;
     const node = (...args) => new Promise((resolve) => {
@@ -209,7 +206,7 @@ async function rokuTestsPass(functionName, code, file = "components/screens/Brow
         if (!/tests [1-9]/.test(output)) throw new Error(`No Roku test ran:\n${output}`);
         return ok;
     } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(copy, { recursive: true, force: true });
     }
 }
 

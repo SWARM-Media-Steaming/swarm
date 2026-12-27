@@ -5,8 +5,6 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -271,7 +269,7 @@ class SavedLibraryRecoveryTest {
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
             isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
-            preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
         )
     }
 
@@ -340,11 +338,7 @@ class SavedLibraryRecoveryTest {
         val viewModel = viewModel()
         show(viewModel)
         awaitLibrary(viewModel)
-        // The page is prepared in the background (#784), after the library is there.
-        await("the first card never took focus") {
-            compose.onAllNodes(hasTestTag(UatTestTags.CARD_MOVIE_PREFIX + "a") and isFocused())
-                .fetchSemanticsNodes().isNotEmpty()
-        }
+        repeat(10) { idle() }
         card("a").assertIsFocused()
 
         live = CatalogManifest("v2", saved + movie("z", "Zulu"))

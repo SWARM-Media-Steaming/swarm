@@ -49,6 +49,8 @@ no query language, no migrations framework. Consequences for the port:
 - If a save still fails, or could not fit whatever was dropped, all history is kept. Values
   that come from a server have a maximum length, because a hostile server could otherwise
   push out the history with one large certificate, token or title.
+- Measure a value with `FormatJson` before limiting it, keys included: Roku writes each
+  non-ASCII character as six (`\u00e9`). The test interpreter does not, so tests stand in for it.
 - Name `SortBy` fields in lowercase. The test interpreter did not sort by a mixed-case name.
 - Catalog manifest and artwork stay in `cachefs:/`, not the registry — they're
   reconstructable from the server, so OS eviction under memory pressure is an acceptable

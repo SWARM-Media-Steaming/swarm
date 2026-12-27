@@ -46,7 +46,7 @@ namespace Swarm.Registry
     ' protectKey is the record being saved, which is never dropped for room.
     sub WriteJson(sectionName as string, key as string, data as dynamic, protectKey = "" as string)
         if protectKey <> "" and data.DoesExist(protectKey)
-            if Len(protectKey) + Len(FormatJson(data[protectKey])) > MaxRecordBytes
+            if StoredLength(protectKey, data[protectKey]) > MaxRecordBytes
                 LogNotSaved(sectionName, key)
                 return
             end if
@@ -159,7 +159,8 @@ namespace Swarm.Registry
                     exit for
                 end if
                 map = candidate.map
-                freed = freed + Len(candidate.key) + Len(FormatJson(map.data[candidate.key])) + 4
+                ' Plus the colon and comma around it.
+                freed = freed + StoredLength(candidate.key, map.data[candidate.key]) + 2
                 map.data.Delete(candidate.key)
                 map.changed = true
             end for
@@ -193,6 +194,12 @@ namespace Swarm.Registry
             return 0
         end if
         return shortfall
+    end function
+
+    ' Size of one record in a saved map. FormatJson can write one character of
+    ' a key or value as six ("\u00e9"), so both are measured as stored.
+    function StoredLength(key as string, record as object) as integer
+        return Len(FormatJson(key)) + Len(FormatJson(record))
     end function
 
     function TextLength(text as dynamic) as integer

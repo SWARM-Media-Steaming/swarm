@@ -18,7 +18,7 @@
 //! signature validation (JWKS) is needed.
 
 use crate::accounts::{
-    client_meta, record_login, remove_unconfirmed_sign_in, sync_bootstrap_admins,
+    client_meta, record_login, remove_unconfirmed_sign_in, still_signed_in, sync_bootstrap_admins,
 };
 use crate::authn::{session_user, SESSION_COOKIE};
 use crate::db::now;
@@ -483,15 +483,7 @@ async fn settle(
         (Some(account), Some(link)) => {
             // Signing out, a reset or a takeover ends the session and with it
             // any link it left unfinished.
-            let signed_in: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND user_id = $2 AND expires_at >= $3)",
-            )
-            .bind(&link.session_hash)
-            .bind(&account.id)
-            .bind(ts)
-            .fetch_one(&mut *tx)
-            .await?;
-            if !signed_in {
+            if !still_signed_in(&mut tx, &account.id, &link.session_hash).await? {
                 return Ok(Outcome::Refused("login_required"));
             }
             if owner.as_ref().is_some_and(|owner| *owner != account.id) {

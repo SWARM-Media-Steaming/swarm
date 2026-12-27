@@ -95,6 +95,25 @@ pub async fn lock_sign_in_methods(
     Ok(())
 }
 
+/// Whether the browser session a request came with is still signed in to the
+/// account. A request that adds a way to sign in asks this again under the
+/// account's lock ([`lock_sign_in_methods`]) before it writes: everyone may have
+/// been signed out since the request was let in.
+pub async fn still_signed_in(
+    tx: &mut sqlx::PgConnection,
+    user_id: &str,
+    session_hash: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND user_id = $2 AND expires_at >= $3)",
+    )
+    .bind(session_hash)
+    .bind(user_id)
+    .bind(now())
+    .fetch_one(tx)
+    .await
+}
+
 /// How many ways the account can still sign in: a password, each linked
 /// provider, and each passkey. An account must always keep at least one.
 pub async fn sign_in_methods(tx: &mut sqlx::PgConnection, user_id: &str) -> sqlx::Result<i64> {

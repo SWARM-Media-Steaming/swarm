@@ -111,8 +111,9 @@ site. [Setup steps](../../deploy/stun-server/README.md#google-sign-in).
   an account that never confirmed it, the password, browser and desktop sessions,
   other providers and email tokens are removed first, in the same transaction.
   Devices and swarms stay. Code that opens a session or adds a sign-in method must
-  take `lock_sign_in_methods` or otherwise prove the account is unchanged, so it
-  cannot slip in behind the removal.
+  take `lock_sign_in_methods` first, then prove the request is still good: check
+  its session again with `still_signed_in`, or that the credential it used is
+  unchanged. Otherwise a request already in flight slips in behind the removal.
 - **Linking** finishes only while the session that started it is signed in.
 - **Fixed addresses.** Provider addresses are constants. Only
   `build_router_with_providers`, used by tests, can replace them, and only with a

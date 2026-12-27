@@ -3668,6 +3668,56 @@ async fn confirming_the_email_while_linking_removes_every_earlier_way_in() {
 }
 
 #[tokio::test]
+async fn a_password_change_in_flight_cannot_undo_the_removal() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, google) = spawn_provider_server(&pool).await;
+    let email = "owner@gmail.com";
+    let earlier = seeded_account(&base, &pool, email, false).await;
+    // A session unused for hours is refreshed as the request is let in. Pausing
+    // that refresh holds the change between its session check and the rest.
+    sqlx::raw_sql(
+        "UPDATE users SET email_verified_at = NULL; UPDATE sessions SET last_seen_at = 1; \
+         CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_advisory_xact_lock_shared(861); RETURN NULL; END $$; \
+         CREATE TRIGGER pause BEFORE UPDATE ON sessions FOR EACH STATEMENT EXECUTE FUNCTION pause();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pause = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(861)").execute(&mut *pause).await.unwrap();
+    let set_password = |browser: &Browser, password: &str| {
+        browser
+            .request(reqwest::Method::POST, "/api/v1/auth/password")
+            .json(&json!({"current_password": "", "new_password": password}))
+            .send()
+    };
+    let late = tokio::spawn(set_password(&earlier, "set after the removal"));
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !sqlx::query_scalar::<_, bool>(waiting).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the password change never reached its session check");
+
+    google.signed_in_as(json!({"sub": "g-1", "email": email, "email_verified": true}));
+    let owner = Browser::from_sign_in(&base, &provider_trip(&base, "google/start", None).await);
+    pause.rollback().await.unwrap();
+    assert_eq!(late.await.unwrap().unwrap().status(), 401);
+    let session = session_of(&owner).await;
+    assert_eq!((&session["authenticated"], &session["has_password"]), (&json!(true), &json!(false)));
+
+    // The owner can still set a first password of their own.
+    assert_eq!(set_password(&owner, "chosen by the owner").await.unwrap().status(), 200);
+    assert_eq!(session_of(&owner).await["has_password"], true);
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
 async fn google_links_by_email_only_for_gmail_and_workspace_addresses() {
     use serde_json::json;
     let (pool, cleanup) = open_direct_db().await;

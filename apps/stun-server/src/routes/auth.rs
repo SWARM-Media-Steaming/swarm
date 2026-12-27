@@ -5,7 +5,7 @@
 
 use crate::accounts::{
     client_meta as record_meta, lock_sign_in_methods, record_login, sign_in_methods,
-    sync_bootstrap_admins,
+    still_signed_in, sync_bootstrap_admins,
 };
 use crate::authn::{require_csrf, require_session, session_user, CSRF_COOKIE, SESSION_COOKIE};
 use crate::db::now;
@@ -393,7 +393,17 @@ pub async fn change_password(
     let new_hash = password_work(move || hash_password(&req.new_password))
         .await?
         .map_err(|_| AppError::internal("hashing failed"))?;
+    let session = jar
+        .get(SESSION_COOKIE)
+        .map(|cookie| token_hash(cookie.value()))
+        .unwrap_or_default();
+    // The reads above are only good while this session is. One that has been
+    // signed out since, by a takeover or a reset, must not set a password.
     let mut tx = state.db.begin().await?;
+    lock_sign_in_methods(&mut tx, &user.user_id).await?;
+    if !still_signed_in(&mut tx, &user.user_id, &session).await? {
+        return Err(AppError::unauthorized("login required"));
+    }
     let changed = sqlx::query(
         "UPDATE users SET password_hash = $1, has_password = TRUE WHERE id = $2 AND password_hash = $3",
     )
@@ -406,13 +416,9 @@ pub async fn change_password(
         return Err(AppError::unauthorized("password changed"));
     }
     // Sign out every other session but keep the caller's (auth.py pattern).
-    let keep = jar
-        .get(SESSION_COOKIE)
-        .map(|cookie| token_hash(cookie.value()))
-        .unwrap_or_default();
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(&user.user_id)
-        .bind(keep)
+        .bind(session)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'reset'")

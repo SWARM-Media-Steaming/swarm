@@ -27,14 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.tv.material3.Button
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -43,7 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.swarm.tv.app.ui.UatTestTags
-import app.swarm.tv.app.ui.components.swarmActionButtonColors
+import app.swarm.tv.app.ui.components.OnlyButton
 import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.app.ui.theme.SwarmBackground
 import app.swarm.tv.app.ui.theme.SwarmMuted
@@ -65,11 +60,7 @@ fun PreparingPlaybackScreen(
     // Back abandons the negotiation and drops straight back to the screen the
     // play was started from, so a mistaken tap isn't a forced wait.
     BackHandler(onBack = onCancel)
-    val resumeFocus = remember { FocusRequester() }
     val showResumeButton = startPaused && !resumeRequested
-    LaunchedEffect(showResumeButton) {
-        if (showResumeButton) runCatching { resumeFocus.requestFocus() }
-    }
 
     Box(
         modifier = Modifier
@@ -118,13 +109,7 @@ fun PreparingPlaybackScreen(
             )
             Spacer(Modifier.height(18.dp))
             if (showResumeButton) {
-                Button(
-                    onClick = onResume,
-                    modifier = Modifier
-                        .focusRequester(resumeFocus)
-                        .testTag(UatTestTags.PREPARING_PLAYBACK_RESUME_BUTTON),
-                    colors = swarmActionButtonColors(),
-                ) {
+                OnlyButton(onResume, Modifier.testTag(UatTestTags.PREPARING_PLAYBACK_RESUME_BUTTON)) {
                     Text("▶  Resume", color = Color(0xFF04263A), fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(12.dp))

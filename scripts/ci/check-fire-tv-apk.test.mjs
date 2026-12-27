@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const script = fileURLToPath(new URL("./check-fire-tv-apk.sh", import.meta.url));
+const mobileScript = fileURLToPath(new URL("./check-android-apk.sh", import.meta.url));
 
 // Stand-ins for the Android tools and unzip, answering as they do for the real
 // APK. The lists are longer than a pipe holds, so a check that stops reading at
@@ -15,7 +16,7 @@ const tool = `#!/usr/bin/env bash
 filler() { for n in {1..3000}; do echo "$1 a line that makes the list as long as a real one"; done; }
 case "$(basename "$0") $1 $2" in
   "apksigner verify --print-certs") echo "Signer #1 certificate DN: CN=\${SIGNER:-SWARM}" ;;
-  "aapt dump badging") echo "package: name='app.swarm.tv'"
+  "aapt dump badging") echo "package: name='\${PACKAGE:-app.swarm.tv}' versionCode='7' versionName='1.2.3' "
     echo "native-code: \${ABIS-'arm64-v8a' 'armeabi-v7a' 'x86'}"
     [ -z "\${DEBUGGABLE:-}" ] || echo application-debuggable ;;
   "aapt dump permissions") [ -z "\${PERMISSION:-}" ] || echo "uses-permission: name='$PERMISSION'"
@@ -23,7 +24,7 @@ case "$(basename "$0") $1 $2" in
   "unzip -Z1 "*) for name in \${CREDITS-open-source demo-credits}; do echo "assets/credits/$name.txt"; done
     for path in \${PROFILE-assets/dexopt/baseline.prof assets/dexopt/baseline.profm}; do echo "$path"; done
     filler assets ;;
-  "dexdump -d "*) cat "$DEX_DUMP" ;;
+  "dexdump "*) cat "$DEX_DUMP" ;;
 esac
 `;
 
@@ -126,6 +127,48 @@ test("a release APK is accepted, and one that is broken or could be flagged is r
       const { status, stderr } = spawnSync("bash", [script, "app.apk", ...args], {
         encoding: "utf8",
         env: { ...process.env, ANDROID_HOME: sdk, DEX_DUMP: dump, PATH: `${tools}:${process.env.PATH}`, ...env },
+      });
+      assert.equal(status, refusal ? 1 : 0, `${label}: ${stderr}`);
+      if (refusal) assert.match(stderr, refusal, label);
+    }
+  } finally {
+    rmSync(sdk, { recursive: true, force: true });
+  }
+});
+
+// What dexdump prints for the phone app's compiled-in service address.
+const buildConfig = (address) =>
+  "  Class descriptor  : 'Lapp/swarm/mobile/BuildConfig;'\n" +
+  "      name          : 'SWARM_SERVICE_URL'\n" +
+  `      value         : "${address}"\n`;
+
+test("a phone release APK is accepted, and one that R8 or the build broke is refused", () => {
+  const sdk = mkdtempSync(join(tmpdir(), "android-apk-"));
+  try {
+    const tools = join(sdk, "build-tools", "35.0.0");
+    mkdirSync(tools, { recursive: true });
+    for (const name of ["zipalign", "apksigner", "aapt", "dexdump"]) {
+      writeFileSync(join(tools, name), tool, { mode: 0o755 });
+    }
+    const address = "https://stun.swarm-media.tv";
+    const cases = [
+      ["good", {}, null],
+      ["unsigned CI build", { SIGNER: "Android Debug" }, null, { args: ["--unsigned-ok"] }],
+      ["debug signature", { SIGNER: "Android Debug" }, /debug-signed/],
+      ["debuggable", { DEBUGGABLE: "1" }, /debuggable/],
+      ["another package", { PACKAGE: "app.swarm.tv" }, /Wrong package name or version/],
+      ["service address dropped", {}, /Wrong service address: none/, { config: "" }],
+      ["kwik field removed", {}, /waitForNextFrameTimeout:J is gone/, { kwik: { declared: others } }],
+    ];
+    const dump = join(sdk, "dex.txt");
+    for (const [label, env, refusal, { args = [], config = buildConfig(address), kwik } = {}] of cases) {
+      writeFileSync(dump, config + dex(kwik));
+      const { status, stderr } = spawnSync("bash", [mobileScript, "app.apk", "1.2.3", "7", ...args], {
+        encoding: "utf8",
+        env: {
+          ...process.env, ANDROID_HOME: sdk, DEX_DUMP: dump, PATH: `${tools}:${process.env.PATH}`,
+          PACKAGE: "app.swarm.mobile", ...env,
+        },
       });
       assert.equal(status, refusal ? 1 : 0, `${label}: ${stderr}`);
       if (refusal) assert.match(stderr, refusal, label);

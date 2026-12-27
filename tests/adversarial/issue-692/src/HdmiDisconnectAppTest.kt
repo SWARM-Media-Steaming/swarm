@@ -148,9 +148,15 @@ abstract class HdmiAppHarness {
         pumpUntil("the app never finished starting") { viewModel.state.value !is UiState.Loading }
         // Everything below the view model is real except the network.
         val connect = { _: SwarmDevice, _: X509Certificate, _: PrivateKey -> server }
+        // The fake server holds requests until the test releases them. Advancing
+        // Robolectric's clock by three minutes must not time out a pending preload.
+        val preparationTimeoutMs = Duration.ofHours(1).toMillis()
         val session = CatalogSession::class.java.declaredConstructors.first { it.parameterCount == 8 }
             .also { it.isAccessible = true }
-            .newInstance(proxy, null, connect, { _: String -> }, null, 60_000L, 60_000L, 5_000L)
+            .newInstance(
+                proxy, null, connect, { _: String -> }, null,
+                preparationTimeoutMs, preparationTimeoutMs, 5_000L,
+            )
         ReflectionHelpers.setField(viewModel, "catalogSession", session)
         ReflectionHelpers.getField<MutableStateFlow<UiState>>(viewModel, "_state").value = UiState.Catalog(
             devices = listOf(SwarmDevice(SERVER_ID, "Server", DeviceType.SERVER, "cd".repeat(32), online = true)),
@@ -219,6 +225,12 @@ abstract class HdmiAppHarness {
     protected fun unplug() {
         audio.removeOutputDevice(hdmi, true)
         pump(HDMI_REMOVAL_SETTLE_MS + 500)
+    }
+
+    protected fun unplugDuringRequest(key: String) {
+        pumpUntil("$key was never requested") { "/play/$key" in server.requests }
+        unplug()
+        server.release(key)
     }
 
     protected fun plug() {
@@ -320,8 +332,7 @@ class HdmiPendingSongTest : HdmiAppHarness() {
         song.seekTo(song.duration - 500)
         pumpUntil("song1 never ended") { viewModel.minimizedPlayer.value == null }
 
-        unplug()
-        server.release("song2")
+        unplugDuringRequest("song2")
         pumpUntil("song2 was never served") { "song2" in server.answered }
         pump(5_000)
         assertNothingRuns("a song started with the TV gone")
@@ -341,8 +352,7 @@ class HdmiPendingEpisodeTest : HdmiAppHarness() {
         pump(10_000) // the Up next countdown runs out and waits for the stream
         assertEquals("episode1", (viewModel.state.value as UiState.Player).fingerprint)
 
-        unplug()
-        server.release("episode2")
+        unplugDuringRequest("episode2")
         pumpUntil("episode2 was never served") { "episode2" in server.answered }
         pump(5_000)
         assertNothingRuns("an episode started with the TV gone")
@@ -371,9 +381,7 @@ class HdmiAppFirstStreamTest : HdmiAppHarness() {
         for (entry in listOf(songs[0], episodes[0])) {
             server.hold(entry.fingerprint)
             viewModel.play(entry)
-            pump(500)
-            unplug()
-            server.release(entry.fingerprint)
+            unplugDuringRequest(entry.fingerprint)
             plug()
             pump(3_000)
             assertNothingRuns(entry.fingerprint)

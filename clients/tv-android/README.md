@@ -43,7 +43,8 @@ The build also writes the open-source and demo credits shown under Settings,
 About (`buildSrc`, from the release classpath and `deploy/demo/content.yaml`).
 It fails for a library with no known licence; see `licenses/`.
 
-`release` and `uat` are both optimized by R8 (`app/proguard-rules.pro`). CI
+`release` and `uat` are both optimized by R8 (`app/proguard-rules.pro`, and
+`proguard-shared.pro`, which the phone and tablet app reads too). CI
 builds the release APK on every pull request and checks it with
 `scripts/ci/check-fire-tv-apk.sh`: not debuggable, baseline profile present, and
 the kwik members SWARM reaches by reflection still there. `release` strips more

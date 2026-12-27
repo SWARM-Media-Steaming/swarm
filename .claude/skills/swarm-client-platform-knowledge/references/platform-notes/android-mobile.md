@@ -38,6 +38,10 @@ screens and rules affect both apps.
 
 ## Lessons learned
 
+- **`release` is optimized by R8 (#787), Android only; iPhone needs no change.** Rules for
+  shared code live once, in `clients/tv-android/proguard-shared.pro`; never copy them here.
+  R8 breaks reflection without an error, so `scripts/ci/check-android-apk.sh` checks the
+  APK in CI and in the release. The optimized build has not been run on a phone.
 - **The link to the SWARM service dies silently with its network.** A WebSocket left on the
   old network can look open for a long time, and `close()` waits for an answer that never
   comes. `AndroidServerTransport.dropConnections` therefore uses `SignalingClient.abort()`,

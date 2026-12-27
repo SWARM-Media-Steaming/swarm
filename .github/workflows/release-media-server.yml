@@ -434,39 +434,12 @@ jobs:
           cp androidApp/build/outputs/apk/release/androidApp-release.apk \
             "$RUNNER_TEMP/out/SWARM_${VERSION}_android.apk"
       - name: Check the signature and contents
+        working-directory: ${{ github.workspace }}
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          set -euo pipefail
-          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          apk="$RUNNER_TEMP/out/SWARM_${VERSION}_android.apk"
-          "$tools/zipalign" -c 4 "$apk"
-          certs="$("$tools/apksigner" verify --print-certs "$apk")"
-          echo "$certs"
-          if grep -q 'CN=Android Debug' <<< "$certs"; then
-            echo "This APK is debug-signed." >&2
-            exit 1
-          fi
-          badging="$("$tools/aapt" dump badging "$apk")"
-          grep -E "^package|native-code" <<< "$badging"
-          expected="package: name='app.swarm.mobile' versionCode='$(git rev-list --count HEAD)' versionName='$VERSION' "
-          if ! grep -qF "$expected" <<< "$badging"; then
-            echo "Wrong package name or version. Expected: $expected" >&2
-            exit 1
-          fi
-          if grep -q application-debuggable <<< "$badging"; then
-            echo "This APK is debuggable." >&2
-            exit 1
-          fi
-          # The address compiled into the app's own BuildConfig.
-          dex="$("$tools/dexdump" "$apk")"
-          address="$(LC_ALL=C awk '/Class descriptor/ { own = index($0, "Lapp/swarm/mobile/BuildConfig;") }
-            own && /name +:/ { field = $3 }
-            own && field == "\047SWARM_SERVICE_URL\047" && /value +:/ { print $3; field = "" }' <<< "$dex")"
-          if [[ "$address" != '"https://stun.swarm-media.tv"' ]]; then
-            echo "Wrong service address: ${address:-none}" >&2
-            exit 1
-          fi
+          bash scripts/ci/check-android-apk.sh "$RUNNER_TEMP/out/SWARM_${VERSION}_android.apk" \
+            "$VERSION" "$(git rev-list --count HEAD)"
       - uses: actions/upload-artifact@v4
         with:
           name: app-android

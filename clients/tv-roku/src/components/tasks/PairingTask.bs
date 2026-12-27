@@ -51,6 +51,10 @@ sub doRun()
                 if pollResponse.json.http_ca_pem <> invalid
                     httpCaPem = pollResponse.json.http_ca_pem
                 end if
+                if not Swarm.Registry.PairingFits(httpCaPem, pollResponse.json.token)
+                    m.top.pairingState = { status: "error", errorMessage: "This server sent a reply this TV cannot save." }
+                    return
+                end if
                 m.top.pairingState = {
                     status: "approved"
                     token: pollResponse.json.token

@@ -6562,6 +6562,35 @@
         "servers": []
       },
       "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/security/issue_786_escaped_key_keeps_history.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-786-escaped-key-keeps-history",
+      "name": "Adversarial security: issue #786 a fingerprint that grows when saved cannot erase the Roku history",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_786_escaped_key_keeps_history.test.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Registry.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ]
 }

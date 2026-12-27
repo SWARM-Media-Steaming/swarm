@@ -58,7 +58,16 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Optimized like the Fire TV release. R8 can break reflection
+            // without any error, so CI checks the built APK
+            // (scripts/ci/check-android-apk.sh).
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "../../tv-android/proguard-shared.pro",
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.findByName("release")
         }
     }

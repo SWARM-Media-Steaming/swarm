@@ -122,7 +122,16 @@ Same `JAVA_HOME` and `ANDROID_HOME` as above, from `clients/mobile`:
 3. `./gradlew :androidApp:checkPageSize` after touching the manifest, a dependency or the
    build. It builds the release App Bundle, which also runs release lint, and fails on a
    native library Google Play would refuse.
-4. The real connection code, against a small Rust server:
+4. For R8 rules, a new or upgraded dependency, or anything `:core` or `android-shared`
+   reaches by reflection, build and check the optimized release APK (CI does this too):
+   ```bash
+   ./gradlew :androidApp:assembleRelease -PswarmRendezvousUrl=https://stun.swarm-media.tv \
+     -PswarmVersionName=0.0.0-ci -PswarmVersionCode=1
+   bash ../../scripts/ci/check-android-apk.sh \
+     androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk 0.0.0-ci 1 --unsigned-ok
+   ```
+   With a local `upload.keystore` the APK is `androidApp-release.apk` instead.
+5. The real connection code, against a small Rust server:
    ```bash
    cargo build -p swarm-p2p --example test_peer   # from the repo root
    cd clients/mobile && ./gradlew :core:interopTest --tests '*TestPeerInteropTest'

@@ -46,8 +46,9 @@ internal fun failureOf(code: String): ConnectionFailure = when (code) {
     "service_unreachable" -> ConnectionFailure.SERVICE_DOWN
     "udp_blocked", "network_blocked" -> ConnectionFailure.NETWORK_BLOCKED
     "identity_mismatch", "not_authorized" -> ConnectionFailure.NOT_APPROVED
-    "server_offline", "cancelled", "internal" -> ConnectionFailure.SERVER_OFF
-    else -> ConnectionFailure.SERVER_OFF
+    "server_offline" -> ConnectionFailure.SERVER_OFF
+    "no_answer", "cancelled", "internal" -> ConnectionFailure.NO_ANSWER
+    else -> ConnectionFailure.NO_ANSWER
 }
 
 internal fun attemptFor(code: String) = when (failureOf(code)) {
@@ -55,7 +56,9 @@ internal fun attemptFor(code: String) = when (failureOf(code)) {
     ConnectionFailure.SERVICE_DOWN -> ConnectionAttempt(signalingAvailable = false)
     ConnectionFailure.NOT_APPROVED -> ConnectionAttempt(refusedByServer = true)
     ConnectionFailure.NETWORK_BLOCKED -> ConnectionAttempt(offerAnswered = true, reflectorAnswered = code != "udp_blocked")
-    ConnectionFailure.SERVER_OFF -> ConnectionAttempt(offerAnswered = false)
+    ConnectionFailure.SERVER_OFF -> ConnectionAttempt(listedOffline = true)
+    // Whether that means offline depends on what the service lists, which the classifier knows.
+    ConnectionFailure.NO_ANSWER -> ConnectionAttempt(offerAnswered = false)
 }
 
 internal fun messageFor(code: String, name: String): String = when (code) {
@@ -75,7 +78,7 @@ internal suspend fun call(
             val handle = start(IosReply({ json, body -> continuation.resume(json to body) }, onEvent))
             continuation.invokeOnCancellation { handle.cancel() }
         }
-    } ?: throw ConnectionError("server_offline")
+    } ?: throw ConnectionError("no_answer")
     val envelope = runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull()
         ?: throw ConnectionError("internal")
     val error = envelope["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content

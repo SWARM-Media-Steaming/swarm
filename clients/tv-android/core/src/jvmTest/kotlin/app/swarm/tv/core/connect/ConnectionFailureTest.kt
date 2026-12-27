@@ -3,6 +3,7 @@ package app.swarm.tv.core.connect
 import app.swarm.tv.core.connect.ConnectionFailure.DEVICE_OFFLINE
 import app.swarm.tv.core.connect.ConnectionFailure.NETWORK_BLOCKED
 import app.swarm.tv.core.connect.ConnectionFailure.NOT_APPROVED
+import app.swarm.tv.core.connect.ConnectionFailure.NO_ANSWER
 import app.swarm.tv.core.connect.ConnectionFailure.SERVER_OFF
 import app.swarm.tv.core.connect.ConnectionFailure.SERVICE_DOWN
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -24,15 +25,26 @@ class ConnectionFailureTest {
             Triple("service lists the server as offline", reached.copy(serverOnline = false), SERVER_OFF),
             Triple("service can't deliver the offer", reached.with(ConnectionAttempt(listedOffline = true)), SERVER_OFF),
             Triple(
-                "server never answers the offer",
+                "a server listed online never answers the offer",
                 reached.with(ConnectionAttempt(reflectorAnswered = true, offerAnswered = false)),
+                NO_ANSWER,
+            ),
+            Triple(
+                "a silent server is not blamed on UDP being blocked",
+                reached.with(ConnectionAttempt(reflectorAnswered = false, offerAnswered = false)),
+                NO_ANSWER,
+            ),
+            Triple(
+                "no answer from a server listed offline",
+                reached.copy(serverOnline = false).with(ConnectionAttempt(offerAnswered = false)),
                 SERVER_OFF,
             ),
             Triple(
-                "a silent server is off even where UDP is blocked too",
-                reached.with(ConnectionAttempt(reflectorAnswered = false, offerAnswered = false)),
+                "no answer and nothing known from the service",
+                ConnectionEvidence(online = true, attempt = ConnectionAttempt(offerAnswered = false)),
                 SERVER_OFF,
             ),
+            Triple("nothing learned about a server listed online", reached, NO_ANSWER),
             Triple("UDP is blocked", reached.with(ConnectionAttempt(reflectorAnswered = false)), NETWORK_BLOCKED),
             Triple(
                 "server answered but no path opened",

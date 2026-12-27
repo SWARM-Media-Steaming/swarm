@@ -13,11 +13,16 @@
 package app.swarm.tv.app.data
 
 import android.content.Context
+import android.util.Log
 import app.swarm.tv.app.data.db.AppDatabase
+import app.swarm.tv.app.data.db.RosterServerEntity
 import app.swarm.tv.app.data.db.ServerConnectionEntity
 import app.swarm.tv.app.data.db.SwarmEntity
 import app.swarm.tv.app.data.db.SINGLETON_ROW_ID
+import app.swarm.tv.core.rest.SwarmDevice
+import app.swarm.tv.core.rest.SwarmJson
 import app.swarm.tv.core.rest.SwarmSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -29,10 +34,56 @@ data class SavedConnection(
     val swarms: List<SwarmSummary>,
 )
 
+/** Far more than a real server needs, and far less than the 2 MB or so at which Android can't read a row back. */
+private const val MAX_SAVED_SERVER_LENGTH = 64 * 1024
+
 class AndroidConnectionStore(context: Context) {
     private val db = AppDatabase.getInstance(context)
     private val connectionDao = db.serverConnectionDao()
     private val swarmDao = db.swarmDao()
+    private val rosterDao = db.rosterServerDao()
+
+    /**
+     * The server list as last saved. It only saves time at startup, so one that
+     * can't be read counts as none: it is dropped, and the service is asked
+     * instead. An unreadable entry is skipped.
+     */
+    suspend fun servers(): List<RosterServer> = withContext(Dispatchers.IO) {
+        val rows = try {
+            rosterDao.list()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("AndroidConnectionStore", "could not read the saved server list", error)
+            runCatching { rosterDao.clear() }
+            emptyList()
+        }
+        rows.mapNotNull {
+            runCatching { SwarmJson.decodeFromString(RosterServer.serializer(), it.serverJson) }.getOrNull()
+        }
+    }
+
+    /** Saves what a cold start needs of [servers]. One too long to keep is left out. */
+    suspend fun saveServers(servers: List<RosterServer>) = withContext(Dispatchers.IO) {
+        rosterDao.replaceAll(
+            servers.map { RosterServerEntity(it.fingerprint, SwarmJson.encodeToString(RosterServer.serializer(), it.forStartup())) }
+                .filter { it.serverJson.length <= MAX_SAVED_SERVER_LENGTH },
+        )
+    }
+
+    /** Only what finds a server's saved library and connects to it. A server writes
+     * its own metadata, as much of it as it likes, so the rest is not kept. */
+    private fun RosterServer.forStartup() = RosterServer(
+        SwarmDevice(
+            deviceId = device.deviceId,
+            name = device.name,
+            deviceType = device.deviceType,
+            certFingerprint = device.certFingerprint,
+            online = device.online,
+            metadata = device.metadata.filterKeys { it == "peer_addr" },
+        ),
+        swarmIds,
+    )
 
     suspend fun get(): SavedConnection? = withContext(Dispatchers.IO) {
         val connection = connectionDao.get() ?: return@withContext null
@@ -52,6 +103,7 @@ class AndroidConnectionStore(context: Context) {
                 ServerConnectionEntity(baseUrl = baseUrl, deviceName = deviceName, deviceId = deviceId, updatedAt = System.currentTimeMillis()),
             )
             swarmDao.replaceAll(listOf(swarm).toEntities())
+            rosterDao.clear()
         }
 
     /** Replaces the saved list after a server was added or removed. */
@@ -79,6 +131,7 @@ class AndroidConnectionStore(context: Context) {
     /** Forgets the saved connection entirely — cascades to every swarm row via the FK. */
     suspend fun clear() = withContext(Dispatchers.IO) {
         connectionDao.clear()
+        rosterDao.clear()
     }
 
     /** Every swarm is in use at once. `is_active` is only still written so

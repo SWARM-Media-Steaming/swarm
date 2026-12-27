@@ -104,3 +104,21 @@ interface ClientNotificationDao {
     @Query("UPDATE client_notification SET dismissed = 1 WHERE key = :key")
     suspend fun dismiss(key: String)
 }
+
+@Dao
+interface RosterServerDao {
+    @Query("SELECT * FROM roster_server ORDER BY rowid")
+    suspend fun list(): List<RosterServerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(servers: List<RosterServerEntity>)
+
+    @Query("DELETE FROM roster_server")
+    suspend fun clear()
+
+    @Transaction
+    suspend fun replaceAll(servers: List<RosterServerEntity>) {
+        clear()
+        insertAll(servers)
+    }
+}

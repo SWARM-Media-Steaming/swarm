@@ -91,4 +91,16 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+/** Adds the last known server list; it only creates an empty table. */
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS roster_server (" +
+                "cert_fingerprint TEXT NOT NULL PRIMARY KEY, " +
+                "server_json TEXT NOT NULL" +
+                ")",
+        )
+    }
+}
+
+val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)

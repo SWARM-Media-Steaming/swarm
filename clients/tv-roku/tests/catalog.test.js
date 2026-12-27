@@ -22,7 +22,8 @@ function Swarm_Registry_LoadConnection()
     return { serverFingerprint: m.savedServer }
 end function
 function Swarm_Registry_WatchSnapshot()
-    return {}
+    if m.watch = invalid then return {}
+    return m.watch
 end function
 function Swarm_Registry_WatchlistSnapshot()
     return {}
@@ -70,6 +71,8 @@ function summary(bundle)
         views[name] = keysOf(bundle[name])
     end for
     views.movieGenres = bundle.movieGenres
+    views.movieGenreShelves = bundle.movieGenreShelves
+    views.showGenreShelves = bundle.showGenreShelves
     return views
 end function
 `;
@@ -77,8 +80,11 @@ end function
 // SceneGraph nodes, as far as BrowseScreen uses them.
 const NODES = `
 function FakeNode(kind)
-    return {
-        kind: kind, children: [], translation: [0, 0], first: invalid, entryUrl: "", text: "", state: "stop", parent: true
+    node = {
+        kind: kind, children: [], translation: [0, 0], first: invalid, entryUrl: "", text: "", state: "stop", parent: true, isFocused: false
+        getScene: function()
+            return {}
+        end function
         appendChild: sub(child)
             m.children.Push(child)
         end sub
@@ -108,14 +114,17 @@ function FakeNode(kind)
         findNode: function(id)
             if m.byId = invalid then m.byId = {}
             if m.byId[id] = invalid then m.byId[id] = FakeNode(id)
-            if id = "recentHeader" then m.byId[id].text = "Recently Added"
-            if id = "topHeader" then m.byId[id].text = "Top Rated"
             return m.byId[id]
         end function
         callFunc: sub(name, params)
             if name = "notify" then m.notified = params.message
         end sub
     }
+    if kind = "PosterTile"
+        if m.tiles = invalid then m.tiles = []
+        m.tiles.Push(node)
+    end if
+    return node
 end function
 `;
 
@@ -124,7 +133,7 @@ end function
 const registryHelpers = () => fs.readFileSync(path.join(staging, "source/Registry.brs"), "utf8")
     .match(/^function Swarm_Registry_(IndexByEpisode|EpisodeIdentityKey)\(.*?^end function/gms).join("\n");
 
-function run(files, body) {
+function run(files, body, helpers = "") {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-"));
     try {
         // The headless runner has tmp:/ but no cachefs:/ and no SceneGraph.
@@ -139,7 +148,7 @@ function run(files, body) {
         });
         const main = path.join(directory, "main.brs");
         fs.writeFileSync(main, `${STUBS}${registryHelpers()}
-${READ}${SUMMARY}${NODES}
+${READ}${SUMMARY}${NODES}${helpers}
 sub Main()
     m.family = invalid
     m.savedServer = "server-a"
@@ -314,7 +323,7 @@ test("sorted views keep ties in library order and put missing values last", () =
 });
 
 const SCREEN = [...STORE, "source/CatalogCards.brs", "source/QuickAccess.brs", "source/Artwork.brs",
-    "components/screens/BrowseScreen.brs"];
+    "components/tasks/SearchTask.brs", "components/screens/BrowseScreen.brs"];
 
 test("a saved copy that stops the library from opening is not used again", () => {
     // In a stopped launch the app crashes, or the viewer closes it, before the
@@ -419,4 +428,249 @@ test("an updated library keeps the viewer on the same title", () => {
     result.after = { zone: m.focusZone, title: focused, sameSpot: onScreen = m.itemIndex - m.shelves.recent.first, count: m.entries.Count() }`);
     assert.strictEqual(result.shown, 9);
     assert.deepStrictEqual(result.after, { zone: "recent", title: "g", sameSpot: true, count: 11 });
+});
+
+// Mounts the library page, as MainScene does, with a bundle already cached.
+const MOUNT = `
+sub mount(bundle, screenData)
+    appState = FakeNode("AppState")
+    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", catalogCache: bundle, catalogTask: invalid, catalogUnverified: false })
+    m.top = FakeNode("BrowseScreen")
+    m.top.appState = appState
+    m.top.screenData = screenData
+    init_BrowseScreen()
+    maybePopulate()
+end sub
+sub press(keys)
+    for each key in keys
+        onKeyEvent(key, true)
+    end for
+end sub
+function shelves()
+    shown = []
+    for each id in orderedShelfIds()
+        titles = []
+        for each action in m.shelves[id].actions
+            if action.grid <> invalid
+                titles.Push("Browse All")
+            else if action.item.entry_key <> invalid
+                titles.Push(action.item.entry_key)
+            else if action.item.artist <> invalid
+                titles.Push(action.item.artist)
+            else
+                titles.Push(action.item.title)
+            end if
+        end for
+        shown.Push([m.shelves[id].header.text, titles])
+    end for
+    return shown
+end function
+sub runSearch(query)
+    m.searchDialog = { text: query }
+    onSearchButton()
+end sub
+sub answerSearch(task)
+    screen = m.top
+    m.top = task
+    doRun_SearchTask()
+    m.top = screen
+    onSearchResult()
+end sub
+`;
+
+const id = (prefix, i) => `${prefix}${String(i).padStart(2, "0")}`;
+const many = (count, make) => Array.from({ length: count }, (_, i) => make(i));
+// Best rated first, by index. Rating, date and library order all differ, so a
+// shelf listed in the wrong one is noticed.
+const scatter = (count, step, make) => many(count, (i) => {
+    const rank = (i * step) % count;
+    return { ...make(rank), community_rating: 9 - rank / 100, added_at_ms: 1000 + ((rank * step + 3) % count) };
+});
+const PAGE = [
+    ...scatter(30, 7, (i) => (i < 24
+        ? movie(id("d", i), { artwork_etag: "a" })
+        : movie(id("c", i - 24), { genres: ["Comedy"], artwork_etag: "a" }))),
+    ...scatter(7, 3, (i) => ({
+        kind: "episode", entry_key: id("e", i), fingerprint: id("e", i), title: "Pilot", show_title: id("Show ", i),
+        season: 1, episode: 1, genres: ["Crime"],
+    })),
+    ...scatter(5, 2, (i) => ({ kind: "track", entry_key: id("t", i), fingerprint: id("t", i), title: "Song", artist: id("Band ", i), album: "A" })),
+];
+const newest = (kind, name) => PAGE.filter((e) => e.kind === kind)
+    .sort((a, b) => b.added_at_ms - a.added_at_ms).map((e) => e[name]);
+const prepared = `bundle = Swarm_CatalogStore_Prepare(${literal(PAGE)}, invalid)
+    bundle.Append({ ok: true, server: "server-a", family: "off", thumbprint: "one" })`;
+const range = (prefix, count) => many(count, (i) => id(prefix, i));
+
+test("shelves hold the same titles in the same order for each tab, its genres and search", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.movies = shelves()
+    selectTab("shows")
+    result.shows = shelves()
+    selectTab("music")
+    result.music = shelves()
+    runSearch("comedy-free d0")
+    older = m.searchTask
+    runSearch("d0")
+    newer = m.searchTask
+    result.waiting = shelves()
+    press(["down"])
+    answerSearch(newer)
+    result.found = shelves()
+    ' The older search answers late: its task is run and delivered again.
+    m.searchTask = older
+    older.matches = { movie: [], episode: [], track: [] }
+    answerSearch(older)
+    result.afterlate = shelves()
+    clearSearch()
+    result.cleared = shelves()`, MOUNT);
+    const movies = [
+        ["Recently Added", [...newest("movie", "entry_key").slice(0, 20), "Browse All"]],
+        ["Top Rated", [...range("d", 20), "Browse All"]],
+        ["Drama", [...range("d", 20), "Browse All"]],
+        ["Comedy", range("c", 6)],
+    ];
+    const shows = range("Show ", 7);
+    assert.deepStrictEqual(result.movies, movies);
+    assert.deepStrictEqual(result.shows, [["Recently Added", newest("episode", "show_title")], ["Top Rated", shows], ["Crime", shows]]);
+    assert.deepStrictEqual(result.music, [["Recently Added", newest("track", "artist")], ["Top Rated", range("Band ", 5)]]);
+    assert.deepStrictEqual(result.waiting, []);
+    assert.deepStrictEqual(result.found, [["Top Rated", range("d", 10)], ["Drama", range("d", 10)]]);
+    assert.deepStrictEqual(result.afterlate, result.found, "an older search never replaces a newer one");
+    assert.deepStrictEqual(result.cleared, result.music);
+});
+
+test("a key press writes focus to at most two tiles, and returning to a tab builds none", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.most = 0
+    for each key in ["down", "down", "right", "right", "right", "right", "right", "right", "right", "down", "right", "down", "down", "left", "up"]
+        ' Mark every tile: writing the same value again still loses the mark.
+        before = []
+        for each tile in m.tiles
+            before.Push(tile.isFocused)
+            tile.isFocused = "unwritten"
+        end for
+        press([key])
+        written = 0
+        for i = 0 to before.Count() - 1
+            if type(m.tiles[i].isFocused) = "String" or type(m.tiles[i].isFocused) = "roString"
+                m.tiles[i].isFocused = before[i]
+            else
+                written = written + 1
+            end if
+        end for
+        if written > result.most then result.most = written
+    end for
+    ' Leave Recently Added scrolled to the right, then go to Shows and back.
+    press(["back", "down", "down"])
+    for i = 1 to 9
+        press(["right"])
+    end for
+    first = m.shelves.recent.first
+    row = m.shelves.recent.row.translation[0]
+    press(["back", "right", "OK", "left", "OK"])
+    built = m.tiles.Count()
+    press(["right", "OK", "left", "OK"])
+    result.built = m.tiles.Count() - built
+    result.restored = [m.shelves.recent.first = first, m.shelves.recent.row.translation[0] = row, first > 0]
+    focused = 0
+    for each tile in m.tiles
+        if tile.isFocused then focused = focused + 1
+    end for
+    result.focusedontopbar = focused`, MOUNT);
+    assert.deepStrictEqual(result, { most: 2, built: 0, restored: [true, true, true], focusedontopbar: 0 });
+});
+
+test("the focused genre button is on screen along the row and after coming back to it", () => {
+    const genres = many(12, (i) => movie(id("g", i), { genres: [id("Genre ", i)] }));
+    const changes = [
+        { label: "moved along the row", change: "" },
+        { label: "moved back", change: `press(["left", "left", "left", "left", "left", "left", "left"])`, genre: "Genre 01" },
+        { label: "returned from its titles", change: `press(["OK"]) : mount(bundle, m.top.appState.screenData)` },
+        { label: "another tab and back", change: `press(["back", "right", "OK", "left", "OK", "down"])` },
+        { label: "library updated", change: "useCatalogBundle(bundle, focusSpot())" },
+    ];
+    const { seen } = run(SCREEN, `
+    bundle = Swarm_CatalogStore_Prepare(${literal(genres)}, invalid)
+    bundle.Append({ ok: true, server: "server-a", family: "off", thumbprint: "one" })
+    result.seen = []${changes.map(({ change }) => `
+    mount(bundle, {})
+    press(["down", "right", "right", "right", "right", "right", "right", "right", "right"])
+    ${change.split(" : ").join("\n    ")}
+    focused = []
+    for each chip in m.genreChips
+        left = m.genreRow.translation[0] + chip.translation[0]
+        if chip.isFocused then focused.Push([chip.text, left >= 43 and left + chip.buttonWidth <= 1237])
+    end for
+    result.seen.Push(focused)`).join("")}`, MOUNT);
+    changes.forEach(({ label, genre = "Genre 08" }, i) => assert.deepStrictEqual(seen[i], [[genre, true]], label));
+});
+
+test("Back from a search result goes up to Search, also before the results are redrawn", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.seen = []
+    for each change in ["shown", "returned", "updated"]
+        mount(bundle, {})
+        runSearch("d0")
+        answerSearch(m.searchTask)
+        press(["down", "right"])
+        if change = "returned"
+            press(["OK"])
+            mount(bundle, m.top.appState.screenData)
+        else if change = "updated"
+            useCatalogBundle(bundle, focusSpot())
+        end if
+        m.top.appState.notified = invalid
+        m.top.appState.left = false
+        m.top.appState.callFunc = sub(name, params)
+            if name = "popScreen" then m.left = true
+        end sub
+        press(["back"])
+        if m.searchTask <> invalid then answerSearch(m.searchTask)
+        result.seen.Push([change, m.top.appState.left, m.focusZone, m.topIndex])
+    end for`, MOUNT);
+    assert.deepStrictEqual(result.seen, ["shown", "returned", "updated"].map((change) => [change, false, "topbar", 0]));
+});
+
+test("watching something updates Continue Watching on the way back", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.before = shelves()[0][0]
+    ' The second title in Top Rated.
+    press(["down", "down", "down", "right", "OK"])
+    saved = m.top.appState.screenData
+    m.watch = { d01: { positionSecs: 60, durationSecs: 600, watched: false, updatedAt: 5 } }
+    mount(bundle, saved)
+    result.after = shelves()[0]
+    result.focus = m.shelves[m.focusZone].actions[m.itemIndex].item.entry_key`, MOUNT);
+    assert.deepStrictEqual(result, { before: "Recently Added", after: ["Continue Watching", ["d01"]], focus: "d01" });
+});
+
+test("artwork loads a few tiles past the screen, a limited number at a time", () => {
+    const result = run(SCREEN, `
+    ${prepared}
+    mount(bundle, {})
+    result.most = 0
+    while m.artworkLoading.Count() > 0
+        if m.artworkLoading.Count() > result.most then result.most = m.artworkLoading.Count()
+        m.artworkLoading[0].artworkFetched = true
+        onArtworkFetched()
+    end while
+    result.loaded = []
+    for each id in orderedShelfIds()
+        count = 0
+        for each tile in m.shelves[id].tiles
+            if tile.entryUrl <> "" then count = count + 1
+        end for
+        result.loaded.Push(count)
+    end for`, MOUNT);
+    // Seven cards show, the last partly; three more load ahead. Comedy has six.
+    assert.deepStrictEqual(result, { most: 6, loaded: [10, 10, 10, 6] });
 });

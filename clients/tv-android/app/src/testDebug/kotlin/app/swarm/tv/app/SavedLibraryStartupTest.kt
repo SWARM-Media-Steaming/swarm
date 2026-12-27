@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.test.assertIsFocused
@@ -35,6 +36,7 @@ import app.swarm.tv.app.data.UiState
 import app.swarm.tv.app.data.db.AppDatabase
 import app.swarm.tv.app.data.db.RosterServerEntity
 import app.swarm.tv.app.ui.UatTestTags
+import app.swarm.tv.app.ui.screens.CatalogPageCache
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
@@ -71,6 +73,7 @@ import java.security.cert.X509Certificate
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -332,7 +335,8 @@ class SavedLibraryStartupTest {
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
             isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
-            preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            restriction = library.restriction, pages = remember { CatalogPageCache(Dispatchers.Unconfined) },
         )
     }
 

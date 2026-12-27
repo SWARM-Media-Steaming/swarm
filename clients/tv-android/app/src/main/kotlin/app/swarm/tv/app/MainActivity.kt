@@ -89,6 +89,7 @@ import app.swarm.tv.app.ui.screens.BROWSE_ALL_TILE_FOCUS_KEY
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.BuzzScreen
 import app.swarm.tv.app.ui.screens.CatalogBrowseState
+import app.swarm.tv.app.ui.screens.CatalogPageCache
 import app.swarm.tv.app.ui.screens.ExitConfirmOverlay
 import app.swarm.tv.app.ui.screens.MiniPlayerBar
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
@@ -290,7 +291,8 @@ class MainActivity : ComponentActivity() {
                     val shuffleMode by viewModel.shuffleMode.collectAsState()
                     val repeatMode by viewModel.repeatMode.collectAsState()
                     val minimizedPlayer by viewModel.minimizedPlayer.collectAsState()
-                    val browsePreview by viewModel.browsePreview.collectAsState()
+                    val browsePreviewState = viewModel.browsePreview.collectAsState()
+                    val browsePreview by browsePreviewState
                     val lastReleasedPlaybackSession by viewModel.lastReleasedPlaybackSession.collectAsState()
                     val transportRecoveryGeneration by viewModel.transportRecoveryGeneration.collectAsState()
                     val lanServers by viewModel.lanServers.collectAsState()
@@ -353,6 +355,7 @@ class MainActivity : ComponentActivity() {
                         onMusicPlaylistAdvanced = viewModel::onMusicPlaylistAdvanced,
                         minimizedPlayer = minimizedPlayer,
                         browsePreview = browsePreview,
+                        browsePreviewNow = remember(browsePreviewState) { { browsePreviewState.value } },
                         onStartBrowsePreview = viewModel::startBrowsePreview,
                         onStopBrowsePreview = viewModel::stopBrowsePreview,
                         onFinishBrowsePreview = viewModel::finishBrowsePreview,
@@ -519,6 +522,8 @@ private fun SwarmApp(
     onMusicPlaylistAdvanced: (String?) -> Unit,
     minimizedPlayer: UiState.Player?,
     browsePreview: BrowsePreview?,
+    /** [browsePreview], read where it is shown so the browse screens aren't redrawn around it. */
+    browsePreviewNow: () -> BrowsePreview?,
     onStartBrowsePreview: (MergedEntry) -> Unit,
     onStopBrowsePreview: () -> Unit,
     onFinishBrowsePreview: (String) -> Unit,
@@ -604,6 +609,7 @@ private fun SwarmApp(
     var lastFocusedShowKey by remember { mutableStateOf<String?>(null) }
     var lastFocusedArtistKey by remember { mutableStateOf<String?>(null) }
     var catalogBrowseState by remember { mutableStateOf(CatalogBrowseState()) }
+    val catalogPages = remember { CatalogPageCache() }
     var showCatalogExitConfirm by remember { mutableStateOf(false) }
 
     // The one track session actually live right now, whichever of the two
@@ -1103,12 +1109,14 @@ private fun SwarmApp(
                     watchlistKeys = watchlistKeys,
                     onPlay = onPlay,
                     onPlayPaused = onPlayPaused,
-                    preview = browsePreview,
+                    preview = browsePreviewNow,
                     onStartPreview = onStartBrowsePreview,
                     onStopPreview = onStopBrowsePreview,
                     onPreviewFinished = onFinishBrowsePreview,
                     initialBrowseState = catalogBrowseState,
                     onBrowseStateChange = { catalogBrowseState = it },
+                    restriction = state.restriction,
+                    pages = catalogPages,
                 )
             is UiState.Buzz ->
                 BuzzScreen(
@@ -1156,7 +1164,7 @@ private fun SwarmApp(
                     },
                     onBack = onBackFromMovieShelf,
                     initialFocusKey = lastFocusedMovieKey,
-                    preview = browsePreview,
+                    preview = browsePreviewNow,
                     onStartPreview = onStartBrowsePreview,
                     onStopPreview = onStopBrowsePreview,
                     onPreviewFinished = onFinishBrowsePreview,
@@ -1188,7 +1196,7 @@ private fun SwarmApp(
                     },
                     onBack = onBackFromShowShelf,
                     initialFocusKey = lastFocusedShowKey,
-                    preview = browsePreview,
+                    preview = browsePreviewNow,
                     onStartPreview = onStartBrowsePreview,
                     onStopPreview = onStopBrowsePreview,
                     onPreviewFinished = onFinishBrowsePreview,

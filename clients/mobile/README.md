@@ -40,6 +40,9 @@ You need JDK 17 and an Android SDK with platform 36. Set `ANDROID_HOME`, or put 
 ./gradlew :androidApp:checkPageSize                                 # release App Bundle and its checks
 ```
 
+To build the app and put it on a connected phone, run `scripts/deploy_android.sh` from the
+repository root.
+
 To test the real connection against a small Rust server:
 
 ```bash

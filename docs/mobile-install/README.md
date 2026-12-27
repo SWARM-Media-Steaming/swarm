@@ -58,18 +58,16 @@ open it once, add **Android 16 (API 36)** under **Settings → Languages & Frame
 `brew install openjdk@17`. [Get the latest code](#get-the-latest-code), then run this on a Mac:
 
 ```bash
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-clients/mobile/gradlew -p clients/mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv && \
-  open -R clients/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+scripts/deploy_android.sh
 ```
 
-Send the file to the phone, for example with Google Drive, and open it there as above. With
-[USB debugging](https://developer.android.com/studio/debug/dev-options) on and the phone plugged in, you can
-instead use `installDebug` in place of `assembleDebug` and leave off the `open` line.
+It builds the app, installs it on the phone and starts it. The phone has to be plugged in with
+[USB debugging](https://developer.android.com/studio/debug/dev-options) on. Without a cable, add `--build-only`,
+send the file it names to the phone, for example with Google Drive, and open it there as above.
 
-A copy you build can't install over a downloaded one, or the other way round. Uninstall first. On Linux or
-Windows, change the two folder paths, and on Windows use `gradlew.bat`.
+A copy you build can't install over a downloaded one, or the other way round. Uninstall first. On Linux, set
+`ANDROID_HOME` and `JAVA_HOME` to your own folders. On Windows, set them and run
+`clients\mobile\gradlew.bat -p clients\mobile :androidApp:assembleDebug -PswarmIosTargets=false -PswarmRendezvousUrl=https://stun.swarm-media.tv`.
 
 ### If something goes wrong
 
@@ -80,8 +78,8 @@ Windows, change the two folder paths, and on Windows use `gradlew.bat`.
 | "App not installed" when you open the file | The phone has a copy you built yourself, or a newer one. Uninstall it, then try again. You will have to add your servers again |
 | The app doesn't find your server | Check that SWARM Server is running and both are on the same Wi-Fi, not a guest network. Or tap **Enter IP address** |
 | It works at home but not away | Some mobile networks block direct connections, and the app says so. Try another Wi-Fi network, or check that **My Devices → Remote access → Set up my router automatically** is on in SWARM Server |
-| There is no **Get a code** button in your own build | It was built without the SWARM service address. Use the full command above |
-| `SDK location not found` | Run the two `export` lines again. They last only as long as the terminal window |
+| There is no **Get a code** button in your own build | It was built without the SWARM service address. Build it with `scripts/deploy_android.sh` |
+| `SDK location not found` | Set `ANDROID_HOME` to the folder of your Android SDK, which Android Studio shows in its SDK settings |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` or `INSTALL_FAILED_VERSION_DOWNGRADE` | The phone has a downloaded, newer or differently signed copy. Uninstall it, then install again |
 
 ## Get the latest code

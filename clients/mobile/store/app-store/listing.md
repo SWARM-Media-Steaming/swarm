@@ -25,7 +25,7 @@ on your computer to approve the connection.
 You can try the public demo server without an account. Away from home, SWARM
 connects directly to your computer. Some networks block that connection.
 
-[Privacy policy](https://swarm-media.tv/privacy/) · [Support](https://swarm-media.tv/)
+[Privacy policy](https://swarm-media.tv/privacy/) · [Support](https://swarm-media.tv/support/)
 
 ## App Review
 

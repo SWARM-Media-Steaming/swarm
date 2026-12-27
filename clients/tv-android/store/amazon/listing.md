@@ -43,7 +43,7 @@ music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0.
 
 **Privacy policy:** https://swarm-media.tv/privacy/
 
-**Support:** support@swarm-media.tv, https://swarm-media.tv/
+**Support:** support@swarm-media.tv, https://swarm-media.tv/support/
 
 **Testing instructions:**
 

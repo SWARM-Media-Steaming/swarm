@@ -451,6 +451,8 @@ h3 {
   padding-left: 20px;
 }
 .policy li + li,
+.policy p + p,
+.policy p + ul,
 .policy ul + p {
   margin-top: 9px;
 }

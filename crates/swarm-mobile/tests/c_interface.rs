@@ -183,7 +183,7 @@ fn an_app_connects_reads_and_leaves() {
             inbox.context(),
         )
     };
-    assert_eq!(code(&inbox.end_of(request)), "server_offline");
+    assert_eq!(code(&inbox.end_of(request)), "no_answer");
     swarm_stop(client);
     let gone = runtime.block_on(async {
         tokio::time::timeout(PLENTY, async { while reqwest::get(&url).await.is_ok() {} }).await

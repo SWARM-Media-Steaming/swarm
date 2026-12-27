@@ -10,7 +10,7 @@ name: Release
 #   - `server-v<version>` has the installers and becomes the "latest" release.
 #   - `apps-v<version>` has only the client apps and must never become "latest":
 #     installed servers and the demo droplet update from that endpoint.
-# `ai-main` publishes server betas only.
+# `ai-main` publishes server betas only, after the same tests.
 #
 # Versioning (see .claude/rules/versioning.md):
 #   - The version is computed from the VERSION file and git history by
@@ -20,7 +20,8 @@ name: Release
 #     one to the patch. Minor and major change only by editing VERSION.
 #   - `main` (stable channel) publishes `<version>`; `ai-main` (beta channel)
 #     publishes `<version>-beta.<run_number>`, flagged `prerelease` so it never
-#     becomes the repo's "Latest release".
+#     becomes the repo's "Latest release". That is the CI workflow's run number;
+#     a workflow with a lower one would publish betas that look older.
 #   - Every stable publish is therefore a strictly greater plain semver. (The
 #     older `+main.<run_number>` releases relied on the app's custom
 #     `release_is_newer` comparator in apps/server/src/gui.rs, which is kept so
@@ -42,16 +43,9 @@ name: Release
 # docs/apple-developer-signing.md and scripts/ci/setup-apple-developer-signing.sh).
 # Do NOT rotate those with generate-signing-material.sh.
 
+# Only CI starts this, after its tests, so nothing is published untested.
 on:
-  push:
-    branches: [ai-main]
-  workflow_dispatch:
   workflow_call:
-    inputs:
-      tested:
-        description: The caller has run the tests. main is released no other way.
-        type: boolean
-        required: true
 
 concurrency:
   group: release-media-server-${{ github.ref_name }}
@@ -63,7 +57,6 @@ permissions:
 jobs:
   # ------------------------------------------------------------- version ----
   version:
-    if: (github.ref_name == 'main' && inputs.tested) || github.ref_name == 'ai-main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -78,34 +71,11 @@ jobs:
         with:
           # The patch number counts commits, so a shallow clone cannot work.
           fetch-depth: 0
-      # main compares with the last published server, so a server change whose
-      # own run failed still ships with the next push. GitHub path filters can
-      # miss server files beyond the first 300 changed files, so compare here.
       - name: Check for media server changes
         id: changes
-        env:
-          BEFORE: ${{ github.event.before }}
         run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF_NAME" == main ]]; then
-            BEFORE="$(git describe --tags --abbrev=0 --match 'server-v*' --exclude '*-beta*' "$GITHUB_SHA^" || echo 0)"
-            echo "Comparing with $BEFORE"
-          fi
-          if [[ ( "$GITHUB_EVENT_NAME" == push || "$GITHUB_REF_NAME" == main ) && ! "$BEFORE" =~ ^0+$ ]]; then
-            if ! git cat-file -e "$BEFORE^{commit}"; then
-              git fetch --no-tags origin "$BEFORE"
-            fi
-            git diff --name-only "$BEFORE" "$GITHUB_SHA" -- \
-              apps/server crates/swarm-core crates/swarm-media crates/swarm-p2p crates/swarm-stun-client crates/swarm-connect \
-              Cargo.toml Cargo.lock VERSION .github/workflows/release-media-server.yml \
-              'scripts/ci/*release*.mjs' scripts/ci/stamp-media-server-version.mjs \
-              > "$RUNNER_TEMP/media-server-changes"
-            if [[ ! -s "$RUNNER_TEMP/media-server-changes" ]]; then
-              echo "server=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "server=true" >> "$GITHUB_OUTPUT"
+          server="$(scripts/ci/media-server-changed.sh)"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 20

@@ -12,6 +12,7 @@
 //! already in scope: `swarm-connect` wires `swarm-stun-client` and
 //! `swarm-p2p` together, not either crate depending on the other.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::time::Duration;
 use swarm_core::signal::PUNCH_MAGIC;
@@ -46,9 +47,15 @@ pub async fn punch(
         return Err(PunchError::NoResponse(0, 0));
     }
     let mut buf = [0u8; PUNCH_MAGIC.len()];
+    let mut sent = false;
+    let mut send_error = None;
     for _attempt in 0..MAX_ATTEMPTS {
         for &candidate in candidates {
-            socket.send_to(PUNCH_MAGIC, candidate).await?;
+            // An address this network cannot reach must not cost us the others.
+            match socket.send_to(PUNCH_MAGIC, candidate).await {
+                Ok(_) => sent = true,
+                Err(e) => send_error = Some(e),
+            }
         }
         let deadline = Instant::now() + ATTEMPT_INTERVAL;
         loop {
@@ -62,12 +69,17 @@ pub async fn punch(
                     return Ok(from);
                 }
                 Ok(Ok(_)) => continue, // stray/malformed datagram — keep waiting out this round
+                // How Windows says that a candidate refused an earlier packet.
+                Ok(Err(e)) if e.kind() == ErrorKind::ConnectionReset => continue,
                 Ok(Err(e)) => return Err(PunchError::Network(e)),
                 Err(_) => break, // this round's window elapsed — try the next round
             }
         }
     }
-    Err(PunchError::NoResponse(candidates.len(), MAX_ATTEMPTS))
+    match send_error {
+        Some(e) if !sent => Err(PunchError::Network(e)),
+        _ => Err(PunchError::NoResponse(candidates.len(), MAX_ATTEMPTS)),
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +104,7 @@ mod tests {
         let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let listener_addr = listener.local_addr().unwrap();
         let dead_candidate: SocketAddr = "127.0.0.1:1".parse().unwrap(); // nothing responds here
+        let unreachable: SocketAddr = "[::1]:1".parse().unwrap(); // an IPv4 socket cannot send here
 
         let puncher = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
@@ -102,7 +115,7 @@ mod tests {
             listener.send_to(PUNCH_MAGIC, from).await.unwrap();
         });
 
-        let result = punch(&puncher, &[dead_candidate, listener_addr])
+        let result = punch(&puncher, &[unreachable, dead_candidate, listener_addr])
             .await
             .unwrap();
         assert_eq!(result, listener_addr);

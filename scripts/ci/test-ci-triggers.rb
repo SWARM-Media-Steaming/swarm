@@ -9,6 +9,6 @@ pull_request = triggers.fetch("pull_request")
   abort "CI must run on pull requests targeting #{branch}" unless pull_request.fetch("branches").include?(branch)
 end
 
-abort "CI must run on pushes to main only" unless triggers.fetch("push").fetch("branches") == ["main"]
+abort "CI must run on pushes to main and ai-main only" unless triggers.fetch("push").fetch("branches") == %w[main ai-main]
 
 puts "CI branch trigger checks passed"

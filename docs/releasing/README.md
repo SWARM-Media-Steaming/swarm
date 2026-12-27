@@ -3,7 +3,8 @@
 ## Releases happen by themselves
 
 Every push to `main` runs the tests. If they pass, GitHub publishes a release with notes. A failed run is
-tried once more. Pushes to `ai-main` publish beta versions of the server.
+tried once more. Pushes to `ai-main` go through the same tests and publish beta versions of the server. When several
+come close together, one beta holds them all.
 
 | Release | When | What is in it |
 |---|---|---|

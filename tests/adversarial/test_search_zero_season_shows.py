@@ -19,6 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_SCREEN = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogScreen.kt"
+# CatalogScreen's shelves are prepared here, off the main thread, since #784.
+CATALOG_PAGE = ROOT / "clients/tv-android/app/src/main/kotlin/app/swarm/tv/app/ui/screens/CatalogPage.kt"
 # Shelf and search rules are shared with the phone and tablet app since #709.
 SHELVES = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/app/ui/screens/CatalogShelves.kt"
 GROUPING = ROOT / "clients/tv-android/core/src/commonMain/kotlin/app/swarm/tv/core/catalog/CatalogGrouping.kt"
@@ -41,18 +43,13 @@ def function_text(source: str, name: str) -> str:
 
 def assert_catalog_screen_hides_empty_preview_groups() -> None:
     text = CATALOG_SCREEN.read_text()
+    page = function_text(CATALOG_PAGE.read_text(), "prepareShelves")
     shelves = SHELVES.read_text()
     grouping = GROUPING.read_text()
     # Search-derived show shelf: group then drop groups with no preview seasons.
-    shows_block = re.search(
-        r"val shows = remember\(filtered\) \{(?P<body>.*?)\n                        \}",
-        text,
-        re.S,
-    )
-    if not shows_block:
-        fail("CatalogScreen is missing the search/browse `val shows` grouping block")
-    body = shows_block.group("body")
-    if "showsByRating(filtered)" not in body:
+    if "val shows = shelves.shows" not in text or "shows = shows," not in page:
+        fail("CatalogScreen's show cards are not the prepared page's shows")
+    if "val shows = showsByRating(filtered)" not in page:
         fail("search show cards are not grouped from the filtered catalog")
     if "CatalogGrouping.browsableShows(entries)" not in function_text(shelves, "showsByRating"):
         fail("search show cards are not grouped from the filtered catalog")
@@ -65,15 +62,9 @@ def assert_catalog_screen_hides_empty_preview_groups() -> None:
             "(those render as '0 seasons')"
         )
 
-    genre_block = re.search(
-        r"val showGenreShelves = remember\(filtered, genreFilter\) \{(?P<body>.*?)\n                        \}",
-        text,
-        re.S,
-    )
-    if not genre_block:
-        fail("CatalogScreen is missing showGenreShelves")
-    gbody = genre_block.group("body")
-    if "genreShelvesForShows(filtered)" not in gbody:
+    if "val showGenreShelves = shelves.showGenreShelves" not in text:
+        fail("CatalogScreen's genre show shelves are not the prepared page's")
+    if "showGenreShelves = if (genreRows) genreShelvesForShows(filtered)" not in page:
         fail("genre show shelves are not built from the filtered catalog")
     if "previewSeasons(it).isNotEmpty()" not in function_text(shelves, "genreShelvesForShows"):
         fail("genre show shelves still surface 0-season groups during search")
@@ -89,8 +80,10 @@ def assert_catalog_screen_hides_empty_preview_groups() -> None:
 
     # Search match fields: a query can hit showTitle/title without hitting a
     # numbered episode, which is how 0-season groups appear after grouping.
-    if "e.showTitle" not in function_text(shelves, "filterCatalog") or not re.search(
-        r"filterCatalog\([^)]*appliedSearchQuery\)", text
+    if (
+        "e.showTitle" not in function_text(shelves, "filterCatalog")
+        or not re.search(r"val filtered = filterCatalog\([^)]*input\.query\)", page)
+        or not re.search(r"CatalogPageInput\([^)]*appliedSearchQuery\b", text)
     ):
         fail("catalog search no longer matches showTitle / applied query")
 

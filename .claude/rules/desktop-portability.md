@@ -75,7 +75,9 @@ know what it leaves out:
 - **Linux** runs the full Rust test suite (`test-rust`).
 - **Windows** gets a compile check and only the tests that
   `test-desktop-portability` in `release.yml` names. A new Windows-only test
-  never runs until you add it there.
+  never runs until you add it there. Under `cargo test`, `PATH` can be longer
+  than `cmd.exe` can search (8,191 characters), so a stand-in `.cmd` must name
+  the programs it runs by full path.
 - **macOS** runs no server tests in CI. The release build is the first to
   compile it, so check Mac-only code on a Mac.
 

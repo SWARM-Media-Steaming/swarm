@@ -245,8 +245,15 @@ class SavedLibraryUpdateTest {
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
             isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
-            preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
         )
+    }
+
+    /** The page is prepared in the background (#784), so the library can be there
+     * before its first card has focus. A press before then goes nowhere. */
+    private fun awaitFirstCardFocus() = await("the first card never took focus") {
+        compose.onAllNodes(hasTestTag(UatTestTags.CARD_MOVIE_PREFIX + "Comedy-1") and isFocused())
+            .fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun press(code: Int) {
@@ -284,7 +291,7 @@ class SavedLibraryUpdateTest {
         val viewModel = viewModel()
         show(viewModel)
         awaitLibrary(viewModel)
-        repeat(10) { idle() }
+        awaitFirstCardFocus()
         press(KeyEvent.KEYCODE_DPAD_UP)
         repeat(10) { idle() }
         staysInView(viewModel, UatTestTags.FILTER_GENRE_PREFIX + "Comedy", saved + movie("z", "Zulu"))
@@ -298,7 +305,7 @@ class SavedLibraryUpdateTest {
         val viewModel = viewModel()
         show(viewModel)
         awaitLibrary(viewModel)
-        repeat(10) { idle() }
+        awaitFirstCardFocus()
         press(KeyEvent.KEYCODE_DPAD_DOWN) // From the top rated row to the first card of the Comedy row.
         repeat(10) { idle() }
         staysInView(

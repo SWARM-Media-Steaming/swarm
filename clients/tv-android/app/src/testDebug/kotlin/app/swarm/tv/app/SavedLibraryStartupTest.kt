@@ -598,6 +598,33 @@ class SavedLibraryStartupTest {
     }
 
     @Test
+    fun `an open grid of all shows never gains a show that is only specials from live data`() {
+        fun episode(show: String, season: Int) = CatalogEntry(
+            show, "fp-$show", MediaKind.EPISODE, show, size = 1, showTitle = show, season = season, episode = 1,
+            genres = listOf("Drama"),
+        )
+        val before = listOf(episode("Kept", 1))
+        fun SwarmViewModel.grid() = (state.value as UiState.ShowShelf).shows.map { it.show }
+        listOf<Pair<String, (SwarmViewModel) -> Unit>>(
+            "every show" to { it.openShowShelf() },
+            "one category" to { it.openShowShelf(title = "Drama", scopedToGenre = true) },
+        ).forEach { (label, open) ->
+            saveSwarmSession(before)
+            live = CatalogManifest("v1", before)
+            val viewModel = viewModel()
+            awaitLibrary(viewModel)
+            open(viewModel)
+
+            live = CatalogManifest("v2", before + episode("New", 1) + episode("Specials", 0))
+            serverGate.countDown()
+            serviceGate.countDown()
+            await("$label: live data never arrived") { "New" in viewModel.grid() }
+            assertEquals(label, listOf("Kept", "New"), viewModel.grid())
+            finish(viewModel)
+        }
+    }
+
+    @Test
     fun `a server coming back leaves the groups of an open show or artist as they were`() {
         val episode = CatalogEntry("e", "fp-e", MediaKind.EPISODE, "Pilot", size = 1, showTitle = "Show", season = 1, episode = 1)
         val track = song("s", "Song").copy(artist = "Artist", album = "Album", trackNumber = 1)

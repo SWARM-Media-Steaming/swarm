@@ -709,12 +709,13 @@ mod tests {
     }
 
     /// A stand-in CLI that prints its input, in the form npm installs: a `.cmd`
-    /// on Windows, a script elsewhere.
+    /// on Windows, a script elsewhere. The `.cmd` names `findstr` in full,
+    /// because `cargo test` can make `PATH` too long for `cmd.exe` to search.
     #[tokio::test]
     async fn a_long_prompt_with_line_breaks_reaches_the_cli() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join(if cfg!(windows) { "echo.cmd" } else { "echo" });
-        std::fs::write(&bin, if cfg!(windows) { "@findstr \"^\"\r\n" } else { "#!/bin/sh\ncat\n" }).unwrap();
+        std::fs::write(&bin, if cfg!(windows) { "@%SystemRoot%\\System32\\findstr.exe \"^\"\r\n" } else { "#!/bin/sh\ncat\n" }).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

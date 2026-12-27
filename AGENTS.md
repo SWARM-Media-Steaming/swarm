@@ -67,6 +67,13 @@ Parallelism inside that one invocation is wanted: decide how to run the tests in
 6. If a test fails in a parallel run, rerun only that test by itself, once. This is an explicit exception to the limits on reruns above. If it then passes, report it as a parallel-only failure and do not change product code to fix it.
 <!-- chomp:policy:end -->
 
+## SWARM Server on macOS, Windows and Linux
+
+SWARM Server ships for all three systems, and every change must work on all of them. Before changing
+`apps/server` or `crates`, read and follow
+[the desktop portability rule](.claude/rules/desktop-portability.md). Give every system-specific branch
+an outcome on the other systems, and say in your report which systems you did not test.
+
 ## Phone and tablet apps
 
 The iPhone and Android apps are one app and must stay as close as possible: the same screens,

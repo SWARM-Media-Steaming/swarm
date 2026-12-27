@@ -10,6 +10,10 @@ in `deploy/landing/site` and the signaling and reflector service lives in
   [DigitalOcean deployment skill](.claude/skills/swarm-digitalocean-deployment/SKILL.md).
   The same skill covers the public demo server droplet and its content
   pipeline in `deploy/demo` ([runbook](deploy/demo/README.md)).
+- SWARM Server ships for macOS, Windows and Linux. Every change to
+  `apps/server` or `crates` must work on all three, as the
+  [desktop portability rule](.claude/rules/desktop-portability.md) says. Read it
+  before you start, and say which systems you did not test.
 - For the phone and tablet app, start with its [README](clients/mobile/README.md).
   Android shares `clients/tv-android/core` and `android-shared` with Fire TV, so test
   both Android apps after changing either. The iOS build and simulator tests

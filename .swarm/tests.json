@@ -6677,6 +6677,40 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_784_kid_mode/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.KidModeBehindMusicTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-784-kid-mode-behind-music",
+      "name": "Kid Mode rules turned on while music plays also cover the library behind it",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_784_kid_mode/init.gradle",
+          "tests/adversarial/security/issue_784_kid_mode/src/KidModeBehindMusicTest.kt",
+          "clients/tv-android/app/src/testDebug/kotlin/app/swarm/tv/app/SavedLibraryStartupTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

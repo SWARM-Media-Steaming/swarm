@@ -6652,6 +6652,51 @@
       "command": [
         "node",
         "--test",
+        "tests/adversarial/security/issue_785_library_cleared_full_app.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-785-library-cleared-full-app",
+      "name": "Adversarial security: issue #785 forgetting or changing servers, or changing Kid Mode, clears the Roku library (whole app, current registry)",
+      "origin": "adversarial-security",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/issue_785_library_cleared_full_app.test.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/bsconfig.json",
+          "clients/tv-roku/src/components/app/AppState.bs",
+          "clients/tv-roku/src/components/app/MainScene.bs",
+          "clients/tv-roku/src/components/app/MainScene.xml",
+          "clients/tv-roku/src/components/app/MediaLibrary.bs",
+          "clients/tv-roku/src/components/app/MediaLibrary.xml",
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs",
+          "clients/tv-roku/src/components/screens/DashboardScreen.bs",
+          "clients/tv-roku/src/components/screens/SettingsScreen.bs",
+          "clients/tv-roku/src/components/tasks/CatalogTask.bs",
+          "clients/tv-roku/src/components/tasks/DemoTask.bs",
+          "clients/tv-roku/src/components/tasks/PairingTask.bs",
+          "clients/tv-roku/src/components/tasks/StartupTask.bs",
+          "clients/tv-roku/src/source/CatalogStore.bs",
+          "clients/tv-roku/src/source/FamilyMode.bs",
+          "clients/tv-roku/src/source/Http.bs",
+          "clients/tv-roku/src/source/Registry.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "node",
+        "--test",
         "tests/adversarial/issue-786/roku_failed_save_keeps_history.test.js"
       ],
       "disruptive": false,

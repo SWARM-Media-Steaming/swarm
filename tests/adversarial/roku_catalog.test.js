@@ -4,11 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const test = require("node:test");
-const { installRokuDependencies } = require("../../clients/tv-roku/tests/dependencies");
 
 const roku = path.resolve(__dirname, "../../clients/tv-roku");
 const local = createRequire(path.join(roku, "package.json"));
-installRokuDependencies();
 const { Program } = local("brighterscript");
 const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.json")), "bin/cli.js");
 const rootDir = path.join(roku, "src");

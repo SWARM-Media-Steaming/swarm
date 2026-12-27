@@ -20,6 +20,7 @@ on:
       - scripts/deploy_ios.sh
       - scripts/tests/test_deploy_ios.sh
       - scripts/ci/ios_simulator.py
+      - scripts/ci/ios_simulator_test.py
       - clients/mobile/**
       - clients/tv-android/core/**
       - clients/tv-android/gradle/libs.versions.toml
@@ -40,6 +41,7 @@ on:
       - scripts/deploy_ios.sh
       - scripts/tests/test_deploy_ios.sh
       - scripts/ci/ios_simulator.py
+      - scripts/ci/ios_simulator_test.py
       - clients/mobile/**
       - clients/tv-android/core/**
       - clients/tv-android/gradle/libs.versions.toml
@@ -109,6 +111,7 @@ jobs:
       - name: Test the player and the install script
         run: |
           scripts/tests/test_deploy_ios.sh
+          python3 -B scripts/ci/ios_simulator_test.py
           python3 -m pip install --target "$RUNNER_TEMP/video" imageio-ffmpeg==0.6.0
           PYTHONPATH="$RUNNER_TEMP/video" python3 -B clients/mobile/iosApp/Tests/Player/player_test.py
       - name: Install with a different Rust first on PATH and check launch for 30 seconds

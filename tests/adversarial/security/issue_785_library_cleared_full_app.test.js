@@ -1,7 +1,5 @@
 // Issue #785: "Forgetting or changing servers, or changing Kid Mode, clears
 // everything."
-// The same check as issue_785_library_cleared.test.js, whose stand-in registry
-// lacks what saving settings asks of a Roku since #786.
 // Runs the whole Roku app (MainScene and every screen, task and component it
 // mounts) in the headless BrightScript runner, which gives each component its
 // own memory as a Roku does. The viewer's key presses go through the real

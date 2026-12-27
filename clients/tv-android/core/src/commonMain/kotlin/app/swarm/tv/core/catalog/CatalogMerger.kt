@@ -84,8 +84,15 @@ object CatalogMerger {
         val displayKeyByFingerprint = mutableMapOf<String, String>()
         val usedKeys = hashSetOf<String>()
         for ((fingerprint, entry) in bestEntryByFingerprint) {
-            val key = entry.entryKey.takeIf { it !in usedKeys } ?: "${entry.entryKey}-$fingerprint"
-            usedKeys += key
+            // A server can list any string as a key, including one that looks
+            // like a renamed one, so keep going until it is unused: a repeated
+            // key crashes the screen that lists it.
+            var key = entry.entryKey
+            var attempt = 1
+            while (!usedKeys.add(key)) {
+                key = "${entry.entryKey}-$fingerprint" + if (attempt > 1) "-$attempt" else ""
+                attempt++
+            }
             displayKeyByFingerprint[fingerprint] = key
         }
 

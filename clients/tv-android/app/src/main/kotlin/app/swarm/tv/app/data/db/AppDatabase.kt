@@ -13,8 +13,9 @@ import androidx.room.RoomDatabase
         KidModeSettingsEntity::class,
         LocalServerConnectionEntity::class,
         ClientNotificationEntity::class,
+        RosterServerEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun kidModeDao(): KidModeDao
     abstract fun localServerConnectionDao(): LocalServerConnectionDao
     abstract fun clientNotificationDao(): ClientNotificationDao
+    abstract fun rosterServerDao(): RosterServerDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null

@@ -90,6 +90,7 @@ fun ShowShelfScreen(
     }
     val firstCardFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
+    val focusedCard = rememberFocusedItem(gridState, remember(sortedShows) { sortedShows.map { it.show } })
     val focusIndex = remember(sortedShows, initialFocusKey) {
         initialFocusKey?.let { key -> sortedShows.indexOfFirst { it.show == key }.takeIf { it >= 0 } } ?: 0
     }
@@ -148,6 +149,7 @@ fun ShowShelfScreen(
                                 .wrapContentWidth(align = previewAlignment, unbounded = true)
                                 .requiredWidth(previewWidth)
                                 .testTag(UatTestTags.GRID_SHOW_PREFIX + show.show)
+                                .then(focusedCard.track(show.show))
                                 .onFocusChanged { focusState ->
                                     if (isFocused != focusState.isFocused) {
                                         isFocused = focusState.isFocused

@@ -1033,8 +1033,8 @@ private fun SwarmApp(
                 CatalogScreen(
                     entries = state.entries,
                     loading = state.loading,
-                    // With one server, an unreachable one is already obvious.
-                    unreachable = state.unreachable.takeIf { state.devices.size > 1 }.orEmpty(),
+                    // Said even for a single server: its saved library is still shown.
+                    unreachable = state.unreachable,
                     playbackError = state.playbackError,
                     artworkUrl = artworkUrl,
                     artistPhotoUrl = artistPhotoThumbnailUrl,

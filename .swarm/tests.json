@@ -5923,68 +5923,366 @@
     },
     {
       "command": [
-        "python3",
-        "-B",
-        "tests/adversarial/issue-780/test_baseline_location.py"
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.the notice goes*"
       ],
       "disruptive": false,
       "enabled": true,
-      "id": "adversarial-issue-780-baseline-location",
-      "name": "Adversarial: issue #780 the Fire TV release check rejects a profile present only in a backup directory",
-      "origin": "adversarial",
-      "parallel": true,
-      "requirements": {
-        "credentials": [],
-        "devices": [],
-        "executables": [
-          "python3",
-          "bash",
-          "node",
-          "unzip"
-        ],
-        "files": [
-          "tests/adversarial/issue-780/test_baseline_location.py",
-          "scripts/ci/check-fire-tv-apk.sh",
-          "scripts/ci/check-fire-tv-kwik.mjs"
-        ],
-        "mounts": [],
-        "servers": []
-      },
-      "timeoutSeconds": 120
-    },
-    {
-      "command": [
-        "python3",
-        "-B",
-        "tests/adversarial/issue-780/test_kwik_lookups.py"
-      ],
-      "disruptive": false,
-      "enabled": true,
-      "id": "adversarial-issue-780-kwik-lookups",
-      "name": "Adversarial: issue #780 reject broken timeout and connection window lookups in the optimized Fire TV APK",
+      "id": "adversarial-issue-781-notice-clears",
+      "name": "Adversarial: issue #781 the \"can't reach\" notice goes once the server answers",
       "origin": "adversarial",
       "parallel": false,
       "requirements": {
         "credentials": [],
         "devices": [],
         "executables": [
-          "python3",
-          "java",
-          "node"
+          "java"
         ],
         "files": [
-          "tests/adversarial/issue-780/test_kwik_lookups.py",
-          "scripts/ci/check-fire-tv-kwik.mjs",
           "clients/tv-android/gradlew",
-          "clients/tv-android/app/build.gradle.kts",
-          "clients/tv-android/app/proguard-rules.pro",
-          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/KwikFlowControl.kt",
-          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/PeerQuicClient.kt"
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
         ],
         "mounts": [],
         "servers": []
       },
-      "timeoutSeconds": 1200
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.a late service answer*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-late-service-answer",
+      "name": "Adversarial: issue #781 a service that answers late is still acted on",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryRecoveryTest.live data that adds*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-untouched-focus",
+      "name": "Adversarial: issue #781 live data adding a row on top does not move focus",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryRecoveryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.a server found again*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-found-while-away",
+      "name": "Adversarial: issue #781 a server found again while another page is open connects the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.live data that changes*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-detail-focus",
+      "name": "Adversarial: issue #781 live data changing an open movie does not move focus",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryElsewhereTest.live data that arrives while Buzz*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-behind-buzz",
+      "name": "Adversarial: issue #781 live data that arrives behind Buzz reaches the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryElsewhereTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryUpdateTest.*out of view"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-focus-in-view",
+      "name": "Adversarial: issue #781 live data keeps the focused item on screen",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryUpdateTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-781/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.SavedLibraryUpdateTest.a server switched on*"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-781-server-on-later",
+      "name": "Adversarial: issue #781 a server switched on after the TV connects the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-781/init.gradle",
+          "tests/adversarial/issue-781/kotlin/SavedLibraryUpdateTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_781_saved_library/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.RemovedLibraryTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-781-removed-library-stays-closed",
+      "name": "Adversarial security: issue #781 a TV the service removed cannot get back into the saved library from another screen",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_781_saved_library/init.gradle",
+          "tests/adversarial/security/issue_781_saved_library/src/RemovedLibraryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_781_saved_library/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.OversizedServerListTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-781-oversized-server-list",
+      "name": "Adversarial security: issue #781 a server with an oversized entry cannot stop the TV app opening",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_781_saved_library/init.gradle",
+          "tests/adversarial/security/issue_781_saved_library/src/OversizedServerListTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_781_saved_library/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.CraftedLibraryTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-781-crafted-saved-library",
+      "name": "Adversarial security: issue #781 a saved library with clashing title keys cannot stop the TV app opening",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_781_saved_library/init.gradle",
+          "tests/adversarial/security/issue_781_saved_library/src/CraftedLibraryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     },
     {
       "command": [
@@ -6141,6 +6439,71 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-780/test_baseline_location.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-780-baseline-location",
+      "name": "Adversarial: issue #780 the Fire TV release check rejects a profile present only in a backup directory",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash",
+          "node",
+          "unzip"
+        ],
+        "files": [
+          "tests/adversarial/issue-780/test_baseline_location.py",
+          "scripts/ci/check-fire-tv-apk.sh",
+          "scripts/ci/check-fire-tv-kwik.mjs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-780/test_kwik_lookups.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-780-kwik-lookups",
+      "name": "Adversarial: issue #780 reject broken timeout and connection window lookups in the optimized Fire TV APK",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "java",
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-780/test_kwik_lookups.py",
+          "scripts/ci/check-fire-tv-kwik.mjs",
+          "clients/tv-android/gradlew",
+          "clients/tv-android/app/build.gradle.kts",
+          "clients/tv-android/app/proguard-rules.pro",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/KwikFlowControl.kt",
+          "clients/tv-android/core/src/jvmMain/kotlin/app/swarm/tv/core/transport/PeerQuicClient.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     }
   ]
 }

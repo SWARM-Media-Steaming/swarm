@@ -564,3 +564,19 @@ Top to bottom, in one screen without scrolling:
   card. Override `canFocus` only to block (e.g. while a modal is open). Drive poster
   dimming from the TV card's interaction source and apply it to the artwork
   so the card can draw its full focus border and glow.
+
+## Live data must not move focus
+
+A cold start paints the saved library first and merges live data in place
+(#781), so anything can change under a focused card. Don't key a
+`requestFocus`/`scrollToItem` effect on list contents or counts, and stop
+automatic initial focus once the viewer presses a D-pad direction
+(`CatalogScreen` does both). The same goes for every page opened from the
+library: key on what identifies the title (`entry.fingerprint`), never on the
+entry itself, whose details can change (`MovieDetailScreen`). Never set `loading` for a refresh of a library
+that is already on screen (`refreshLibraryInPlace`, not `openCatalog`).
+
+A lazy list only follows its first visible item, so anything added between that
+one and the focused one pushes focus away. Give every item in a browse list or
+grid a key and track it with `rememberFocusedItem` (`FocusedItem.kt`), which
+holds the focused item where it is when the contents change.

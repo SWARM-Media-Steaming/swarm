@@ -78,6 +78,9 @@ picked up by themselves.
 - Look at each system's result when you open a pull request.
 - A test must run on all three. Put `#[cfg(unix)]` or `#[cfg(windows)]` only on
   what the system forces, not on a test that is merely easier to write for one.
+- Under `cargo test` on Windows, `PATH` can be longer than `cmd.exe` can search
+  (8,191 characters), so a stand-in `.cmd` must name the programs it runs by
+  full path.
 - CI tests the code, not the installer. Nobody has opened the packaged app on
   Windows or Linux unless you or a person did.
 

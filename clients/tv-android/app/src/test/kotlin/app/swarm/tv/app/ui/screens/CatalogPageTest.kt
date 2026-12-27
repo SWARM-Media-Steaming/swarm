@@ -40,6 +40,9 @@ class CatalogPageTest {
             entry("episode$i", MediaKind.EPISODE, i.toDouble(), genres(i), show = "show$i"),
             entry("track$i", MediaKind.TRACK, i.toDouble(), genres(i), artist = "artist$i"),
         )
+    } + entry("extra3", MediaKind.EPISODE, 10.0, genres(0), show = "specials3").let {
+        // Only a special, so never a show: not on the tab, in a category, a genre row or a search.
+        it.copy(entry = it.entry.copy(season = 0))
     }
 
     private fun page(kind: KindFilter, genre: String? = null, query: String = "") =

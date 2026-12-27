@@ -11,8 +11,8 @@
 //! the computer out from the account page, makes `whoami` fail, and the app
 //! then blocks until the person signs in again.
 
-use crate::accounts::{client_meta, record_login};
-use crate::authn::{require_csrf, require_session};
+use crate::accounts::{client_meta, lock_sign_in_methods, record_login};
+use crate::authn::{require_csrf, require_session, SESSION_COOKIE};
 use crate::db::{now, rfc3339};
 use crate::error::{ApiResult, AppError};
 use crate::routes::auth::StatusResponse;
@@ -181,15 +181,23 @@ pub async fn approve(
 ) -> ApiResult<Json<StatusResponse>> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state, &jar).await?;
+    let session = jar.get(SESSION_COOKIE).map(|cookie| token_hash(cookie.value()));
+    // Under the account's lock the session must still be there, so signing
+    // everyone out of the account cannot miss an approval made meanwhile.
+    let mut tx = state.db.begin().await?;
+    lock_sign_in_methods(&mut tx, &user.user_id).await?;
     let updated = sqlx::query(
         "UPDATE desktop_auth_flows SET approved_user_id = $1 \
-         WHERE id = $2 AND expires_at >= $3 AND approved_user_id IS NULL",
+         WHERE id = $2 AND expires_at >= $3 AND approved_user_id IS NULL \
+           AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = $4 AND user_id = $1)",
     )
     .bind(&user.user_id)
     .bind(&flow_id)
     .bind(now())
-    .execute(&state.db)
+    .bind(session)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if updated.rows_affected() == 0 {
         return Err(AppError::not_found(
             "this sign-in request has expired or was already approved",
@@ -245,10 +253,15 @@ pub async fn token(
             account: None,
         }));
     };
-    // Single use: the delete is the claim.
-    let claimed = sqlx::query("DELETE FROM desktop_auth_flows WHERE id = $1")
+    // Single use: the delete is the claim. Claiming and signing in happen
+    // together under the account's lock, so signing everyone out of the
+    // account removes either the approval or the session it became.
+    let mut tx = state.db.begin().await?;
+    lock_sign_in_methods(&mut tx, &user_id).await?;
+    let claimed = sqlx::query("DELETE FROM desktop_auth_flows WHERE id = $1 AND approved_user_id = $2")
         .bind(&req.flow_id)
-        .execute(&state.db)
+        .bind(&user_id)
+        .execute(&mut *tx)
         .await?;
     if claimed.rows_affected() == 0 {
         return Ok(expired());
@@ -259,7 +272,7 @@ pub async fn token(
     sqlx::query("DELETE FROM desktop_sessions WHERE user_id = $1 AND machine_id = $2")
         .bind(&user_id)
         .bind(&machine_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     sqlx::query(
         "INSERT INTO desktop_sessions (token_hash, id, user_id, device_name, machine_id, platform, app_version, created_at, last_verified_at, last_ip) \
@@ -274,8 +287,9 @@ pub async fn token(
     .bind(&app_version)
     .bind(ts)
     .bind(addr.ip().to_string())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     let (email, is_admin): (String, bool) =
         sqlx::query_as("SELECT email, is_admin FROM users WHERE id = $1")
             .bind(&user_id)

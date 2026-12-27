@@ -74,6 +74,12 @@ cluster, Spaces state workflow, and Argo CD and Helm pattern.
   Never commit mailbox credentials or log verification links.
 - `passkeyRpId` in the STUN chart (`SWARM_PASSKEY_RP_ID`) is `swarm-media.tv`
   and must never change: every passkey people have created would stop working.
+- Google, Microsoft and GitHub sign-in is configured on the account site's Admin
+  page, never in the chart. Follow the
+  [setup steps](../../../deploy/stun-server/README.md#google-sign-in) and the
+  [matching rules](../../../docs/reference/platform-architecture.md#sign-in-providers).
+  `SWARM_SECRET_KEY` encrypts the saved secrets, so never rotate or recreate
+  `swarm-stun-app`. Keep the provider addresses fixed in code.
 - After changing the account site's sign-in or account pages, run its browser
   tests in `apps/stun-server/tests/browser` (`npm ci`,
   `npx playwright install chromium`, `npm test`, with

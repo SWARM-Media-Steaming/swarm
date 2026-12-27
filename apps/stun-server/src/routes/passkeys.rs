@@ -10,8 +10,8 @@
 //! Challenges and credential data are never logged: refusals log the library's
 //! fixed message (`%error`), because its debug form can quote what was sent.
 
-use crate::accounts::{client_meta, lock_sign_in_methods, record_login, sign_in_methods};
-use crate::authn::{require_csrf, require_session};
+use crate::accounts::{client_meta, lock_sign_in_methods, record_login, sign_in_methods, still_signed_in};
+use crate::authn::{require_csrf, require_session, SESSION_COOKIE};
 use crate::db::{now, rfc3339};
 use crate::error::{ApiResult, AppError};
 use crate::passkeys::{automatic_name, Passkeys};
@@ -273,6 +273,10 @@ pub async fn register_finish(
     };
     let mut tx = state.db.begin().await?;
     lock_sign_in_methods(&mut tx, &user.user_id).await?;
+    let session = jar.get(SESSION_COOKIE).map(|cookie| token_hash(cookie.value())).unwrap_or_default();
+    if !still_signed_in(&mut tx, &user.user_id, &session).await? {
+        return Err(AppError::unauthorized("login required"));
+    }
     let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passkeys WHERE user_id = $1")
         .bind(&user.user_id)
         .fetch_one(&mut *tx)

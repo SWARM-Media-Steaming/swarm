@@ -5,7 +5,7 @@
 
 use crate::accounts::{
     client_meta as record_meta, lock_sign_in_methods, record_login, sign_in_methods,
-    sync_bootstrap_admins,
+    still_signed_in, sync_bootstrap_admins,
 };
 use crate::authn::{require_csrf, require_session, session_user, CSRF_COOKIE, SESSION_COOKIE};
 use crate::db::now;
@@ -149,9 +149,6 @@ async fn create_session(
     password_hash: Option<&str>,
     replaced_token: Option<&str>,
 ) -> ApiResult<(String, String)> {
-    let token = generate_token();
-    let csrf = generate_token();
-    let ts = now();
     let mut tx = state.db.begin().await?;
     if let Some(password_hash) = password_hash {
         // Lock the credential row against a concurrent password change/reset.
@@ -166,6 +163,21 @@ async fn create_session(
             return Err(AppError::unauthorized("invalid email or password"));
         }
     }
+    let tokens = insert_session(&mut tx, state, user_id, replaced_token).await?;
+    tx.commit().await?;
+    Ok(tokens)
+}
+
+/// Add a session in the caller's transaction, replacing the one this browser
+/// had. Returns the session and CSRF tokens for [`session_cookies`].
+pub(crate) async fn insert_session(
+    tx: &mut sqlx::PgConnection,
+    state: &SharedState,
+    user_id: &str,
+    replaced_token: Option<&str>,
+) -> sqlx::Result<(String, String)> {
+    let token = generate_token();
+    let ts = now();
     if let Some(previous) = replaced_token {
         sqlx::query("DELETE FROM sessions WHERE token_hash = $1 AND user_id = $2")
             .bind(token_hash(previous))
@@ -178,8 +190,7 @@ async fn create_session(
     )
     .bind(token_hash(&token)).bind(user_id).bind(ts).bind(ts).bind(ts + state.config.session_ttl_secs)
     .execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok((token, csrf))
+    Ok((token, generate_token()))
 }
 
 /// Create a session for `user_id` and add its cookies to `jar`.
@@ -382,7 +393,17 @@ pub async fn change_password(
     let new_hash = password_work(move || hash_password(&req.new_password))
         .await?
         .map_err(|_| AppError::internal("hashing failed"))?;
+    let session = jar
+        .get(SESSION_COOKIE)
+        .map(|cookie| token_hash(cookie.value()))
+        .unwrap_or_default();
+    // The reads above are only good while this session is. One that has been
+    // signed out since, by a takeover or a reset, must not set a password.
     let mut tx = state.db.begin().await?;
+    lock_sign_in_methods(&mut tx, &user.user_id).await?;
+    if !still_signed_in(&mut tx, &user.user_id, &session).await? {
+        return Err(AppError::unauthorized("login required"));
+    }
     let changed = sqlx::query(
         "UPDATE users SET password_hash = $1, has_password = TRUE WHERE id = $2 AND password_hash = $3",
     )
@@ -395,13 +416,9 @@ pub async fn change_password(
         return Err(AppError::unauthorized("password changed"));
     }
     // Sign out every other session but keep the caller's (auth.py pattern).
-    let keep = jar
-        .get(SESSION_COOKIE)
-        .map(|cookie| token_hash(cookie.value()))
-        .unwrap_or_default();
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2")
         .bind(&user.user_id)
-        .bind(keep)
+        .bind(session)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'reset'")

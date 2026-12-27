@@ -5916,6 +5916,37 @@
         "servers": []
       },
       "timeoutSeconds": 300
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "tests/adversarial/issue-780/test_baseline_location.py"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-780-baseline-location",
+      "name": "Adversarial: issue #780 the Fire TV release check rejects a profile present only in a backup directory",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "python3",
+          "bash",
+          "node",
+          "unzip"
+        ],
+        "files": [
+          "tests/adversarial/issue-780/test_baseline_location.py",
+          "scripts/ci/check-fire-tv-apk.sh",
+          "scripts/ci/check-fire-tv-kwik.mjs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ]
 }

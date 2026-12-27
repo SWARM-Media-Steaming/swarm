@@ -53,8 +53,7 @@ function forgetServer(params = invalid as dynamic) as void
     state.serverName = ""
     state.authToken = ""
     state.httpCaPem = ""
-    state.catalogCache = invalid
-    state.catalogEntries = []
+    state.mediaLibrary.callFunc("libraryClear", {})
     state.catalogThumbprint = ""
     state.catalogTask = invalid
     m.navigationHistory.Clear()

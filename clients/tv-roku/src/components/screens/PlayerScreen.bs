@@ -21,6 +21,9 @@ sub init()
     m.cancelButton = m.top.findNode("cancelButton")
     m.upNextTimer = m.top.findNode("upNextTimer")
     m.skipTimer = m.top.findNode("skipTimer")
+    m.suggestTimer = m.top.findNode("suggestTimer")
+    ' This title's suggestions, once worked out.
+    m.suggestions = invalid
     m.pauseOverlay = m.top.findNode("pauseOverlay")
     m.pauseTitle = m.top.findNode("pauseTitle")
     m.pauseEpLabel = m.top.findNode("pauseEpLabel")
@@ -86,6 +89,7 @@ sub init()
     m.video.ObserveField("position", "onPositionChanged")
     m.upNextTimer.ObserveField("fire", "onUpNextTick")
     m.skipTimer.ObserveField("fire", "onSkipTimeout")
+    m.suggestTimer.ObserveField("fire", "onSuggestStep")
 
     m.retryPositionSecs = invalid
     m.populated = false
@@ -220,6 +224,7 @@ sub onVideoStateChanged()
     if videoState = "playing"
         m.hasPlayed = true
         m.retryPositionSecs = invalid
+        if m.suggestions = invalid then m.suggestTimer.control = "start"
     end if
     print "PlayerScreen: video state="; videoState; " errorCode="; m.video.errorCode; " errorMsg="; m.video.errorMsg
     if videoState = "playing" and m.startPaused
@@ -482,11 +487,7 @@ function resolveNext() as dynamic
     if m.nextResolved
         return m.resolvedNext
     end if
-    entries = invalid
-    if m.appState <> invalid
-        entries = m.appState.catalogEntries
-    end if
-    m.resolvedNext = Swarm.CatalogGrouping.NextEpisode(m.entry, entries)
+    m.resolvedNext = m.appState.mediaLibrary.callFunc("libraryNextEpisode", { entry: m.entry })
     m.nextResolved = true
     return m.resolvedNext
 end function
@@ -687,11 +688,17 @@ sub activatePauseButton(action as string)
         m.pauseSeekTimer.control = "stop"
         m.upNextTimer.control = "stop"
         m.skipTimer.control = "stop"
+        m.suggestTimer.control = "stop"
         if m.video.position <> invalid then savePosition(m.video.position)
         m.video.control = "stop"
         restorePauseCaptions()
         releaseSession()
-        m.appState.callFunc("replacePlayerWithSeasons", { show: m.pauseShow, focusEpisodeFingerprint: m.entry.fingerprint })
+        show = m.appState.mediaLibrary.callFunc("libraryGroup", { kind: "show", name: m.entry.show_title })
+        if show = invalid
+            m.appState.callFunc("popScreen", invalid)
+        else
+            m.appState.callFunc("replacePlayerWithSeasons", { show: show, focusEpisodeFingerprint: m.entry.fingerprint })
+        end if
     end if
 end sub
 
@@ -884,6 +891,8 @@ sub startAnotherVideo(nextEntry as object)
     m.skipDismissedKey = ""
     m.nextResolved = false
     m.resolvedNext = invalid
+    m.suggestTimer.control = "stop"
+    m.suggestions = invalid
     m.statusLabel.text = "Getting your stream ready..."
     negotiate()
 end sub
@@ -1046,16 +1055,11 @@ sub buildPauseButtons()
     boost.isEnabled = false
     pauseOption("Audio language", "player/language", "audio", 68, m.video.availableAudioTracks.Count() > 0)
     pauseOption("Subtitles", "player/captions", "subtitles", 136, m.video.availableSubtitleTracks.Count() > 0)
-    m.pauseShow = invalid
-    if m.entry.kind = "episode" and m.entry.show_title <> invalid and m.appState.catalogCache <> invalid
-        for each group in m.appState.catalogCache.showGroups
-            if LCase(group.title) = LCase(m.entry.show_title)
-                m.pauseShow = group
-                exit for
-            end if
-        end for
+    hasShow = false
+    if m.entry.kind = "episode" and m.entry.show_title <> invalid
+        hasShow = m.appState.mediaLibrary.callFunc("libraryHasShow", { title: m.entry.show_title })
     end if
-    if m.pauseShow <> invalid then pauseOption("Seasons", "player/seasons", "seasons", 204, true)
+    if hasShow then pauseOption("Seasons", "player/seasons", "seasons", 204, true)
     pauseOption("Report a problem", "", "report", 962, true)
 end sub
 
@@ -1089,28 +1093,26 @@ sub clearVideoNodes(group as object)
     if count > 0 then group.removeChildrenIndex(count, 0)
 end sub
 
+' Works through the library a slice at a time once the title is playing, so
+' pausing only draws what is already known.
+sub onSuggestStep()
+    if m.torndown then return
+    answer = m.appState.mediaLibrary.callFunc("librarySuggest", { entry: m.entry })
+    if not answer.done then return
+    m.suggestTimer.control = "stop"
+    m.suggestions = answer.items
+    if m.pauseOpen
+        buildPauseShelf()
+        applyPauseFocus()
+    end if
+end sub
+
 sub buildPauseShelf()
     clearVideoNodes(m.pauseShelf)
     m.pauseRecommendations = []
     m.pauseRecommendationTiles = []
-    cache = m.appState.catalogCache
-    if cache <> invalid
-        ranked = []
-        for each entry in cache.entries
-            if entry.kind = "movie" and (entry.extra_type = invalid or entry.extra_type = "") and entry.fingerprint <> m.entry.fingerprint
-                ranked.Push(scorePauseEntry(entry))
-            end if
-        end for
-        for each group in cache.showGroups
-            if m.entry.show_title = invalid or LCase(group.title) <> LCase(m.entry.show_title)
-                first = Swarm.CatalogGrouping.FirstEpisode(group.episodes)
-                if first <> invalid then ranked.Push(scorePauseEntry(first))
-            end if
-        end for
-        ranked.SortBy("key")
-        for each record in ranked
-            if m.pauseRecommendations.Count() = 10 then exit for
-            entry = record.entry
+    if m.suggestions <> invalid
+        for each entry in m.suggestions
             tile = CreateObject("roSGNode", "PosterTile")
             tile.tileWidth = 144
             tile.tileHeight = 216
@@ -1136,24 +1138,6 @@ sub buildPauseShelf()
         m.pauseOptions.translation = [59, 621]
     end if
 end sub
-
-function scorePauseEntry(entry as object) as object
-    score = 0
-    if entry.kind = m.entry.kind then score = 20
-    if entry.year <> invalid and m.entry.year <> invalid
-        nearby = 10 - Abs(entry.year - m.entry.year)
-        if nearby > 0 then score = score + nearby
-    end if
-    if m.entry.genres <> invalid
-        for each genre in m.entry.genres
-            if Swarm.CatalogGrouping.EntryMatchesGenre(entry, genre) then score = score + 100
-        end for
-    end if
-    rating = 0
-    if entry.community_rating <> invalid then rating = Int(entry.community_rating * 10) + 1
-    cost = 100000 - score * 102 - rating
-    return { entry: entry, key: Right("000000" + cost.ToStr(), 6) + LCase(Swarm.CatalogCards.MediaTitle(entry, "movie")) }
-end function
 
 sub applyPauseFocus()
     for i = 0 to m.pauseBarNodes.Count() - 1
@@ -1274,6 +1258,7 @@ sub teardown()
     end if
     m.torndown = true
     m.pauseSeekTimer.control = "stop"
+    m.suggestTimer.control = "stop"
     restorePauseCaptions()
     if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true
     m.upNextTimer.control = "stop"

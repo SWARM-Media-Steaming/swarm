@@ -279,7 +279,7 @@ sub onDemoResult()
     connection = result.connection
     Swarm.Registry.SaveConnection(connection)
     Swarm.Registry.SaveAuthToken(result.token)
-    m.appState.catalogCache = invalid
+    m.appState.mediaLibrary.callFunc("libraryClear", {})
     m.appState.authToken = result.token
     m.appState.serverBaseUrl = connection.baseUrl
     m.appState.serverFingerprint = connection.serverFingerprint
@@ -363,7 +363,7 @@ sub completePairing(state as object)
         httpCaPem: state.httpCaPem
     }
     Swarm.Registry.SaveConnection(connection)
-    m.appState.catalogCache = invalid
+    m.appState.mediaLibrary.callFunc("libraryClear", {})
     Swarm.Registry.SaveAuthToken(state.token)
 
     m.appState.authToken = state.token

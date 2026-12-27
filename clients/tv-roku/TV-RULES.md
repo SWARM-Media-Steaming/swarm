@@ -110,8 +110,11 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     Full regroups (especially any O(n^2) sort) on the render thread
     freeze the UI for seconds on a 13k library and made Back navigation
     look stuck. `CatalogTask` precomputes groups/sorts/recents/genres;
-    screens apply O(n) view filters; remounts reuse the AppState
-    session bundle instead of refetching. The bundle is also saved to
+    `MediaLibrary` holds the only copy
+    and applies the view filters; remounts reuse it instead of
+    refetching. A field copies everything put in it on every read, so
+    never put the library in one: add a `callFunc` question that answers
+    with only what the screen shows (#785). The bundle is also saved to
     `cachefs:/` for the next launch (`CatalogStore.bs`), with each entry
     stored once. Library-sized sorts use `SortByScoresDesc` (stable merge
     sort), never an insertion sort.

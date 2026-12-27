@@ -1,0 +1,417 @@
+' The library and every question the screens ask of it. callFunc copies its
+' argument and answer, so both stay small: one title, one show or one page.
+' A "card" is what a tile needs: the entry itself for a movie, and for a show
+' or artist one representative entry plus a ref that libraryGroup turns back
+' into its episodes or tracks.
+import "pkg:/source/CatalogStore.bs"
+import "pkg:/source/CatalogGrouping.bs"
+import "pkg:/source/CatalogCards.bs"
+import "pkg:/source/QuickAccess.bs"
+
+const LibraryShelfItems = 20
+const LibraryContinueItems = 6
+const LibrarySuggestions = 10
+' Titles scored per librarySuggest call, so playback's screen stays responsive.
+const LibrarySuggestStep = 1000
+
+sub init()
+    libraryClear()
+end sub
+
+' Forgetting the server, changing servers and changing Kid Mode end here.
+sub libraryClear(params = invalid as dynamic)
+    m.bundle = invalid
+    libraryDropIndexes()
+end sub
+
+' Everything worked out from the bundle.
+sub libraryDropIndexes()
+    m.shows = invalid
+    m.artists = invalid
+    m.episodes = invalid
+    m.grid = invalid
+    m.suggestions = invalid
+end sub
+
+' Reads a CatalogTask answer (params.source is its field) without it passing
+' through a screen. Only one for the current server and Kid Mode rules is kept.
+function libraryAdopt(params as object) as object
+    answer = { received: false, current: false, adopted: false }
+    received = params.task[params.source]
+    if received = invalid then return answer
+    saved = params.source = "savedResult"
+    if saved
+        if received.entries = invalid then return answer
+    else if received.ok = invalid
+        return answer
+    end if
+    answer.received = true
+    answer.current = received.server = params.server and received.family = params.family
+    if not answer.current then return answer
+    if not saved
+        answer.ok = received.ok
+        answer.unchanged = received.unchanged = true
+        answer.errorMessage = received.errorMessage
+        answer.keepSaved = received.keepSaved = true
+        if not received.ok or answer.unchanged then return answer
+    end if
+    bundle = Swarm.CatalogStore.Unpack(received)
+    if bundle = invalid then return answer
+    m.bundle = bundle
+    libraryDropIndexes()
+    answer.adopted = true
+    return answer
+end function
+
+' Whether a library for this server and these rules is held. Any other is
+' dropped here.
+function libraryStatus(params as object) as object
+    if m.bundle <> invalid
+        if m.bundle.server <> params.server or m.bundle.family <> params.family then libraryClear()
+    end if
+    if m.bundle = invalid then return { ready: false, count: 0, thumbprint: "" }
+    total = m.bundle.entries.Count()
+    return { ready: total > 0, count: total, thumbprint: m.bundle.thumbprint }
+end function
+
+' ---- cards and groups ----
+
+function libraryCard(item as object, kind as string, filter = invalid as dynamic) as object
+    if kind = "movie" then return item
+    name = item.title
+    if kind = "artist" then name = item.artist
+    ref = { kind: kind, name: name }
+    if filter <> invalid then ref.Append(filter)
+    if kind = "artist"
+        return { artist: name, representative: Swarm.CatalogGrouping.FirstTrack(item.tracks), albums: Swarm.CatalogGrouping.AlbumCountLabel(item.tracks), ref: ref }
+    end if
+    return { title: name, representative: Swarm.CatalogGrouping.FirstEpisode(item.episodes), ref: ref }
+end function
+
+' The first `limit` items as cards, and whether there are more of them.
+function libraryShelf(items as object, kind as string, filter = invalid as dynamic, limit = LibraryShelfItems as integer) as object
+    cards = []
+    for each item in items
+        if cards.Count() = limit then exit for
+        cards.Push(libraryCard(item, kind, filter))
+    end for
+    return { cards: cards, more: items.Count() > limit }
+end function
+
+function libraryMatches(entry as object, filter as object) as boolean
+    if filter.query <> invalid
+        if not Swarm.CatalogCards.SearchMatches(entry, filter.query) then return false
+    end if
+    if filter.genre <> invalid then return Swarm.CatalogGrouping.EntryMatchesGenre(entry, filter.genre)
+    if filter.recent = true then return Swarm.CatalogGrouping.EntryAddedAt(entry) <> invalid
+    return true
+end function
+
+' Show or artist groups by lower-cased name.
+function libraryIndex(groups as object, nameKey as string) as object
+    index = {}
+    for each found in groups
+        index[LCase(found[nameKey])] = found
+    end for
+    return index
+end function
+
+function libraryShow(title as string) as dynamic
+    if m.bundle = invalid then return invalid
+    if m.shows = invalid then m.shows = libraryIndex(m.bundle.showGroups, "title")
+    return m.shows[LCase(title)]
+end function
+
+' One show ({ title, episodes }) or artist ({ artist, tracks }) from a card's
+' ref, narrowed to what the card was made from. invalid once it is gone.
+function libraryGroup(ref as object) as dynamic
+    if m.bundle = invalid then return invalid
+    membersKey = "episodes"
+    if ref.kind = "artist"
+        membersKey = "tracks"
+        if m.artists = invalid then m.artists = libraryIndex(m.bundle.artistGroups, "artist")
+        found = m.artists[LCase(ref.name)]
+    else
+        found = libraryShow(ref.name)
+    end if
+    if found = invalid then return invalid
+    members = found[membersKey]
+    if ref.query <> invalid or ref.genre <> invalid
+        narrowed = []
+        for each member in members
+            if libraryMatches(member, ref) then narrowed.Push(member)
+        end for
+        if narrowed.Count() = 0 then return invalid
+        members = narrowed
+    end if
+    if ref.kind = "artist" then return { artist: ref.name, tracks: members }
+    return { title: ref.name, episodes: members }
+end function
+
+function libraryPreviewEntry(ref as object) as dynamic
+    return Swarm.CatalogCards.PreviewEntry(libraryGroup(ref), "show")
+end function
+
+function libraryHasShow(params as object) as boolean
+    return libraryShow(params.title) <> invalid
+end function
+
+' ---- the library page ----
+
+' One tab: its genre buttons and the first titles of each shelf.
+function libraryPage(params as object) as object
+    ' The grid, if there was one, is closed.
+    m.grid = invalid
+    if m.bundle = invalid then return { genres: [], recent: libraryShelf([], "movie"), top: libraryShelf([], "movie"), continuing: [], watchlist: [], shelves: [] }
+    bundle = m.bundle
+    if params.tab = "movies"
+        kind = "movie"
+        genres = bundle.movieGenres
+        recentItems = bundle.recentMovies
+        topItems = bundle.moviesTop
+        genreShelves = bundle.movieGenreShelves
+    else if params.tab = "shows"
+        kind = "show"
+        genres = bundle.showGenres
+        recentItems = bundle.recentShows
+        topItems = bundle.showGroups
+        genreShelves = bundle.showGenreShelves
+    else
+        kind = "artist"
+        genres = bundle.musicGenres
+        recentItems = bundle.recentArtists
+        topItems = bundle.artistGroups
+        genreShelves = []
+    end if
+    page = { genres: genres, recent: libraryShelf(recentItems, kind), top: libraryShelf(topItems, kind), continuing: [], watchlist: [], shelves: [] }
+    if kind = "artist" then return page
+    quick = Swarm.QuickAccess.CatalogRows(bundle.entries, bundle.showGroups, kind)
+    page.continuing = libraryQuickCards(quick.continuing, LibraryContinueItems)
+    page.watchlist = libraryQuickCards(quick.watchlist, LibraryShelfItems)
+    for each stored in genreShelves
+        items = Swarm.CatalogStore.ShelfItems(stored.items, bundle.entries, kind)
+        shelf = libraryShelf(items, kind, { genre: stored.genre })
+        shelf.genre = stored.genre
+        page.shelves.Push(shelf)
+    end for
+    return page
+end function
+
+' Continue Watching and Watchlist rows (QuickAccess) with cards for items.
+function libraryQuickCards(rows as object, limit as integer) as object
+    cards = []
+    for each row in rows
+        if cards.Count() = limit then exit for
+        item = row.item
+        if item.episodes <> invalid
+            item = libraryCard(item, "show")
+            item.seasons = Swarm.CatalogGrouping.PreviewSeasons(row.item.episodes).Count()
+        end if
+        cards.Push({ item: item, representative: row.representative, saved: row.saved, title: row.title })
+    end for
+    return cards
+end function
+
+' Matching runs here; SearchTask groups the matches off the render thread.
+sub librarySearch(params as object)
+    matches = { movie: [], episode: [], track: [] }
+    if m.bundle <> invalid
+        for each entry in m.bundle.entries
+            if matches.DoesExist(entry.kind) and Swarm.CatalogCards.SearchMatches(entry, params.query)
+                if entry.kind <> "movie" or entry.extra_type = invalid or entry.extra_type = ""
+                    matches[entry.kind].Push(entry)
+                end if
+            end if
+        end for
+    end if
+    params.task.matches = matches
+end sub
+
+' The cards of one of SearchTask's shelves, from its catalog positions.
+function libraryCards(params as object) as object
+    if m.bundle = invalid then return libraryShelf([], params.kind)
+    filter = { query: params.query }
+    if params.genre <> "" then filter.genre = params.genre
+    items = Swarm.CatalogStore.ShelfItems(params.items, m.bundle.entries, params.kind)
+    return libraryShelf(items, params.kind, filter)
+end function
+
+' ---- Browse All ----
+
+' `count` cards from `first` of the grid described by params.data, and how many
+' there are. The sorted list is kept until another is asked for.
+function libraryGrid(params as object) as object
+    cards = []
+    if m.bundle = invalid then return { total: 0, cards: cards }
+    data = params.data
+    key = FormatJson({ kind: data.kind, genre: data.genre, query: data.query, recent: data.recent })
+    if m.grid = invalid or m.grid.key <> key then m.grid = { key: key, items: librarySorted(data) }
+    filter = invalid
+    if data.query <> invalid
+        filter = { query: data.query }
+        if data.genre <> invalid then filter.genre = data.genre
+        if data.recent = true then filter.recent = true
+    end if
+    last = params.first + params.count - 1
+    if last >= m.grid.items.Count() then last = m.grid.items.Count() - 1
+    for i = params.first to last
+        cards.Push(libraryCard(m.grid.items[i].item, data.kind, filter))
+    end for
+    return { total: m.grid.items.Count(), cards: cards }
+end function
+
+function librarySorted(data as object) as object
+    candidates = m.bundle.entries
+    if data.kind = "show" then candidates = m.bundle.showGroups
+    if data.kind = "artist" then candidates = m.bundle.artistGroups
+    sortedItems = []
+    for each item in candidates
+        include = false
+        if data.kind = "movie"
+            include = item.kind = "movie" and (item.extra_type = invalid or item.extra_type = "") and libraryMatches(item, data)
+        else
+            members = item.episodes
+            if data.kind = "artist" then members = item.tracks
+            matching = []
+            for each member in members
+                if libraryMatches(member, data)
+                    include = true
+                    if data.query = invalid then exit for
+                    matching.Push(member)
+                end if
+            end for
+            if data.query <> invalid and include
+                if data.kind = "show"
+                    include = Swarm.CatalogGrouping.HasPreviewSeason(matching)
+                    item = { title: item.title, episodes: matching }
+                else
+                    item = { artist: item.artist, tracks: matching }
+                end if
+            end if
+        end if
+        if include
+            title = Swarm.CatalogCards.MediaTitle(item, data.kind)
+            key = LCase(title.Trim())
+            if Left(key, 4) = "the " then key = Mid(key, 5).Trim()
+            sortedItems.Push({ item: item, sortkey: key })
+        end if
+    end for
+    sortedItems.SortBy("sortkey")
+    return sortedItems
+end function
+
+' ---- one title ----
+
+function libraryEntry(params as object) as dynamic
+    if m.bundle = invalid then return invalid
+    for each entry in m.bundle.entries
+        if entry.entry_key = params.key then return entry
+    end for
+    return invalid
+end function
+
+function libraryExtras(params as object) as object
+    extras = []
+    if m.bundle = invalid then return extras
+    for each entry in m.bundle.entries
+        if entry.extra_type <> invalid and entry.parent_entry_key = params.key then extras.Push(entry)
+    end for
+    return extras
+end function
+
+' Episodes grouped by show as NextEpisode groups them, built once per library.
+function libraryEpisodeIndex() as object
+    if m.episodes <> invalid then return m.episodes
+    all = []
+    for each entry in m.bundle.entries
+        if entry.kind = "episode" then all.Push(entry)
+    end for
+    canonical = Swarm.CatalogGrouping.CanonicalShowKeys(all)
+    byShow = {}
+    for each entry in all
+        key = Swarm.CatalogGrouping.CanonicalGroupKey(entry, canonical)
+        if not byShow.DoesExist(key) then byShow[key] = []
+        byShow[key].Push(entry)
+    end for
+    m.episodes = { canonical: canonical, byShow: byShow }
+    return m.episodes
+end function
+
+function libraryNextEpisode(params as object) as dynamic
+    current = params.entry
+    if m.bundle = invalid or current.kind <> "episode" then return invalid
+    index = libraryEpisodeIndex()
+    key = Swarm.CatalogGrouping.CanonicalGroupKey(current, index.canonical)
+    return Swarm.CatalogGrouping.NextEpisode(current, index.byShow[key])
+end function
+
+' ---- suggestions for the pause screen ----
+
+' Scores the next slice of the library against params.entry. Call until `done`;
+' the answer is then kept until another title is asked about.
+function librarySuggest(params as object) as object
+    if m.bundle = invalid then return { done: true, items: [] }
+    current = params.entry
+    job = m.suggestions
+    if job = invalid or job.key <> current.entry_key
+        job = { key: current.entry_key, position: 0, best: [] }
+        m.suggestions = job
+    end if
+    movies = m.bundle.entries.Count()
+    total = movies + m.bundle.showGroups.Count()
+    budget = LibrarySuggestStep
+    while budget > 0 and job.position < total
+        if job.position < movies
+            candidate = m.bundle.entries[job.position]
+            budget = budget - 1
+            if candidate.kind = "movie" and (candidate.extra_type = invalid or candidate.extra_type = "") and candidate.fingerprint <> current.fingerprint
+                libraryRank(job.best, candidate, current)
+            end if
+        else
+            show = m.bundle.showGroups[job.position - movies]
+            budget = budget - show.episodes.Count()
+            if current.show_title = invalid or LCase(show.title) <> LCase(current.show_title)
+                candidate = Swarm.CatalogGrouping.FirstEpisode(show.episodes)
+                if candidate <> invalid then libraryRank(job.best, candidate, current)
+            end if
+        end if
+        job.position = job.position + 1
+    end while
+    items = []
+    if job.position < total then return { done: false, items: items }
+    for each ranked in job.best
+        items.Push(ranked.entry)
+    end for
+    return { done: true, items: items }
+end function
+
+' Keeps `best` the closest matches so far, in order. Ties keep library order.
+sub libraryRank(best as object, candidate as object, current as object)
+    score = 0
+    if candidate.kind = current.kind then score = 20
+    if candidate.year <> invalid and current.year <> invalid
+        nearby = 10 - Abs(candidate.year - current.year)
+        if nearby > 0 then score = score + nearby
+    end if
+    if current.genres <> invalid
+        for each genre in current.genres
+            if Swarm.CatalogGrouping.EntryMatchesGenre(candidate, genre) then score = score + 100
+        end for
+    end if
+    rating = 0
+    if candidate.community_rating <> invalid then rating = Int(candidate.community_rating * 10) + 1
+    cost = 100000 - score * 102 - rating
+    key = Right("000000" + cost.ToStr(), 6) + LCase(Swarm.CatalogCards.MediaTitle(candidate, "movie"))
+    position = best.Count()
+    while position > 0
+        if key >= best[position - 1].key then exit while
+        position = position - 1
+    end while
+    if position >= LibrarySuggestions then return
+    best.Push(invalid)
+    for i = best.Count() - 1 to position + 1 step -1
+        best[i] = best[i - 1]
+    end for
+    best[position] = { entry: candidate, key: key }
+    if best.Count() > LibrarySuggestions then best.Pop()
+end sub

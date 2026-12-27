@@ -11,6 +11,7 @@ const { createRequire } = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { FAKE_LIBRARY } = require("../../../clients/tv-roku/tests/fake_library");
 
 const roku = path.resolve(__dirname, "../../../clients/tv-roku");
 const local = createRequire(path.join(roku, "package.json"));
@@ -19,7 +20,7 @@ const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.jso
 const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
     "source/CatalogCards.bs", "source/QuickAccess.bs", "components/tasks/CatalogTask.bs",
-    "components/screens/BrowseScreen.bs",
+    "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 
 // Only the platform, the registry and the server are stood in for.
@@ -112,7 +113,7 @@ function reopenAfter(entry) {
     ] };
     try {
         const script = path.join(dir, "main.brs");
-        fs.writeFileSync(script, [PLATFORM, `
+        fs.writeFileSync(script, [PLATFORM, FAKE_LIBRARY, `
 sub Main()
     m.manifest = ${literal({ thumbprint: "first", entries: [entry] })}
     m.top = { baseUrl: "http://tv", authToken: "token", serverFingerprint: "home", knownThumbprint: "", currentThumbprint: "" }
@@ -121,7 +122,7 @@ sub Main()
     m.manifest = ${literal(real)}
     m.top = NodeFor("BrowseScreen")
     m.top.appState = NodeFor("AppState")
-    m.top.appState.Append({ serverFingerprint: "home", serverBaseUrl: "http://tv", authToken: "token", catalogThumbprint: "real" })
+    m.top.appState.Append({ serverFingerprint: "home", serverBaseUrl: "http://tv", authToken: "token", catalogThumbprint: "real", mediaLibrary: FakeLibrary() })
     m.top.screenData = {}
     init_BrowseScreen()
     maybePopulate()
@@ -133,7 +134,7 @@ sub Main()
     onSavedCatalog()
     onCatalogResult()
     titles = []
-    for each shown in m.entries
+    for each shown in LibraryEntries()
         titles.Push(shown.title)
     end for
     print "RESULT " + FormatJson({ savedfirst: savedFirst, titles: titles })

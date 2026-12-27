@@ -13,6 +13,7 @@
     </interface>
     <children>
         <AppState id="appState" />
+        <MediaLibrary id="mediaLibrary" />
         <Rectangle id="background" color="0x101828FF" width="1280" height="720" />
         <Group id="screenContainer" />
         <BrowsePreview id="browsePreview" visible="false" />

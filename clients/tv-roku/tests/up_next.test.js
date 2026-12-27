@@ -315,3 +315,25 @@ test('Roku Skip intro button from INTRO markers', () => {
   h4.position(31);
   assert.equal(h4.field('skipButton', 'visible'), false);
 });
+
+test('Roku works out pause suggestions once per title, after playback starts', () => {
+  const { e1, catalog } = lokiCatalog();
+  const films = Array.from({ length: 12 }, (_, i) => ({
+    kind: 'movie', entry_key: `m${i}`, fingerprint: `m${i}`, title: `Film ${i}`, community_rating: i % 10,
+  }));
+  const h = playing(new PlayerHarness({ entry: e1, catalog: [...catalog, ...films] }));
+  const asked = () => h.libraryCalls.filter((call) => call.name === 'librarySuggest').length;
+  assert.equal(asked(), 0, 'nothing is worked out before the timer');
+  while (h.fireTimer('suggestTimer'));
+  const once = asked();
+  const shelf = () => h.node('pauseRecommendations').children.length;
+  for (let pause = 0; pause < 2; pause++) {
+    h.key('play');
+    assert.equal(shelf(), 10);
+    h.key('play');
+    h.state('playing');
+    while (h.fireTimer('suggestTimer'));
+  }
+  assert.equal(asked(), once);
+  assertNoPlatformWarnings(h);
+});

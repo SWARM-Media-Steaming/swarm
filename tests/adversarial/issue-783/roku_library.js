@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const { createRequire } = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
+const { FAKE_LIBRARY } = require("../../../clients/tv-roku/tests/fake_library");
 
 const roku = path.resolve(__dirname, "../../../clients/tv-roku");
 // npm writes .package-lock.json last, so a half-finished install does not count.
@@ -24,7 +25,7 @@ const rootDir = path.join(roku, "src");
 const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
     "source/CatalogCards.bs", "source/QuickAccess.bs", "components/tasks/SearchTask.bs",
-    "components/screens/BrowseScreen.bs",
+    "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 
 const literal = (value) => `ParseJson("${JSON.stringify(value).replace(/"/g, '""')}")`;
@@ -88,12 +89,18 @@ end function
 
 sub mount(bundle, screenData)
     appState = NodeFor("AppState")
-    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", catalogCache: bundle, catalogTask: invalid, catalogUnverified: false })
+    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", mediaLibrary: FakeLibrary(bundle), catalogTask: invalid, catalogUnverified: false })
     m.top = NodeFor("BrowseScreen")
     m.top.appState = appState
     m.top.screenData = screenData
     init_BrowseScreen()
     maybePopulate()
+end sub
+' A newer library arrives while the page is on show.
+sub useCatalogBundle(bundle, keep)
+    GetGlobalAA().bundle = bundle
+    libraryDropIndexes()
+    useCatalog(keep)
 end sub
 sub press(keys)
     for each key in keys
@@ -149,7 +156,7 @@ async function run(body) {
     compiled ??= compile();
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-"));
     try {
-        const main = `${platform}
+        const main = `${platform}${FAKE_LIBRARY}
 sub Main()
     m.searches = []
     result = {}
@@ -172,8 +179,9 @@ end sub
 }
 
 // Whether the Roku project's own catalog tests pass in a copy whose library page
-// has extra code at the start of one function. Without a function, as shipped.
-async function rokuTestsPass(functionName, code) {
+// has extra code at the start of one function (of the screen unless another
+// source file is named). Without a function, as shipped.
+async function rokuTestsPass(functionName, code, file = "components/screens/BrowseScreen.bs") {
     const copy = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-roku-783-"));
     // Inside a test run, node would skip the tests of a nested one.
     const { NODE_TEST_CONTEXT, ...env } = process.env;
@@ -186,10 +194,10 @@ async function rokuTestsPass(functionName, code) {
         }
         fs.symlinkSync(path.join(tools, "node_modules"), path.join(copy, "node_modules"));
         if (functionName) {
-            const screen = path.join(copy, "src/components/screens/BrowseScreen.bs");
+            const screen = path.join(copy, "src", file);
             const source = fs.readFileSync(screen, "utf8");
-            const start = new RegExp(`^sub ${functionName}\\(.*\\)\\r?\\n`, "m");
-            if (!start.test(source)) throw new Error(`BrowseScreen.bs has no sub ${functionName}`);
+            const start = new RegExp(`^(?:sub|function) ${functionName}\\(.*\\r?\\n`, "m");
+            if (!start.test(source)) throw new Error(`${file} has no ${functionName}`);
             fs.writeFileSync(screen, source.replace(start, (line) => `${line}${code}\n`));
         }
         const built = await node("node_modules/brighterscript/dist/cli.js", "--project", "bsconfig.json");

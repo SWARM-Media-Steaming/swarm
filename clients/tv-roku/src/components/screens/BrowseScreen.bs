@@ -134,6 +134,7 @@ sub startCatalogTask(familyKey as string, known as string)
     task = m.appState.catalogTask
     joined = task <> invalid and task.state = "run" and task.familyKey = familyKey and task.serverFingerprint = m.appState.serverFingerprint
     if joined
+        task.unobserveField("firstLoad")
         task.unobserveField("savedResult")
         task.unobserveField("result")
     else
@@ -148,18 +149,25 @@ sub startCatalogTask(familyKey as string, known as string)
         m.appState.catalogTask = task
     end if
     m.catalogTask = task
+    task.observeField("firstLoad", "onFirstLoad")
     task.observeField("savedResult", "onSavedCatalog")
     task.observeField("result", "onCatalogResult")
     if joined
         ' It may have answered already. MainScene has not attached this
         ' screen yet, so say that it is the one on show.
         m.joining = true
+        onFirstLoad()
         onSavedCatalog()
         onCatalogResult()
         m.joining = false
     else
         task.control = "RUN"
     end if
+end sub
+
+' The same words as FIRST_LIBRARY_LOAD in the other apps.
+sub onFirstLoad()
+    if m.catalogTask.firstLoad then m.top.findNode("catalogLoadingText").text = "First trip to this hive! Loading the library takes a little longer this time."
 end sub
 
 ' The copy kept from an earlier launch, shown while the server is asked.

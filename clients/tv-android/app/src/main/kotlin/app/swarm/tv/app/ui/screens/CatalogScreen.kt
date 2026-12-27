@@ -112,6 +112,7 @@ import app.swarm.tv.app.ui.theme.SwarmSurfaceMuted
 import app.swarm.tv.app.ui.theme.SwarmText
 import app.swarm.tv.core.catalog.ArtistGroup
 import app.swarm.tv.core.catalog.CatalogGrouping
+import app.swarm.tv.core.catalog.FIRST_LIBRARY_LOAD
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.catalog.ShowGroup
 import app.swarm.tv.core.catalog.displayTitle
@@ -164,6 +165,7 @@ internal fun <T> shelfRestoreIndex(
 internal fun CatalogScreen(
     entries: List<MergedEntry>,
     loading: Boolean,
+    firstLoad: Boolean = false,
     /** Servers to say are missing from the library right now. */
     unreachable: List<SwarmDevice>,
     playbackError: String?,
@@ -498,7 +500,9 @@ internal fun CatalogScreen(
                     // merging every reachable server's catalog is a real,
                     // sometimes-noticeable network wait too, and there's no
                     // reason it should feel less alive than the player's.
-                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { SwarmLoadingIndicator() }
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        SwarmLoadingIndicator(messageOverride = FIRST_LIBRARY_LOAD.takeIf { firstLoad })
+                    }
                     entries.isEmpty() -> Text("Nothing in the catalog yet.", color = SwarmMuted, fontSize = 14.sp)
                     page == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { SwarmLoadingIndicator() }
                     else -> {

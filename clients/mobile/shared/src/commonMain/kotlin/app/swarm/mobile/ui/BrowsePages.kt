@@ -55,6 +55,7 @@ import app.swarm.mobile.resources.mascot
 import app.swarm.tv.app.ui.screens.MAX_SHELF_ITEMS
 import app.swarm.tv.app.ui.screens.QuickAccessItem
 import app.swarm.tv.app.ui.screens.QuickAccessKind
+import app.swarm.tv.core.catalog.FIRST_LIBRARY_LOAD
 import app.swarm.tv.core.connect.REMOTE_PLAYBACK_MAY_FAIL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,6 +71,7 @@ fun TabPage(model: AppModel, tab: Tab, wide: Boolean) {
     val view by model.library.view.collectAsState()
     val quick by model.library.quickAccess.collectAsState()
     val loading by model.library.loading.collectAsState()
+    val firstLoad by model.library.firstLoad.collectAsState()
     val problems by model.servers.problems.collectAsState()
     val remoteMayFail by model.remoteMayFail.collectAsState()
     val servers by model.servers.usable.collectAsState()
@@ -106,7 +108,7 @@ fun TabPage(model: AppModel, tab: Tab, wide: Boolean) {
             item("empty") {
                 val what = tab.label.lowercase()
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (loading) Waiting("Getting your $what…") else Text("No $what in the library yet.", color = Swarm.Muted)
+                    if (loading) Waiting(if (firstLoad) FIRST_LIBRARY_LOAD else "Getting your $what…") else Text("No $what in the library yet.", color = Swarm.Muted)
                 }
             }
         }

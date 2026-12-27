@@ -260,6 +260,8 @@ sealed class UiState {
         val dashboardDevices: List<SwarmDevice> = devices,
         val entries: List<MergedEntry> = emptyList(),
         val loading: Boolean = true,
+        /** [loading] with no saved library to show meanwhile. */
+        val firstLoad: Boolean = false,
         val unreachable: List<SwarmDevice> = emptyList(),
         val playbackError: String? = null,
         /** The Kid Mode rules [entries] were filtered with, so nothing prepared under others is shown. */
@@ -550,6 +552,9 @@ class SwarmViewModel(
     val lanServers: StateFlow<List<LanServer>> = lanDiscovery.servers
     private val _lanPairingBusy = MutableStateFlow(false)
     val lanPairingBusy: StateFlow<Boolean> = _lanPairingBusy.asStateFlow()
+    private val _firstLibraryLoad = MutableStateFlow(false)
+    /** A server on this network is being connected to whose library this TV has never loaded. */
+    val firstLibraryLoad: StateFlow<Boolean> = _firstLibraryLoad.asStateFlow()
     private val _lanPairingActivation = MutableStateFlow<LanPairingActivation?>(null)
     val lanPairingActivation: StateFlow<LanPairingActivation?> = _lanPairingActivation.asStateFlow()
     /** Server resolved through manual IP entry, awaiting the user's tap to pair. */
@@ -1670,16 +1675,20 @@ class SwarmViewModel(
                 lanDevice.metadata.getValue("peer_addr"),
             )
         }
-        // CatalogSession.refresh() now allows up to 3 connection attempts
-        // (#47) for a server this TV has never dialed before — worst case
-        // that's 3 connect timeouts plus the backoff between them, so this
-        // budget must stay comfortably above that or a slow-but-recovering
-        // first pairing gets cut off by this timeout before its own retries
-        // finish.
-        val result = withTimeoutOrNull(25_000) {
-            withContext(Dispatchers.IO) {
-                catalogSession.refresh(listOf(device), clientCertificate, clientKey)
+        // This loads the whole library, so it gets the same time as Browse.
+        // CatalogSession.refresh() bounds its own connection attempts (#47) and
+        // allows one download up to 33 seconds. A shorter limit here cut a
+        // 27,000-item library off at 25 seconds on a slow TV, which then said
+        // it could not reach a server that was answering.
+        val result = try {
+            withTimeoutOrNull(CATALOG_LOAD_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    _firstLibraryLoad.value = !catalogSession.hasSavedLibrary(device.deviceId)
+                    catalogSession.refresh(listOf(device), clientCertificate, clientKey)
+                }
             }
+        } finally {
+            _firstLibraryLoad.value = false
         }
         _lanPairingBusy.value = false
         if (result == null || result.unreachable.isNotEmpty()) {
@@ -2205,6 +2214,8 @@ class SwarmViewModel(
                 }
                 if (cachedEntries.isNotEmpty()) {
                     showCatalogEntries(generation, cachedEntries)
+                } else if (generation == catalogLoadGeneration) {
+                    updateOpenCatalog { it.copy(firstLoad = true) }
                 }
             } catch (error: CancellationException) {
                 throw error

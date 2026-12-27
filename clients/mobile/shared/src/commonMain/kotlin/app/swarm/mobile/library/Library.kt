@@ -60,6 +60,10 @@ class Library(
     /** True until every server has answered or been given up on. */
     val loading: StateFlow<Boolean> = isLoading.asStateFlow()
 
+    /** [loading] with nothing at all to show yet, not even a library kept from an earlier start. */
+    val firstLoad: StateFlow<Boolean> = combine(all, isLoading) { entries, loading -> loading && entries.isEmpty() }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
     /**
      * What may be shown and played. Kid Mode is applied here and nowhere
      * else, so no screen, search or queue can reach a title it hides.

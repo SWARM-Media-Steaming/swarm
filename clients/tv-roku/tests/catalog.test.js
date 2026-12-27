@@ -189,7 +189,7 @@ const LIBRARY = [
 ];
 
 const taskTop = `m.top = { baseUrl: "http://tv", authToken: "secret-token", serverFingerprint: "server-a",
-        knownThumbprint: "", currentThumbprint: "", savedResult: invalid, result: invalid }`;
+        knownThumbprint: "", currentThumbprint: "", firstLoad: false, savedResult: invalid, result: invalid }`;
 
 test("the saved catalog is shown first and downloaded again only when the library changed", () => {
     const result = run(TASK, `
@@ -203,7 +203,7 @@ test("the saved catalog is shown first and downloaded again only when the librar
         doRun_CatalogTask()
         shown = invalid
         if m.top.savedResult <> invalid then shown = m.top.savedResult.thumbprint
-        result[scenario.name] = { shown: shown, requests: m.requests, ok: m.top.result.ok, unchanged: m.top.result.unchanged, thumbprint: m.top.result.thumbprint }
+        result[scenario.name] = { firstLoad: m.top.firstLoad, shown: shown, requests: m.requests, ok: m.top.result.ok, unchanged: m.top.result.unchanged, thumbprint: m.top.result.thumbprint }
         if not m.top.result.ok then result[scenario.name].keepsaved = m.top.result.keepSaved
         if scenario.name = "unchanged" then result.restored = summary(Swarm_CatalogStore_Unpack(m.top.savedResult))
         if scenario.name = "first" then result.prepared = summary(Swarm_CatalogStore_Unpack(m.top.result))
@@ -214,11 +214,11 @@ test("the saved catalog is shown first and downloaded again only when the librar
     result.saved = Instr(1, file, "alpha") > 0
     result.leaked = Instr(1, file, "secret-token") > 0`);
 
-    assert.deepStrictEqual(result.first, { shown: null, requests: ["manifest"], ok: true, unchanged: null, thumbprint: "one" });
-    assert.deepStrictEqual(result.unchanged, { shown: "one", requests: ["thumbprint"], ok: true, unchanged: true, thumbprint: null });
-    assert.deepStrictEqual(result.changed, { shown: "one", requests: ["thumbprint", "manifest"], ok: true, unchanged: null, thumbprint: "two" });
+    assert.deepStrictEqual(result.first, { firstLoad: true, shown: null, requests: ["manifest"], ok: true, unchanged: null, thumbprint: "one" });
+    assert.deepStrictEqual(result.unchanged, { firstLoad: false, shown: "one", requests: ["thumbprint"], ok: true, unchanged: true, thumbprint: null });
+    assert.deepStrictEqual(result.changed, { firstLoad: false, shown: "one", requests: ["thumbprint", "manifest"], ok: true, unchanged: null, thumbprint: "two" });
     // Only a server that answered lets the saved library stay on screen.
-    const failed = { shown: "two", ok: false, unchanged: null, thumbprint: null };
+    const failed = { firstLoad: false, shown: "two", ok: false, unchanged: null, thumbprint: null };
     assert.deepStrictEqual(result.offline, { ...failed, requests: ["thumbprint"], keepsaved: false });
     assert.deepStrictEqual(result.unanswered, { ...failed, requests: ["thumbprint", "manifest"], keepsaved: false });
     assert.deepStrictEqual(result.refused, { ...failed, requests: ["thumbprint", "manifest"], keepsaved: true });

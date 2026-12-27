@@ -21,6 +21,7 @@ sub doRun()
     ' The thumbprint of the copy the screen has, if any.
     have = m.top.knownThumbprint
     if have = ""
+        if not Swarm.CatalogStore.HasCopy() then m.top.firstLoad = true
         saved = Swarm.CatalogStore.Load(server, familyKey)
         if saved <> invalid
             have = saved.thumbprint

@@ -51,6 +51,7 @@ import app.swarm.tv.core.rest.RegisterDeviceResponse
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.rest.SwarmSummary
 import app.swarm.tv.core.token.InMemoryTokenStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -183,6 +184,9 @@ class FakeServers : ServerTransport {
     /** What each server holds, by its certificate. */
     val libraries = mutableMapOf<String, List<CatalogEntry>>()
 
+    /** While set, no server's library arrives until this completes. */
+    var libraryGate: CompletableDeferred<Unit>? = null
+
     /** Servers that can't be reached, by certificate, and what trying found out. */
     val outOfReach = mutableMapOf<String, ConnectionAttempt>()
 
@@ -200,6 +204,7 @@ class FakeServers : ServerTransport {
 
     override suspend fun loadLibrary(servers: List<SwarmDevice>, onProgress: suspend (LibraryLoad) -> Unit): LibraryLoad {
         servers.forEach { byId[it.deviceId] = it.fingerprint }
+        libraryGate?.await()
         val (lost, found) = servers.partition { it.fingerprint in outOfReach }
         val manifests = found.associate { it.deviceId to CatalogManifest("v1", libraries[it.fingerprint].orEmpty()) }
         return LibraryLoad(CatalogMerger.merge(manifests), lost)

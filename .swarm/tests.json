@@ -5294,10 +5294,12 @@
         "credentials": [],
         "devices": [],
         "executables": [
-          "node"
+          "node",
+          "npm"
         ],
         "files": [
           "tests/adversarial/roku_catalog.test.js",
+          "clients/tv-roku/tests/dependencies.js",
           "clients/tv-roku/package.json",
           "clients/tv-roku/package-lock.json",
           "clients/tv-roku/src/source/CatalogGrouping.bs",

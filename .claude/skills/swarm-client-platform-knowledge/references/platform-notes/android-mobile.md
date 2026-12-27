@@ -38,6 +38,13 @@ screens and rules affect both apps.
 
 ## Lessons learned
 
+- **The link to the SWARM service dies silently with its network.** A WebSocket left on the
+  old network can look open for a long time, and `close()` waits for an answer that never
+  comes. `AndroidServerTransport.dropConnections` therefore uses `SignalingClient.abort()`,
+  and `CatalogSession.beforePunch` opens a new link with the same token and device before the
+  next hole punch, whoever asks for it (the app or a player's reconnect). An attempt that
+  was waiting on the old link is made once more on the new one. iOS does the same inside
+  `swarm-mobile` (`network_changed`).
 - **The proxy secret must stay out of anything saved.** URLs change on every launch, so
   artwork is cached under its server and path instead, and reports are passed through
   `redactForReport`. Any app on the phone can call `127.0.0.1`, which is why the secret

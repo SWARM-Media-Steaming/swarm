@@ -10,6 +10,8 @@ package app.swarm.tv.core.transport
 
 import app.swarm.tv.core.rest.SwarmDevice
 import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.time.Duration
@@ -38,6 +40,18 @@ data class PeerAddress(val host: String, val port: Int) {
         }
     }
 }
+
+/**
+ * Whether [address] can only be on the network this device is on (or on a
+ * VPN into it). Anything else, including a port forwarded on a router's
+ * public address, is treated as away from home.
+ */
+fun isHomeNetworkAddress(address: InetAddress): Boolean =
+    address.isLoopbackAddress ||
+        address.isLinkLocalAddress ||
+        address.isSiteLocalAddress ||
+        // IPv6 unique local (fc00::/7), which Java's site-local check leaves out.
+        (address is Inet6Address && address.address[0].toInt() and 0xfe == 0xfc)
 
 /**
  * Connects to [device] using its self-reported `peer_addr`, pinning

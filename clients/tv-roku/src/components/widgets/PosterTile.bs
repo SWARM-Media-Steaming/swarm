@@ -90,6 +90,7 @@ sub onArtworkLoaded()
     else if localPath = ""
         m.top.artworkFailed = true
     end if
+    if localPath <> invalid then m.top.artworkFetched = true
 end sub
 
 sub onPosterTileStatus()

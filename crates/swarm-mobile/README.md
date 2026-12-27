@@ -39,7 +39,8 @@ the app has to ask for every URL again.
 |---|---|
 | `offline` | No usable network |
 | `service_unreachable` | The SWARM service cannot be reached, or signaling was not opened |
-| `server_offline` | The server is offline or never answered |
+| `server_offline` | The SWARM service says the server is offline, or a server reached only on the home network did not answer |
+| `no_answer` | Nothing came back from a server that may well be running |
 | `udp_blocked` | The reflector gave no answer |
 | `network_blocked` | The server answered but no path worked |
 | `not_authorized` | The server or service refused this device |

@@ -90,6 +90,28 @@ only if the thumbprint differs. Forgetting the server or a lapsed demo deletes i
 - Not yet measured on a Roku: load time (including the field check) and peak memory at
   13,000 entries, when the old and new catalogs are briefly both in memory.
 
+### One copy of the library (#785)
+
+Roku [copies arrays and associative arrays in full](https://developer.roku.com/dev/docs/data-management)
+each time they pass through a field, in either direction, and a value listed in several
+places is copied once per place. Object sharing only survives inside one component.
+
+- `components/app/MediaLibrary` holds the only library, in its own `m`. MainScene hands it
+  out as `AppState.mediaLibrary`. Never put entries or grouped lists back in a field.
+- Screens use `callFunc`, which also copies its argument and answer, so each question
+  answers with something small: one title, one show, a shelf's first cards or one grid page.
+  Show and artist cards carry a `ref` that `libraryGroup` turns back into the group.
+- `CatalogTask` answers with a packed bundle (`CatalogStore.Pack`: each entry once, views
+  as positions). `libraryAdopt` reads it from the task node, so no screen holds it.
+- `setRef`, `getRef` and `moveIntoField` need Roku OS 15, so they are not used.
+- Pause suggestions are scored after playback starts, a slice per `suggestTimer` tick,
+  once per title. The next episode and the Seasons button are looked up while the
+  stream loads. Pausing asks the library nothing.
+- A newer library can arrive while a screen is open, so never remember a title by its
+  position in a list.
+- Not yet measured on a Roku: memory at 13,000 entries, the time of one suggestion slice
+  and of the first search, grid or next-episode question.
+
 ### Artwork: `Poster` can't send an `Authorization` header
 
 `/art/*` requires a bearer token, but SceneGraph's `Poster` node takes a bare `uri` with no
@@ -220,7 +242,8 @@ subtitles fail.
 - **One `AppState` node mirrors the Fire TV `UiState` sealed hierarchy** field-for-field in
   spirit: current screen + its data, `previous` reference for back-navigation, and the same
   set of global flows (notifications, minimized player, kid-mode settings, etc.) as
-  observable fields instead of `StateFlow`s. Screens read `AppState` fields and call
+  observable fields instead of `StateFlow`s. The library is the exception: it lives in
+  `MediaLibrary`, not in a field. Screens read `AppState` fields and call
   intent-equivalent functions; they never own transport/storage logic directly — same
   discipline as `MainActivity`/`SwarmViewModel`'s split.
 

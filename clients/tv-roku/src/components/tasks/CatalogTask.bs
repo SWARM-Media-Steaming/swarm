@@ -24,7 +24,7 @@ sub doRun()
         saved = Swarm.CatalogStore.Load(server, familyKey)
         if saved <> invalid
             have = saved.thumbprint
-            m.top.savedResult = saved
+            m.top.savedResult = Swarm.CatalogStore.Pack(saved)
             saved = invalid
         end if
     end if
@@ -64,7 +64,8 @@ sub doRun()
     bundle.thumbprint = Swarm.CatalogStore.ThumbprintOf(response.json)
     bundle.errorMessage = ""
     response = invalid
-    m.top.result = bundle
+    ' Packed: a field would otherwise copy each entry once per view it is in.
+    m.top.result = Swarm.CatalogStore.Pack(bundle)
     Swarm.CatalogStore.Save(bundle)
 end sub
 

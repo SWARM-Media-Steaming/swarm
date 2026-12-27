@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { FAKE_LIBRARY } = require("./fake_library");
 
 const staging = path.join(__dirname, "..", "out", ".roku-deploy-staging");
 const brs = path.join(path.dirname(require.resolve("@rokucommunity/brs/package.json")), "bin", "cli.js");
@@ -148,7 +149,7 @@ function run(files, body, helpers = "") {
         });
         const main = path.join(directory, "main.brs");
         fs.writeFileSync(main, `${STUBS}${registryHelpers()}
-${READ}${SUMMARY}${NODES}${helpers}
+${READ}${SUMMARY}${NODES}${files.some((file) => file.endsWith("MediaLibrary.brs")) ? FAKE_LIBRARY : ""}${helpers}
 sub Main()
     m.family = invalid
     m.savedServer = "server-a"
@@ -202,8 +203,8 @@ test("the saved catalog is shown first and downloaded again only when the librar
         if m.top.savedResult <> invalid then shown = m.top.savedResult.thumbprint
         result[scenario.name] = { shown: shown, requests: m.requests, ok: m.top.result.ok, unchanged: m.top.result.unchanged, thumbprint: m.top.result.thumbprint }
         if not m.top.result.ok then result[scenario.name].keepsaved = m.top.result.keepSaved
-        if scenario.name = "unchanged" then result.restored = summary(m.top.savedResult)
-        if scenario.name = "first" then result.prepared = summary(m.top.result)
+        if scenario.name = "unchanged" then result.restored = summary(Swarm_CatalogStore_Unpack(m.top.savedResult))
+        if scenario.name = "first" then result.prepared = summary(Swarm_CatalogStore_Unpack(m.top.result))
         ' The page has shown the answer.
         Swarm_CatalogStore_Opened()
     end for
@@ -251,7 +252,7 @@ test("a malformed manifest entry never reaches the screens or the saved copy", (
         doRun_CatalogTask()
         fields = []
         if m.top.result.entries.Count() > 1 then fields = m.top.result.entries[1].Keys()
-        result.cases.Push({ keys: keysOf(m.top.result.moviesTop), fields: fields, saved: TestRead("tmp:/catalog.json") <> "" })
+        result.cases.Push({ keys: keysOf(Swarm_CatalogStore_Unpack(m.top.result).moviesTop), fields: fields, saved: TestRead("tmp:/catalog.json") <> "" })
     end for`).cases;
     cases.forEach(({ label, drops, intact = false }, i) => {
         const { keys, fields, saved } = results[i];
@@ -323,7 +324,7 @@ test("sorted views keep ties in library order and put missing values last", () =
 });
 
 const SCREEN = [...STORE, "source/CatalogCards.brs", "source/QuickAccess.brs", "source/Artwork.brs",
-    "components/tasks/SearchTask.brs", "components/screens/BrowseScreen.brs"];
+    "components/tasks/SearchTask.brs", "components/app/MediaLibrary.brs", "components/screens/BrowseScreen.brs"];
 
 test("a saved copy that stops the library from opening is not used again", () => {
     // In a stopped launch the app crashes, or the viewer closes it, before the
@@ -347,7 +348,7 @@ test("a saved copy that stops the library from opening is not used again", () =>
         m.thumbprint = launch.thumbprint
         m.top = FakeNode("BrowseScreen")
         m.top.appState = FakeNode("AppState")
-        m.top.appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: launch.thumbprint, catalogCache: invalid, catalogTask: invalid })
+        m.top.appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: launch.thumbprint, mediaLibrary: FakeLibrary(), catalogTask: invalid })
         m.top.screenData = {}
         init_BrowseScreen()
         maybePopulate()
@@ -360,7 +361,7 @@ test("a saved copy that stops the library from opening is not used again", () =>
             onSavedCatalog()
             onCatalogResult()
         end if
-        result.launches.Push({ saved: saved, requests: m.requests, shown: m.entries.Count() })
+        result.launches.Push({ saved: saved, requests: m.requests, shown: m.entryCount })
     end for`).launches;
     launches.forEach(({ label, expected }, i) => assert.deepStrictEqual(results[i], expected, label));
 });
@@ -382,10 +383,11 @@ test("genre shelves need six titles, and thousands of rare genres do not slow th
     bundle = Swarm_CatalogStore_Prepare(${literal(library)}, invalid)
     m.top = FakeNode("BrowseScreen")
     m.top.appState = FakeNode("AppState")
-    m.top.appState.Append({ serverBaseUrl: "http://tv", authToken: "t" })
+    bundle.Append({ server: "server-a", family: "off", thumbprint: "one" })
+    m.top.appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", mediaLibrary: FakeLibrary(bundle) })
     m.appState = m.top.appState
     init_BrowseScreen()
-    useCatalogBundle(bundle)
+    useCatalog()
     for each name in ["movies", "shows"]
         selectTab(name)
         result[name] = []
@@ -407,25 +409,25 @@ test("an updated library keeps the viewer on the same title", () => {
     ${bundle("saved", before, "one")}
     ${bundle("fresh", after, "two")}
     appState = FakeNode("AppState")
-    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", catalogCache: invalid, catalogTask: invalid })
+    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", mediaLibrary: FakeLibrary(), catalogTask: invalid })
     m.top = FakeNode("BrowseScreen")
     m.top.appState = appState
     m.top.screenData = {}
     init_BrowseScreen()
     maybePopulate()
-    m.catalogTask.savedResult = saved
+    m.catalogTask.savedResult = Swarm_CatalogStore_Pack(saved)
     onSavedCatalog()
-    result.shown = m.entries.Count()
+    result.shown = m.entryCount
     ' Down past the genre row to Recently Added, then right to "g".
     m.focusZone = "recent"
     for i = 1 to 6
         moveSideways(1)
     end for
     onScreen = m.itemIndex - m.shelves.recent.first
-    m.catalogTask.result = fresh
+    m.catalogTask.result = Swarm_CatalogStore_Pack(fresh)
     onCatalogResult()
     focused = m.shelves[m.focusZone].actions[m.itemIndex].item.entry_key
-    result.after = { zone: m.focusZone, title: focused, sameSpot: onScreen = m.itemIndex - m.shelves.recent.first, count: m.entries.Count() }`);
+    result.after = { zone: m.focusZone, title: focused, sameSpot: onScreen = m.itemIndex - m.shelves.recent.first, count: m.entryCount }`);
     assert.strictEqual(result.shown, 9);
     assert.deepStrictEqual(result.after, { zone: "recent", title: "g", sameSpot: true, count: 11 });
 });
@@ -434,7 +436,7 @@ test("an updated library keeps the viewer on the same title", () => {
 const MOUNT = `
 sub mount(bundle, screenData)
     appState = FakeNode("AppState")
-    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", catalogCache: bundle, catalogTask: invalid, catalogUnverified: false })
+    appState.Append({ serverFingerprint: "server-a", serverBaseUrl: "http://tv", authToken: "t", catalogThumbprint: "", mediaLibrary: FakeLibrary(bundle), catalogTask: invalid, catalogUnverified: false })
     m.top = FakeNode("BrowseScreen")
     m.top.appState = appState
     m.top.screenData = screenData
@@ -592,7 +594,7 @@ test("the focused genre button is on screen along the row and after coming back 
         { label: "moved back", change: `press(["left", "left", "left", "left", "left", "left", "left"])`, genre: "Genre 01" },
         { label: "returned from its titles", change: `press(["OK"]) : mount(bundle, m.top.appState.screenData)` },
         { label: "another tab and back", change: `press(["back", "right", "OK", "left", "OK", "down"])` },
-        { label: "library updated", change: "useCatalogBundle(bundle, focusSpot())" },
+        { label: "library updated", change: "useCatalog(focusSpot())" },
     ];
     const { seen } = run(SCREEN, `
     bundle = Swarm_CatalogStore_Prepare(${literal(genres)}, invalid)
@@ -624,7 +626,7 @@ test("Back from a search result goes up to Search, also before the results are r
             press(["OK"])
             mount(bundle, m.top.appState.screenData)
         else if change = "updated"
-            useCatalogBundle(bundle, focusSpot())
+            useCatalog(focusSpot())
         end if
         m.top.appState.notified = invalid
         m.top.appState.left = false
@@ -673,4 +675,158 @@ test("artwork loads a few tiles past the screen, a limited number at a time", ()
     end for`, MOUNT);
     // Seven cards show, the last partly; three more load ahead. Comedy has six.
     assert.deepStrictEqual(result, { most: 6, loaded: [10, 10, 10, 6] });
+});
+
+// What the screens ask MediaLibrary for, one title or page at a time.
+const LIBRARY_FILES = [...STORE, "source/CatalogCards.brs", "source/QuickAccess.brs", "source/Artwork.brs",
+    "components/app/MediaLibrary.brs"];
+const episode = (key, show, season, number, extra = {}) => ({
+    kind: "episode", entry_key: key, fingerprint: key, title: key, show_title: show, season, episode: number, ...extra,
+});
+const ANSWERS = [
+    movie("seed", { year: 2000, genres: ["Drama", "Crime"] }),
+    movie("the zulu", { year: 2001, genres: ["Drama"], community_rating: 5 }),
+    movie("both", { year: 1980, genres: ["Crime", "Drama"] }),
+    movie("near", { year: 2000, genres: ["Drama"], community_rating: 5 }),
+    movie("other", { year: 2000, genres: ["Comedy"], community_rating: 10 }),
+    movie("tied b", { genres: [] }),
+    movie("tied a", { genres: [] }),
+    movie("making of", { extra_type: "featurette", parent_entry_key: "seed" }),
+    movie("cut", { extra_type: "deletedScene", parent_entry_key: "seed" }),
+    episode("s2e1", "Wire", 2, 1),
+    episode("s1e2", "Wire", 1, 2, { genres: ["Crime"] }),
+    episode("special", "Wire", 0, 1),
+    episode("s1e1", "Wire", 1, 1),
+    episode("p1", "Port", 1, 1, { title: "Harbour wire", genres: ["Drama"] }),
+    episode("p2", "Port", 1, 2),
+    movie("other cut", { extra_type: "featurette", parent_entry_key: "other" }),
+    movie("well rated", { genres: [], community_rating: 3 }),
+    movie("year off", { genres: [], year: 1995 }),
+];
+const ANSWERING = `
+    bundle = Swarm_CatalogStore_Prepare(${literal(ANSWERS)}, invalid)
+    bundle.Append({ server: "server-a", family: "off", thumbprint: "one" })
+    library = FakeLibrary(bundle)`;
+
+test("extras, the next episode and suggestions are answered one title at a time", () => {
+    const result = run(LIBRARY_FILES, `${ANSWERING}
+    result.extras = keysOf(library.callFunc("libraryExtras", { key: "seed" }))
+    result.next = {}
+    for each e in bundle.entries
+        if e.kind = "episode"
+            found = library.callFunc("libraryNextEpisode", { entry: e })
+            result.next[e.entry_key] = ""
+            if found <> invalid then result.next[e.entry_key] = found.entry_key
+        end if
+    end for
+    result.suggested = {}
+    for each e in [bundle.entries[0], bundle.entries[10]]
+        answer = { done: false }
+        while not answer.done
+            answer = library.callFunc("librarySuggest", { entry: e })
+        end while
+        result.suggested[e.entry_key] = keysOf(answer.items)
+    end for`);
+    assert.deepStrictEqual(result.extras, ["making of", "cut"]);
+    // The end of a season goes on to the next one; the end of a show, and a
+    // special, have no next.
+    assert.deepStrictEqual(result.next, { s1e1: "s1e2", s1e2: "s2e1", s2e1: "", special: "", p1: "p2", p2: "" });
+    // Shared genres first, then the same kind and a near year, rating, title.
+    // A show stands as its first episode, the show being watched is left out,
+    // and ten are kept.
+    assert.deepStrictEqual(result.suggested, {
+        seed: ["both", "near", "the zulu", "p1", "other", "year off", "well rated", "tied a", "tied b", "s1e1"],
+        s1e2: ["both", "seed", "p1", "other", "near", "the zulu", "well rated", "tied a", "tied b", "year off"],
+    });
+});
+
+test("Browse All is answered a page at a time, with a genre and with a search", () => {
+    const cases = [
+        { label: "genre", data: { kind: "movie", genre: "Drama" }, first: 0, total: 4, titles: ["both", "near", "seed", "the zulu"] },
+        { label: "second page", data: { kind: "movie", genre: "Drama" }, first: 2, total: 4, titles: ["seed", "the zulu"] },
+        { label: "search", data: { kind: "movie", query: "tied" }, first: 0, total: 2, titles: ["tied a", "tied b"] },
+        { label: "genre of shows", data: { kind: "show", genre: "Crime" }, first: 0, total: 1, titles: ["Wire"], opens: ["s2e1", "s1e2", "special", "s1e1"] },
+        { label: "search of shows", data: { kind: "show", query: "wire" }, first: 0, total: 2, titles: ["Port", "Wire"], opens: ["p1"] },
+        { label: "search and genre", data: { kind: "show", query: "wire", genre: "Crime" }, first: 0, total: 1, titles: ["Wire"], opens: ["s1e2"] },
+    ];
+    const { seen } = run(LIBRARY_FILES, `${ANSWERING}
+    result.seen = []
+    for each wanted in ${literal(cases.map(({ data, first }) => ({ data, first })))}
+        page = library.callFunc("libraryGrid", { data: wanted.data, first: wanted.first, count: 10 })
+        titles = []
+        for each card in page.cards
+            titles.Push(card.title)
+        end for
+        opens = invalid
+        if wanted.data.kind = "show" then opens = keysOf(library.callFunc("libraryGroup", page.cards[0].ref).episodes)
+        result.seen.Push({ total: page.total, titles: titles, opens: opens })
+    end for`);
+    cases.forEach(({ label, total, titles, opens = null }, i) => assert.deepStrictEqual(seen[i], { total, titles, opens }, label));
+});
+
+test("Browse All previews the title in focus after a newer library arrives", () => {
+    const names = Array.from({ length: 20 }, (_, i) => `Title ${i + 10}`);
+    const make = {
+        movie: (name) => movie(name),
+        show: (name) => episode(name, name, 1, 1),
+    };
+    const before = Object.values(make).flatMap((one) => names.map(one));
+    const after = [...Object.values(make).map((one) => one("A new title")), ...before];
+    const { seen } = run([...LIBRARY_FILES, "components/screens/BrowseAllScreen.brs"], `
+    result.seen = []
+    for each kind in ["movie", "show"]
+        bundle = Swarm_CatalogStore_Prepare(${literal(before)}, invalid)
+        newer = Swarm_CatalogStore_Prepare(${literal(after)}, invalid)
+        newer.Append({ ok: true, server: "server-a", family: "off", thumbprint: "two" })
+        m.top = FakeNode("BrowseAllScreen")
+        m.top.appState = FakeNode("AppState")
+        m.top.appState.Append({ serverBaseUrl: "http://tv", authToken: "t", mediaLibrary: FakeLibrary(bundle) })
+        m.top.screenData = { kind: kind, title: "Top Rated" }
+        init_BrowseAllScreen()
+        m.gridTotal = invalid
+        loadBrowseGrid()
+        for each key in ["right", "right", "update", "down", "up", "left"]
+            if key = "update"
+                m.top.appState.mediaLibrary.callFunc("libraryAdopt", { task: { result: Swarm_CatalogStore_Pack(newer) }, source: "result", server: "server-a", family: "off" })
+            else
+                onKeyEvent(key, true)
+            end if
+            focused = ""
+            for each tile in m.top.findNode("browseGridTiles").children
+                if tile.isFocused then focused = tile.placeholderTitle
+            end for
+            result.seen.Push({ label: kind + " after " + key, focused: focused, previewed: m.top.appState.browsePreviewRequest.entry.title })
+        end for
+    end for`);
+    // The newer library has moved every title along by one.
+    assert.deepStrictEqual(seen.slice(0, 6).map(({ focused }) => focused),
+        ["Title 11", "Title 12", "Title 12", "Title 16", "Title 11", "Title 10"]);
+    for (const { label, focused, previewed } of seen) assert.strictEqual(previewed, focused, label);
+});
+
+test("nothing can be read once the library is cleared or belongs to another server or Kid Mode", () => {
+    const result = run(LIBRARY_FILES, `
+    result.seen = []
+    for each change in ["forgotten", "other server", "other rules"]${ANSWERING}
+        ' Fill the answers it keeps.
+        library.callFunc("libraryGrid", { data: { kind: "show" }, first: 0, count: 10 })
+        library.callFunc("libraryNextEpisode", { entry: bundle.entries[12] })
+        library.callFunc("libraryHasShow", { title: "Wire" })
+        library.callFunc("librarySuggest", { entry: bundle.entries[0] })
+        if change = "forgotten" then library.callFunc("libraryClear", {})
+        if change = "other server" then library.callFunc("libraryStatus", { server: "server-b", family: "off" })
+        if change = "other rules" then library.callFunc("libraryStatus", { server: "server-a", family: "kids" })
+        page = library.callFunc("libraryPage", { tab: "movies" })
+        result.seen.Push([
+            library.callFunc("libraryGrid", { data: { kind: "show" }, first: 0, count: 10 }).total
+            library.callFunc("libraryNextEpisode", { entry: bundle.entries[12] })
+            library.callFunc("libraryHasShow", { title: "Wire" })
+            library.callFunc("librarySuggest", { entry: bundle.entries[0] }).items.Count()
+            library.callFunc("libraryExtras", { key: "seed" }).Count()
+            library.callFunc("libraryEntry", { key: "seed" })
+            library.callFunc("libraryGroup", { kind: "show", name: "Wire" })
+            page.recent.cards.Count() + page.top.cards.Count()
+        ])
+    end for`);
+    assert.deepStrictEqual(result.seen, Array(3).fill([0, null, false, 0, 0, null, null, 0]));
 });

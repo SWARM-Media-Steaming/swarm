@@ -30,6 +30,7 @@
         </Group>
         <Timer id="upNextTimer" repeat="true" duration="1" />
         <Timer id="skipTimer" repeat="false" duration="10" />
+        <Timer id="suggestTimer" duration="0.02" repeat="true" />
         <Group id="pauseOverlay" visible="false">
             <Rectangle width="1280" height="720" color="0x0000007A" />
             <Rectangle id="pauseLeftScrim" width="1280" height="720" color="0x00000046" />

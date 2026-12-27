@@ -15,6 +15,7 @@ const PLAYER_FILES = [
   'source/CatalogGrouping.bs',
   'source/Artwork.bs',
   'source/CatalogCards.bs',
+  'components/app/MediaLibrary.bs',
   'components/screens/PlayerScreen.bs',
 ];
 
@@ -44,7 +45,7 @@ const DEFAULTS = {
   Group: { visible: true },
   Rectangle: { visible: true },
   Label: { visible: true, text: '' },
-  Video: { visible: true, state: 'none', position: 0, control: 'none' },
+  Video: { visible: true, state: 'none', position: 0, control: 'none', availableAudioTracks: [], availableSubtitleTracks: [] },
   Timer: { control: 'none', repeat: false, duration: 1 },
   SwarmButton: { visible: true, text: '', buttonWidth: 220, buttonHeight: 50, isFocused: false, isPressed: false, isEnabled: true },
 };
@@ -84,6 +85,7 @@ class PlayerHarness {
     this.appStateCalls = [];
     this.tasks = [];
     this.savedPositions = [];
+    this.libraryCalls = [];
   }
 
   start() {
@@ -97,6 +99,12 @@ class PlayerHarness {
       return node;
     };
     interp.onCallFunc = (node, name, args) => {
+      // MediaLibrary's functions run for real, with its own `m`.
+      if (node.type === 'MediaLibrary') {
+        const answer = interp.callByName(name, args, this.libraryM);
+        this.libraryCalls.push({ name, answer });
+        return answer;
+      }
       this.appStateCalls.push({ node: node.type, name, args });
       return null;
     };
@@ -116,7 +124,13 @@ class PlayerHarness {
     this.appState = interp.nodeFactory('AppState');
     this.appState.fields.set('serverBaseUrl', 'http://127.0.0.1:9');
     this.appState.fields.set('authToken', 'test-token');
-    this.appState.fields.set('catalogEntries', this.catalogJson.map(fromJson));
+    const entries = this.catalogJson.map(fromJson);
+    const bundle = new AA();
+    bundle.set('entries', entries);
+    bundle.set('showGroups', interp.callByName('Swarm.CatalogGrouping.Shows', [entries], new AA()));
+    this.libraryM = new AA();
+    this.libraryM.set('bundle', bundle);
+    this.appState.fields.set('mediaLibrary', interp.nodeFactory('MediaLibrary'));
 
     this.top = new Node(interp, 'PlayerScreen');
     this.buildChildren(this.top);

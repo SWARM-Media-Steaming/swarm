@@ -12,13 +12,13 @@ namespace Swarm.CatalogCards
         if kind = "show"
             tile.placeholderType = "Show"
             tile.placeholderTitle = item.title
-            firstEp = Swarm.CatalogGrouping.FirstEpisode(item.episodes)
+            firstEp = item.representative
             if firstEp <> invalid then artUrl = Swarm.Artwork.Poster(appState.serverBaseUrl, firstEp, 320)
         else if kind = "artist"
             tile.caption = item.artist
-            tile.captionDetail = Swarm.CatalogGrouping.AlbumCountLabel(item.tracks)
+            tile.captionDetail = item.albums
             tile.placeholderType = "Artist"
-            firstSong = Swarm.CatalogGrouping.FirstTrack(item.tracks)
+            firstSong = item.representative
             if firstSong <> invalid then artUrl = Swarm.Artwork.Artist(appState.serverBaseUrl, firstSong, 320)
         else
             tile.placeholderType = "Movie"
@@ -46,6 +46,13 @@ namespace Swarm.CatalogCards
         return invalid
     end function
 
+    ' The entry a focused card previews, or invalid for none.
+    function CardPreview(appState as object, card as object, kind as string) as dynamic
+        if kind = "movie" then return card
+        if kind = "show" then return appState.mediaLibrary.callFunc("libraryPreviewEntry", card.ref)
+        return invalid
+    end function
+
     function SearchMatches(entry as object, query as string) as boolean
         for each value in [entry.scraped_title, entry.title, entry.artist, entry.album, entry.show_title]
             if value <> invalid and LCase(value).Instr(query) >= 0 then return true
@@ -53,13 +60,19 @@ namespace Swarm.CatalogCards
         return false
     end function
 
-    sub OpenCard(appState as object, item as object, kind as string)
-        if kind = "show"
-            appState.callFunc("pushScreen", { screen: "seasons", data: { show: item } })
-        else if kind = "artist"
-            appState.callFunc("pushScreen", { screen: "albums", data: { artist: item } })
+    ' Opens a MediaLibrary card: a movie's entry, or a show's or artist's ref.
+    sub OpenCard(appState as object, card as object, kind as string)
+        if kind = "movie"
+            appState.callFunc("pushScreen", { screen: "movieDetail", data: { entry: card } })
+            return
+        end if
+        found = appState.mediaLibrary.callFunc("libraryGroup", card.ref)
+        if found = invalid
+            appState.callFunc("notify", { message: "That title is no longer in the catalog.", kind: "warning" })
+        else if kind = "show"
+            appState.callFunc("pushScreen", { screen: "seasons", data: { show: found } })
         else
-            appState.callFunc("pushScreen", { screen: "movieDetail", data: { entry: item } })
+            appState.callFunc("pushScreen", { screen: "albums", data: { artist: found } })
         end if
     end sub
 end namespace

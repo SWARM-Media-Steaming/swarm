@@ -17,7 +17,8 @@ use tauri::Manager;
 
 const PASSWORD: &str = "correct-horse-9";
 const OLD_ROOT: &str = "/mnt/old-machine/media";
-const NEW_ROOT: &str = "/Volumes/new-machine/media";
+// Restoring writes paths the way this system does.
+const NEW_ROOT: &str = if cfg!(windows) { r"D:\new-machine\media" } else { "/Volumes/new-machine/media" };
 
 // Keep the OS boundary in memory for these synthetic installs. The app
 // still reads and writes its real per-install fallback files.
@@ -225,7 +226,7 @@ async fn restore_takes_over_as_the_same_server_with_a_remapped_root() {
     // Whisper sidecar + scan manifest follow the remap.
     assert_eq!(
         read_fixture_subtitle_path(&dst).await,
-        format!("{NEW_ROOT}/film.en.vtt")
+        Path::new(NEW_ROOT).join("film.en.vtt").to_string_lossy()
     );
     // STUN + managed-swarm secrets migrated to this machine's store.
     assert_eq!(
@@ -286,7 +287,7 @@ async fn backup_restore_command_applies_inline_when_no_core_is_running() {
     assert_eq!(result.roots[0].path, NEW_ROOT);
     let dir = crate::app_data_dir(&app).expect("test data dir");
     assert_eq!(fingerprint_of(&dir), source_fingerprint);
-    assert_eq!(read_fixture_subtitle_path(&dir).await, format!("{NEW_ROOT}/film.en.vtt"));
+    assert_eq!(read_fixture_subtitle_path(&dir).await, Path::new(NEW_ROOT).join("film.en.vtt").to_string_lossy());
 }
 
 #[tokio::test]

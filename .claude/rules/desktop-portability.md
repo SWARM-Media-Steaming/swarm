@@ -69,20 +69,20 @@ Ask what the change does on each system. These are where they differ:
 
 ## Checking it
 
-You will usually have one of the three systems. CI fills part of the gap, so
-know what it leaves out:
+You will usually have one of the three systems. CI has the others: `test-rust`
+runs every Rust test on Linux, and `test-server` in `release.yml` runs the
+server's tests on Windows, and on macOS when the server changed. No installer is
+built, for `main` or for an `ai-main` beta, until all of them pass. New tests are
+picked up by themselves.
 
-- **Linux** runs the full Rust test suite (`test-rust`).
-- **Windows** gets a compile check and only the tests that
-  `test-desktop-portability` in `release.yml` names. A new Windows-only test
-  never runs until you add it there. Under `cargo test`, `PATH` can be longer
-  than `cmd.exe` can search (8,191 characters), so a stand-in `.cmd` must name
-  the programs it runs by full path.
-- **macOS** runs no server tests in CI. The release build is the first to
-  compile it, so check Mac-only code on a Mac.
-
-A pull request runs the Linux and Windows jobs before the change reaches `main`.
-Look at both results when you open one.
+- Look at each system's result when you open a pull request.
+- A test must run on all three. Put `#[cfg(unix)]` or `#[cfg(windows)]` only on
+  what the system forces, not on a test that is merely easier to write for one.
+- Under `cargo test` on Windows, `PATH` can be longer than `cmd.exe` can search
+  (8,191 characters), so a stand-in `.cmd` must name the programs it runs by
+  full path.
+- CI tests the code, not the installer. Nobody has opened the packaged app on
+  Windows or Linux unless you or a person did.
 
 When you report the work, say which systems you tested, which you only reasoned
 about, and any that still behave differently. Do not say it works on a system

@@ -477,9 +477,9 @@ async fn punch_and_confirm(
     peer_device_id: &str,
     punch_id: &str,
 ) -> Result<SocketAddr, PunchConnectError> {
-    // `punch` gives up on the first address it cannot send to. A phone often
-    // has one (iOS refuses LAN addresses until the user allows them), so leave
-    // those out rather than lose the others with them.
+    // A phone often has an address it cannot send to (iOS refuses LAN addresses
+    // until the user allows them). With nothing but those there is no point in
+    // punching for four seconds.
     let mut targets = Vec::new();
     for address in candidate_addrs(candidates) {
         if socket.send_to(PUNCH_MAGIC, address).await.is_ok() {

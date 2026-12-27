@@ -2,14 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ai-main]
   pull_request:
     branches: [main, ai-main]
   workflow_dispatch:
 
 concurrency:
-  # Every push to main gets its own run: each one publishes a release.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Every push to main gets its own run: each one publishes a release. ai-main
+  # can get several within a minute, so there the newest waits for the one that
+  # is running and replaces any other that waits. Its beta has all their changes.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.ref_name == 'ai-main' && 'ai-main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -19,8 +21,7 @@ permissions:
 jobs:
   # ---------------------------------------------------------------- tests ----
   test-rust:
-    # Releases wait for this job, and GitHub often has no macOS runner free for
-    # it. The release build itself still compiles the server on macOS.
+    # The whole workspace, on Linux only. test-server covers the other systems.
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -143,55 +144,83 @@ jobs:
       - name: Compile and package
         run: npm run package
 
-  # test-rust covers Linux.
-  test-desktop-portability:
-    runs-on: windows-latest
+  # The server ships for macOS, Windows and Linux, and its tests must pass on all
+  # three before an installer is built. A Mac can take a long time to get, so an
+  # app-only change does not ask for one.
+  server-systems:
+    runs-on: ubuntu-latest
+    outputs:
+      systems: ${{ steps.systems.outputs.systems }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: systems
+        run: |
+          changed="$(scripts/ci/media-server-changed.sh .github/workflows/release.yml)"
+          systems='["windows-latest"]'
+          if [[ "$changed" == true ]]; then systems='["windows-latest", "macos-latest"]'; fi
+          echo "systems=$systems" | tee -a "$GITHUB_OUTPUT"
+
+  test-server:
+    needs: server-systems
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.server-systems.outputs.systems) }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install test dependencies
-        run: choco install ffmpeg --yes --no-progress
-      - name: Check FFmpeg availability
-        shell: bash
+      - name: Install FFmpeg
         run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            choco install ffmpeg --yes --no-progress
+          else
+            brew install ffmpeg
+          fi
           ffmpeg -version
           ffprobe -version
-      - name: Check native desktop build
-        run: cargo check --locked -p swarm-server --bin swarm-server-app
-      - name: Test LAN playback and seeking
-        run: cargo test --locked -p swarm-server --test lan_direct_play
-      - name: Test Windows network paths
-        run: cargo test --locked -p swarm-server --bin swarm-server-app windows_smb_location_recognizes_unc_roots
-      - name: Test real FFmpeg HLS playback
-        run: cargo test --locked -p swarm-media --lib ffmpeg_hls_pipeline_smoke_test
-      - name: Test scanning, subtitles and stream cleanup
-        shell: bash
+      # Service containers only exist on Linux. Windows runners come with
+      # PostgreSQL, in $PGBIN.
+      - name: Start Postgres for the account and connection tests
         run: |
-          cargo test --locked -p swarm-media --test library a_whole_drive_scans
-          cargo test --locked -p swarm-media --lib -- srt_is_converted a_session_folder
-      - name: Test AI tools and library cleanup
-        shell: bash
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bin="$(cygpath "$PGBIN")"
+          else
+            brew install postgresql@17
+            bin="$(brew --prefix postgresql@17)/bin"
+          fi
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U postgres --auth=trust --encoding=UTF8 --no-locale
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
+      # Everything the installers are built from.
+      - name: Test the server
         run: >-
-          cargo test --locked -p swarm-server --lib --
-          finds_the_file_that_runs a_long_prompt never_its_own_duplicate folder_names_are_legal
+          cargo test --locked --no-fail-fast
+          -p swarm-core -p swarm-p2p -p swarm-connect -p swarm-stun-client -p swarm-media -p swarm-server
+        env:
+          SWARM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
 
   # -------------------------------------------------------------- release ----
-  # Nothing is published from main unless every test above passed.
+  # Nothing is published, from main or as a beta from ai-main, unless every test
+  # above passed.
   release:
-    needs: [test-rust, test-android, test-mobile, test-roku, test-desktop-portability]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [test-rust, test-android, test-mobile, test-roku, test-server]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ai-main')
     permissions:
       contents: write
     uses: ./.github/workflows/release-media-server.yml
-    with:
-      tested: true
     secrets: inherit
 
   # Retry CI (retry-ci.yml) reruns a first failure, so only a second one counts.
   # PR failures are the author's to fix and are skipped.
   report-failure:
-    needs: [test-rust, test-android, test-mobile, test-roku, test-desktop-portability, release]
+    needs: [test-rust, test-android, test-mobile, test-roku, server-systems, test-server, release]
     if: failure() && github.run_attempt > 1 && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read

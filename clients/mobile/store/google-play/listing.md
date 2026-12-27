@@ -38,7 +38,7 @@ app tells you and suggests what to try.
 
 **Privacy policy:** https://swarm-media.tv/privacy/
 
-**Support:** support@swarm-media.tv, https://swarm-media.tv/
+**Support:** support@swarm-media.tv, https://swarm-media.tv/support/
 
 **Contains ads:** No
 

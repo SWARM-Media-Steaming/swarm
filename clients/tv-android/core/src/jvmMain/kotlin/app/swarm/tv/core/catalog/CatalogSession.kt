@@ -324,6 +324,9 @@ class CatalogSession internal constructor(
         return CatalogMerger.merge(byServer)
     }
 
+    /** Whether [deviceId]'s library has been loaded before. [refresh] reuses the copy this reads. */
+    suspend fun hasSavedLibrary(deviceId: String): Boolean = cachedManifest(deviceId) != null
+
     /** The URL to hand a media player for `peerPath` on `serverId` — only live once that server appeared connected in a [refresh]. */
     fun urlFor(serverId: String, peerPath: String): String = proxy.urlFor(serverId, peerPath)
 

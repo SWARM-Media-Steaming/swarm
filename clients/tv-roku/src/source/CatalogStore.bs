@@ -20,6 +20,15 @@ namespace Swarm.CatalogStore
         return FormatJson({ kinds: family.kinds, genres: family.genres, movie: family.movie, tv: family.tv })
     end function
 
+    ' Whether any library was kept from an earlier launch, whatever its server
+    ' or Kid Mode rules.
+    function HasCopy() as boolean
+        for each name in ListDir("cachefs:/")
+            if "cachefs:/" + name = SavedPath then return true
+        end for
+        return false
+    end function
+
     ' Whether an answer to /catalog/manifest is one at all.
     function IsManifest(json as dynamic) as boolean
         if not isMap(json) then return false

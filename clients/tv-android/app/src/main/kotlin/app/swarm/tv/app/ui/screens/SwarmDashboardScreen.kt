@@ -62,6 +62,7 @@ import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmSurface
 import app.swarm.tv.app.ui.theme.SwarmSurfaceMuted
 import app.swarm.tv.app.ui.theme.SwarmText
+import app.swarm.tv.core.catalog.FIRST_LIBRARY_LOAD
 import app.swarm.tv.core.rest.SwarmDevice
 
 @Composable
@@ -74,6 +75,7 @@ fun SwarmDashboardScreen(
     disconnectedServerFingerprints: Set<String>,
     unreachableServerFingerprints: Set<String>,
     lanPairingBusy: Boolean,
+    firstLibraryLoad: Boolean = false,
     lanPairingActivation: LanPairingActivation?,
     lanError: String?,
     manualLanServer: LanServer?,
@@ -268,7 +270,13 @@ fun SwarmDashboardScreen(
                     item { Text(lanError, color = SwarmError, fontSize = 12.sp) }
                 }
                 if (lanPairingBusy && selectedLanServer == null && lanError == null) {
-                    item { Text("Connecting…", color = SwarmMuted, fontSize = 12.sp) }
+                    item {
+                        if (firstLibraryLoad) {
+                            Text(FIRST_LIBRARY_LOAD, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Text("Connecting…", color = SwarmMuted, fontSize = 12.sp)
+                        }
+                    }
                 }
                 item {
                     // Unicast fallback for when multicast announcements can't

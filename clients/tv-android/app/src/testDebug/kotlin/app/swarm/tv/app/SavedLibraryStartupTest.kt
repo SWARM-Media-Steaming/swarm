@@ -40,6 +40,7 @@ import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
 import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.catalog.CatalogSession
+import app.swarm.tv.core.catalog.FIRST_LIBRARY_LOAD
 import app.swarm.tv.core.peer.ByteRange
 import app.swarm.tv.core.peer.CatalogEntry
 import app.swarm.tv.core.peer.CatalogManifest
@@ -239,11 +240,11 @@ class SavedLibraryStartupTest {
 
     private fun <T> io(block: suspend () -> T): T = runBlocking { block() }
 
-    private fun saveSwarmSession(library: List<CatalogEntry> = saved) = io {
+    private fun saveSwarmSession(library: List<CatalogEntry>? = saved) = io {
         val connections = AndroidConnectionStore(application)
         connections.saveNewConnection(service.url("/").toString().trimEnd('/'), "TV", "tv", SwarmSummary("swarm", "Den"))
         connections.saveServers(listOf(RosterServer(device, setOf("swarm"))))
-        AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", library))
+        if (library != null) AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", library))
     }
 
     private fun saveHomeNetworkSession(library: List<CatalogEntry> = saved) = io {
@@ -332,7 +333,7 @@ class SavedLibraryStartupTest {
         }
         val library = state as? UiState.Catalog ?: return
         CatalogScreen(
-            entries = library.entries, loading = library.loading, unreachable = library.unreachable,
+            entries = library.entries, loading = library.loading, firstLoad = library.firstLoad, unreachable = library.unreachable,
             playbackError = null, artworkUrl = { null }, artistPhotoUrl = { null }, onOpenMovie = {},
             onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
@@ -394,6 +395,38 @@ class SavedLibraryStartupTest {
         assertTrue(compose.onAllNodesWithText("Bravo Two").fetchSemanticsNodes().isNotEmpty())
         card("b").assertIsFocused()
         assertEquals(false, viewModel.library()?.loading)
+    }
+
+    @Test
+    fun `a library this TV has never loaded gets the time it needs and says why it is slow`() {
+        libraryGate = CountDownLatch(1)
+        serverGate.countDown()
+        val viewModel = viewModel()
+        await("setup never opened") { viewModel.state.value is UiState.Dashboard }
+        viewModel.connectLanServer(lanServer, "TV")
+        await("connecting never said it was the first load") { viewModel.firstLibraryLoad.value }
+
+        // 27,000 items took a Fire TV Stick this long.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
+        libraryGate.countDown()
+        await("the library never opened") { viewModel.titles() == listOf("Alpha", "Bravo", "Charlie") }
+        assertEquals(false, viewModel.firstLibraryLoad.value)
+        finish(viewModel)
+
+        // Added with a SWARM code instead, the library page is what waits.
+        io { AndroidCatalogCache(application).remove(device.deviceId) }
+        saveSwarmSession(library = null)
+        libraryGate = CountDownLatch(1)
+        serviceGate.countDown()
+        serverGate.countDown()
+        val added = viewModel()
+        show(added)
+        await("the library page never said it was the first load") {
+            compose.onAllNodesWithText(FIRST_LIBRARY_LOAD).fetchSemanticsNodes().isNotEmpty()
+        }
+        libraryGate.countDown()
+        await("the library never opened") { added.titles() == listOf("Alpha", "Bravo", "Charlie") }
+        assertTrue(compose.onAllNodesWithText(FIRST_LIBRARY_LOAD).fetchSemanticsNodes().isEmpty())
     }
 
     @Test

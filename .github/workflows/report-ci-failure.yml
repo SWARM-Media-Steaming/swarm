@@ -1,6 +1,6 @@
 name: Report CI failure
 
-# Report a CI break on main so SWARM Automation picks it up. If the
+# Report a CI break on main or ai-main so SWARM Automation picks it up. If the
 # failing run landed a commit that names the issue it was working on behalf of
 # (e.g. "[claude] Fix the thing (#215) (#209)") and that issue is still open,
 # comment there so the whole cycle stays on one issue. Otherwise fall back to a
@@ -40,7 +40,7 @@ jobs:
           gh label create ci-failure --repo "$REPO" --color B60205 \
             --description "CI pipeline failure filed automatically" --force >/dev/null 2>&1 || true
 
-          # Which commits did this push land on main? Fall back to just HEAD for
+          # Which commits did this push land? Fall back to just HEAD for
           # workflow_dispatch or a first push with no "before" ref.
           if [ -n "${BEFORE_SHA:-}" ] \
              && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
@@ -70,7 +70,7 @@ jobs:
 
           body_file="$RUNNER_TEMP/ci-failure.md"
           {
-            printf 'The CI pipeline failed on `main`.\n\n'
+            printf 'The CI pipeline failed on `%s`.\n\n' "$GITHUB_REF_NAME"
             printf '| | |\n|---|---|\n'
             printf '| Run | %s |\n' "$RUN_URL"
             printf '| Commit | `%s` — %s |\n' "$short_sha" "$subject"

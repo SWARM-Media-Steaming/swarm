@@ -248,10 +248,7 @@ fn cli_signed_in(kind: AiProviderKind, bin: &Path) -> bool {
             ok && out.to_lowercase().contains("logged in")
         }
         AiProviderKind::Grok => {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".grok/auth.json").is_file())
-                .unwrap_or(false)
+            dirs::home_dir().is_some_and(|home| home.join(".grok/auth.json").is_file())
                 || std::env::var_os("XAI_API_KEY").is_some()
         }
     }
@@ -715,7 +712,12 @@ mod tests {
     async fn a_long_prompt_with_line_breaks_reaches_the_cli() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join(if cfg!(windows) { "echo.cmd" } else { "echo" });
-        std::fs::write(&bin, if cfg!(windows) { "@%SystemRoot%\\System32\\findstr.exe \"^\"\r\n" } else { "#!/bin/sh\ncat\n" }).unwrap();
+        let script = if cfg!(windows) {
+            "@%SystemRoot%\\System32\\findstr.exe \"^\"\r\n"
+        } else {
+            "#!/bin/sh\ncat\n"
+        };
+        std::fs::write(&bin, script).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

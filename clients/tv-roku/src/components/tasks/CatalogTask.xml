@@ -17,6 +17,8 @@
         <field id="knownThumbprint" type="string" />
         <!-- The server's thumbprint, when startup has just asked for it. -->
         <field id="currentThumbprint" type="string" />
+        <!-- True when no library was ever saved here, so there is none to show meanwhile. -->
+        <field id="firstLoad" type="boolean" value="false" />
         <!-- The saved catalog bundle (CatalogStore.Pack), sent before the server is asked. -->
         <field id="savedResult" type="assocarray" alwaysNotify="true" />
         <!-- A packed catalog bundle, { ok, unchanged } or { ok: false, errorMessage }.

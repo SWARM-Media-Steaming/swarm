@@ -297,6 +297,7 @@ class MainActivity : ComponentActivity() {
                     val transportRecoveryGeneration by viewModel.transportRecoveryGeneration.collectAsState()
                     val lanServers by viewModel.lanServers.collectAsState()
                     val lanPairingBusy by viewModel.lanPairingBusy.collectAsState()
+                    val firstLibraryLoad by viewModel.firstLibraryLoad.collectAsState()
                     val lanPairingActivation by viewModel.lanPairingActivation.collectAsState()
                     val lanError by viewModel.lanError.collectAsState()
                     val manualLanServer by viewModel.manualLanServer.collectAsState()
@@ -316,6 +317,7 @@ class MainActivity : ComponentActivity() {
                         defaultDeviceName = defaultDeviceName,
                         lanServers = lanServers,
                         lanPairingBusy = lanPairingBusy,
+                        firstLibraryLoad = firstLibraryLoad,
                         lanPairingActivation = lanPairingActivation,
                         lanError = lanError,
                         pairedLanFingerprints = pairedLanFingerprints,
@@ -484,6 +486,7 @@ private fun SwarmApp(
     defaultDeviceName: String,
     lanServers: List<LanServer>,
     lanPairingBusy: Boolean,
+    firstLibraryLoad: Boolean,
     lanPairingActivation: LanPairingActivation?,
     lanError: String?,
     manualLanServer: LanServer?,
@@ -994,6 +997,7 @@ private fun SwarmApp(
                     disconnectedServerFingerprints = disconnectedServerFingerprints,
                     unreachableServerFingerprints = unreachableServerFingerprints,
                     lanPairingBusy = lanPairingBusy,
+                    firstLibraryLoad = firstLibraryLoad,
                     lanPairingActivation = lanPairingActivation,
                     lanError = lanError,
                     manualLanServer = manualLanServer,
@@ -1040,6 +1044,7 @@ private fun SwarmApp(
                 CatalogScreen(
                     entries = state.entries,
                     loading = state.loading,
+                    firstLoad = state.firstLoad,
                     // Said even for a single server: its saved library is still shown.
                     unreachable = state.unreachable,
                     playbackError = state.playbackError,

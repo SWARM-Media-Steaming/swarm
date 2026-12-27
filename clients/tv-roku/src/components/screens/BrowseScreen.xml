@@ -30,7 +30,7 @@
         </Group>
         <Group id="catalogLoadingArtwork">
             <Poster uri="pkg:/images/mascot.png" translation="[532,270]" width="216" height="216" loadDisplayMode="scaleToFit" />
-            <Label translation="[400,502]" width="480" horizAlign="center" color="0x9FB0C9FF" text="Buzzing up your stream…" />
+            <Label id="catalogLoadingText" translation="[140,502]" width="1000" horizAlign="center" wrap="true" color="0x9FB0C9FF" text="Buzzing up your stream…" />
         </Group>
         <Label id="emptyLabel" translation="[60,120]" width="1160" color="0x9FB0C9FF" visible="false" wrap="true" />
     </children>

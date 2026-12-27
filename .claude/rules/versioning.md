@@ -11,7 +11,8 @@ rules so it stays a strictly increasing plain semver (`MAJOR.MINOR.PATCH`).
 - Every later commit on a branch's first-parent line adds one to the patch.
   On `main` that means every push: a direct commit, or the merge commit an
   `ai-main` → `main` promotion lands as (however many issue commits it
-  carries). `ai-main` publishes betas as `<version>-beta.<run>`.
+  carries). `ai-main` publishes betas as `<version>-beta.<run>`,
+  after the same tests; `<run>` is the CI workflow's run number.
 - `scripts/ci/compute-release-version.mjs` does the arithmetic, and
   `.github/workflows/release-media-server.yml` calls it. It needs full git
   history (`fetch-depth: 0`). The workspace `Cargo.toml` and

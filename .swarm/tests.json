@@ -6180,6 +6180,39 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/security/issue_781_saved_library/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.RemovedLibraryTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-781-removed-library-stays-closed",
+      "name": "Adversarial security: issue #781 a TV the service removed cannot get back into the saved library from another screen",
+      "origin": "adversarial-security",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/security/issue_781_saved_library/init.gradle",
+          "tests/adversarial/security/issue_781_saved_library/src/RemovedLibraryTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

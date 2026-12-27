@@ -57,11 +57,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -94,6 +96,7 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import app.swarm.tv.R
 import app.swarm.tv.app.data.BrowsePreview
+import app.swarm.tv.app.data.KidModeSettings
 import app.swarm.tv.app.ui.components.SwarmLoadingIndicator
 import app.swarm.tv.app.ui.components.TvOutlinedTextField
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
@@ -133,6 +136,9 @@ internal data class CatalogBrowseState(
  * entry key can collide with it — entry keys are server-derived paths.
  */
 internal const val BROWSE_ALL_TILE_FOCUS_KEY = "__browse_all_tile__"
+
+/** What a page may do for the viewer before they move: nothing, scroll to where focus will go, or focus it too. */
+private enum class InitialFocus { OFF, SCROLL, FOCUS }
 
 /**
  * Which index (if any) a top-level shelf row should restore D-pad focus to.
@@ -204,12 +210,16 @@ internal fun CatalogScreen(
      * autoplaying — see [app.swarm.tv.app.data.SwarmViewModel.play]'s
      * `startPaused` param. */
     onPlayPaused: (MergedEntry) -> Unit,
-    preview: BrowsePreview?,
+    /** Read only by the focused card, so a preview starting or stopping redraws nothing else. */
+    preview: () -> BrowsePreview?,
     onStartPreview: (MergedEntry) -> Unit,
     onStopPreview: () -> Unit,
     onPreviewFinished: (String) -> Unit,
     initialBrowseState: CatalogBrowseState = CatalogBrowseState(),
     onBrowseStateChange: (CatalogBrowseState) -> Unit = {},
+    /** The Kid Mode rules [entries] were filtered with. */
+    restriction: KidModeSettings? = null,
+    pages: CatalogPageCache = remember { CatalogPageCache() },
 ) {
     // The two-stage warm-up/expand hover-preview flow, shared verbatim with
     // the "Browse All" grids (#159) — see [rememberBrowsePreviewCoordinator].
@@ -219,13 +229,10 @@ internal fun CatalogScreen(
         onStopPreview = onStopPreview,
         onPreviewFinished = onPreviewFinished,
     )
-    val expandedPreviewEntryKey = previewCoordinator.expandedPreviewEntryKey
-    val previewFinished = previewCoordinator.onPreviewFinished
-    val previewFocusChanged = previewCoordinator.onPreviewFocusChanged
     // searchText is what's live in the field as the user types; appliedSearchQuery
     // is what actually drives filtering below. Keeping them separate is the fix for
     // a real bug: when a single `searchQuery` backed both the field and the
-    // `remember(entries, searchQuery, kindFilter)` filter, every keystroke forced a
+    // filter over the entries, query and tab, every keystroke forced a
     // full recomposition of the catalog list underneath the still-focused field,
     // which disrupted focus/IME state and made the search box appear to "exit" after
     // one letter. appliedSearchQuery now only updates from TvOutlinedTextField's
@@ -244,6 +251,10 @@ internal fun CatalogScreen(
     // with it. The tile that was clicked is remembered here so the row can
     // hand focus back to it, letting the user keep browsing categories.
     var categoryFocusGenre by remember { mutableStateOf<String?>(null) }
+    // An arrow pressed before the picked category's page is up. It is acted on
+    // from that tile once focus is there: moving through the page about to be
+    // replaced would lose the press.
+    var heldPress by remember { mutableStateOf<FocusDirection?>(null) }
     var topBarWasCovered by remember { mutableStateOf(false) }
     var automaticInitialFocusEnabled by remember { mutableStateOf(true) }
     val currentBrowseState by rememberUpdatedState(
@@ -257,6 +268,39 @@ internal fun CatalogScreen(
     // so while one is applied no single kind or category applies.
     val searchActive = appliedSearchQuery.isNotBlank()
     val scopeKind = kindFilter.takeUnless { searchActive }
+    // The shelves, filters and groups are prepared in the background. The last
+    // finished page stays up meanwhile, and everything below describes that
+    // page, not the choice still being prepared.
+    val wanted = CatalogPageInput(entries, kindFilter, genreFilter, appliedSearchQuery, watchStates, watchlistKeys, restriction)
+    val latestWanted by rememberUpdatedState(wanted)
+    LaunchedEffect(pages) {
+        snapshotFlow { latestWanted }
+            .mapNewest(pages.dispatcher) { prepareCatalogPage(it, pages.visiblePage(it)) }
+            .collect {
+                // A newer catalog may have arrived before snapshotFlow picked it up.
+                if (it.input == latestWanted) {
+                    pages.page = it
+                    pages.refreshed = null
+                }
+            }
+    }
+    val page = pages.visiblePage(wanted)
+    val shownKind = page?.input?.kind ?: kindFilter
+    val shownGenre = if (page != null) page.input.genre else genreFilter
+    // Coming back, the last page is up at once but may be older than what is
+    // wanted now (a title just watched moves or leaves). Until the page has
+    // caught up once, it may scroll to where focus will go but not take focus,
+    // which would otherwise follow a card that is about to move or vanish.
+    var caughtUp by remember { mutableStateOf(false) }
+    val opened = caughtUp || page?.input == wanted
+    SideEffect { if (opened) caughtUp = true }
+    val initialFocus = when {
+        !automaticInitialFocusEnabled -> InitialFocus.OFF
+        opened -> InitialFocus.FOCUS
+        else -> InitialFocus.SCROLL
+    }
+    val pageCurrent = opened && page != null && page.input.kind == kindFilter &&
+        page.input.genre == genreFilter && page.input.query == appliedSearchQuery
     // Keep navigation from the top bar separate from initial/restored focus.
     // A restored requester can remain attached to a card far down the catalog;
     // once that lazy item is disposed it cannot be used to leave the top bar.
@@ -271,13 +315,13 @@ internal fun CatalogScreen(
     // page scrolled to the top (Continue Watching first), instead of keeping
     // the previous tab's scroll position. Returning from a detail screen
     // keeps the same tab, so the remembered-title restore path still works.
-    val catalogListState = remember(kindFilter) { LazyListState() }
+    val catalogListState = remember(shownKind) { LazyListState() }
     // Hoisted (rather than owned by GenreFilteredGrid) so the top bar can
     // scroll the picked-category grid back to its first row before focusing
     // into it. Keyed like the tile row: each pick starts a fresh grid at the top.
-    val genreGridState = remember(genreFilter) { LazyGridState() }
-    val categoryListState = remember(kindFilter) { LazyListState() }
-    val focusedRow = remember(kindFilter) { FocusedItem() }
+    val genreGridState = remember(shownGenre) { LazyGridState() }
+    val categoryListState = remember(shownKind) { LazyListState() }
+    val focusedRow = remember(shownKind) { FocusedItem() }
     val focusNavigationScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
@@ -287,6 +331,7 @@ internal fun CatalogScreen(
     val selectKind = { kind: KindFilter ->
         automaticInitialFocusEnabled = false
         kindFilter = kind
+        categoryFocusGenre = null
         genreFilter = null
         searchText = ""
         appliedSearchQuery = ""
@@ -296,10 +341,11 @@ internal fun CatalogScreen(
         searchText = ""
         appliedSearchQuery = ""
     }
-    val toggleGenre = { genre: String ->
+    val showGenre = { genre: String?, tile: String? ->
         automaticInitialFocusEnabled = false
-        categoryFocusGenre = genre
-        genreFilter = genre.takeUnless { it == genreFilter }
+        categoryFocusGenre = tile
+        heldPress = null
+        genreFilter = genre
     }
 
     // Back is layered: it first closes the search overlay, then (from
@@ -312,7 +358,7 @@ internal fun CatalogScreen(
     BackHandler(enabled = searchOpen) { searchOpen = false }
     BackHandler(enabled = !searchOpen && !topBarHasFocus) {
         focusNavigationScope.launch {
-            runCatching { if (genreFilter != null) genreGridState.scrollToItem(0) else catalogListState.scrollToItem(0) }
+            runCatching { if (shownGenre != null) genreGridState.scrollToItem(0) else catalogListState.scrollToItem(0) }
             withFrameNanos {}
             runCatching { topBarFocusRequester.requestFocus() }
         }
@@ -323,25 +369,19 @@ internal fun CatalogScreen(
     // is, and only then does the layered handling above apply. Registered last
     // so it wins over the two handlers above while a category is picked. Focus
     // is handed back to the tile that was open, as when un-picking it.
-    BackHandler(enabled = !searchOpen && genreFilter != null) {
-        automaticInitialFocusEnabled = false
-        categoryFocusGenre = genreFilter
-        genreFilter = null
-    }
+    BackHandler(enabled = !searchOpen && genreFilter != null) { showGenre(null, genreFilter) }
 
     // Categories follow the selected tab and are ranked by how many assets
     // carry each one. They belong to a tab's own page, so a search hides them.
-    val categories = remember(entries, kindFilter) {
-        catalogCategories(entries, kindFilter)
-    }
-    val showCategoryRow = !searchActive && categories.isNotEmpty()
+    val categories = page?.shelves?.categories.orEmpty()
+    val showCategoryRow = page?.input?.query.isNullOrBlank() && categories.isNotEmpty()
     // The category row is item 0 of the page's scrolling list when shown, and
     // every "index of the Nth section" below is offset by it.
     val headerCount = if (showCategoryRow) 1 else 0
     // A rescan can drop the only asset carrying the picked category; without
     // this the page would stay stuck on an empty filter with nothing to undo it.
-    LaunchedEffect(categories, loading, entries.isEmpty()) {
-        if (!loading && entries.isNotEmpty() && genreFilter != null && categories.none { it.genre == genreFilter }) {
+    LaunchedEffect(categories, loading, entries.isEmpty(), pageCurrent) {
+        if (pageCurrent && !loading && entries.isNotEmpty() && genreFilter != null && categories.none { it.genre == genreFilter }) {
             genreFilter = null
         }
     }
@@ -353,11 +393,13 @@ internal fun CatalogScreen(
     // wait a frame, then request focus. It lands on the picked category's
     // tile (else the first tile), or straight on the first asset when the
     // page has no category row.
-    val categoryEntryIndex = categories.indexOfFirst { it.genre == genreFilter }.coerceAtLeast(0)
-    val enterContentFromTopBar: () -> Unit = {
-        automaticInitialFocusEnabled = false
+    val categoryEntryIndex = categories.indexOfFirst { it.genre == shownGenre }.coerceAtLeast(0)
+    // DOWN pressed while the tab just picked is still being prepared waits for it,
+    // rather than landing on a page that is about to be replaced.
+    var enterWhenReady by remember { mutableStateOf(false) }
+    val enterContent: () -> Unit = {
         focusNavigationScope.launch {
-            val inGrid = genreFilter != null
+            val inGrid = shownGenre != null
             var focused = false
             if (showCategoryRow) {
                 runCatching { if (inGrid) genreGridState.scrollToItem(0) else catalogListState.scrollToItem(0) }
@@ -375,16 +417,35 @@ internal fun CatalogScreen(
             if (!focused || topBarHasFocus) focusManager.moveFocus(FocusDirection.Down)
         }
     }
+    val enterContentFromTopBar: () -> Unit = {
+        automaticInitialFocusEnabled = false
+        if (pageCurrent) enterContent() else enterWhenReady = true
+    }
+    LaunchedEffect(enterWhenReady, pageCurrent) {
+        if (enterWhenReady && pageCurrent) {
+            enterWhenReady = false
+            if (topBarHasFocus) enterContent()
+        }
+    }
     val categoryRow: @Composable ((() -> Unit)?) -> Unit = { onNavigateDown ->
         CategoryRow(
             categories = categories,
-            selectedGenre = genreFilter,
+            selectedGenre = shownGenre,
             entryIndex = categoryEntryIndex,
             entryFocusRequester = categoryEntryFocusRequester,
             listState = categoryListState,
-            focusGenre = categoryFocusGenre,
-            onFocusHandled = { categoryFocusGenre = null },
-            onSelect = toggleGenre,
+            // Not until the page it was picked for is up, or focus would be lost with the old one.
+            focusGenre = categoryFocusGenre.takeIf { pageCurrent },
+            onFocusHandled = {
+                categoryFocusGenre = null
+                when (val press = heldPress) {
+                    null -> Unit
+                    FocusDirection.Down -> onNavigateDown?.invoke()
+                    else -> focusManager.moveFocus(press)
+                }
+                heldPress = null
+            },
+            onSelect = { genre -> showGenre(genre.takeUnless { it == genreFilter }, genre) },
             onNavigateDown = onNavigateDown,
         )
     }
@@ -392,10 +453,11 @@ internal fun CatalogScreen(
     Box(
         // Once the viewer moves, newly arrived data never moves focus or scrolls for them.
         modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-            if (event.type == KeyEventType.KeyDown && event.key in DIRECTION_KEYS) {
-                automaticInitialFocusEnabled = false
-            }
-            false
+            val press = DIRECTION_KEYS[event.key]?.takeIf { event.type == KeyEventType.KeyDown }
+            if (press != null) automaticInitialFocusEnabled = false
+            val pickPending = categoryFocusGenre != null && page != null && page.input.genre != genreFilter
+            if (press != null && pickPending) heldPress = press
+            press != null && pickPending
         },
     ) {
         // Small padding here, not the ~40dp this screen used to carry: MainActivity's
@@ -438,76 +500,20 @@ internal fun CatalogScreen(
                     // reason it should feel less alive than the player's.
                     loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { SwarmLoadingIndicator() }
                     entries.isEmpty() -> Text("Nothing in the catalog yet.", color = SwarmMuted, fontSize = 14.sp)
+                    page == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { SwarmLoadingIndicator() }
                     else -> {
-                        // Same multi-field match the media server's own search box
-                        // uses (`media.js`'s `filteredEntries`) — matches on
-                        // whichever identifying name field is present, so
-                        // searching a show/artist name keeps every episode/track
-                        // under it even though the entry's own title might not
-                        // mention it.
-                        val filtered = remember(entries, appliedSearchQuery, scopeKind, genreFilter) {
-                            filterCatalog(entries, scopeKind, genreFilter, appliedSearchQuery)
-                        }
-                        // Highest rated/reviewed first in every shelf this feeds
-                        // (root rows, genre sub-shelves, and the genre-selected
-                        // full grid alike) — real feedback from live use asking
-                        // browse order to actually reflect quality, not just
-                        // alphabetical/insertion order.
-                        val movies = remember(filtered) {
-                            moviesByRating(filtered)
-                        }
-                        val shows = remember(filtered) {
-                            showsByRating(filtered)
-                        }
-                        val artists = remember(filtered) {
-                            artistsByRating(filtered)
-                        }
-
-                        // Quick-access rows intentionally use the full currently-visible
-                        // catalog of the selected tab, not a genre/search subset, and
-                        // disappear while a user is actively filtering. That keeps them
-                        // predictable home rows rather than making saved items appear
-                        // to vanish mid-search.
-                        val showQuickAccess = !searchActive && genreFilter == null
-                        val allShows = remember(entries) { CatalogGrouping.groupEpisodesByShowSeason(entries) }
-                        val continueWatching = remember(entries, watchStates, showQuickAccess, allShows, kindFilter) {
-                            if (showQuickAccess) continueWatchingItems(entries, allShows, watchStates, kindFilter) else emptyList()
-                        }
-                        val watchlist = remember(entries, allShows, watchStates, watchlistKeys, showQuickAccess, kindFilter) {
-                            if (showQuickAccess) watchlistItems(entries, allShows, watchStates, watchlistKeys, kindFilter) else emptyList()
-                        }
-
-                        // "Recently Added", newest first, from the server's
-                        // date-added field. Hidden while searching/filtering
-                        // (like the quick-access rows) and hidden entirely
-                        // when the server doesn't send the field yet — only
-                        // one kind is ever non-empty here because `filtered`
-                        // is already scoped to the selected tab.
-                        val showRecent = !searchActive && genreFilter == null
-                        val recentMovies = remember(movies, showRecent) {
-                            if (showRecent) recentlyAddedMovies(movies) else emptyList()
-                        }
-                        val recentShows = remember(shows, showRecent) {
-                            if (showRecent) recentlyAddedShows(shows) else emptyList()
-                        }
-                        val recentArtists = remember(artists, showRecent) {
-                            if (showRecent) recentlyAddedArtists(artists) else emptyList()
-                        }
-
-                        // Netflix-style "Top picks in <genre>" sub-shelves, one per
-                        // kind — only while browsing unfiltered-by-genre (once a
-                        // genre is actually picked via the Genre button, `filtered`
-                        // above already reduces every existing shelf to just that
-                        // genre, so a further breakdown would be redundant).
-                        val movieGenreShelves = remember(movies, genreFilter) {
-                            if (genreFilter != null) emptyList() else genreShelvesForMovies(movies)
-                        }
-                        val showGenreShelves = remember(filtered, genreFilter) {
-                            if (genreFilter != null) emptyList() else genreShelvesForShows(filtered)
-                        }
-                        val musicGenreShelves = remember(filtered, genreFilter) {
-                            if (genreFilter != null) emptyList() else genreShelvesForMusic(filtered)
-                        }
+                        val shelves = page.shelves
+                        val movies = shelves.movies
+                        val shows = shelves.shows
+                        val artists = shelves.artists
+                        val continueWatching = page.continueWatching
+                        val watchlist = page.watchlist
+                        val recentMovies = shelves.recentMovies
+                        val recentShows = shelves.recentShows
+                        val recentArtists = shelves.recentArtists
+                        val movieGenreShelves = shelves.movieGenreShelves
+                        val showGenreShelves = shelves.showGenreShelves
+                        val musicGenreShelves = shelves.musicGenreShelves
 
                         if (movies.isEmpty() && shows.isEmpty() && artists.isEmpty()) {
                             Column {
@@ -516,7 +522,7 @@ internal fun CatalogScreen(
                                     categoryRow(null)
                                     Spacer(Modifier.height(20.dp))
                                 }
-                                if (searchActive || genreFilter != null) {
+                                if (page.input.query.isNotBlank() || shownGenre != null) {
                                     Text(
                                         "No matches for the current search/filter.",
                                         color = SwarmMuted,
@@ -524,7 +530,7 @@ internal fun CatalogScreen(
                                         modifier = Modifier.testTag(UatTestTags.SEARCH_NO_MATCHES),
                                     )
                                 } else {
-                                    Text("No ${kindFilter.label.lowercase()} in the catalog yet.", color = SwarmMuted, fontSize = 14.sp)
+                                    Text("No ${shownKind.label.lowercase()} in the catalog yet.", color = SwarmMuted, fontSize = 14.sp)
                                 }
                             }
                         } else {
@@ -551,14 +557,14 @@ internal fun CatalogScreen(
                             // point of view. A [BROWSE_ALL_TILE_FOCUS_KEY] sentinel
                             // instead restores focus to that row's Browse All tile
                             // (#159) — see [shelfRestoreIndex].
-                            val movieRestoreIndex = remember(movies, initialFocusMovieKey, genreFilter) {
-                                shelfRestoreIndex(movies, initialFocusMovieKey, genreFilter != null) { it.entry.entryKey }
+                            val movieRestoreIndex = remember(movies, initialFocusMovieKey, shownGenre) {
+                                shelfRestoreIndex(movies, initialFocusMovieKey, shownGenre != null) { it.entry.entryKey }
                             }
-                            val showRestoreIndex = remember(shows, initialFocusShowKey, genreFilter) {
-                                shelfRestoreIndex(shows, initialFocusShowKey, genreFilter != null) { it.show }
+                            val showRestoreIndex = remember(shows, initialFocusShowKey, shownGenre) {
+                                shelfRestoreIndex(shows, initialFocusShowKey, shownGenre != null) { it.show }
                             }
-                            val artistRestoreIndex = remember(artists, initialFocusArtistKey, genreFilter) {
-                                shelfRestoreIndex(artists, initialFocusArtistKey, genreFilter != null) { it.artist }
+                            val artistRestoreIndex = remember(artists, initialFocusArtistKey, shownGenre) {
+                                shelfRestoreIndex(artists, initialFocusArtistKey, shownGenre != null) { it.artist }
                             }
 
                             // The horizontal row containing a restored card may
@@ -616,8 +622,11 @@ internal fun CatalogScreen(
                             // Live data can add rows anywhere; keep the focused one (or, if
                             // focus is elsewhere, the first in view) where it is. This runs
                             // before the list is measured again.
-                            DisposableEffect(entries) {
-                                if (!topBarHasFocus && genreFilter == null) {
+                            DisposableEffect(page) {
+                                if (!caughtUp && automaticInitialFocusEnabled) {
+                                    // Nothing has focus yet: open where a page seen for the first time would.
+                                    catalogListState.requestScrollToItem(restoreSectionIndex ?: 0)
+                                } else if (!topBarHasFocus && shownGenre == null) {
                                     val inView = catalogListState.layoutInfo.visibleItemsInfo.map { it.key }
                                         .filter { it in rowKeys }
                                     val anchor = focusedRow.key?.takeIf { it in inView }
@@ -649,7 +658,7 @@ internal fun CatalogScreen(
                             // of Action movies" browsing, but a bad one for
                             // "show me everything tagged Action", which is
                             // exactly what picking a genre is asking for.
-                            if (genreFilter != null) {
+                            if (shownGenre != null) {
                                 GenreFilteredGrid(
                                     movies,
                                     shows,
@@ -662,15 +671,14 @@ internal fun CatalogScreen(
                                     isLiked,
                                     firstFocusRequester = initialCatalogFocusRequester,
                                     firstEntryFocusRequester = catalogEntryFocusRequester,
-                                    requestInitialFocus = automaticInitialFocusEnabled,
+                                    initialFocus = initialFocus,
                                     initialFocusMovieKey = initialFocusMovieKey,
                                     initialFocusShowKey = initialFocusShowKey,
                                     initialFocusArtistKey = initialFocusArtistKey,
                                     hasHeader = showCategoryRow,
                                     header = categoryRow,
                                     gridState = genreGridState,
-                                    genre = genreFilter,
-                                    preview = preview,
+                                    genre = shownGenre,
                                     previewCoordinator = previewCoordinator,
                                 )
                             } else {
@@ -718,7 +726,7 @@ internal fun CatalogScreen(
                                                         }
                                                     }
                                                 },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
+                                                initialFocus = initialFocus,
                                                 modifier = focusedRow.track("continue-watching"),
                                             )
                                         }
@@ -738,7 +746,7 @@ internal fun CatalogScreen(
                                                 defaultFocusRequester = initialCatalogFocusRequester.takeIf { !restoringSelection && firstSection == "watchlist" },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "watchlist" }
                                                     ?: watchlistRowFocusRequester,
-                                                requestInitialFocus = automaticInitialFocusEnabled,
+                                                initialFocus = initialFocus,
                                                 modifier = focusedRow.track("watchlist"),
                                             )
                                         }
@@ -756,11 +764,8 @@ internal fun CatalogScreen(
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-movies" },
                                                 isLiked = isLiked,
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
                                                 modifier = focusedRow.track("recently-added-movies"),
@@ -780,11 +785,8 @@ internal fun CatalogScreen(
                                                     movieRestoreIndex != null || (!restoringSelection && firstSection == "movies")
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "movies" },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 modifier = focusedRow.track("top-rated-movies"),
                                             )
                                         }
@@ -800,10 +802,7 @@ internal fun CatalogScreen(
                                             restoreFocusIndex = null,
                                             isDefaultFocusRow = false,
                                             isLiked = isLiked,
-                                            preview = preview,
-                                            expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                            onPreviewFocusChanged = previewFocusChanged,
-                                            onPreviewFinished = previewFinished,
+                                            previewCoordinator = previewCoordinator,
                                             modifier = focusedRow.track("movie-genre-$genre"),
                                         )
                                     }
@@ -820,11 +819,8 @@ internal fun CatalogScreen(
                                                     !restoringSelection && firstSection == "recent-shows"
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-shows" },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
                                                 modifier = focusedRow.track("recently-added-shows"),
@@ -844,11 +840,8 @@ internal fun CatalogScreen(
                                                     showRestoreIndex != null || (!restoringSelection && firstSection == "shows")
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "shows" },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 modifier = focusedRow.track("top-rated-shows"),
                                             )
                                         }
@@ -863,10 +856,7 @@ internal fun CatalogScreen(
                                             isTopLevel = false,
                                             restoreFocusIndex = null,
                                             isDefaultFocusRow = false,
-                                            preview = preview,
-                                            expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                            onPreviewFocusChanged = previewFocusChanged,
-                                            onPreviewFinished = previewFinished,
+                                            previewCoordinator = previewCoordinator,
                                             modifier = focusedRow.track("show-genre-$genre"),
                                         )
                                     }
@@ -883,11 +873,8 @@ internal fun CatalogScreen(
                                                     !restoringSelection && firstSection == "recent-music"
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "recent-music" },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
                                                 modifier = focusedRow.track("recently-added-music"),
@@ -907,11 +894,8 @@ internal fun CatalogScreen(
                                                     artistRestoreIndex != null || (!restoringSelection && firstSection == "music")
                                                 },
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "music" },
-                                                requestInitialFocus = automaticInitialFocusEnabled,
-                                                preview = preview,
-                                                expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                                onPreviewFocusChanged = previewFocusChanged,
-                                                onPreviewFinished = previewFinished,
+                                                initialFocus = initialFocus,
+                                                previewCoordinator = previewCoordinator,
                                                 modifier = focusedRow.track("top-rated-music"),
                                             )
                                         }
@@ -927,10 +911,7 @@ internal fun CatalogScreen(
                                             isTopLevel = false,
                                             restoreFocusIndex = null,
                                             isDefaultFocusRow = false,
-                                            preview = preview,
-                                            expandedPreviewEntryKey = expandedPreviewEntryKey,
-                                            onPreviewFocusChanged = previewFocusChanged,
-                                            onPreviewFinished = previewFinished,
+                                            previewCoordinator = previewCoordinator,
                                             modifier = focusedRow.track("music-genre-$genre"),
                                         )
                                     }
@@ -973,7 +954,12 @@ private const val CATEGORY_ROW_KEY = "catalog-categories"
 // keys, show and artist names), and a repeated key crashes the app.
 private const val BROWSE_ALL_KEY = 0
 
-private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+private val DIRECTION_KEYS = mapOf(
+    Key.DirectionUp to FocusDirection.Up,
+    Key.DirectionDown to FocusDirection.Down,
+    Key.DirectionLeft to FocusDirection.Left,
+    Key.DirectionRight to FocusDirection.Right,
+)
 
 /**
  * The fixed Netflix-style top bar: search icon, then Movies / Shows / Music
@@ -1335,7 +1321,7 @@ private fun GenreFilteredGrid(
     isLiked: (MergedEntry) -> Boolean,
     firstFocusRequester: FocusRequester,
     firstEntryFocusRequester: FocusRequester,
-    requestInitialFocus: Boolean,
+    initialFocus: InitialFocus,
     initialFocusMovieKey: String?,
     initialFocusShowKey: String?,
     initialFocusArtistKey: String?,
@@ -1343,7 +1329,6 @@ private fun GenreFilteredGrid(
     header: @Composable ((() -> Unit)?) -> Unit,
     gridState: LazyGridState,
     genre: String?,
-    preview: BrowsePreview?,
     previewCoordinator: BrowsePreviewCoordinator,
 ) {
     val headerCount = if (hasHeader) 1 else 0
@@ -1382,13 +1367,13 @@ private fun GenreFilteredGrid(
     // would yank focus and scroll back to the first card, cancelling any
     // in-flight hover preview (#190). A new genre is a new grid, so it re-runs.
     val currentRestoreGridIndex by rememberUpdatedState(restoreGridIndex)
-    LaunchedEffect(genre, movies.isEmpty(), shows.isEmpty(), artists.isEmpty(), requestInitialFocus) {
-        if (requestInitialFocus) {
+    LaunchedEffect(genre, movies.isEmpty(), shows.isEmpty(), artists.isEmpty(), initialFocus) {
+        if (initialFocus != InitialFocus.OFF) {
             currentRestoreGridIndex?.let {
                 gridState.scrollToItem(it)
                 withFrameNanos {}
             }
-            runCatching { firstFocusRequester.requestFocus() }
+            if (initialFocus == InitialFocus.FOCUS) runCatching { firstFocusRequester.requestFocus() }
         }
     }
     val navigateToFirstEntry = {
@@ -1451,7 +1436,6 @@ private fun GenreFilteredGrid(
                     columnIndex = index,
                     previewEntry = entry,
                     coordinator = previewCoordinator,
-                    preview = preview,
                     onClick = { onOpenMovie(entry) },
                     cardModifier = focusedCard.track("movie-${entry.entry.entryKey}")
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
@@ -1493,7 +1477,6 @@ private fun GenreFilteredGrid(
                     columnIndex = index,
                     previewEntry = showPreviewEntries.getOrNull(index),
                     coordinator = previewCoordinator,
-                    preview = preview,
                     onClick = { onOpenShow(show, genre) },
                     cardModifier = focusedCard.track("show-${show.show}")
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
@@ -1617,18 +1600,18 @@ private fun rememberRowFocusTarget(
     isDefaultFocusRow: Boolean,
     listState: LazyListState,
     defaultFocusRequester: FocusRequester? = null,
-    requestInitialFocus: Boolean = true,
+    initialFocus: InitialFocus = InitialFocus.FOCUS,
 ): Pair<Int?, FocusRequester> {
     val localFocusRequester = remember { FocusRequester() }
     val focusRequester = defaultFocusRequester ?: localFocusRequester
     val targetIndex = restoreFocusIndex ?: (0.takeIf { isDefaultFocusRow })
     // Not keyed on the count itself, which live data changes under a focused card.
     val targetPresent = targetIndex != null && targetIndex < itemCount
-    LaunchedEffect(targetIndex, targetPresent, requestInitialFocus) {
-        if (requestInitialFocus && targetIndex != null && targetIndex < itemCount) {
+    LaunchedEffect(targetIndex, targetPresent, initialFocus) {
+        if (initialFocus != InitialFocus.OFF && targetIndex != null && targetIndex < itemCount) {
             listState.scrollToItem(targetIndex)
             withFrameNanos {}
-            runCatching { focusRequester.requestFocus() }
+            if (initialFocus == InitialFocus.FOCUS) runCatching { focusRequester.requestFocus() }
         }
     }
     return targetIndex to focusRequester
@@ -1645,7 +1628,7 @@ private fun QuickAccessRow(
     defaultFocusRequester: FocusRequester?,
     firstCardFocusRequester: FocusRequester?,
     onNavigateDown: (() -> Unit)? = null,
-    requestInitialFocus: Boolean,
+    initialFocus: InitialFocus,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -1658,7 +1641,7 @@ private fun QuickAccessRow(
         isDefaultFocusRow = isDefaultFocusRow,
         listState = listState,
         defaultFocusRequester = defaultFocusRequester,
-        requestInitialFocus = requestInitialFocus,
+        initialFocus = initialFocus,
     )
     val rowTag = if (title == "Continue Watching") UatTestTags.ROW_CONTINUE_WATCHING else UatTestTags.ROW_WATCHLIST
     Column(modifier = modifier.testTag(rowTag)) {
@@ -1707,11 +1690,8 @@ private fun MovieRow(
     isLiked: (MergedEntry) -> Boolean,
     defaultFocusRequester: FocusRequester? = null,
     firstCardFocusRequester: FocusRequester? = null,
-    requestInitialFocus: Boolean = true,
-    preview: BrowsePreview?,
-    expandedPreviewEntryKey: String?,
-    onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
-    onPreviewFinished: (String) -> Unit,
+    initialFocus: InitialFocus = InitialFocus.FOCUS,
+    previewCoordinator: BrowsePreviewCoordinator,
     // Lets a second same-kind shelf (Recently Added) reuse this row without
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
@@ -1730,7 +1710,7 @@ private fun MovieRow(
         isDefaultFocusRow,
         listState,
         defaultFocusRequester,
-        requestInitialFocus,
+        initialFocus,
     )
     Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MOVIES.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
@@ -1756,10 +1736,7 @@ private fun MovieRow(
                     focusRequester = if (index == targetIndex) focusRequester else null,
                     additionalFocusRequester = firstCardFocusRequester.takeIf { index == 0 },
                     isLiked = isLiked(entry),
-                    preview = preview,
-                    expandedPreviewEntryKey = expandedPreviewEntryKey,
-                    onPreviewFocusChanged = onPreviewFocusChanged,
-                    onPreviewFinished = onPreviewFinished,
+                    previewCoordinator = previewCoordinator,
                     testTag = UatTestTags.CARD_MOVIE_PREFIX + entry.entry.entryKey,
                 )
             }
@@ -1788,11 +1765,8 @@ private fun ShowShelfRow(
     isDefaultFocusRow: Boolean,
     defaultFocusRequester: FocusRequester? = null,
     firstCardFocusRequester: FocusRequester? = null,
-    requestInitialFocus: Boolean = true,
-    preview: BrowsePreview?,
-    expandedPreviewEntryKey: String?,
-    onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
-    onPreviewFinished: (String) -> Unit,
+    initialFocus: InitialFocus = InitialFocus.FOCUS,
+    previewCoordinator: BrowsePreviewCoordinator,
     // Lets a second same-kind shelf (Recently Added) reuse this row without
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
@@ -1821,7 +1795,7 @@ private fun ShowShelfRow(
         isDefaultFocusRow,
         listState,
         defaultFocusRequester,
-        requestInitialFocus,
+        initialFocus,
     )
     Column(modifier = (rowTestTag ?: UatTestTags.SHELF_SHOWS.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
@@ -1841,10 +1815,7 @@ private fun ShowShelfRow(
                     focusRequester = if (index == targetIndex) focusRequester else null,
                     additionalFocusRequester = firstCardFocusRequester.takeIf { index == 0 },
                     previewEntry = previewEntries[index],
-                    preview = preview,
-                    expandedPreviewEntryKey = expandedPreviewEntryKey,
-                    onPreviewFocusChanged = onPreviewFocusChanged,
-                    onPreviewFinished = onPreviewFinished,
+                    previewCoordinator = previewCoordinator,
                     testTag = UatTestTags.CARD_SHOW_PREFIX + show.show,
                 )
             }
@@ -1874,11 +1845,8 @@ private fun ArtistShelfRow(
     isDefaultFocusRow: Boolean,
     defaultFocusRequester: FocusRequester? = null,
     firstCardFocusRequester: FocusRequester? = null,
-    requestInitialFocus: Boolean = true,
-    preview: BrowsePreview?,
-    expandedPreviewEntryKey: String?,
-    onPreviewFocusChanged: (MergedEntry, Boolean) -> Unit,
-    onPreviewFinished: (String) -> Unit,
+    initialFocus: InitialFocus = InitialFocus.FOCUS,
+    previewCoordinator: BrowsePreviewCoordinator,
     // Lets a second same-kind shelf (Recently Added) reuse this row without
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
@@ -1905,7 +1873,7 @@ private fun ArtistShelfRow(
         isDefaultFocusRow,
         listState,
         defaultFocusRequester,
-        requestInitialFocus,
+        initialFocus,
     )
     Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MUSIC.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
@@ -1930,10 +1898,7 @@ private fun ArtistShelfRow(
                     focusRequester = if (index == targetIndex) focusRequester else null,
                     additionalFocusRequester = firstCardFocusRequester.takeIf { index == 0 },
                     previewEntry = previewEntries[index],
-                    preview = preview,
-                    expandedPreviewEntryKey = expandedPreviewEntryKey,
-                    onPreviewFocusChanged = onPreviewFocusChanged,
-                    onPreviewFinished = onPreviewFinished,
+                    previewCoordinator = previewCoordinator,
                     testTag = UatTestTags.CARD_ARTIST_PREFIX + artist.artist,
                 )
             }
@@ -1973,10 +1938,7 @@ private fun CatalogCard(
     additionalFocusRequester: FocusRequester? = null,
     widthModifier: Modifier = Modifier.width(CARD_WIDTH),
     isLiked: Boolean = false,
-    preview: BrowsePreview? = null,
-    expandedPreviewEntryKey: String? = null,
-    onPreviewFocusChanged: ((MergedEntry, Boolean) -> Unit)? = null,
-    onPreviewFinished: (String) -> Unit = {},
+    previewCoordinator: BrowsePreviewCoordinator? = null,
     titleOverride: String? = null,
     subtitle: String? = null,
     progress: Float? = null,
@@ -1985,7 +1947,7 @@ private fun CatalogCard(
     testTag: String? = null,
 ) {
     var isFocused by remember(merged.entry.entryKey) { mutableStateOf(false) }
-    val isPreviewExpanded = isFocused && expandedPreviewEntryKey == merged.entry.entryKey
+    val isPreviewExpanded = isFocused && previewCoordinator?.expandedPreviewEntryKey == merged.entry.entryKey
     val animatedWidth by animateDpAsState(if (isPreviewExpanded) PREVIEW_CARD_WIDTH else CARD_WIDTH)
     val previewAlpha by animateFloatAsState(if (isPreviewExpanded) 1f else 0f, label = "movie-preview-alpha")
     val focusModifier = Modifier
@@ -2005,7 +1967,7 @@ private fun CatalogCard(
         )
         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
         .then(if (additionalFocusRequester != null) Modifier.focusRequester(additionalFocusRequester) else Modifier)
-    val resolvedWidth = if (onPreviewFocusChanged != null) Modifier.width(animatedWidth) else widthModifier
+    val resolvedWidth = if (previewCoordinator != null) Modifier.width(animatedWidth) else widthModifier
     val showCardText = merged.entry.kind == MediaKind.TRACK || artworkUrl == null
     Card(
         onClick = onClick,
@@ -2016,7 +1978,7 @@ private fun CatalogCard(
             .onFocusChanged { focusState ->
                 if (isFocused != focusState.isFocused) {
                     isFocused = focusState.isFocused
-                    onPreviewFocusChanged?.invoke(merged, focusState.isFocused)
+                    previewCoordinator?.onPreviewFocusChanged(merged, focusState.isFocused)
                 }
             },
     ) {
@@ -2028,7 +1990,9 @@ private fun CatalogCard(
                     primaryUrl = artworkUrl,
                     modifier = Modifier.fillMaxSize(),
                 )
-                val activePreview = preview?.takeIf { isFocused && it.entryKey == merged.entry.entryKey }
+                val activePreview = if (!isFocused) null else {
+                    previewCoordinator?.preview?.takeIf { it.entryKey == merged.entry.entryKey }
+                }
                 if (isPreviewExpanded && activePreview == null) {
                     PreviewLoadingIndicator(Modifier.fillMaxSize())
                 }
@@ -2036,7 +2000,7 @@ private fun CatalogCard(
                     BrowsePreviewPlayer(
                         preview = it,
                         shouldPlay = isPreviewExpanded,
-                        onFinished = onPreviewFinished,
+                        onFinished = { previewCoordinator?.onPreviewFinished(it) },
                         modifier = Modifier.fillMaxSize().alpha(previewAlpha),
                     )
                 }
@@ -2099,15 +2063,12 @@ private fun GroupCard(
     artworkAspectRatio: Float = 2f / 3f,
     placeholderType: String = "Show",
     previewEntry: MergedEntry? = null,
-    preview: BrowsePreview? = null,
-    expandedPreviewEntryKey: String? = null,
-    onPreviewFocusChanged: ((MergedEntry, Boolean) -> Unit)? = null,
-    onPreviewFinished: (String) -> Unit = {},
+    previewCoordinator: BrowsePreviewCoordinator? = null,
     testTag: String? = null,
 ) {
     var isFocused by remember(title, previewEntry?.entry?.entryKey) { mutableStateOf(false) }
-    val previewEnabled = previewEntry != null && onPreviewFocusChanged != null
-    val isPreviewExpanded = isFocused && previewEntry?.entry?.entryKey == expandedPreviewEntryKey
+    val previewEnabled = previewEntry != null && previewCoordinator != null
+    val isPreviewExpanded = isFocused && previewEntry?.entry?.entryKey == previewCoordinator?.expandedPreviewEntryKey
     val animatedWidth by animateDpAsState(if (isPreviewExpanded) PREVIEW_CARD_WIDTH else CARD_WIDTH)
     val previewAlpha by animateFloatAsState(if (isPreviewExpanded) 1f else 0f, label = "show-preview-alpha")
     val focusModifier = Modifier
@@ -2124,7 +2085,7 @@ private fun GroupCard(
             .onFocusChanged { focusState ->
                 if (isFocused != focusState.isFocused) {
                     isFocused = focusState.isFocused
-                    previewEntry?.let { onPreviewFocusChanged?.invoke(it, focusState.isFocused) }
+                    previewEntry?.let { previewCoordinator?.onPreviewFocusChanged(it, focusState.isFocused) }
                 }
             },
     ) {
@@ -2138,7 +2099,9 @@ private fun GroupCard(
                         fallbackUrl = fallbackArtworkUrl,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    val activePreview = preview?.takeIf { isFocused && it.entryKey == previewEntry?.entry?.entryKey }
+                    val activePreview = if (!isFocused) null else {
+                        previewCoordinator?.preview?.takeIf { it.entryKey == previewEntry?.entry?.entryKey }
+                    }
                     if (isPreviewExpanded && activePreview == null) {
                         PreviewLoadingIndicator(Modifier.fillMaxSize())
                     }
@@ -2146,7 +2109,7 @@ private fun GroupCard(
                         BrowsePreviewPlayer(
                             preview = it,
                             shouldPlay = isPreviewExpanded,
-                            onFinished = onPreviewFinished,
+                            onFinished = { previewCoordinator?.onPreviewFinished(it) },
                             modifier = Modifier.fillMaxSize().alpha(previewAlpha),
                             hasVideo = previewEntry?.entry?.kind != MediaKind.TRACK,
                         )

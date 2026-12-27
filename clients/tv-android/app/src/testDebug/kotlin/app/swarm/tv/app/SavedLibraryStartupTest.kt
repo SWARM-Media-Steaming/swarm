@@ -38,6 +38,7 @@ import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
+import app.swarm.tv.core.catalog.CatalogGrouping
 import app.swarm.tv.core.catalog.CatalogSession
 import app.swarm.tv.core.peer.ByteRange
 import app.swarm.tv.core.peer.CatalogEntry
@@ -115,6 +116,9 @@ class SavedLibraryStartupTest {
     @Volatile private var serverGate = CountDownLatch(1)
     /** Open unless a test holds back the answer to a request to play. */
     @Volatile private var playGate = CountDownLatch(0)
+    /** Open unless a test holds back the library itself, but not what plays from it. */
+    @Volatile private var libraryGate = CountDownLatch(0)
+    @Volatile private var playRefused = false
 
     /** While false the media server cannot be connected to at all. */
     @Volatile private var serverUp = true
@@ -181,6 +185,7 @@ class SavedLibraryStartupTest {
             path: String, range: ByteRange?, ifNoneMatch: String?, playback: PlaybackPreferences?,
             errorReport: ClientErrorReport?, like: LikeToggle?,
         ): PeerResponse {
+            if (path.startsWith("/catalog/")) libraryGate.await(30, TimeUnit.SECONDS)
             val manifest = library()
             // A quiet long poll, as a real server holds one.
             if (path.startsWith("/catalog/changes?") && path.endsWith("=${manifest.thumbprint}")) {
@@ -194,7 +199,7 @@ class SavedLibraryStartupTest {
                     CatalogThumbprint.serializer(), CatalogThumbprint(manifest.thumbprint, manifest.entries.size.toLong()),
                 )
                 path == "/catalog/manifest" -> SwarmJson.encodeToString(CatalogManifest.serializer(), manifest)
-                path.startsWith("/play/") -> SwarmJson.encodeToString(
+                path.startsWith("/play/") && !playRefused -> SwarmJson.encodeToString(
                     PlaybackPlan.serializer(), PlaybackPlan(PlaybackMode.DIRECT, "/stream", 4_000_000, "session"),
                 )
                 else -> null
@@ -215,6 +220,7 @@ class SavedLibraryStartupTest {
         serviceGate.countDown()
         serverGate.countDown()
         playGate.countDown()
+        libraryGate.countDown()
         service.shutdown()
         proxy.close()
         closeDatabase()
@@ -240,9 +246,9 @@ class SavedLibraryStartupTest {
         AndroidCatalogCache(application).store(device.deviceId, CatalogManifest("v1", library))
     }
 
-    private fun saveHomeNetworkSession() = io {
+    private fun saveHomeNetworkSession(library: List<CatalogEntry> = saved) = io {
         AndroidLanConnectionStore(application).save(lanServer, "TV")
-        AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved))
+        AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", library))
     }
 
     private val discovery = LanDiscoveryManager(application)
@@ -332,7 +338,8 @@ class SavedLibraryStartupTest {
             onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {}, onBack = {},
             initialFocusMovieKey = null, initialFocusShowKey = null, initialFocusArtistKey = null,
             isLiked = { false }, watchStates = watchStates, watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
-            preview = null, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+            restriction = library.restriction, pages = viewModel.catalogPages,
         )
     }
 
@@ -425,8 +432,17 @@ class SavedLibraryStartupTest {
             awaitLibrary(viewModel)
             case.open(viewModel)
             show(viewModel)
+            // The page is prepared on another thread, and a key pressed before it is up goes nowhere.
+            await("${case.label}: nothing took focus") {
+                compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
+            }
             repeat(10) { idle() }
-            case.keys.forEach { press(it); repeat(10) { idle() } }
+            case.keys.forEach {
+                press(it)
+                // OK picks a category, whose page is prepared on another thread too.
+                if (it == ok) await("${case.label}: never opened") { viewModel.catalogPages.page?.input?.genre != null }
+                repeat(10) { idle() }
+            }
             // The same title can be in several rows.
             fun place() = compose.onAllNodes(hasTestTag(case.tag) and isFocused()).fetchSemanticsNodes().map { it.boundsInRoot }
             val place = place()
@@ -582,6 +598,37 @@ class SavedLibraryStartupTest {
     }
 
     @Test
+    fun `a server coming back leaves the groups of an open show or artist as they were`() {
+        val episode = CatalogEntry("e", "fp-e", MediaKind.EPISODE, "Pilot", size = 1, showTitle = "Show", season = 1, episode = 1)
+        val track = song("s", "Song").copy(artist = "Artist", album = "Album", trackNumber = 1)
+        val library = listOf(episode, track)
+        // Regrouping, which is too slow for the main thread, would make new lists.
+        class Page(val label: String, val open: (SwarmViewModel) -> Unit, val groups: (UiState) -> List<Any>?)
+        listOf(
+            Page("a show", {
+                it.openShowSeasons(CatalogGrouping.browsableShows(it.library()!!.entries).single())
+            }) { (it as? UiState.ShowSeasons)?.shows },
+            Page("an artist", {
+                it.openArtistAlbums(CatalogGrouping.groupTracksByArtistAlbum(it.library()!!.entries).single())
+            }) { (it as? UiState.ArtistAlbums)?.artists },
+        ).forEach { page ->
+            saveHomeNetworkSession(library)
+            live = CatalogManifest("v1", library)
+            serverUp = false
+            serverGate.countDown()
+            val viewModel = viewModel()
+            await("${page.label}: the server was never reported") { viewModel.library()?.unreachable?.isNotEmpty() == true }
+            page.open(viewModel)
+            val before = page.groups(viewModel.state.value)
+
+            serverUp = true
+            await("${page.label}: the server never came back") { viewModel.unreachableServerFingerprints.value.isEmpty() }
+            assertTrue(page.label, before != null && before === page.groups(viewModel.state.value))
+            finish(viewModel)
+        }
+    }
+
+    @Test
     fun `a service that only answers later is still acted on`() {
         class Late(val label: String, val first: Int, val status: Int, val address: String, val done: (SwarmViewModel) -> Boolean)
         val connected = { viewModel: SwarmViewModel ->
@@ -695,17 +742,186 @@ class SavedLibraryStartupTest {
     fun `family mode applies to the first thing shown and to the live data after it`() {
         saveHomeNetworkSession()
         val song = song("s", "Blocked Song")
+        val rated = saved.map { it.copy(rating = "PG") }
         io {
-            AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", saved + song))
-            AndroidKidModeStore(application).enable("1234", setOf(MediaKind.MOVIE), null, null, null)
+            AndroidCatalogCache(application).store(lanServer.asSwarmDevice().deviceId, CatalogManifest("v1", rated + song))
+            AndroidKidModeStore(application).enable("1234", setOf(MediaKind.MOVIE), null, "PG", null)
         }
-        live = CatalogManifest("v2", saved + song + movie("d", "Delta"))
+        val corrected = rated.map { if (it.entryKey == "c") it.copy(rating = "R") else it }
+        live = CatalogManifest("v2", corrected + song + movie("d", "Delta").copy(rating = "PG"))
         val viewModel = viewModel()
         awaitLibrary(viewModel)
         assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        show(viewModel)
+        await("the saved movie never appeared") {
+            compose.onAllNodes(hasTestTag(UatTestTags.CARD_MOVIE_PREFIX + "c")).fetchSemanticsNodes().isNotEmpty()
+        }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        card("b").assertIsFocused()
         serverGate.countDown()
         await("live data never arrived") { viewModel.titles()?.contains("Delta") == true }
-        assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
+        assertEquals(listOf("Alpha", "Bravo", "Delta"), viewModel.titles())
+        compose.waitForIdle()
+        card("b").assertIsFocused()
+        card("c").assertDoesNotExist()
+        card("d").assertExists()
+    }
+
+    @Test
+    fun `a title family mode comes to block leaves whatever page or player had it`() {
+        val family = listOf("Family")
+        fun episode(key: String, show: String, season: Int, number: Int) = CatalogEntry(
+            key, "fp-$key", MediaKind.EPISODE, key, size = 1, showTitle = show, season = season, episode = number,
+            rating = "TV-PG", genres = family,
+        )
+        val before = listOf(movie("a", "Alpha"), movie("c", "Charlie")).map { it.copy(rating = "PG", genres = family) } +
+            listOf(1, 2, 3).map { episode("kept-$it", "Kept", 1, it) } + episode("kept-21", "Kept", 2, 1) +
+            episode("gone-1", "Gone", 1, 1) +
+            song("s", "Song").copy(artist = "Artist", album = "Album", trackNumber = 1, genres = family)
+        val corrected = before.map {
+            when (it.entryKey) {
+                "c" -> it.copy(rating = "R")
+                "kept-2", "kept-21", "gone-1" -> it.copy(rating = "TV-MA")
+                "s" -> it.copy(genres = listOf("Other"))
+                else -> it
+            }
+        }
+        fun SwarmViewModel.entry(key: String) = library()!!.entries.first { it.entry.entryKey == key }
+        fun SwarmViewModel.show(name: String) = CatalogGrouping.browsableShows(library()!!.entries).first { it.show == name }
+        fun SwarmViewModel.artist() = CatalogGrouping.groupTracksByArtistAlbum(library()!!.entries).single()
+        fun describe(state: UiState): String = when (state) {
+            is UiState.Catalog -> "library"
+            is UiState.MovieShelf -> "grid of ${state.movies.map { it.entry.title }}"
+            is UiState.MovieDetail -> "page of ${state.entry.entry.title}"
+            is UiState.ArtistAlbums -> "page of ${state.artist.artist}"
+            is UiState.ShowSeasons ->
+                "page of ${state.show.show}, seasons ${state.show.seasons.map { it.season }}, in ${state.selectedSeason?.season}"
+            is UiState.Player -> "playing ${state.entry.entry.title}, then ${state.nextEntry?.entry?.title}, " +
+                "suggesting ${state.recommendations.map { it.entry.title }}"
+            else -> "$state"
+        }
+        class Open(val label: String, val open: (SwarmViewModel) -> Unit, val left: String, val then: (SwarmViewModel) -> Unit = {})
+        val answerPlay = { _: SwarmViewModel -> playGate.countDown() }
+        listOf(
+            Open("a movie page", { it.openMovieDetail(it.entry("c")) }, "library"),
+            Open("a movie page opened from the grid", {
+                it.openMovieShelf()
+                it.openMovieDetail((it.state.value as UiState.MovieShelf).movies.first { movie -> movie.entry.entryKey == "c" })
+            }, "grid of [Alpha]"),
+            Open("a show blocked altogether", { it.openShowSeasons(it.show("Gone")) }, "library"),
+            Open("a season blocked altogether", {
+                val show = it.show("Kept")
+                it.openShowSeasons(show)
+                it.selectShowSeason(show.seasons.first { season -> season.season == 2 })
+            }, "page of Kept, seasons [1], in null"),
+            Open("an artist", { it.openArtistAlbums(it.artist()) }, "library"),
+            Open("a movie playing", { it.start("c") }, "library"),
+            Open("a movie being prepared", {
+                playGate = CountDownLatch(1)
+                it.play(it.entry("c"))
+            }, "library", answerPlay),
+            Open("the gap before a movie", {
+                it.start("a")
+                playGate = CountDownLatch(1)
+                it.playPauseRecommendation(
+                    (it.state.value as UiState.Player).recommendations.first { movie -> movie.entry.entryKey == "c" },
+                )
+            }, "library", answerPlay),
+            Open("minimized music", { it.start("s"); it.minimizePlayback() }, "library"),
+            Open("an episode with a blocked one next", { it.start("kept-1") }, "playing kept-1, then kept-3, suggesting [Alpha]"),
+        ).forEach { case ->
+            saveSwarmSession(before)
+            io { AndroidKidModeStore(application).enable("1234", MediaKind.entries.toSet(), family.toSet(), "PG", "TV-PG") }
+            live = CatalogManifest("v1", before)
+            val viewModel = viewModel()
+            awaitLibrary(viewModel)
+            val stale = viewModel.entry("c")
+            case.open(viewModel)
+
+            live = CatalogManifest("v2", corrected)
+            serverGate.countDown()
+            serviceGate.countDown()
+            await("${case.label}: live data never arrived") { held == "v2" }
+            case.then(viewModel)
+            await("${case.label}: still ${describe(viewModel.state.value)}") { describe(viewModel.state.value) == case.left }
+            // A press can come from the page as it was a moment ago.
+            viewModel.openMovieDetail(stale)
+            viewModel.startBrowsePreview(stale)
+            viewModel.play(stale)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertEquals(case.label, case.left, describe(viewModel.state.value))
+            assertEquals(case.label, null, viewModel.minimizedPlayer.value ?: viewModel.browsePreview.value)
+            finish(viewModel)
+        }
+    }
+
+    @Test
+    fun `family mode covers minimized music and the library behind it, whatever screen is up`() {
+        val songs = listOf("s", "t").mapIndexed { index, key ->
+            song(key, "Song $key").copy(artist = "Artist", album = "Album", trackNumber = index + 1)
+        }
+        val before = listOf("a" to "PG", "c" to "PG", "x" to "R").map { (key, rating) -> movie(key, key).copy(rating = rating) } + songs
+        val corrected = before.map { if (it.entryKey == "c") it.copy(rating = "R") else it }
+        val allowed = listOf("a", "c", "Song s", "Song t")
+        fun behindMusic(viewModel: SwarmViewModel) =
+            (viewModel.minimizedPlayer.value?.previous as? UiState.Catalog)?.entries?.map { it.entry.title }
+        // Nothing is waited for once the rules are on: from then on nothing may show an older library.
+        fun SwarmViewModel.turnOn(vararg kinds: MediaKind) {
+            enableKidMode("1234", kinds.toSet(), null, "PG", null)
+            await("family mode never came on") { kidModeSettings.value != null }
+        }
+        fun SwarmViewModel.turnOnBeforeNextSong() {
+            playGate = CountDownLatch(1)
+            playNext()
+            turnOn(MediaKind.MOVIE, MediaKind.TRACK)
+            playGate.countDown()
+        }
+        class Case(
+            val label: String, val playing: String?, val library: List<String>?, val rulesFirst: Boolean = false,
+            val act: (SwarmViewModel) -> Unit,
+        )
+        listOf(
+            Case("rules that allow the music", "Song s", allowed) { it.turnOn(MediaKind.MOVIE, MediaKind.TRACK) },
+            Case("rules that block the music", null, null) { it.turnOn(MediaKind.MOVIE) },
+            Case("rules between two songs", "Song t", allowed) {
+                it.turnOnBeforeNextSong()
+                await("the next song never started") { it.minimizedPlayer.value != null }
+            },
+            Case("rules before a song that cannot be played", null, allowed) {
+                playRefused = true
+                it.turnOnBeforeNextSong()
+                await("the failure was never shown") { it.library()?.playbackError != null }
+            },
+            Case("a rating corrected after the library was left", "Song s", allowed - "c", rulesFirst = true) {
+                libraryGate.countDown()
+                await("still ${behindMusic(it)}") { behindMusic(it) == allowed - "c" }
+            },
+        ).forEach { case ->
+            saveHomeNetworkSession(before)
+            live = CatalogManifest("v1", before)
+            playRefused = false
+            // The case before left its rules on.
+            io { AndroidKidModeStore(application).disable() }
+            if (case.rulesFirst) {
+                io { AndroidKidModeStore(application).enable("1234", MediaKind.entries.toSet(), null, "PG", null) }
+                libraryGate = CountDownLatch(1)
+                live = CatalogManifest("v2", corrected)
+            }
+            val viewModel = viewModel()
+            awaitLibrary(viewModel)
+            viewModel.start("s")
+            viewModel.minimizePlayback()
+            viewModel.backToDashboard()
+            viewModel.openSettings()
+            assertTrue(case.label, viewModel.state.value is UiState.Settings)
+
+            case.act(viewModel)
+            assertEquals(case.label, case.playing, viewModel.minimizedPlayer.value?.title)
+            viewModel.restoreMinimizedPlayback()
+            viewModel.stopPlayback()
+            assertEquals(case.label, case.library, viewModel.titles())
+            finish(viewModel)
+        }
     }
 
     @Test

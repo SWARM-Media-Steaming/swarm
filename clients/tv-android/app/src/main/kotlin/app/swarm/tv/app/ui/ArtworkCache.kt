@@ -30,8 +30,12 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class ArtworkCache(context: Context) : Interceptor {
+class ArtworkCache internal constructor(context: Context, private val hash: (String) -> String) : Interceptor {
+    constructor(context: Context) : this(context, ::sha256)
+
     private val lastFetchedAt = ConcurrentHashMap<String, Long>()
+    /** The persisted name of each key, worked out at most once: Coil calls this on the main thread. */
+    private val timestampKeys = ConcurrentHashMap<String, String>()
     private val refreshLocks = Array(64) { Mutex() }
     private val persistedFetchTimes = context.applicationContext.getSharedPreferences("swarm_artwork_fetch_times", Context.MODE_PRIVATE)
 
@@ -42,8 +46,7 @@ class ArtworkCache(context: Context) : Interceptor {
             .build()
         val now = System.currentTimeMillis()
         val ttlMillis = DEFAULT_ARTWORK_CACHE_MINUTES * 60_000L
-        val timestampKey = key.sha256()
-        if (!isStale(key, timestampKey, now, ttlMillis)) {
+        if (!isStale(key, now, ttlMillis)) {
             return chain.proceed(keyedRequest)
         }
 
@@ -53,7 +56,7 @@ class ArtworkCache(context: Context) : Interceptor {
         val refreshLock = refreshLocks[Math.floorMod(key.hashCode(), refreshLocks.size)]
         return refreshLock.withLock {
             val refreshNow = System.currentTimeMillis()
-            if (!isStale(key, timestampKey, refreshNow, ttlMillis)) {
+            if (!isStale(key, refreshNow, ttlMillis)) {
                 return@withLock chain.proceed(keyedRequest)
             }
             val refreshRequest = keyedRequest.newBuilder()
@@ -67,23 +70,29 @@ class ArtworkCache(context: Context) : Interceptor {
             if (result is SuccessResult) {
                 val fetchedAt = System.currentTimeMillis()
                 lastFetchedAt[key] = fetchedAt
-                persistedFetchTimes.edit().putLong(timestampKey, fetchedAt).apply()
+                persistedFetchTimes.edit().putLong(timestampKey(key), fetchedAt).apply()
             }
             result
         }
     }
 
-    private fun isStale(key: String, timestampKey: String, now: Long, ttlMillis: Long): Boolean {
-        val lastFetch = lastFetchedAt[key] ?: persistedFetchTimes.getLong(timestampKey, 0L).also {
+    private fun isStale(key: String, now: Long, ttlMillis: Long): Boolean {
+        // Memory first: only a key not fetched or read yet needs its hash.
+        val lastFetch = lastFetchedAt[key] ?: persistedFetchTimes.getLong(timestampKey(key), 0L).also {
             if (it > 0L) lastFetchedAt[key] = it
         }
         return lastFetch == 0L || now - lastFetch >= ttlMillis
     }
 
-    private fun String.sha256(): String = MessageDigest.getInstance("SHA-256")
-        .digest(toByteArray())
-        .joinToString("") { "%02x".format(it) }
+    // ConcurrentMap.getOrPut can run its default twice when prefetch races a card.
+    private fun timestampKey(key: String): String = timestampKeys[key] ?: synchronized(timestampKeys) {
+        timestampKeys.getOrPut(key) { hash(key) }
+    }
 }
+
+private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray())
+    .joinToString("") { "%02x".format(it) }
 
 /**
  * Coil normally keys an HTTP image by its complete URL. SWARM's host is a

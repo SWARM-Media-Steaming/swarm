@@ -77,10 +77,13 @@ private fun <T> topGenreShelves(entries: List<MergedEntry>, group: (List<MergedE
         .eachCount()
         .entries
         .sortedByDescending { it.value }
+        // Lazy from here: genres past the last shelf shown are never grouped.
+        .asSequence()
         .filter { (genre, _) -> genre.isNotBlank() }
         .map { (genre, _) -> genre to group(entries.filter { it.entry.genres.contains(genre) }) }
         .filter { (_, grouped) -> grouped.size >= MIN_GENRE_SHELF_SIZE }
         .take(MAX_GENRE_SHELVES)
+        .toList()
 
 fun WatchState.progressFraction(): Float =
     if (durationSecs <= 0.0) 0f else (positionSecs / durationSecs).coerceIn(0.0, 1.0).toFloat()

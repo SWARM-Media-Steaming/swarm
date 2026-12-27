@@ -6572,6 +6572,41 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue-784/init.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ui.screens.BlockedTitleReturnTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-784-blocked-title-return",
+      "name": "Adversarial: issue #784 a title Kid Mode came to block is not shown on the way back to the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue-784/init.gradle",
+          "tests/adversarial/issue-784/kotlin/ReturnToLibraryFocusTest.kt",
+          "tests/adversarial/issue-784/kotlin/StatusChangeRegroupTest.kt",
+          "tests/adversarial/issue-784/kotlin/BlockedTitleReturnTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

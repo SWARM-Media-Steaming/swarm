@@ -5174,6 +5174,7 @@
         ],
         "files": [
           "tests/adversarial/security/issue_740_simulator/test_simulator.py",
+          "scripts/ci/ios_simulator.py",
           "scripts/deploy_ios.sh",
           "scripts/build_ios_app.sh"
         ],

@@ -10,7 +10,7 @@ identity from the Keychain and its first screen is looking for servers, so that
 request is the proof that it opened. It has to be running after that too.
 
 The app has the test server's port built in, and the simulator is shared, so
-this runs alone.
+this runs alone: it waits for any other checkout's simulator run to finish.
 
 Run: python3 -B tests/adversarial/security/issue_740_simulator/test_simulator.py
 """
@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -27,6 +28,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 APP = "app.swarm.mobile"
 HOME = Path.home()
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+import ios_simulator  # noqa: E402
 
 
 def simctl(*arguments, check=False):
@@ -51,6 +55,8 @@ def environment():
 
 class SimulatorTest(unittest.TestCase):
     def test_the_documented_command_ends_with_swarm_open(self):
+        # Added first, so it is released only after every other cleanup has run.
+        self.addCleanup(ios_simulator.exclusive().close)
         before = booted()
         self.addCleanup(lambda: [simctl("shutdown", device) for device in booted() - before])
         ran = subprocess.run(["scripts/deploy_ios.sh", "--simulator"], cwd=ROOT, env=environment(),

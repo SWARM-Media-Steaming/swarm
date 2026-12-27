@@ -13,6 +13,10 @@ const brs = path.resolve(__dirname, "../node_modules/@rokucommunity/brs/bin/cli.
 // Writes are visible at once and last only once a flush succeeds. A flush
 // fails when everything no longer fits, or while m.failFlushes is above zero.
 const STAND_IN = `
+' The device writes non-ASCII characters as escapes; this interpreter does not.
+function DeviceJson(value)
+    return FormatJson(value).Replace("é", "\\u00e9")
+end function
 function RegistryUsed()
     used = 0
     for each name in m.staged
@@ -109,6 +113,7 @@ function run({ store = saved(), spare = 100000, failFlushes = 0, extra = "", bod
     try {
         const source = path.join(directory, "Registry.brs");
         fs.writeFileSync(source, fs.readFileSync(path.join(staging, "source/Registry.brs"), "utf8")
+            .replace(/\bFormatJson\(/g, "DeviceJson(")
             .replace(/CreateObject\("roRegistrySection", /g, "FakeSection(")
             .replace(/CreateObject\("roRegistry"\)/g, "FakeRegistry()"));
         const main = path.join(directory, "main.brs");
@@ -207,6 +212,8 @@ test("a save that cannot work costs no history", () => {
         ["large token", { spare: 5000, body: `    Swarm_Registry_SaveAuthToken(String(5000, "x"))` }],
         ["large show title", { spare: 5000, body: title(5000) }],
         ["large liked fingerprint", { spare: 5000, body: `    Swarm_Registry_SetLiked(String(5000, "x"), true)` }],
+        // Short, but six times as long once saved.
+        ["liked fingerprint that grows when saved", { spare: 4300, body: `    Swarm_Registry_SetLiked(String(700, "é"), true)` }],
         // Larger than everything that could be dropped.
         ["settings that cannot fit", { spare: 100, body: `    Swarm_Registry_SaveSettings({ deviceName: String(9000, "x") })` }],
         // The dropped records are flushed, then the save itself fails again.

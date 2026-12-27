@@ -699,6 +699,9 @@ const ANSWERS = [
     episode("s1e1", "Wire", 1, 1),
     episode("p1", "Port", 1, 1, { title: "Harbour wire", genres: ["Drama"] }),
     episode("p2", "Port", 1, 2),
+    movie("other cut", { extra_type: "featurette", parent_entry_key: "other" }),
+    movie("well rated", { genres: [], community_rating: 3 }),
+    movie("year off", { genres: [], year: 1995 }),
 ];
 const ANSWERING = `
     bundle = Swarm_CatalogStore_Prepare(${literal(ANSWERS)}, invalid)
@@ -716,18 +719,25 @@ test("extras, the next episode and suggestions are answered one title at a time"
             if found <> invalid then result.next[e.entry_key] = found.entry_key
         end if
     end for
-    answer = { done: false }
-    while not answer.done
-        answer = library.callFunc("librarySuggest", { entry: bundle.entries[0] })
-    end while
-    result.suggested = keysOf(answer.items)`);
+    result.suggested = {}
+    for each e in [bundle.entries[0], bundle.entries[10]]
+        answer = { done: false }
+        while not answer.done
+            answer = library.callFunc("librarySuggest", { entry: e })
+        end while
+        result.suggested[e.entry_key] = keysOf(answer.items)
+    end for`);
     assert.deepStrictEqual(result.extras, ["making of", "cut"]);
     // The end of a season goes on to the next one; the end of a show, and a
     // special, have no next.
     assert.deepStrictEqual(result.next, { s1e1: "s1e2", s1e2: "s2e1", s2e1: "", special: "", p1: "p2", p2: "" });
     // Shared genres first, then the same kind and a near year, rating, title.
-    // A show stands as its first episode.
-    assert.deepStrictEqual(result.suggested, ["both", "near", "the zulu", "p1", "other", "tied a", "tied b", "s1e1"]);
+    // A show stands as its first episode, the show being watched is left out,
+    // and ten are kept.
+    assert.deepStrictEqual(result.suggested, {
+        seed: ["both", "near", "the zulu", "p1", "other", "year off", "well rated", "tied a", "tied b", "s1e1"],
+        s1e2: ["both", "seed", "p1", "other", "near", "the zulu", "well rated", "tied a", "tied b", "year off"],
+    });
 });
 
 test("Browse All is answered a page at a time, with a genre and with a search", () => {

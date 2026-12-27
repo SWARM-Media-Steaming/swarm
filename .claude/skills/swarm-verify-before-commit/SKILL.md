@@ -96,7 +96,14 @@ means a second one is running, not that yours is stuck.
    Never trust "it compiled" alone for anything manifest- or
    dependency-related — a new library can silently pull in something that
    breaks Fire TV Appstore compliance.
-6. Do **not** run `:app:lintDebug` as a signal — it's a known-broken
+6. For R8 rules, build types, a new or upgraded dependency, or kwik reflection,
+   build and check the optimized release APK (CI does this too):
+   ```bash
+   ./gradlew :app:assembleRelease -PswarmUniversalApk
+   bash ../../scripts/ci/check-fire-tv-apk.sh \
+     app/build/outputs/apk/release/app-universal-release.apk --debug-signed-ok
+   ```
+7. Do **not** run `:app:lintDebug` as a signal — it's a known-broken
    toolchain combination (AGP 8.7.3 / Kotlin 2.0.21,
    `IncompatibleClassChangeError` in stock lint detectors, unrelated to
    your code). `compileDebugKotlin`/`assembleDebug` are the real signal.

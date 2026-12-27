@@ -328,7 +328,8 @@ cd ../..
 
 `uat` is non-debuggable and R8-optimized, and it ships the baseline profile.
 It keeps the `TESTING_HOOKS` automation hooks that `debug` has; `release`
-does not. It is signed with the debug key, so it replaces a debug install in
+does not. It also keeps more library code than `release`, for the test APK, so
+a `uat` run does not prove the published build. It is signed with the debug key, so it replaces a debug install in
 place and keeps the TV's saved state. One known gap: `run-as` only works on
 debuggable apps, so a `uat` failure bundle is missing the `swarm.db` and
 `SharedPreferences` pulls. Everything else in the bundle is still captured.

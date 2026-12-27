@@ -942,7 +942,7 @@ class CatalogSessionTest {
             directConnector = { _, _, _ -> capturing },
             playbackPreparationTimeoutMs = 100L,
         ).use { session ->
-            session.preparePlayback(
+            val selection = session.preparePlayback(
                 device,
                 "0123456789abcdef01234567",
                 0,
@@ -950,6 +950,8 @@ class CatalogSessionTest {
                 identity.privateKey,
                 capabilities = probed,
             )
+            // How the server was reached travels with the plan (#782).
+            assertTrue(selection.onHomeNetwork)
         }
         proxy.close()
 
@@ -957,6 +959,8 @@ class CatalogSessionTest {
     }
 
     private class CapturingPlaybackConnection(private val sessionId: String) : PeerConnection {
+        override val onHomeNetwork = true
+
         @Volatile
         var received: PlaybackPreferences? = null
 

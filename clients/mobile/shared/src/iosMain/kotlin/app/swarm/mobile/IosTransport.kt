@@ -90,7 +90,10 @@ internal class IosTransport(
 
     override fun failureMessage(server: SwarmDevice, failure: ConnectionFailure): String {
         val code = attempts[server.deviceId]
-        return if (code != null && failureOf(code) == failure) messageFor(code, server.name)
+        // A cancelled or broken attempt has its own sentence, whichever way silence was judged.
+        val ownSentence = code == "cancelled" || code == "internal"
+        val silent = failure == ConnectionFailure.SERVER_OFF || failure == ConnectionFailure.NO_ANSWER
+        return if (code != null && (failureOf(code) == failure || ownSentence && silent)) messageFor(code, server.name)
         else super.failureMessage(server, failure)
     }
 
@@ -212,7 +215,7 @@ internal class IosTransport(
                 progress.withLock {
                     pending.remove(server)
                     if (!success) {
-                        if (server.deviceId !in attempts) attempts[server.deviceId] = "server_offline"
+                        if (server.deviceId !in attempts) attempts[server.deviceId] = "no_answer"
                         unreachable.add(server)
                     }
                     if (pending.isNotEmpty()) onProgress(LibraryLoad(merged(servers), unreachable.toList()))

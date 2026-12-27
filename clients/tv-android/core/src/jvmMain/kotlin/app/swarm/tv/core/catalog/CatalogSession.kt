@@ -263,7 +263,15 @@ class CatalogSession internal constructor(
      * registration) to enable the hole-punch fallback; left null to stay
      * LAN-only (`peer_addr` direct connections work regardless).
      */
+    @Volatile
     var punchFallback: PunchFallback? = null
+
+    /**
+     * Run before each punch attempt, so that an app can replace a signaling
+     * session that no longer works. With one set, an attempt whose session was
+     * replaced under it is made once more on the new one.
+     */
+    var beforePunch: (suspend () -> Unit)? = null
 
     /** One server whose catalog could not be loaded, with the transport or
      * decode failure retained for automatic reporting back to that server. */
@@ -285,6 +293,8 @@ class CatalogSession internal constructor(
         val sessionId: String,
         val lyrics: app.swarm.tv.core.peer.TrackLyrics? = null,
         val subtitles: List<app.swarm.tv.core.peer.SubtitleTrack> = emptyList(),
+        /** The server was asked for this stream over the home network, see [PeerConnection.onHomeNetwork]. */
+        val onHomeNetwork: Boolean = false,
     )
 
     /**
@@ -420,6 +430,7 @@ class CatalogSession internal constructor(
             plan.sessionId,
             plan.lyrics,
             plan.subtitles.map { track -> track.copy(path = proxy.urlFor(device.deviceId, track.path)) },
+            connection.onHomeNetwork,
         )
     }
 
@@ -885,12 +896,16 @@ class CatalogSession internal constructor(
             // Approved on the home network only: the service never heard of the pair, and would
             // answer as if this device had been refused.
             if (device.metadata["lan_only"] == "true") return@withLock null
-            attempt = attempt.copy(signalingAvailable = punchFallback != null)
-            punchFallback?.let { fallback ->
+            val beforeThis = attempt
+            var mayRetry = beforePunch != null
+            while (true) {
+                beforePunch?.invoke()
+                attempt = beforeThis.copy(signalingAvailable = punchFallback != null)
+                val fallback = punchFallback ?: break
                 // Whatever an earlier attempt left behind (an error frame about
                 // another server, say) must not decide this one.
                 while (fallback.signalRx.tryReceive().isSuccess) Unit
-                runCatching {
+                val punched = runCatching {
                     initiatePunchConnection(
                         signaling = fallback.signaling,
                         signalRx = fallback.signalRx,
@@ -902,8 +917,16 @@ class CatalogSession internal constructor(
                         expectedFingerprint = device.certFingerprint,
                         onStep = { step -> attempt = attempt.after(step) },
                     )
-                }.onFailure { attempt = attempt.after(it) }.getOrNull()
+                }
+                val failure = punched.exceptionOrNull() ?: return@withLock punched.getOrThrow()
+                if (mayRetry && failure is PunchConnectError.SignalingClosed && punchFallback !== fallback) {
+                    mayRetry = false
+                    continue
+                }
+                attempt = attempt.after(failure)
+                break
             }
+            null
         }
 
         // Route memory only ever changes which method is tried *first* —

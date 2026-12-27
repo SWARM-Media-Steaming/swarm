@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Groups one search's matches into the library page's result shelves, off the
+  render thread. One task per search; BrowseScreen ignores a result whose seq
+  is not that of the search on show.
+-->
+<component name="SearchTask" extends="Task">
+    <interface>
+        <field id="seq" type="integer" />
+        <!-- { movie: [], episode: [], track: [] } of matching entries. -->
+        <field id="matches" type="assocarray" />
+        <!-- { seq, shelves: [{ id, title, genre, kind, items }] } -->
+        <field id="result" type="assocarray" alwaysNotify="true" />
+    </interface>
+</component>

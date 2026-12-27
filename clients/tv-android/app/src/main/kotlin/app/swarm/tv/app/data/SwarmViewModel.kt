@@ -143,6 +143,7 @@ data class PreparedEpisodePlayback(
     val sessionId: String,
     val subtitles: List<app.swarm.tv.core.peer.SubtitleTrack> = emptyList(),
     val lyrics: TrackLyrics? = null,
+    val onHomeNetwork: Boolean = false,
 )
 
 sealed class UiState {
@@ -338,6 +339,8 @@ sealed class UiState {
          * forward. Null for movies/episodes.
          */
         val musicQueueId: String? = null,
+        /** Negotiated over the home network, so video may start at its best quality. */
+        val onHomeNetwork: Boolean = false,
     ) : UiState()
 }
 
@@ -2433,6 +2436,7 @@ class SwarmViewModel(
                     serverId = serverId,
                     sessionId = selection.sessionId,
                     subtitles = selection.subtitles,
+                    onHomeNetwork = selection.onHomeNetwork,
                 ),
                 sessionReleased = currentAfterNegotiation.sessionReleased || released,
             )
@@ -2529,6 +2533,7 @@ class SwarmViewModel(
                 sessionId = selection.sessionId,
                 subtitles = selection.subtitles,
                 lyrics = selection.lyrics,
+                onHomeNetwork = selection.onHomeNetwork,
             )
             if (_minimizedPlayer.value?.sessionId == current.sessionId) {
                 _minimizedPlayer.value = _minimizedPlayer.value?.copy(preloadedNext = prepared)
@@ -2635,6 +2640,7 @@ class SwarmViewModel(
         subtitles = subtitles,
         lyrics = lyrics,
         musicQueueId = musicQueueId,
+        onHomeNetwork = onHomeNetwork,
         recommendations = previous.embeddedCatalog()?.entries
             ?.let { pauseRecommendations(entry, it) }
             .orEmpty(),
@@ -3212,6 +3218,7 @@ class SwarmViewModel(
                 sessionId = selection.sessionId,
                 lyrics = selection.lyrics,
                 subtitles = selection.subtitles,
+                onHomeNetwork = selection.onHomeNetwork,
                 recommendations = recommendations,
                 // A Resume press on the PreparingPlayback cover cancels the
                 // "open paused" behavior so the stream just starts (#122).

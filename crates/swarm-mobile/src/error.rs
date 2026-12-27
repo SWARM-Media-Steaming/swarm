@@ -13,8 +13,10 @@ pub enum ErrorCode {
     Offline,
     /// The SWARM service cannot be reached.
     ServiceUnreachable,
-    /// The server is offline or never answered the offer.
+    /// The server is known to be offline, or a home-only server did not answer.
     ServerOffline,
+    /// Nothing came back from the server, which may well be running.
+    NoAnswer,
     /// The reflector gave no answer.
     UdpBlocked,
     /// The server answered but no path worked.
@@ -58,10 +60,9 @@ impl Failure {
         ErrorCode::ServerOffline,
         "the server is offline or did not answer",
     );
-    pub const NOT_CONNECTED: Self = Self::new(
-        ErrorCode::ServerOffline,
-        "there is no connection to this server",
-    );
+    pub const NO_ANSWER: Self = Self::new(ErrorCode::NoAnswer, "the server did not answer");
+    pub const NOT_CONNECTED: Self =
+        Self::new(ErrorCode::NoAnswer, "there is no connection to this server");
     pub const UDP_BLOCKED: Self =
         Self::new(ErrorCode::UdpBlocked, "this network appears to block UDP");
     pub const NETWORK_BLOCKED: Self = Self::new(
@@ -82,6 +83,7 @@ impl Failure {
             self.code,
             ErrorCode::ServiceUnreachable
                 | ErrorCode::ServerOffline
+                | ErrorCode::NoAnswer
                 | ErrorCode::UdpBlocked
                 | ErrorCode::NetworkBlocked
         )
@@ -133,7 +135,7 @@ impl From<&InitiateError> for Failure {
             PunchConnectError::Signaling(_) | PunchConnectError::SignalingClosed => {
                 Self::SERVICE_UNREACHABLE
             }
-            PunchConnectError::AnswerTimeout => Self::SERVER_OFFLINE,
+            PunchConnectError::AnswerTimeout => Self::NO_ANSWER,
             PunchConnectError::PeerError { code, .. } => match code.as_str() {
                 "peer_offline" => Self::SERVER_OFFLINE,
                 "not_swarm_mates" | "unauthorized" => Self::NOT_AUTHORIZED,

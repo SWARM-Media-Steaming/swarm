@@ -136,7 +136,7 @@ namespace Swarm.CatalogStore
         rawEntries.Clear()
         showGroups = indexGroups(Swarm.CatalogGrouping.Shows(kept))
         artistGroups = indexGroups(Swarm.CatalogGrouping.Artists(kept))
-        return {
+        bundle = {
             intact: intact
             entries: kept
             moviesTop: Swarm.CatalogGrouping.TopRatedMovies(kept, 21)
@@ -149,6 +149,65 @@ namespace Swarm.CatalogStore
             recentShows: Swarm.CatalogGrouping.RecentShows(showGroups, 21)
             recentArtists: Swarm.CatalogGrouping.RecentArtists(artistGroups, 21)
         }
+        prepareGenreShelves(bundle)
+        return bundle
+    end function
+
+    ' The library page's genre shelves: the first three genres with six or
+    ' more titles, each with enough to fill a shelf and offer Browse All.
+    ' Held as positions (see ShelfItems) so a bundle never carries an entry
+    ' twice. Not saved: cheap to work out again on the Task thread.
+    sub prepareGenreShelves(bundle as object)
+        bundle.movieGenreShelves = []
+        for each category in bundle.movieGenres
+            if category.titles >= 6
+                matches = []
+                for each e in bundle.entries
+                    if e.kind = "movie" and Swarm.CatalogGrouping.EntryMatchesGenre(e, category.genre) then matches.Push(e)
+                end for
+                top = Swarm.CatalogGrouping.TopRatedMovies(matches, 21)
+                bundle.movieGenreShelves.Push({ genre: category.genre, items: positionsOf(top) })
+                if bundle.movieGenreShelves.Count() = 3 then exit for
+            end if
+        end for
+        bundle.showGenreShelves = []
+        for each category in bundle.showGenres
+            if category.titles >= 6
+                shows = []
+                for each group in bundle.showGroups
+                    matched = []
+                    for each e in group.episodes
+                        if Swarm.CatalogGrouping.EntryMatchesGenre(e, category.genre) then matched.Push(e.catalog_index)
+                    end for
+                    if matched.Count() > 0 then shows.Push({ name: group.title, members: matched })
+                    if shows.Count() = 21 then exit for
+                end for
+                bundle.showGenreShelves.Push({ genre: category.genre, items: shows })
+                if bundle.showGenreShelves.Count() = 3 then exit for
+            end if
+        end for
+    end sub
+
+    ' A shelf's cards from their positions in the catalog: entries for
+    ' movies, { title, episodes } or { artist, tracks } for groups.
+    function ShelfItems(packed as object, entries as object, kind as string) as object
+        items = []
+        for each stored in packed
+            if kind = "movie"
+                items.Push(entries[stored])
+            else
+                members = []
+                for each position in stored.members
+                    members.Push(entries[position])
+                end for
+                if kind = "show"
+                    items.Push({ title: stored.name, episodes: members })
+                else
+                    items.Push({ artist: stored.name, tracks: members })
+                end if
+            end if
+        end for
+        return items
     end function
 
     function indexGroups(groups as object) as object
@@ -225,9 +284,12 @@ namespace Swarm.CatalogStore
         ' library page, where a crash would come back at every launch.
         fields.Delete("cast")
         fields.Delete("skip_segments")
-        for each e in saved.entries
+        for i = 0 to saved.entries.Count() - 1
+            e = saved.entries[i]
             if not isMap(e) then return invalid
             if not dropWrongTypes(e, fields) or not isComplete(e) then return invalid
+            ' Its place in this list, whatever the file says.
+            e.catalog_index = i
         end for
         if not isGenreList(saved.movieGenres, true) or not isGenreList(saved.showGenres, true) or not isGenreList(saved.musicGenres) then return invalid
         showGroups = unpackGroups(saved.showGroups, saved.entries, "title", "episodes", "episode")
@@ -253,6 +315,7 @@ namespace Swarm.CatalogStore
         for each key in ["moviesTop", "recentMovies", "recentShows", "recentArtists"]
             if bundle[key] = invalid then return invalid
         end for
+        prepareGenreShelves(bundle)
         return bundle
     end function
 

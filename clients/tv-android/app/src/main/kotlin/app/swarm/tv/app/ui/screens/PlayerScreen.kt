@@ -373,7 +373,34 @@ internal data class PlaybackPlayerConfig(
     val maxBitrate: Long,
     val subtitles: List<SubtitleTrack>,
     val resumePositionSecs: Double,
+    val onHomeNetwork: Boolean = false,
 )
+
+private const val MIN_INITIAL_BITRATE_BPS = 250_000L
+private const val REMOTE_MAX_INITIAL_BITRATE_BPS = 2_000_000L
+/** Only keeps the doubling below from overflowing on a nonsense server value. */
+private const val HOME_MAX_NEGOTIATED_BITRATE_BPS = 1_000_000_000L
+
+/** The bandwidth a new video player assumes until it has measured its own.
+ * The stream URL is loopback, so Media3's own network-type guess would
+ * describe the TV's Wi-Fi however far away the server is.
+ *
+ * At home, twice the server's ceiling: Media3 only picks a rendition that
+ * fits in 70% of the estimate, and a playlist advertises a little more than
+ * that ceiling. Away from home, or when unknown, start low. */
+internal fun initialBitrateEstimate(maxBitrate: Long, onHomeNetwork: Boolean): Long =
+    if (onHomeNetwork) {
+        maxBitrate.coerceIn(MIN_INITIAL_BITRATE_BPS, HOME_MAX_NEGOTIATED_BITRATE_BPS) * 2
+    } else {
+        maxBitrate.coerceIn(MIN_INITIAL_BITRATE_BPS, REMOTE_MAX_INITIAL_BITRATE_BPS)
+    }
+
+/** Measured segment downloads replace the starting assumption as playback proceeds. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun playbackBandwidthMeter(context: Context, maxBitrate: Long, onHomeNetwork: Boolean): DefaultBandwidthMeter =
+    DefaultBandwidthMeter.Builder(context)
+        .setInitialBitrateEstimate(initialBitrateEstimate(maxBitrate, onHomeNetwork))
+        .build()
 
 private fun PreparedEpisodePlayback.toPlayerConfig() = PlaybackPlayerConfig(
     sessionId = sessionId,
@@ -382,6 +409,7 @@ private fun PreparedEpisodePlayback.toPlayerConfig() = PlaybackPlayerConfig(
     maxBitrate = maxBitrate,
     subtitles = subtitles,
     resumePositionSecs = resumePositionSecs,
+    onHomeNetwork = onHomeNetwork,
 )
 
 /** Accumulates a burst of rapid skip presses (mashed, or held via Android's
@@ -505,14 +533,7 @@ internal class VideoPlayerPool(context: Context) {
     }
 
     private fun createPlayer(config: PlaybackPlayerConfig, playWhenReady: Boolean): ExoPlayer {
-        // The HTTP URL is loopback, so Media3's network-type-based initial
-        // estimate describes the TV's Wi-Fi rather than the media server's
-        // constrained uplink. Start conservatively; segment transfer samples
-        // will replace this estimate as playback proceeds.
-        val initialBitrate = config.maxBitrate.coerceIn(250_000L, 2_000_000L)
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
-            .setInitialBitrateEstimate(initialBitrate)
-            .build()
+        val bandwidthMeter = playbackBandwidthMeter(appContext, config.maxBitrate, config.onHomeNetwork)
         return ExoPlayer.Builder(appContext)
             .setBandwidthMeter(bandwidthMeter)
             .setTrackSelector(playbackTrackSelector(appContext))
@@ -601,6 +622,7 @@ fun PlayerScreen(
     positionOffsetSecs: Double,
     mediaDurationSecs: Double?,
     maxBitrate: Long,
+    onHomeNetwork: Boolean = false,
     subtitles: List<SubtitleTrack>,
     entry: MergedEntry,
     recommendations: List<MergedEntry>,
@@ -665,6 +687,7 @@ fun PlayerScreen(
                 maxBitrate = maxBitrate,
                 subtitles = subtitles,
                 resumePositionSecs = resumePositionSecs,
+                onHomeNetwork = onHomeNetwork,
             ),
             startPaused = startPaused,
         )

@@ -154,5 +154,10 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(mobile.compose.ui.test.junit4)
     testImplementation("androidx.media3:media3-session:${libs.versions.media3.get()}")
+    // A stand-in SWARM service and a throwaway identity for the connection code.
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.kotlinx.serialization.json)
+    testImplementation(libs.bouncycastle.pkix)
+    testImplementation(libs.bouncycastle.prov)
     debugImplementation(mobile.compose.ui.test.manifest)
 }

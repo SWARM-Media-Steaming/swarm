@@ -15,13 +15,8 @@
     </interface>
     <children>
         <Group id="catalogViewport" clippingRect="[43, 96, 1194, 595]">
-            <Group id="content">
-                <Group id="genreRow" translation="[59,110]" />
-                <Label id="recentHeader" color="0x9FB0C9FF" font="font:MediumBoldSystemFont" visible="false" text="Recently Added" />
-                <Group id="recentRow" />
-                <Label id="topHeader" color="0x9FB0C9FF" font="font:MediumBoldSystemFont" visible="false" text="Top Rated" />
-                <Group id="topRow" />
-            </Group>
+            <!-- Holds the page on show; BrowseScreen.bs builds the pages. -->
+            <Group id="content" />
         </Group>
         <Group id="topBar" translation="[43,29]">
             <TabButton id="searchBtn" buttonWidth="77" buttonHeight="58" iconUri="pkg:/images/search_icon.png" />

@@ -1254,6 +1254,7 @@ private fun SwarmApp(
                         positionOffsetSecs = state.positionOffsetSecs,
                         mediaDurationSecs = state.mediaDurationSecs,
                         maxBitrate = state.maxBitrate,
+                        onHomeNetwork = state.onHomeNetwork,
                         subtitles = state.subtitles,
                         entry = state.entry,
                         recommendations = state.recommendations,

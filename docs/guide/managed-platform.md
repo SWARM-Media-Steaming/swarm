@@ -10,6 +10,12 @@ passkey**. Next time, choose **Sign in with a passkey** and use your face,
 fingerprint or screen lock. Confirm your email first. Changing or resetting your
 password keeps your passkeys; remove one from the same page if you lose a device.
 
+You can also choose **Continue with Google**, or another provider if it is
+offered. If your email already has an account and SWARM asks you to sign in
+first, do that, then choose **Link** on your account page. Confirm your
+email before linking: linking Google or GitHub to an account with an unconfirmed
+email removes its password and other sign-ins, in case someone else set them up.
+
 The account page lists registered servers, their last heartbeat, remote paired
 devices and optional connection statistics. Register each server separately
 under the same account. The device list shows whether each TV is online in
@@ -71,7 +77,8 @@ one that finds the other running it stays off and says so.
 ## Privacy and retention
 
 SWARM uses email for sign-in, verification and recovery. For a passkey it stores
-only the public key, never your face, fingerprint or PIN. The hosted service stores
+only the public key, never your face, fingerprint or PIN. For Google, Microsoft or
+GitHub it stores that account's ID and email address. The hosted service stores
 account and server registrations, the latest heartbeat and remote pairings.
 It processes network addresses in memory for signaling, abuse protection and
 short-lived route hints. Media, catalogs and playback requests stay between the

@@ -1,5 +1,6 @@
-// The account site's passkeys in a real browser: Chromium with a virtual
-// authenticator, against the real service and pages.
+// Signing in to the account site in a real browser: passkeys, with a virtual
+// authenticator, and Google, with a fake one on another site. Chromium runs
+// against the real service and pages.
 // SWARM_TEST_DATABASE_URL names the Postgres server to use, as for the Rust
 // tests. Run with `npm ci && npx playwright install chromium && npm test`.
 
@@ -222,4 +223,38 @@ test("the passkey button shows only on Sign in, in browsers that support passkey
   await signInWithPassword(unsupported);
   await openAccount(unsupported);
   assert.equal(await unsupported.locator("#passkey-create").isVisible(), false);
+});
+
+// Last, because it leaves Google on and the test above needs every provider off.
+test("Google is set up on the admin page, linked, and then signs in from both tabs", async () => {
+  const { page } = await openPage();
+  await signInWithPassword(page);
+  await page.goto(`${site.base}/#/admin`);
+  // The page draws the open tab again once its totals have loaded.
+  await page.locator("#count-users").filter({ hasText: /\d/ }).waitFor();
+  await page.click("[data-admin-tab=providers]");
+  const google = page.locator("[data-provider=google]");
+  await google.locator("[name=client_id]").fill(site.client_id);
+  await google.locator("[name=client_secret]").fill(site.client_secret);
+  await google.locator("[name=enabled]").check();
+  await google.locator("[type=submit]").click();
+  await toast(page, "Google saved.");
+
+  // The way back from Google is a redirect from another site, which must
+  // still end up signed in.
+  await openAccount(page);
+  await page.click("#account-providers a[href*='/google/start']");
+  await toast(page, "Google is now linked.");
+  assert.equal(await page.locator("[data-unlink=google]").isVisible(), true);
+
+  for (const tab of ["login", "register"]) {
+    await signOut(page);
+    await page.click(`[data-auth-mode=${tab}]`);
+    const button = page.getByRole("link", { name: "Continue with Google" });
+    const logo = await button.locator("img").evaluate((img) => img.decode().then(() => new URL(img.src).origin));
+    assert.equal(logo, site.base, `${tab}: Google's logo loads from the site itself`);
+    await button.click();
+    await page.waitForSelector("#view-dashboard:not([hidden])");
+    assert.equal(await page.innerText("#nav-email"), site.email, tab);
+  }
 });

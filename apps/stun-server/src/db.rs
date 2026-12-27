@@ -322,6 +322,9 @@ async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0009_passkeys.sql"))
         .execute(pool)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0010_provider_link_session.sql"))
+        .execute(pool)
+        .await?;
 
     // Smoke check: every table the application touches must exist, so a
     // half-applied schema fails fast instead of surfacing as odd runtime errors.

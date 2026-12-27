@@ -359,7 +359,10 @@ input:focus, select:focus { border-color: #8a6d36; outline: none; box-shadow: 0 
 .auth-card .switch { margin-bottom: 18px; width: 100%; }
 .auth-card .switch button { flex: 1; }
 .sso { display: grid; gap: 8px; margin-bottom: 16px; }
-.sso a, .sso button { justify-content: flex-start; padding-left: 14px; }
+.sso a, .sso button { justify-content: flex-start; gap: 10px; padding-inline: 12px; }
+/* Google's dark theme. Its rules fix these colors, the padding and the logo. */
+.button.google { min-height: 44px; background: #131314; border-color: #8e918f; color: #e3e3e3; font: 500 0.875rem/1.25rem "Google Sans", Roboto, Inter, ui-sans-serif, system-ui, sans-serif; }
+.button.google:hover { border-color: #e3e3e3; }
 .sso-mark { width: 20px; display: inline-grid; place-content: center; font-weight: 900; }
 .key-mark { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .divider { display: flex; align-items: center; gap: 12px; color: var(--muted-2); font-size: 0.76rem; margin: 4px 0 16px; letter-spacing: 0.1em; }

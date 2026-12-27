@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::db::now;
+use crate::security::{generate_token, token_hash};
 use axum::http::HeaderMap;
 use sqlx::PgPool;
 use std::net::SocketAddr;
@@ -94,6 +95,25 @@ pub async fn lock_sign_in_methods(
     Ok(())
 }
 
+/// Whether the browser session a request came with is still signed in to the
+/// account. A request that adds a way to sign in asks this again under the
+/// account's lock ([`lock_sign_in_methods`]) before it writes: everyone may have
+/// been signed out since the request was let in.
+pub async fn still_signed_in(
+    tx: &mut sqlx::PgConnection,
+    user_id: &str,
+    session_hash: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND user_id = $2 AND expires_at >= $3)",
+    )
+    .bind(session_hash)
+    .bind(user_id)
+    .bind(now())
+    .fetch_one(tx)
+    .await
+}
+
 /// How many ways the account can still sign in: a password, each linked
 /// provider, and each passkey. An account must always keep at least one.
 pub async fn sign_in_methods(tx: &mut sqlx::PgConnection, user_id: &str) -> sqlx::Result<i64> {
@@ -106,4 +126,33 @@ pub async fn sign_in_methods(tx: &mut sqlx::PgConnection, user_id: &str) -> sqlx
     .bind(user_id)
     .fetch_one(tx)
     .await
+}
+
+/// Remove every way into an account whose email was never confirmed, for the
+/// person a provider just confirmed the email for. Anyone could have
+/// registered the address, so nothing set up earlier may keep working. The
+/// caller holds the account's lock ([`lock_sign_in_methods`]) and links the
+/// provider in the same transaction.
+pub async fn remove_unconfirmed_sign_in(
+    tx: &mut sqlx::PgConnection,
+    user_id: &str,
+) -> sqlx::Result<()> {
+    // Not a password hash, so no password matches it.
+    sqlx::query("UPDATE users SET password_hash = $1, has_password = FALSE WHERE id = $2")
+        .bind(token_hash(&generate_token()))
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    for statement in [
+        "DELETE FROM sessions WHERE user_id = $1",
+        "DELETE FROM desktop_sessions WHERE user_id = $1",
+        // An approval its computer has not collected yet is a session to be.
+        "DELETE FROM desktop_auth_flows WHERE approved_user_id = $1",
+        "DELETE FROM oauth_identities WHERE user_id = $1",
+        "DELETE FROM passkeys WHERE user_id = $1",
+        "DELETE FROM email_tokens WHERE user_id = $1",
+    ] {
+        sqlx::query(statement).bind(user_id).execute(&mut *tx).await?;
+    }
+    Ok(())
 }

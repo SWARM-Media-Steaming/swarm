@@ -8,7 +8,7 @@ use std::sync::Arc;
 use stun_server::config::Config;
 use stun_server::email::Mailer;
 use stun_server::hub::Hub;
-use stun_server::routes::build_router;
+use stun_server::routes::oauth::ProviderAccess;
 use stun_server::security::BruteForceBlocker;
 use stun_server::state::AppState;
 use swarm_core::rest::{
@@ -19,6 +19,10 @@ use swarm_core::rest::{
 use swarm_core::signal::{Candidate, CandidateKind, SignalMessage, SignalPayload};
 use swarm_core::PROTOCOL_VERSION;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+#[path = "support/fake_provider.rs"]
+mod fake_provider;
+use fake_provider::FakeProvider;
 
 async fn spawn_server() -> (String, stun_server::db::ScratchDb) {
     spawn_server_with_activation_ttl(600).await
@@ -134,7 +138,16 @@ async fn spawn_with_demo(
     demo: stun_server::config::DemoConfig,
     demo_allocations: stun_server::security::AllocationLimiter,
 ) -> String {
-    spawn_app(db, activation_ttl_secs, demo, demo_allocations, "http://test.invalid", None).await
+    spawn_app(
+        db,
+        activation_ttl_secs,
+        demo,
+        demo_allocations,
+        "http://test.invalid",
+        None,
+        ProviderAccess::default(),
+    )
+    .await
 }
 
 /// `passkey_rp_id` set serves passkeys for that domain; the tests' own
@@ -146,6 +159,7 @@ async fn spawn_app(
     demo_allocations: stun_server::security::AllocationLimiter,
     public_url: &str,
     passkey_rp_id: Option<&str>,
+    providers: ProviderAccess,
 ) -> String {
     let passkeys = passkey_rp_id
         .map(|rp_id| stun_server::config::PasskeyConfig::resolve(public_url, Some(rp_id)).unwrap());
@@ -185,13 +199,14 @@ async fn spawn_app(
         http: reqwest::Client::new(),
         mailer: Mailer::from_config(None),
     });
-    let router = match passkeys {
-        None => build_router(state, None),
-        Some(passkeys) => {
-            let telemetry = state.db.clone();
-            stun_server::routes::build_router_with_passkeys(state, None, telemetry, Some(&passkeys))
-        }
-    };
+    let telemetry = state.db.clone();
+    let router = stun_server::routes::build_router_with_providers(
+        state,
+        None,
+        telemetry,
+        passkeys.as_ref(),
+        providers,
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -3018,6 +3033,7 @@ async fn spawn_passkey_server(db: sqlx::PgPool) -> String {
         stun_server::security::AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
         PASSKEY_ORIGIN,
         Some(PASSKEY_RP_ID),
+        ProviderAccess::default(),
     )
     .await
 }
@@ -3433,5 +3449,367 @@ async fn the_last_sign_in_method_cannot_be_removed() {
         .bind(&email).fetch_one(&pool).await.unwrap();
         assert_eq!(left, 1, "round {round}");
     }
+    cleanup.cleanup().await;
+}
+
+// ---- Sign-in with a provider ----
+
+/// The service with Google and GitHub enabled, both answered by a fake
+/// provider on this computer.
+async fn spawn_provider_server(pool: &sqlx::PgPool) -> (String, FakeProvider) {
+    let provider = FakeProvider::start().await;
+    let base = spawn_app(
+        pool.clone(),
+        600,
+        Default::default(),
+        stun_server::security::AllocationLimiter::new(30, std::time::Duration::from_secs(3600)),
+        PROVIDER_TEST_URL,
+        None,
+        ProviderAccess::fake(&provider.origin),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO oauth_providers (provider, enabled, client_id, client_secret_enc, updated_at) \
+         SELECT provider, TRUE, $1, $2, 1 FROM unnest(ARRAY['google', 'github']) AS provider",
+    )
+    .bind(fake_provider::CLIENT_ID)
+    .bind(stun_server::crypto::encrypt(&[9u8; 32], fake_provider::CLIENT_SECRET))
+    .execute(pool)
+    .await
+    .unwrap();
+    (base, provider)
+}
+
+const PROVIDER_TEST_URL: &str = "http://test.invalid";
+
+/// A browser on its way back from the provider.
+struct Returning {
+    path: String,
+    state_cookie: String,
+}
+
+fn no_redirects() -> reqwest::Client {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
+}
+
+/// Where a response sends the browser.
+fn landing(response: &reqwest::Response) -> &str {
+    response.headers()["location"].to_str().unwrap()
+}
+
+/// Start at `/api/v1/oauth/{start}` and agree at the provider.
+async fn agree_at_provider(base: &str, start: &str, signed_in: Option<&Browser>) -> Returning {
+    let path = format!("/api/v1/oauth/{start}");
+    let request = match signed_in {
+        Some(browser) => no_redirects()
+            .get(format!("{base}{path}"))
+            .header("cookie", format!("swarm_session={}", browser.session)),
+        None => no_redirects().get(format!("{base}{path}")),
+    };
+    let started = request.send().await.unwrap();
+    assert_eq!(started.status(), 303);
+    let agreed = no_redirects().get(landing(&started)).send().await.unwrap();
+    assert_eq!(agreed.status(), 303, "the provider refused the request");
+    Returning {
+        path: landing(&agreed).strip_prefix(PROVIDER_TEST_URL).unwrap().to_string(),
+        state_cookie: set_cookie(&started, "swarm_oauth").unwrap(),
+    }
+}
+
+/// Browsers leave the SameSite=Strict session cookie out here, because the
+/// request comes from the provider's site.
+async fn come_back(base: &str, returning: &Returning) -> reqwest::Response {
+    no_redirects()
+        .get(format!("{base}{}", returning.path))
+        .header("cookie", format!("swarm_oauth={}", returning.state_cookie))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn provider_trip(base: &str, start: &str, signed_in: Option<&Browser>) -> reqwest::Response {
+    come_back(base, &agree_at_provider(base, start, signed_in).await).await
+}
+
+async fn session_of(browser: &Browser) -> serde_json::Value {
+    browser
+        .request(reqwest::Method::GET, "/api/v1/auth/session")
+        .send().await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn google_signs_up_signs_in_again_and_links_from_the_account_page() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, google) = spawn_provider_server(&pool).await;
+
+    google.signed_in_as(json!({"sub": "g-1", "email": "New.Person@Gmail.com", "email_verified": true}));
+    let signed_up = provider_trip(&base, "google/start", None).await;
+    assert_eq!(landing(&signed_up), "/#signed-in");
+    let newcomer = Browser::from_sign_in(&base, &signed_up);
+    let account = json!({
+        "authenticated": true, "email": "new.person@gmail.com", "email_verified": true,
+        "is_admin": false, "has_password": false, "linked_providers": ["google"],
+    });
+    assert_eq!(session_of(&newcomer).await, account);
+
+    // The Google account is known by its id, even after its email changes, and
+    // a desktop approval waiting for the sign-in is not lost.
+    google.signed_in_as(json!({"sub": "g-1", "email": "renamed@example.com", "email_verified": false}));
+    let desktop = format!("desktop={}", "ab".repeat(16));
+    let returned = provider_trip(&base, &format!("google/start?return={desktop}"), None).await;
+    assert_eq!(landing(&returned), format!("/#{desktop}"));
+    assert_eq!(session_of(&Browser::from_sign_in(&base, &returned)).await, account);
+
+    // Linking keeps the password and the session it was asked from.
+    let owner = seeded_account(&base, &pool, "owner@example.com", false).await;
+    google.signed_in_as(json!({"sub": "g-2", "email": "owner.private@gmail.com", "email_verified": true}));
+    let linked = provider_trip(&base, "google/start?mode=link", Some(&owner)).await;
+    assert_eq!(landing(&linked), "/#linked=google");
+    assert!(set_cookie(&linked, "swarm_session").is_none());
+    let account = json!({
+        "authenticated": true, "email": "owner@example.com", "email_verified": true,
+        "is_admin": false, "has_password": true, "linked_providers": ["google"],
+    });
+    assert_eq!(session_of(&owner).await, account);
+    let signed_in = provider_trip(&base, "google/start", None).await;
+    assert_eq!(session_of(&Browser::from_sign_in(&base, &signed_in)).await, account);
+    assert_eq!(sign_in_history(&pool, "owner@example.com").await, [("google".to_string(), true)]);
+
+    let taken = provider_trip(&base, "google/start?mode=link", Some(&newcomer)).await;
+    assert_eq!(landing(&taken), "/#oauth_error=already_linked");
+    cleanup.cleanup().await;
+}
+
+/// How many of each earlier way in an account still has: password, the
+/// original browser session, desktop session, desktop approval not collected
+/// yet, Microsoft link, and email tokens.
+async fn earlier_ways_in(pool: &sqlx::PgPool, email: &str, session: &str) -> [i64; 6] {
+    let (password_hash, a, b, c, d, e): (String, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT u.password_hash, \
+            (SELECT COUNT(*) FROM sessions WHERE user_id = u.id AND token_hash = $2), \
+            (SELECT COUNT(*) FROM desktop_sessions WHERE user_id = u.id), \
+            (SELECT COUNT(*) FROM desktop_auth_flows WHERE approved_user_id = u.id), \
+            (SELECT COUNT(*) FROM oauth_identities WHERE user_id = u.id AND provider = 'microsoft'), \
+            (SELECT COUNT(*) FROM email_tokens WHERE user_id = u.id) \
+         FROM users u WHERE u.email = $1",
+    )
+    .bind(email)
+    .bind(stun_server::security::token_hash(session))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let password = stun_server::security::verify_password("correct horse battery", &password_hash);
+    [password as i64, a, b, c, d, e]
+}
+
+#[tokio::test]
+async fn confirming_the_email_while_linking_removes_every_earlier_way_in() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, provider) = spawn_provider_server(&pool).await;
+    const EVERYTHING: [i64; 6] = [1, 1, 1, 1, 1, 1];
+    const NOTHING: [i64; 6] = [0; 6];
+
+    let google = |email: &str| json!({"sub": email, "email": email, "email_verified": true});
+    let github = |email: &str| json!({"id": 7, "emails": [{"email": email, "primary": true, "verified": true}]});
+    for (label, email, confirmed, start, person, left) in [
+        ("Google, by email", "a@gmail.com", false, "google/start", google("a@gmail.com"), NOTHING),
+        ("GitHub, by email", "b@example.com", false, "github/start", github("b@example.com"), NOTHING),
+        ("Google, from the account page", "c@example.com", false, "google/start?mode=link", google("c@example.com"), NOTHING),
+        ("a different email is not confirmed", "d@example.com", false, "google/start?mode=link", google("other@gmail.com"), EVERYTHING),
+        ("already confirmed", "e@gmail.com", true, "google/start", google("e@gmail.com"), EVERYTHING),
+    ] {
+        // Whoever registered the address set up every kind of sign-in.
+        let earlier = seeded_account(&base, &pool, email, false).await;
+        desktop_token_for(&base, &earlier, "mac").await;
+        for statement in [
+            "UPDATE users SET email_verified_at = CASE WHEN $2 THEN 1 END WHERE email = $1",
+            "INSERT INTO desktop_auth_flows (id, challenge, user_code, device_name, machine_id, platform, app_version, \
+                approved_user_id, expires_at, created_at) \
+             SELECT id, 'x', 'x', 'pc', 'pc', 'windows', '1', id, 9999999999, 1 FROM users WHERE email = $1 AND $2 IS NOT NULL",
+            "INSERT INTO oauth_identities (provider, subject, user_id, email, created_at, last_used_at) \
+             SELECT 'microsoft', id, id, email, 1, 1 FROM users WHERE email = $1 AND $2 IS NOT NULL",
+            "INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) \
+             SELECT id, id, 'reset', 9999999999 FROM users WHERE email = $1 AND $2 IS NOT NULL",
+        ] {
+            sqlx::query(statement).bind(email).bind(confirmed).execute(&pool).await.unwrap();
+        }
+        assert_eq!(earlier_ways_in(&pool, email, &earlier.session).await, EVERYTHING, "{label}: set up");
+        // They also left a link of their own open at the provider.
+        provider.signed_in_as(json!({"id": email.as_bytes()[0], "emails": [{"email": "else@example.com", "verified": true}]}));
+        let unfinished = agree_at_provider(&base, "github/start?mode=link", Some(&earlier)).await;
+
+        provider.signed_in_as(person);
+        let linking = start.contains("mode=link");
+        let accepted = provider_trip(&base, start, linking.then_some(&earlier)).await;
+        let name = start.split('/').next().unwrap();
+        let landed = if linking { format!("/#linked={name}") } else { "/#signed-in".into() };
+        assert_eq!(landing(&accepted), landed, "{label}");
+        assert_eq!(earlier_ways_in(&pool, email, &earlier.session).await, left, "{label}");
+
+        let unfinished = come_back(&base, &unfinished).await;
+        if left == EVERYTHING {
+            assert_eq!(landing(&unfinished), "/#linked=github", "{label}");
+            continue;
+        }
+        assert_eq!(landing(&unfinished), "/#oauth_error=login_required", "{label}");
+        // The person who owns the address is signed in to a confirmed account.
+        assert_eq!(
+            session_of(&Browser::from_sign_in(&base, &accepted)).await,
+            json!({
+                "authenticated": true, "email": email, "email_verified": true,
+                "is_admin": false, "has_password": false, "linked_providers": [name],
+            }),
+            "{label}"
+        );
+    }
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_password_change_in_flight_cannot_undo_the_removal() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, google) = spawn_provider_server(&pool).await;
+    let email = "owner@gmail.com";
+    let earlier = seeded_account(&base, &pool, email, false).await;
+    // A session unused for hours is refreshed as the request is let in. Pausing
+    // that refresh holds the change between its session check and the rest.
+    sqlx::raw_sql(
+        "UPDATE users SET email_verified_at = NULL; UPDATE sessions SET last_seen_at = 1; \
+         CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_advisory_xact_lock_shared(861); RETURN NULL; END $$; \
+         CREATE TRIGGER pause BEFORE UPDATE ON sessions FOR EACH STATEMENT EXECUTE FUNCTION pause();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pause = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(861)").execute(&mut *pause).await.unwrap();
+    let set_password = |browser: &Browser, password: &str| {
+        browser
+            .request(reqwest::Method::POST, "/api/v1/auth/password")
+            .json(&json!({"current_password": "", "new_password": password}))
+            .send()
+    };
+    let late = tokio::spawn(set_password(&earlier, "set after the removal"));
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !sqlx::query_scalar::<_, bool>(waiting).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the password change never reached its session check");
+
+    google.signed_in_as(json!({"sub": "g-1", "email": email, "email_verified": true}));
+    let owner = Browser::from_sign_in(&base, &provider_trip(&base, "google/start", None).await);
+    pause.rollback().await.unwrap();
+    assert_eq!(late.await.unwrap().unwrap().status(), 401);
+    let session = session_of(&owner).await;
+    assert_eq!((&session["authenticated"], &session["has_password"]), (&json!(true), &json!(false)));
+
+    // The owner can still set a first password of their own.
+    assert_eq!(set_password(&owner, "chosen by the owner").await.unwrap().status(), 200);
+    assert_eq!(session_of(&owner).await["has_password"], true);
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn google_links_by_email_only_for_gmail_and_workspace_addresses() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, google) = spawn_provider_server(&pool).await;
+    for (label, email, verified, workspace, links) in [
+        ("Gmail", "pat@gmail.com", true, None, true),
+        ("Workspace", "pat@company.example", true, Some("company.example"), true),
+        ("another address Google once checked", "pat@example.com", true, None, false),
+        ("an unchecked address in a Workspace", "pat@unchecked.example", false, Some("unchecked.example"), false),
+        ("a look-alike of Gmail", "pat@gmail.com.example.com", true, None, false),
+        ("another look-alike", "pat@notgmail.com", true, None, false),
+    ] {
+        let account = seeded_account(&base, &pool, email, false).await;
+        let mut person = json!({"sub": email, "email": email, "email_verified": verified});
+        if let Some(domain) = workspace {
+            person["hd"] = domain.into();
+        }
+        google.signed_in_as(person);
+        let trip = provider_trip(&base, "google/start", None).await;
+        if links {
+            assert_eq!(landing(&trip), "/#signed-in", "{label}");
+            assert_eq!(session_of(&Browser::from_sign_in(&base, &trip)).await["email"], email, "{label}");
+        } else {
+            assert_eq!(landing(&trip), "/#oauth_error=email_unverified", "{label}");
+            assert!(set_cookie(&trip, "swarm_session").is_none(), "{label}");
+            assert_eq!(session_of(&account).await["linked_providers"], json!([]), "{label}");
+            // The way forward the message gives.
+            let linked = provider_trip(&base, "google/start?mode=link", Some(&account)).await;
+            assert_eq!(landing(&linked), "/#linked=google", "{label}");
+        }
+        let after = session_of(&account).await;
+        assert_eq!((&after["has_password"], &after["linked_providers"]), (&json!(true), &json!(["google"])), "{label}");
+    }
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn provider_sign_in_refuses_disabled_accounts_and_spent_states() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, google) = spawn_provider_server(&pool).await;
+
+    // Linked before it was disabled, and only sharing the email. The second
+    // was never confirmed, and must not be taken over either.
+    let linked = seeded_account(&base, &pool, "linked@gmail.com", false).await;
+    let unlinked = seeded_account(&base, &pool, "unlinked@gmail.com", false).await;
+    google.signed_in_as(json!({"sub": "linked@gmail.com", "email": "linked@gmail.com", "email_verified": true}));
+    provider_trip(&base, "google/start?mode=link", Some(&linked)).await;
+    sqlx::query("UPDATE users SET disabled_at = 1, email_verified_at = CASE WHEN email LIKE 'linked%' THEN 1 END")
+        .execute(&pool).await.unwrap();
+    for (email, session, identities) in [
+        ("linked@gmail.com", &linked.session, 1),
+        ("unlinked@gmail.com", &unlinked.session, 0),
+    ] {
+        google.signed_in_as(json!({"sub": email, "email": email, "email_verified": true}));
+        let refused = provider_trip(&base, "google/start", None).await;
+        assert_eq!(landing(&refused), "/#oauth_error=disabled", "{email}");
+        assert!(set_cookie(&refused, "swarm_session").is_none(), "{email}");
+        assert_eq!(sign_in_history(&pool, email).await, [("google".to_string(), false)]);
+        assert_eq!(earlier_ways_in(&pool, email, session).await, [1, 1, 0, 0, 0, 0], "{email}");
+        let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_identities WHERE subject = $1")
+            .bind(email).fetch_one(&pool).await.unwrap();
+        assert_eq!(held, identities, "{email}");
+    }
+
+    google.signed_in_as(json!({"sub": "g-1", "email": "someone@gmail.com", "email_verified": true}));
+    let returning = agree_at_provider(&base, "google/start", None).await;
+    assert_eq!(landing(&come_back(&base, &returning).await), "/#signed-in");
+    let reused = come_back(&base, &returning).await;
+    assert_eq!(landing(&reused), "/#oauth_error=state_mismatch");
+    assert!(set_cookie(&reused, "swarm_session").is_none());
+
+    let returning = agree_at_provider(&base, "google/start", None).await;
+    sqlx::query("UPDATE oauth_states SET expires_at = $1")
+        .bind(stun_server::db::now() - 1).execute(&pool).await.unwrap();
+    let expired = come_back(&base, &returning).await;
+    assert_eq!(landing(&expired), "/#oauth_error=expired");
+    assert!(set_cookie(&expired, "swarm_session").is_none());
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn provider_sign_in_starts_are_rate_limited_per_address() {
+    let (pool, cleanup) = open_direct_db().await;
+    let (base, _provider) = spawn_provider_server(&pool).await;
+    let client = no_redirects();
+    let start = || client.get(format!("{base}/api/v1/oauth/google/start")).send();
+    for _ in 0..60 {
+        assert_eq!(start().await.unwrap().status(), 303);
+    }
+    assert_eq!(error_code(start().await.unwrap()).await, (429, "rate_limited".into()));
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_states").fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, 60, "a refused start stores nothing");
     cleanup.cleanup().await;
 }

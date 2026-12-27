@@ -49,7 +49,8 @@ account UI.
 
 ## Configuration
 
-The committed `.env.example` documents every deployment setting. Keep the real
+The committed `.env.example` documents the deployment settings, apart from
+`SWARM_SECRET_KEY` and `SWARM_ADMIN_EMAILS`, which are described below. Keep the real
 `.env` file on the host; it is ignored by both Git and the Docker build context.
 SMTP is optional. Without it, verification and password-reset links are written
 to the server log for development and operator-assisted use.
@@ -84,6 +85,58 @@ the domain those passkeys belong to. It is optional and defaults to the host of
   address. The default `http://127.0.0.1:8080` cannot support passkeys.
 
 The Helm chart sets it from `passkeyRpId`, which is `swarm-media.tv`.
+
+### Who sees the Admin page
+
+An account sees **Admin** when its email is on the administrator list **and**
+that email is confirmed, so nobody gets in by registering the address first.
+
+- `SWARM_ADMIN_EMAILS` (comma separated) is the list. It replaces the built-in
+  default, `DEFAULT_ADMIN_EMAILS` in `apps/stun-server/src/config.rs`. The Helm
+  chart does not set it, so production uses the default.
+- Opening the emailed link confirms the email. So does signing in with Google or
+  GitHub when they have verified the same address.
+- An administrator can add others under **Admin → Users**. Taking an email off the
+  list does not remove access already given; do that on the same page.
+
+### Google sign-in
+
+Provider secrets are stored encrypted with `SWARM_SECRET_KEY` (64 hexadecimal
+characters). The DigitalOcean deploy creates it. For Compose, make one with
+`openssl rand -hex 32` and add it to `.env`. Keep it: with a different key, saved
+secrets cannot be read and must be entered again.
+
+In the [Google Cloud Console](https://console.cloud.google.com/auth/overview),
+under **Google Auth Platform**:
+
+1. **Branding**: set the home page to `https://swarm-media.tv/` and the privacy
+   policy to `https://swarm-media.tv/privacy/`, and add `swarm-media.tv` to the
+   authorized domains. Google wants both links on a domain you have verified.
+2. **Data Access**: add only `openid`, `email` and `profile` (Google lists the
+   last two as `userinfo.email` and `userinfo.profile`). The service asks for
+   nothing else, and other scopes can need a Google review.
+3. **Clients → Create client → Web application**: under **Authorized redirect
+   URIs**, add the URL shown on the account site under **Admin → Sign-in providers
+   → Google**. It must match exactly; in production it is
+   `https://stun.swarm-media.tv/api/v1/oauth/google/callback`. Copy the client
+   secret now, because Google shows it only once.
+4. **Audience**: the user type is External. Choose **Publish app**.
+   [In Testing](https://support.google.com/cloud/answer/15549945?hl=en) the app
+   is limited to 100 listed test users. Google may show the domain in place of
+   the app name and logo until it has verified the branding.
+
+Then on the account site, under **Admin → Sign-in providers → Google**:
+
+5. Enter the client ID and secret, turn on **Enabled** and save. **Continue with
+   Google** now shows on **Sign in** and **Create account**.
+6. Sign in with Google once in a private window. If Google answers
+   `redirect_uri_mismatch`, compare the redirect URL; a change can take a few hours
+   to work. **Admin → Sign-ins** lists the attempt.
+
+Turning **Enabled** off hides the button and stops Google sign-in at once.
+People who have no other way to sign in can set a password with **Forgot your
+password?**. How accounts are matched is in the
+[platform architecture](../../docs/reference/platform-architecture.md#sign-in-providers).
 
 ## Data and operations
 

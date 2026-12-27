@@ -486,7 +486,14 @@ pub struct Library {
 
 impl Library {
     pub async fn open(database_path: &str) -> sqlx::Result<Self> {
-        let options = SqliteConnectOptions::from_str(&format!("sqlite://{database_path}"))?
+        // Not a `sqlite://` URL for a real file: a `%` or `?` in the path, such
+        // as in a user's folder name, would be decoded or cut off.
+        let options = if database_path == ":memory:" {
+            SqliteConnectOptions::from_str("sqlite::memory:")?
+        } else {
+            SqliteConnectOptions::new().filename(database_path)
+        };
+        let options = options
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)

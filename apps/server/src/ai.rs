@@ -15,6 +15,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 pub const MINIMUM_USAGE_REMAINING_PERCENT: f64 = 10.0;
 
@@ -98,8 +99,7 @@ impl AiProviderKind {
 // locally-installed CLI and uses the machine's existing sign-in, mirroring
 // the SWARM Automation app's "Enabled AI tools" panel. Detection shells out
 // to `<cli> --version` and the provider's own auth-status subcommand, over a
-// PATH augmented the same way a login shell would resolve it (GUI apps on
-// macOS otherwise inherit a bare PATH that misses Homebrew / npm-global).
+// PATH extended with the login shell's and the usual install folders.
 
 /// One provider CLI's detection result, serialized to the AI tab.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -119,46 +119,56 @@ pub struct AiToolInfo {
     pub docs_url: String,
 }
 
-/// PATH as a login shell would see it — GUI-launched apps on macOS inherit a
-/// minimal PATH that misses Homebrew, `~/.local/bin`, and npm-global, where
-/// these CLIs usually live. Ported from the SWARM Automation app's
-/// `tools::enhanced_path`.
-fn enhanced_path() -> String {
-    let mut values = Vec::<String>::new();
-    if let Ok(output) = std::process::Command::new("/bin/zsh")
-        .args(["-lic", "printf '%s' \"$PATH\""])
-        .output()
-    {
-        if output.status.success() {
-            values.extend(
-                String::from_utf8_lossy(&output.stdout)
-                    .split(':')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string),
-            );
+/// The `PATH` a login shell sets up. An app started from the Dock or a desktop
+/// menu can inherit a shorter one that misses Homebrew, nvm and similar.
+#[cfg(unix)]
+fn login_shell_path() -> Vec<PathBuf> {
+    let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| {
+        if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into()
+    });
+    // On a line of its own, because a startup file may print something first.
+    let Ok(output) = std::process::Command::new(shell).args(["-lic", "printf '\\n%s' \"$PATH\""]).output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    std::env::split_paths(text.rsplit('\n').next().unwrap_or_default().trim()).collect()
+}
+
+/// Windows programs all inherit the user's `PATH`.
+#[cfg(not(unix))]
+fn login_shell_path() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Folders to look for these CLIs in: `PATH`, then where their installers put
+/// them, which `PATH` misses until SWARM restarts after an install.
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = login_shell_path();
+    dirs.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
+    if let Some(home) = dirs::home_dir() {
+        dirs.extend([".local/bin", ".npm-global/bin", ".cargo/bin", ".grok/bin"].map(|dir| home.join(dir)));
+    }
+    if cfg!(windows) {
+        for (variable, dir) in [
+            ("APPDATA", "npm"),
+            ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+            ("ProgramFiles", "WinGet/Links"),
+            ("ProgramFiles", "nodejs"),
+        ] {
+            dirs.extend(std::env::var_os(variable).map(|base| PathBuf::from(base).join(dir)));
         }
+    } else {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     }
-    if let Ok(current) = std::env::var("PATH") {
-        values.extend(
-            current
-                .split(':')
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
-        );
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for suffix in [".local/bin", ".npm-global/bin", ".cargo/bin"] {
-            values.push(home.join(suffix).to_string_lossy().into_owned());
-        }
-    }
-    values.extend(
-        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-            .into_iter()
-            .map(str::to_string),
-    );
-    values.dedup();
-    values.join(":")
+    let mut seen = std::collections::HashSet::new();
+    // A folder that cannot be part of a `PATH` would spoil the whole of it.
+    dirs.retain(|dir| {
+        !dir.as_os_str().is_empty() && std::env::join_paths([dir]).is_ok() && seen.insert(dir.clone())
+    });
+    dirs
 }
 
 #[cfg(unix)]
@@ -174,19 +184,44 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
-    enhanced_path()
-        .split(':')
-        .map(|dir| Path::new(dir).join(name))
+/// The file names a CLI can have. On Windows npm installs `claude.cmd`, next to
+/// a `claude` that is a Unix script and does not run there.
+fn file_names(name: &str, windows: bool) -> Vec<String> {
+    if windows {
+        ["exe", "cmd", "bat"].map(|extension| format!("{name}.{extension}")).to_vec()
+    } else {
+        vec![name.to_string()]
+    }
+}
+
+fn find_in(dirs: &[PathBuf], names: &[String]) -> Option<PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|candidate| is_executable(candidate))
 }
 
-fn command_output(program: &Path, args: &[&str]) -> (bool, String) {
-    match std::process::Command::new(program)
-        .args(args)
-        .env("PATH", enhanced_path())
-        .output()
+fn find_executable(name: &str) -> Option<PathBuf> {
+    find_in(&search_dirs(), &file_names(name, cfg!(windows)))
+}
+
+/// A command for one of these CLIs. It gets the full `PATH`, because some of
+/// them start `node`, and opens no console window on Windows.
+fn cli_command(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    if let Ok(path) = std::env::join_paths(search_dirs()) {
+        command.env("PATH", path);
+    }
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+fn command_output(program: &Path, args: &[&str]) -> (bool, String) {
+    match cli_command(program).args(args).output() {
         Ok(output) => {
             let text = if output.stdout.is_empty() {
                 String::from_utf8_lossy(&output.stderr).trim().to_string()
@@ -279,9 +314,8 @@ fn codex_remaining_from_limits(limits: &serde_json::Value) -> Option<f64> {
 }
 
 fn codex_usage_remaining(bin: &Path) -> Option<f64> {
-    let mut child = std::process::Command::new(bin)
+    let mut child = cli_command(bin)
         .args(["app-server", "--listen", "stdio://"])
-        .env("PATH", enhanced_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -440,23 +474,45 @@ impl AiClient {
     /// failure here surfaces the CLI's own stderr rather than being masked.
     async fn complete_cli(&self, bin: &Path, system: &str, user: &str) -> Result<String, AiError> {
         let prompt = format!("{system}\n\n{user}");
-        let args: Vec<String> = match self.kind {
-            AiProviderKind::Claude => {
-                vec!["-p".into(), prompt, "--model".into(), self.model.clone()]
-            }
-            AiProviderKind::Codex => vec!["exec".into(), "--skip-git-repo-check".into(), prompt],
-            AiProviderKind::Grok => vec!["-p".into(), prompt],
-        };
         let label = self.kind.cli_label();
-        let path_env = tokio::task::spawn_blocking(enhanced_path)
+        let failed = |error: String| AiError::Http(label, error);
+        // Not as an argument: a prompt has line breaks, which Windows refuses
+        // for a `.cmd` program, and it can be longer than a command line may be.
+        let mut prompt_file = None;
+        let (args, input): (Vec<std::ffi::OsString>, &str) = match self.kind {
+            AiProviderKind::Claude => (vec!["-p".into(), "--model".into(), self.model.clone().into()], &prompt),
+            AiProviderKind::Codex => (vec!["exec".into(), "--skip-git-repo-check".into(), "-".into()], &prompt),
+            // Grok does not document reading a prompt from its input.
+            AiProviderKind::Grok if cfg!(windows) => {
+                let mut file = tempfile::NamedTempFile::new().map_err(|e| failed(e.to_string()))?;
+                file.write_all(prompt.as_bytes()).map_err(|e| failed(e.to_string()))?;
+                let path = prompt_file.insert(file.into_temp_path()).to_path_buf();
+                (vec!["--prompt-file".into(), path.into()], "")
+            }
+            AiProviderKind::Grok => (vec!["-p".into(), prompt.clone().into()], ""),
+        };
+        let bin = bin.to_path_buf();
+        let command = tokio::task::spawn_blocking(move || cli_command(&bin))
             .await
-            .map_err(|e| AiError::Http(label, e.to_string()))?;
-        let output = tokio::process::Command::new(bin)
+            .map_err(|e| failed(e.to_string()))?;
+        let mut child = tokio::process::Command::from(command)
             .args(&args)
-            .env("PATH", path_env)
-            .output()
-            .await
-            .map_err(|e| AiError::Http(label, e.to_string()))?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| failed(e.to_string()))?;
+        let stdin = child.stdin.take();
+        let send = async {
+            if let Some(mut stdin) = stdin {
+                // A program that stops early says why in its own output.
+                let _ = stdin.write_all(input.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        let ((), output) = tokio::join!(send, child.wait_with_output());
+        drop(prompt_file);
+        let output = output.map_err(|e| failed(e.to_string()))?;
         if !output.status.success() {
             return Err(AiError::Api(
                 label,
@@ -627,6 +683,49 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         format!("http://{addr}")
+    }
+
+    /// npm on Windows installs a Unix script beside the `.cmd` that runs.
+    #[test]
+    fn finds_the_file_that_runs_on_this_system() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["codex", "codex.cmd"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let runs = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(dir.path().join(file), runs).unwrap();
+            }
+        }
+        let dirs = [dir.path().join("missing"), dir.path().to_path_buf()];
+        for (windows, expected) in [(true, "codex.cmd"), (false, "codex")] {
+            assert_eq!(
+                find_in(&dirs, &file_names("codex", windows)),
+                Some(dir.path().join(expected)),
+                "windows: {windows}"
+            );
+        }
+    }
+
+    /// A stand-in CLI that prints its input, in the form npm installs: a `.cmd`
+    /// on Windows, a script elsewhere.
+    #[tokio::test]
+    async fn a_long_prompt_with_line_breaks_reaches_the_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(if cfg!(windows) { "echo.cmd" } else { "echo" });
+        std::fs::write(&bin, if cfg!(windows) { "@findstr \"^\"\r\n" } else { "#!/bin/sh\ncat\n" }).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let user = "Movies/Heat (1995).mkv \"100%\" & more\n".repeat(5_000);
+        for kind in [AiProviderKind::Claude, AiProviderKind::Codex] {
+            let client = AiClient { kind, model: "any".into(), transport: Transport::Cli { bin: bin.clone() } };
+            let reply = client.complete("system", &user).await.unwrap();
+            assert_eq!(reply.replace("\r\n", "\n"), format!("system\n\n{user}").trim(), "{kind:?}");
+        }
     }
 
     #[tokio::test]

@@ -165,6 +165,16 @@ jobs:
         run: cargo test --locked -p swarm-server --bin swarm-server-app windows_smb_location_recognizes_unc_roots
       - name: Test real FFmpeg HLS playback
         run: cargo test --locked -p swarm-media --lib ffmpeg_hls_pipeline_smoke_test
+      - name: Test scanning, subtitles and stream cleanup
+        shell: bash
+        run: |
+          cargo test --locked -p swarm-media --test library a_whole_drive_scans
+          cargo test --locked -p swarm-media --lib -- srt_is_converted a_session_folder
+      - name: Test AI tools and library cleanup
+        shell: bash
+        run: >-
+          cargo test --locked -p swarm-server --lib --
+          finds_the_file_that_runs a_long_prompt never_its_own_duplicate folder_names_are_legal
 
   # -------------------------------------------------------------- release ----
   # Nothing is published from main unless every test above passed.

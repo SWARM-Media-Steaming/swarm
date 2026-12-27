@@ -649,7 +649,7 @@ async fn extract_tail_wav(
 }
 
 async fn run_fpcalc(wav: &Path, pause: &AnalysisPause<'_>) -> Result<Option<Vec<u32>>, String> {
-    let mut command = swarm_media::probe::media_command("fpcalc");
+    let mut command = swarm_media::probe::media_command(swarm_media::probe::FPCALC);
     command
         .args(["-raw", "-length", "600"])
         .arg(wav)

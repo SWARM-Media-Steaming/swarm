@@ -25,6 +25,7 @@ pub mod fingerprint;
 pub mod peer;
 pub mod rest;
 pub mod signal;
+pub mod text;
 
 /// Wire-format version carried in `hello` and rejected on mismatch, so an old
 /// device gets a clear "please update" instead of undefined behavior.

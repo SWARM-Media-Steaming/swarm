@@ -79,7 +79,9 @@ impl RootResolver {
     /// Absolute filesystem path for a stored `relative_path`.
     pub fn resolve(&self, relative_path: &str) -> PathBuf {
         let (root, rest) = self.split(relative_path);
-        root.join(rest)
+        // Stored paths use `/`. Rebuilding from components gives Windows its
+        // own separator, so the result can be shown, stored or compared.
+        root.join(Path::new(&rest).components().collect::<PathBuf>())
     }
 
     /// Resolve a catalog path to an existing file when a network filesystem
@@ -316,6 +318,26 @@ impl SharedRootResolver {
     pub fn roots(&self) -> Vec<MediaRoot> {
         self.inner.read().unwrap().roots().to_vec()
     }
+}
+
+/// Folders the operating system keeps on a drive, met when a media root is a
+/// whole drive (`D:\`, `/mnt/disk`). They hold deleted files or cannot be
+/// read, and one unreadable folder fails the scan of the whole root.
+/// The macOS and Linux trash folders start with a dot, which walks skip anyway.
+pub fn is_system_folder(name: &str) -> bool {
+    name == "lost+found"
+        || ["$RECYCLE.BIN", "System Volume Information", "Config.Msi"]
+            .iter()
+            .any(|folder| name.eq_ignore_ascii_case(folder))
+}
+
+/// True if `a` and `b` are two spellings of one file: they differ at most in
+/// letter case or Unicode normalization, on a disk that ignores the difference
+/// (the default on macOS and Windows). Hard links under different names are
+/// not the same path.
+pub fn is_same_path(a: &Path, b: &Path) -> bool {
+    let spelling = |path: &Path| path.to_string_lossy().nfc().collect::<String>().to_lowercase();
+    spelling(a) == spelling(b) && same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// True if a recursive directory walk rooted at `container` visits every

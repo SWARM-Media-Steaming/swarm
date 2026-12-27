@@ -77,6 +77,32 @@ async fn cancelled_scan_stops_before_catalog_reconciliation() {
     assert!(fx.library.list().await.unwrap().is_empty());
 }
 
+/// A media root can be a whole drive, with the system's own folders on it. The
+/// ones Windows and Linux lock used to fail the scan of the entire drive, and
+/// deleted videos in the Windows recycle bin showed up in the library. The
+/// database folder has a `%` in its name, as a Windows user folder can.
+#[tokio::test]
+async fn a_whole_drive_scans_without_the_folders_of_the_system() {
+    let fx = fixture("whole-drive-100%25").await;
+    assert!(fx._db_path.is_file(), "the database must be where it was asked for");
+    write(&fx.root, "Movies/Heat (1995).mkv", b"media");
+    write(&fx.root, "$RECYCLE.BIN/S-1-5-21/$R0AB12C.mkv", b"deleted");
+    for locked in ["System Volume Information", "lost+found"] {
+        std::fs::create_dir_all(fx.root.join(locked)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(fx.root.join(locked), std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+    }
+
+    scan_root(&fx.library, &fx.root).await.unwrap();
+
+    let found = fx.library.list().await.unwrap();
+    let paths: Vec<_> = found.iter().map(|entry| entry.relative_path.as_str()).collect();
+    assert_eq!(paths, ["Movies/Heat (1995).mkv"]);
+}
+
 #[tokio::test]
 async fn transcription_queue_resumes_segments_and_cascades_with_media() {
     let fx = fixture("transcription-queue").await;

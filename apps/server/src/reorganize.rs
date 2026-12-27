@@ -562,10 +562,6 @@ pub async fn scan_inventory_for_asset_type(
         if canonical == unix_relative {
             continue;
         }
-        if ai_assisted {
-            ai_assisted_count += 1;
-        }
-
         let (to, kind, conflict) = if classified.kind == MediaKind::Movie {
             resolve_movie_destination(
                 root,
@@ -579,6 +575,9 @@ pub async fn scan_inventory_for_asset_type(
             resolve_destination(root, &unix_relative, &canonical, "video", &mut planned_targets)
                 .await
         };
+        if ai_assisted && to != unix_relative {
+            ai_assisted_count += 1;
+        }
         let video_has_conflict = conflict.is_some();
         items.push(ReorgItem {
             from: unix_relative.clone(),
@@ -757,6 +756,7 @@ pub async fn scan_inventory_for_asset_type(
     // one movie as several numbered alternate destinations.
     let mut seen_sources = HashSet::new();
     items.retain(|item| seen_sources.insert(item.from.clone()));
+    drop_items_in_place(&mut items);
 
     let conflict_count = items.iter().filter(|i| i.conflict.is_some()).count() as u32;
     let orphan_count = items.iter().filter(|i| i.kind == "orphan").count() as u32;
@@ -859,9 +859,10 @@ fn nfo_declared_show_alias_moves(
         if parts.len() != 2 || !parts[1].eq_ignore_ascii_case("tvshow.nfo") {
             continue;
         }
-        let Ok(document) = std::fs::read_to_string(root.join(relative)) else {
+        let Ok(document) = std::fs::read(root.join(relative)) else {
             continue;
         };
+        let document = swarm_core::text::decode(&document);
         let Some(title) = xml_element_text(&document, "title") else {
             continue;
         };
@@ -877,7 +878,8 @@ fn nfo_declared_show_alias_moves(
             })
             .collect();
         if matching.len() == 1 && !matching[0].eq_ignore_ascii_case(&title) {
-            declarations.push((parts[0].clone(), matching[0].clone(), title));
+            let folder = folder_name(sanitize(&title), cfg!(windows));
+            declarations.push((parts[0].clone(), matching[0].clone(), folder));
         }
     }
 
@@ -1736,7 +1738,8 @@ fn canonical_track_path(c: &Classified, ext: &str) -> Option<String> {
         (_, Some(track)) => format!("{track:02} - {title}.{ext}"),
         (_, None) => format!("{title}.{ext}"),
     };
-    Some(format!("{}/{}/{file_name}", sanitize(artist), sanitize(album)))
+    let folder = |title: &str| folder_name(sanitize(title), cfg!(windows));
+    Some(format!("{}/{}/{file_name}", folder(artist), folder(album)))
 }
 
 /// Resolves what a proposed `source -> target` move should actually become
@@ -1757,6 +1760,9 @@ async fn resolve_destination(
 ) -> (String, &'static str, Option<String>) {
     let dest_path = root.join(target);
     if dest_path.exists() {
+        if swarm_media::roots::is_same_path(&root.join(source), &dest_path) {
+            return already_in_place(source, default_kind, planned_targets);
+        }
         if files_are_identical(root.join(source), dest_path).await {
             return duplicate_destination(source, planned_targets);
         }
@@ -1782,6 +1788,9 @@ async fn resolve_movie_destination(
 ) -> (String, &'static str, Option<String>) {
     let destination = root.join(target);
     if destination.exists() {
+        if swarm_media::roots::is_same_path(&root.join(source), &destination) {
+            return already_in_place(source, default_kind, planned_targets);
+        }
         if files_are_identical(root.join(source), destination).await {
             return duplicate_destination(source, planned_targets);
         }
@@ -1921,6 +1930,22 @@ fn alternate_destination(
     )
 }
 
+/// The target is the source itself, spelled differently (`heat` and `Heat` on a
+/// disk that ignores case). Renaming the file cannot fix the spelling of its
+/// folder, so it stays where it is; `drop_items_in_place` takes the item out.
+fn already_in_place(
+    source: &str,
+    kind: &'static str,
+    planned_targets: &mut HashSet<String>,
+) -> (String, &'static str, Option<String>) {
+    planned_targets.insert(source.to_string());
+    (source.to_string(), kind, None)
+}
+
+fn drop_items_in_place(items: &mut Vec<ReorgItem>) {
+    items.retain(|item| item.destination_root_label.is_some() || item.from != item.to);
+}
+
 /// Redirects a confirmed duplicate's source into `_duplicates/<original
 /// relative path>` (issue #299), preserving its original scene-release name
 /// so it stays traceable back to `_cleanup_leftovers/`-style source
@@ -1981,9 +2006,31 @@ fn is_confident(c: &Classified) -> bool {
 fn sanitize(name: &str) -> String {
     name.chars()
         .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        // A tag can hold a line break, which Windows does not allow in a name.
+        .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// A sanitized title as the name of a folder. Windows removes dots and spaces
+/// from the end of one, so `R.E.M.` would never match its own planned path, and
+/// it reserves a few device names. Other systems keep the title as it is.
+fn folder_name(title: String, windows: bool) -> String {
+    if !windows {
+        return title;
+    }
+    let title = title.trim_end_matches(['.', ' ']);
+    let (base, rest) = title.split_at(title.find('.').unwrap_or(title.len()));
+    let device = base.trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        device.strip_prefix(prefix).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    if matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
+        format!("{base}_{rest}")
+    } else {
+        title.to_string()
+    }
 }
 
 fn canonical_video_path(c: &Classified, ext: &str) -> String {
@@ -1994,10 +2041,12 @@ fn canonical_video_path(c: &Classified, ext: &str) -> String {
                 Some(year) => format!("{title} ({year})"),
                 None => title,
             };
+            let name = folder_name(name, cfg!(windows));
             format!("{name}/{name}.{ext}")
         }
         MediaKind::Episode => {
             let show = sanitize(c.show_title.as_deref().unwrap_or("Unknown Show"));
+            let show = folder_name(show, cfg!(windows));
             if let (Some(kind), Some(title)) = (c.extra_kind, c.extra_title.as_deref()) {
                 let category = extra_directory(kind);
                 let title = sanitize(title);
@@ -2157,8 +2206,10 @@ fn find_sidecar_moves(root: &Path, video_relative: &str, video_target: &str) -> 
     moves
 }
 
-/// Recursively collects every file under `dir` (relative to `root`), never
-/// descending into a dot-prefixed directory or, at the root's own top
+/// Recursively collects every file under `dir` (relative to `root`), leaving
+/// out hidden files (a Mac puts a `._Movie.mkv` beside `Movie.mkv` on some
+/// drives) and never descending into a folder of the operating system (see
+/// `is_system_folder`), a dot-prefixed directory or, at the root's own top
 /// level, a reserved containment folder (`_orphaned`, `_duplicates`,
 /// `_cleanup`, `_cleanup_leftovers`, or any other `_`-prefixed holding
 /// folder — see `is_reserved_top_level` — issue #319: a rescan must never
@@ -2169,13 +2220,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
         if file_type.is_dir() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            if dir == root && name.starts_with('_') {
+            if swarm_media::roots::is_system_folder(&name) || (dir == root && name.starts_with('_')) {
                 continue;
             }
             walk(root, &path, out)?;
@@ -2189,7 +2240,9 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
 }
 
 fn to_unix(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let path = path.to_string_lossy();
+    // Elsewhere a backslash is an ordinary character in a file name.
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2417,7 +2470,9 @@ fn remove_empty_directory_trees(root: &Path, directory: &Path) -> bool {
             continue;
         };
         if file_type.is_dir() {
-            if !remove_empty_directory_trees(root, &entry.path()) {
+            if swarm_media::roots::is_system_folder(&entry.file_name().to_string_lossy())
+                || !remove_empty_directory_trees(root, &entry.path())
+            {
                 empty = false;
             }
         } else {
@@ -2603,6 +2658,7 @@ pub async fn plan_assist_renames(
             });
         }
     }
+    drop_items_in_place(&mut items);
     ReorgPlan {
         root_label: root_label.to_string(),
         ai_assisted_count: items.iter().filter(|item| item.kind == "video").count() as u32,
@@ -2617,6 +2673,47 @@ pub async fn plan_assist_renames(
 mod tests {
     use super::*;
     use std::fs;
+
+    /// macOS and Windows ignore case in names, so the tidy path of a file that
+    /// only differs in capitals already "exists": it is the file itself. It used
+    /// to be taken for a duplicate and moved into `_duplicates`.
+    #[tokio::test]
+    async fn a_file_is_never_its_own_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "heat (1995)/Heat (1995).mkv", "only copy");
+        write(dir.path(), "heat (1995)/Heat (1995).en.srt", "only subtitles");
+        // Neither the recycle bin nor a Mac's hidden companion file is media.
+        write(dir.path(), "$RECYCLE.BIN/S-1-5-21/$R0AB12C.mkv", "deleted");
+        write(dir.path(), "heat (1995)/._Heat (1995).mkv", "metadata");
+        let ignores_case = dir.path().join("HEAT (1995)").exists();
+
+        let plan = scan_root_for_asset_type("movies", dir.path(), MediaRootAssetType::Movies, None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(plan.duplicate_count, 0, "{:?}", plan.items);
+        assert_eq!(plan.items.is_empty(), ignores_case, "{:?}", plan.items);
+    }
+
+    /// A folder is only found again under the name Windows really gave it.
+    #[test]
+    fn folder_names_are_legal_on_windows() {
+        let cases = [
+            ("R.E.M.", "R.E.M"),
+            ("Wait...", "Wait"),
+            ("Mr. Robot", "Mr. Robot"),
+            ("Con", "Con_"),
+            ("nul.1", "nul_.1"),
+            ("COM7", "COM7_"),
+            ("Company", "Company"),
+            ("Heat (1995)", "Heat (1995)"),
+        ];
+        for (title, windows) in cases {
+            assert_eq!(folder_name(title.into(), true), windows, "{title}");
+            assert_eq!(folder_name(title.into(), false), title);
+        }
+        assert_eq!(sanitize("Side A\r\nSide B: Live?"), "Side A  Side B Live");
+    }
 
     fn write(root: &Path, relative: &str, contents: &str) {
         let path = root.join(relative);

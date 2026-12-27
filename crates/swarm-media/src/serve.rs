@@ -1529,13 +1529,14 @@ impl MediaService {
             return status(404);
         }
         let bytes = match track.format.as_str() {
-            "vtt" => tokio::fs::read(&track.file_path).await.ok(),
-            "srt" => tokio::fs::read_to_string(&track.file_path)
-                .await
-                .ok()
-                .map(|text| crate::subtitles::srt_to_webvtt(&text).into_bytes()),
+            "vtt" | "srt" => tokio::fs::read(&track.file_path).await.ok(),
             _ => None,
-        };
+        }
+        .map(|bytes| swarm_core::text::decode(&bytes))
+        .map(|text| match track.format.as_str() {
+            "srt" => crate::subtitles::srt_to_webvtt(&text).into_bytes(),
+            _ => text.into_bytes(),
+        });
         match bytes {
             Some(bytes) => Resolved {
                 header: PeerResponseHeader {

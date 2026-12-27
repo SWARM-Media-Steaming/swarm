@@ -393,9 +393,10 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 
 pub(crate) fn read_media_roots_for_manifest(data_dir: &Path) -> Vec<BackupMediaRoot> {
     let settings_path = data_dir.join("settings.json");
-    let Ok(text) = std::fs::read_to_string(&settings_path) else {
+    let Ok(bytes) = std::fs::read(&settings_path) else {
         return Vec::new();
     };
+    let text = swarm_core::text::decode(&bytes);
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
@@ -1057,7 +1058,7 @@ pub(crate) async fn prepare_replacement(
     }
     if !options.root_map.is_empty() || !options.label_map.is_empty() {
         let path = ready.join("settings.json");
-        let mut settings: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)
+        let mut settings: serde_json::Value = serde_json::from_str(&swarm_core::text::decode(&std::fs::read(&path)?))
             .map_err(|e| BackupError::Archive(format!("invalid settings: {e}")))?;
         let entries = settings["media_roots"]
             .as_array_mut()

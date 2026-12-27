@@ -386,11 +386,14 @@ pub fn match_subtitle_to_video<'a>(
 }
 
 /// Convert SubRip (`.srt`) text to WebVTT. Idempotent on input that is
-/// already WebVTT. Mirrors the converter the OpenSubtitles download path
-/// uses, so a side-loaded `.srt` reaches a client identically to a
-/// downloaded one.
+/// already WebVTT. Both a side-loaded `.srt` and an OpenSubtitles download go
+/// through here, so they reach a client identically. Accepts Windows (CRLF),
+/// Unix (LF) and old Mac (CR) line endings.
 pub fn srt_to_webvtt(input: &str) -> String {
-    let normalized = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let normalized = input
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     if normalized.trim_start().starts_with("WEBVTT") {
         return normalized;
     }
@@ -552,11 +555,30 @@ mod tests {
     }
 
     #[test]
-    fn srt_is_converted_to_webvtt() {
-        let out = srt_to_webvtt("1\r\n00:00:01,250 --> 00:00:03,000\r\nHello\r\n");
-        assert!(out.starts_with("WEBVTT\n\n"));
-        assert!(out.contains("00:00:01.250 --> 00:00:03.000"));
-        assert!(out.contains("Hello"));
+    fn srt_is_converted_to_webvtt_from_any_system() {
+        let srt = "1\n00:00:01,250 --> 00:00:03,000\nCafé “olé”\n";
+        let utf16 = |unit: fn(u16) -> [u8; 2]| {
+            "\u{feff}".encode_utf16().chain(srt.encode_utf16()).flat_map(unit).collect::<Vec<u8>>()
+        };
+        let cases = [
+            ("LF", srt.as_bytes().to_vec()),
+            ("CRLF", srt.replace('\n', "\r\n").into_bytes()),
+            ("CR", srt.replace('\n', "\r").into_bytes()),
+            ("UTF-8 with a mark", format!("\u{feff}{srt}").into_bytes()),
+            ("UTF-16 LE", utf16(u16::to_le_bytes)),
+            ("UTF-16 BE", utf16(u16::to_be_bytes)),
+            (
+                "Windows-1252",
+                b"1\n00:00:01,250 --> 00:00:03,000\nCaf\xe9 \x93ol\xe9\x94\n".to_vec(),
+            ),
+        ];
+        for (name, bytes) in cases {
+            assert_eq!(
+                srt_to_webvtt(&swarm_core::text::decode(&bytes)),
+                "WEBVTT\n\n1\n00:00:01.250 --> 00:00:03.000\nCafé “olé”\n",
+                "{name}"
+            );
+        }
     }
 
     #[test]

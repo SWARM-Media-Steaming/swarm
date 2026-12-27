@@ -20,7 +20,6 @@
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::path::Path;
-use std::str::FromStr;
 use swarm_core::rest::SwarmSummary;
 
 /// An HTTP media device row read for the LAN client report.
@@ -68,13 +67,13 @@ pub struct StateDb {
 impl StateDb {
     pub async fn open(data_dir: &Path) -> sqlx::Result<Self> {
         let path = data_dir.join("server-state.sqlite");
-        let options = SqliteConnectOptions::from_str(&format!(
-            "sqlite://{}",
-            path.to_str().unwrap_or_default()
-        ))?
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .busy_timeout(std::time::Duration::from_secs(5));
+        // `filename`, not a `sqlite://` URL: a `%` or `?` in the path would be
+        // decoded or cut off.
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)

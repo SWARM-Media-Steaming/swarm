@@ -1269,9 +1269,11 @@ fn settings_path(app_data_dir: &Path) -> PathBuf {
 /// into the new shape in memory. Not written back to disk here — the next
 /// `save` call (any settings change) persists the upgraded shape naturally.
 pub fn load(app_data_dir: &Path) -> Settings {
-    let mut settings: Settings = std::fs::read_to_string(settings_path(app_data_dir))
+    // `text::decode`, because an edit in Notepad or PowerShell can add a byte
+    // order mark, and a file that does not parse loses every setting.
+    let mut settings: Settings = std::fs::read(settings_path(app_data_dir))
         .ok()
-        .and_then(|contents| serde_json::from_str(&contents).ok())
+        .and_then(|contents| serde_json::from_str(&swarm_core::text::decode(&contents)).ok())
         .unwrap_or_default();
     if settings.media_roots.is_empty() {
         if let Some(path) = settings.media_root.take() {
@@ -1436,6 +1438,11 @@ mod tests {
         let loaded = load(dir.path());
         assert_eq!(loaded.media_roots.len(), 1);
         assert_eq!(loaded.tmdb_api_key.as_deref(), Some("k"));
+        // An edit in Notepad can add a byte order mark. That must not reset
+        // everything.
+        let marked = [b"\xef\xbb\xbf".as_slice(), &std::fs::read(settings_path(dir.path())).unwrap()].concat();
+        std::fs::write(settings_path(dir.path()), marked).unwrap();
+        assert_eq!(load(dir.path()).media_roots.len(), 1);
         save(dir.path(), &loaded).unwrap();
         let saved = std::fs::read_to_string(settings_path(dir.path())).unwrap();
         assert!(!saved.contains("artwork_disk_cache_enabled"));

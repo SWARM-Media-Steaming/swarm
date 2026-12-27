@@ -2278,9 +2278,31 @@ impl TranscodeManager {
             if let Some(child) = child.as_mut() {
                 let _ = child.start_kill();
             }
-            let _ = std::fs::remove_dir_all(directory);
+            remove_session_dir(directory);
         }
     }
+}
+
+/// Delete a session's files. On Windows FFmpeg's files stay locked until it has
+/// finished exiting, a moment after the kill, and a file a player is still
+/// reading keeps its folder. Trying once would leave the video on disk until
+/// the next start, so keep trying for a while without holding up the caller.
+fn remove_session_dir(directory: PathBuf) {
+    const RETRIES: u32 = 40;
+    const RETRY_DELAY: Duration = Duration::from_millis(250);
+    let gone = |directory: &Path| std::fs::remove_dir_all(directory).is_ok() || !directory.exists();
+    if gone(&directory) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..RETRIES {
+            std::thread::sleep(RETRY_DELAY);
+            if gone(&directory) {
+                return;
+            }
+        }
+        tracing::warn!(directory = %directory.display(), "could not delete a finished stream's files");
+    });
 }
 
 /// Cancellation-safe ownership of a just-reserved HLS session. Tokio drops
@@ -2327,7 +2349,7 @@ impl Drop for TranscodeManager {
                 if let Some(child) = child.as_mut() {
                     let _ = child.start_kill();
                 }
-                let _ = std::fs::remove_dir_all(directory);
+                remove_session_dir(directory);
             }
         }
     }
@@ -3475,6 +3497,42 @@ mod tests {
         assert_ne!(hls_output_signature(&root), after_first);
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Windows keeps a file locked while FFmpeg is still exiting. A folder that
+    /// refuses the first attempt stands in for that on Unix.
+    #[test]
+    fn a_session_folder_that_is_still_in_use_is_deleted_later() {
+        let root = std::env::temp_dir().join(format!("swarm-locked-{}", session_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let segment = root.join("segment_000000.m4s");
+        std::fs::write(&segment, b"abcd").unwrap();
+        #[cfg(windows)]
+        let in_use = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // No sharing, which is how FFmpeg's own files behave.
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(&segment).unwrap()
+        };
+        #[cfg(unix)]
+        let lock = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        lock(0o500);
+
+        remove_session_dir(root.clone());
+        assert!(segment.exists(), "the file was still in use");
+
+        #[cfg(windows)]
+        drop(in_use);
+        #[cfg(unix)]
+        lock(0o700);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while root.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!root.exists());
     }
 
     #[test]

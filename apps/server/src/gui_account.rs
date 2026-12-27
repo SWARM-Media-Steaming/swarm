@@ -123,9 +123,9 @@ pub(crate) fn computer_name() -> String {
             return name.trim().to_string();
         }
     }
-    let from_command = |program: &str, args: &[&str]| {
-        std::process::Command::new(program)
-            .args(args)
+    let mac_name = || {
+        std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -133,11 +133,10 @@ pub(crate) fn computer_name() -> String {
             .filter(|s| !s.is_empty())
     };
     let name = if cfg!(target_os = "macos") {
-        from_command("scutil", &["--get", "ComputerName"])
-    } else if cfg!(windows) {
-        std::env::var("COMPUTERNAME").ok()
+        mac_name()
     } else {
-        from_command("hostname", &[])
+        // Not the `hostname` command, which some Linux systems do not install.
+        sysinfo::System::host_name().filter(|name| !name.trim().is_empty())
     };
     name.map(|n| n.chars().take(64).collect())
         .unwrap_or_else(|| "SWARM Media Server".into())

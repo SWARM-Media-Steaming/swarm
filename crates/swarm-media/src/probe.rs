@@ -9,6 +9,8 @@ use swarm_core::peer::{AudioStreamInfo, VideoStreamInfo};
 
 const FFMPEG: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 const FFPROBE: &str = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+/// Chromaprint's fingerprint tool, which is optional.
+pub const FPCALC: &str = if cfg!(windows) { "fpcalc.exe" } else { "fpcalc" };
 
 /// Start media helpers without opening a console window from the desktop app.
 pub fn media_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
@@ -16,9 +18,10 @@ pub fn media_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Co
     // A server started before FFmpeg was installed can resolve the default
     // name again without restarting the core or interrupting streams.
     let resolved;
-    let program = if program == Path::new(FFMPEG) {
-        let path = resolve_media_tool(FFMPEG, None);
-        resolved = if path == Path::new(FFMPEG) {
+    let default_name = [FFMPEG, FPCALC].into_iter().find(|name| program == Path::new(name));
+    let program = if let Some(name) = default_name {
+        let path = resolve_media_tool(name, None);
+        resolved = if path == Path::new(name) {
             path
         } else {
             std::path::absolute(&path).unwrap_or(path)

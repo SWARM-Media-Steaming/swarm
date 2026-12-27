@@ -18,21 +18,32 @@ three. "It works on my Mac" covers one of them.
 Ask what the change does on each system. These are where they differ:
 
 - **Paths.** Build them with `Path::join`, never by gluing strings with `/`.
-  Windows has drive letters, backslashes and `\\server\share`. File names that
-  SWARM creates must be legal on Windows, so pass titles through the existing
-  `sanitize` helpers. macOS and Windows usually ignore case in file names; Linux
-  does not.
+  Windows has drive letters, backslashes and `\\server\share`. Paths in the
+  database and the API use `/` everywhere.
+- **File names.** Windows forbids `\ / : * ? " < > |`, line breaks, a dot or
+  space at the end, and names such as `CON`. Pass titles through `sanitize` and
+  `folder_name` in `reorganize.rs`.
+- **Upper and lower case.** macOS and Windows usually ignore it in file names;
+  Linux does not. "The target exists" can mean the source itself, so ask
+  `is_same_path` in `swarm-media/src/roots.rs` before calling it a duplicate.
+- **Whole drives.** A media folder can be `D:\` or a mounted disk. Every walk
+  must skip `is_system_folder`: some of those folders cannot be read.
+- **Text.** Files arrive with Windows line endings, a byte order mark, UTF-16 or
+  Windows-1252. Read them with `swarm_core::text::decode`, not
+  `read_to_string`.
 - **`PATH`.** Read it with `std::env::split_paths` and write it with
   `std::env::join_paths`. The separator is `;` on Windows, and `:` is part of
   every drive letter.
 - **Starting programs.** Run FFmpeg and FFprobe through `media_command` in
   `crates/swarm-media/src/probe.rs`, which finds them on each system and opens
   no console window on Windows. For any other program, handle the `.exe` name
-  and the console window yourself. Do not rely on `sh`, `zsh`, `open` or
-  `/usr/bin` outside a branch for that system.
+  and the console window yourself, as `cli_command` in `ai.rs` does. npm installs
+  `.cmd` files, which refuse arguments with line breaks: send text through stdin
+  or a file. Do not rely on `sh`, `zsh`, `open` or `/usr/bin` outside a branch
+  for that system.
 - **Files in use.** Windows refuses to move, replace or delete an open file.
   Close it first, and retry where another process may still hold it, as
-  `server_move/journal.rs` does.
+  `server_move/journal.rs` and `remove_session_dir` in `transcode.rs` do.
 - **Folders.** Get the data folder from `app_data_dir`. Do not hardcode `/tmp`,
   `$HOME` or `~/Library`.
 - **Permissions, network shares, start at login, tray and updates** already

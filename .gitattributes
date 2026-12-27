@@ -1,0 +1,6 @@
+# Scripts run on Linux and macOS whichever system checked them out, and sqlx
+# compares migrations byte for byte with the ones a database already has.
+*.sh text eol=lf
+*.sql text eol=lf
+gradlew text eol=lf
+*.bat -text

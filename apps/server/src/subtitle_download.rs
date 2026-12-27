@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use swarm_core::peer::MediaKind;
 use swarm_media::store::{EntryRecord, Library, SubtitleRecord};
+use swarm_media::subtitles::srt_to_webvtt;
 
 const API_BASE: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = "SWARM Media Server v0.1";
@@ -127,7 +128,7 @@ pub async fn download(
         .bytes()
         .await
         .map_err(|error| format!("subtitle file download failed: {error}"))?;
-    let webvtt = to_webvtt(&String::from_utf8_lossy(&bytes));
+    let webvtt = srt_to_webvtt(&swarm_core::text::decode(&bytes));
     let subtitle_dir = data_dir.join("subtitles");
     tokio::fs::create_dir_all(&subtitle_dir)
         .await
@@ -201,34 +202,5 @@ fn language_name(code: &str) -> &str {
         "pt-pt" => "Portuguese (Portugal)",
         "ja" => "Japanese",
         _ => code,
-    }
-}
-
-fn to_webvtt(input: &str) -> String {
-    let normalized = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-    if normalized.trim_start().starts_with("WEBVTT") {
-        return normalized;
-    }
-    let mut output = String::from("WEBVTT\n\n");
-    for line in normalized.lines() {
-        if line.contains(" --> ") {
-            output.push_str(&line.replace(',', "."));
-        } else {
-            output.push_str(line);
-        }
-        output.push('\n');
-    }
-    output
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn converts_srt_timestamps_to_webvtt() {
-        let output = to_webvtt("1\r\n00:00:01,250 --> 00:00:03,000\r\nHello\r\n");
-        assert!(output.starts_with("WEBVTT\n\n"));
-        assert!(output.contains("00:00:01.250 --> 00:00:03.000"));
     }
 }

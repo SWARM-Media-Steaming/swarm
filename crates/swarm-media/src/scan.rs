@@ -1547,7 +1547,9 @@ fn walk_media_files(config: WalkConfig<'_>) -> std::io::Result<WalkOutcome> {
                 continue;
             }
             if file_type.is_dir() {
-                stack.push(path);
+                if !crate::roots::is_system_folder(&name) {
+                    stack.push(path);
+                }
                 continue;
             }
             let Ok(relative) = path.strip_prefix(root_path) else {

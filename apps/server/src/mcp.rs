@@ -330,7 +330,11 @@ impl McpServer {
         Parameters(params): Parameters<BrowseMediaFilesParams>,
     ) -> Result<Json<Vec<MediaFileInfo>>, String> {
         let entries = self.core.library.list().await.map_err(|e| e.to_string())?;
-        let path_query = params.path_prefix.as_deref().map(str::to_lowercase);
+        let path_query = params.path_prefix.as_deref().map(|query| {
+            let query = query.to_lowercase();
+            // Stored paths use `/`; someone on Windows asks with `\`.
+            if cfg!(windows) { query.replace('\\', "/") } else { query }
+        });
         let root_query = params.root_label.as_deref();
         let limit = params.limit.unwrap_or(200).clamp(1, 500);
         let results = entries

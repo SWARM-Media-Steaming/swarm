@@ -219,6 +219,23 @@ class CatalogMergerTest {
     }
 
     @Test
+    fun `every merged item gets its own key whatever the servers list`() {
+        val libraries = mapOf(
+            "two files with one key" to listOf("x" to "f1", "x" to "f2"),
+            "a key that looks like a renamed one" to listOf("x-f2" to "f1", "x" to "f0", "x" to "f2"),
+            "the next renamed one is taken too" to listOf("x-f2-2" to "f3", "x-f2" to "f1", "x" to "f0", "x" to "f2"),
+        )
+        libraries.forEach { (label, listed) ->
+            val entries = listed.map { (key, fingerprint) -> entry(key, fingerprint, fingerprint) }
+            val merged = CatalogMerger.merge(mapOf("server-a" to CatalogManifest("v1", entries)))
+
+            assertEquals(merged.size, merged.map { it.entry.entryKey }.toSet().size, label)
+            // Requests to the server still name its own key.
+            assertEquals(listed.associate { it.second to it.first }, merged.associate { it.fingerprint to it.copyOn("server-a").entryKey }, label)
+        }
+    }
+
+    @Test
     fun `empty manifests produce an empty merge`() {
         assertTrue(CatalogMerger.merge(emptyMap()).isEmpty())
     }

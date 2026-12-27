@@ -17,9 +17,10 @@
         <field id="knownThumbprint" type="string" />
         <!-- The server's thumbprint, when startup has just asked for it. -->
         <field id="currentThumbprint" type="string" />
-        <!-- The saved catalog bundle, sent before the server is asked. -->
+        <!-- The saved catalog bundle (CatalogStore.Pack), sent before the server is asked. -->
         <field id="savedResult" type="assocarray" alwaysNotify="true" />
-        <!-- A catalog bundle, { ok, unchanged } or { ok: false, errorMessage }. -->
+        <!-- A packed catalog bundle, { ok, unchanged } or { ok: false, errorMessage }.
+             MediaLibrary reads both, so the library passes through no screen. -->
         <field id="result" type="assocarray" alwaysNotify="true" />
     </interface>
 </component>

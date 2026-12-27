@@ -315,3 +315,38 @@ test('Roku Skip intro button from INTRO markers', () => {
   h4.position(31);
   assert.equal(h4.field('skipButton', 'visible'), false);
 });
+
+test('Roku works out pause suggestions once per title, and pausing asks the library nothing', () => {
+  const { e1, catalog } = lokiCatalog();
+  const films = Array.from({ length: 12 }, (_, i) => ({
+    kind: 'movie', entry_key: `m${i}`, fingerprint: `m${i}`, title: `Film ${i}`, community_rating: i % 10,
+  }));
+  const h = playing(new PlayerHarness({ entry: e1, catalog: [...catalog, ...films] }));
+  const asked = () => h.libraryCalls.filter((call) => call.name === 'librarySuggest').length;
+  const pause = (label) => {
+    const before = h.libraryCalls.length;
+    h.key('play');
+    assert.equal(h.field('pauseOverlay', 'visible'), true);
+    assert.deepEqual(h.libraryCalls.slice(before).map((call) => call.name), [], label);
+    assert.ok(h.mValue('pauseBarActions').includes('next'), label);
+    assert.ok(h.mValue('pauseOptionActions').includes('seasons'), label);
+  };
+  const resume = () => {
+    h.key('play');
+    h.state('playing');
+  };
+  pause('as soon as the episode plays');
+  resume();
+  assert.equal(asked(), 0, 'nothing is worked out before the timer');
+  while (h.fireTimer('suggestTimer'));
+  const once = asked();
+  const shelf = () => h.node('pauseRecommendations').children.length;
+  for (const label of ['first pause after', 'second pause after']) {
+    pause(label);
+    assert.equal(shelf(), 10);
+    resume();
+    while (h.fireTimer('suggestTimer'));
+  }
+  assert.equal(asked(), once);
+  assertNoPlatformWarnings(h);
+});

@@ -9,7 +9,6 @@ import "pkg:/source/CatalogStore.bs"
 ' navigation (switching drops the genre filter and any search, focus stays
 ' on the tab); genre chips toggle a same-page filter; search is
 ' submit-only through the native keyboard dialog.
-const BrowseMaxShelfItems = 20
 ' Fire TV uses 130 × 195 dp cards and a 12 dp gap at a 960 dp reference width.
 const PortraitWidth = 173
 const PortraitHeight = 260
@@ -37,7 +36,8 @@ sub init()
 
     m.tab = "movies"
     m.searchQuery = ""
-    m.entries = []
+    ' How many titles the library held when the page was last drawn.
+    m.entryCount = 0
     m.focusZone = "topbar"
     m.topIndex = 1
     m.genreIndex = 0
@@ -100,20 +100,16 @@ end sub
 
 sub fetchCatalog()
     ' Session cache: a remount (e.g. Back from a detail screen) reuses the
-    ' last bundle instead of refetching + regrouping 13k entries, which is
-    ' what made Back navigation look "stuck on loading".
+    ' library held by MediaLibrary instead of refetching + regrouping 13k
+    ' entries, which is what made Back navigation look "stuck on loading".
     familyKey = currentFamilyKey()
     known = ""
-    cache = m.appState.catalogCache
-    if cache <> invalid and cache.entries <> invalid and cache.entries.Count() > 0
-        if isCurrent(cache, familyKey)
-            print "BrowseScreen: reusing cached catalog bundle"
-            useCatalogBundle(cache)
-            if m.appState.catalogUnverified <> true then return
-            known = cache.thumbprint
-        else
-            m.appState.catalogCache = invalid
-        end if
+    held = libraryState(familyKey)
+    if held.ready
+        print "BrowseScreen: reusing cached catalog bundle"
+        useCatalog()
+        if m.appState.catalogUnverified <> true then return
+        known = held.thumbprint
     end if
     startCatalogTask(familyKey, known)
 end sub
@@ -122,10 +118,15 @@ function currentFamilyKey() as string
     return Swarm.CatalogStore.FamilyKey(Swarm.Registry.LoadSettings().family)
 end function
 
-' A bundle from another server, or filtered by other Kid Mode rules, is never
-' shown.
-function isCurrent(bundle as object, familyKey as string) as boolean
-    return bundle.server = m.appState.serverFingerprint and bundle.family = familyKey
+' A library from another server, or filtered by other Kid Mode rules, is
+' never shown.
+function libraryState(familyKey as string) as object
+    return m.appState.mediaLibrary.callFunc("libraryStatus", { server: m.appState.serverFingerprint, family: familyKey })
+end function
+
+' Has MediaLibrary read a task's answer, so it never passes through here.
+function adoptCatalog(source as string) as object
+    return m.appState.mediaLibrary.callFunc("libraryAdopt", { task: m.catalogTask, source: source, server: m.appState.serverFingerprint, family: currentFamilyKey() })
 end function
 
 ' known is the thumbprint of an unchecked copy already on screen.
@@ -163,13 +164,10 @@ end sub
 
 ' The copy kept from an earlier launch, shown while the server is asked.
 sub onSavedCatalog()
-    saved = m.catalogTask.savedResult
-    if saved = invalid or saved.entries = invalid then return
-    if not isCurrent(saved, currentFamilyKey()) then return
+    if not adoptCatalog("savedResult").adopted then return
     m.appState.catalogUnverified = true
-    m.appState.catalogCache = saved
     releaseTaskField("savedResult")
-    if isOnShow() then useCatalogBundle(saved)
+    if isOnShow() then useCatalog()
 end sub
 
 ' A screen the viewer has left only fills the session cache.
@@ -178,30 +176,29 @@ function isOnShow() as boolean
 end function
 
 sub onCatalogResult()
-    result = m.catalogTask.result
-    if result = invalid or result.ok = invalid
+    answer = adoptCatalog("result")
+    if not answer.received
         print "BrowseScreen: result observer fired with invalid result -- ignoring"
         return
     end if
-    if isCurrent(result, currentFamilyKey()) then showCatalogResult(result)
+    if answer.current then showCatalogResult(answer)
     ' Last, so that a saved copy only counts as opened once the page has both
     ' drawn it and moved on to the server's answer.
     Swarm.CatalogStore.Opened()
 end sub
 
-sub showCatalogResult(result as object)
+sub showCatalogResult(answer as object)
     releaseTaskField("result")
-    if not result.ok
-        if isOnShow() then showCatalogError(result)
+    if not answer.ok
+        if isOnShow() then showCatalogError(answer)
         return
     end if
     m.appState.catalogUnverified = false
-    if result.unchanged = true then return
-    m.appState.catalogCache = result
+    if answer.unchanged or not answer.adopted then return
     if not isOnShow() then return
     keep = invalid
-    if m.entries.Count() > 0 then keep = focusSpot()
-    useCatalogBundle(result, keep)
+    if m.entryCount > 0 then keep = focusSpot()
+    useCatalog(keep)
 end sub
 
 ' The node holds its own copy of a bundle; drop it once read.
@@ -213,9 +210,9 @@ end sub
 sub showCatalogError(result as object)
     m.appState.callFunc("notify", { message: result.errorMessage, kind: "warning" })
     ' The server answered but the download failed: keep the saved library.
-    if result.keepSaved = true and m.entries.Count() > 0 then return
-    m.appState.catalogCache = invalid
-    m.entries = []
+    if result.keepSaved and m.entryCount > 0 then return
+    m.appState.mediaLibrary.callFunc("libraryClear", {})
+    m.entryCount = 0
     m.focusZone = "topbar"
     m.loadingLabel.visible = false
     rebuildPage()
@@ -223,20 +220,9 @@ sub showCatalogError(result as object)
     m.emptyLabel.text = result.errorMessage
 end sub
 
-sub useCatalogBundle(bundle as object, keep = invalid as dynamic)
-    m.entries = bundle.entries
-    m.moviesTop = bundle.moviesTop
-    m.showGroups = bundle.showGroups
-    m.artistGroups = bundle.artistGroups
-    m.movieGenres = bundle.movieGenres
-    m.showGenres = bundle.showGenres
-    m.musicGenres = bundle.musicGenres
-    m.recentMovies = bundle.recentMovies
-    m.recentShows = bundle.recentShows
-    m.recentArtists = bundle.recentArtists
-    m.movieGenreShelves = bundle.movieGenreShelves
-    m.showGenreShelves = bundle.showGenreShelves
-    m.appState.catalogEntries = bundle.entries
+' Draws the library MediaLibrary holds.
+sub useCatalog(keep = invalid as dynamic)
+    m.entryCount = libraryState(currentFamilyKey()).count
     m.loadingLabel.visible = false
     rebuildPage(keep)
 end sub
@@ -368,7 +354,7 @@ end sub
 ' Shows the current tab or search. keep is where an updated catalog should put
 ' the viewer back.
 sub showPage(keep = invalid as dynamic)
-    if m.entries.Count() = 0
+    if m.entryCount = 0
         if keep <> invalid then m.focusZone = "topbar"
         m.emptyLabel.visible = true
         m.emptyLabel.text = "Nothing in the catalog yet."
@@ -408,35 +394,21 @@ sub finishPage(keep as dynamic)
 end sub
 
 sub buildTabPage()
-    if m.tab = "movies"
-        m.genres = m.movieGenres
-        recentItems = m.recentMovies
-        topItems = m.moviesTop
-        m.topKind = "movie"
-    else if m.tab = "shows"
-        m.genres = m.showGenres
-        recentItems = m.recentShows
-        topItems = m.showGroups
-        m.topKind = "show"
-    else
-        m.genres = m.musicGenres
-        recentItems = m.recentArtists
-        topItems = m.artistGroups
-        m.topKind = "artist"
-    end if
+    m.topKind = "artist"
+    if m.tab = "movies" then m.topKind = "movie"
+    if m.tab = "shows" then m.topKind = "show"
+    ' Once per page: progress and the watchlist only change on other screens,
+    ' and coming back from one mounts a new BrowseScreen.
+    content = m.appState.mediaLibrary.callFunc("libraryPage", { tab: m.tab })
+    m.genres = content.genres
     m.page.genres = m.genres
     m.page.topKind = m.topKind
     buildGenreRow()
-    if recentItems.Count() > 0 then buildPortraitShelf("recent", "Recently Added", recentItems, m.topKind)
-    if topItems.Count() > 0 then buildPortraitShelf("top", "Top Rated", topItems, m.topKind)
-    if m.tab <> "music"
-        ' Once per page: progress and the watchlist only change on other
-        ' screens, and coming back from one mounts a new BrowseScreen.
-        quick = Swarm.QuickAccess.CatalogRows(m.entries, m.showGroups, m.topKind)
-        addQuickShelf("continueWatching", "Continue Watching", quick.continuing, true)
-        addQuickShelf("watchlist", "Watchlist", quick.watchlist, false)
-        addGenreShelves()
-    end if
+    if content.recent.cards.Count() > 0 then buildPortraitShelf("recent", "Recently Added", content.recent, m.topKind)
+    if content.top.cards.Count() > 0 then buildPortraitShelf("top", "Top Rated", content.top, m.topKind)
+    addQuickShelf("continueWatching", "Continue Watching", content.continuing, true)
+    addQuickShelf("watchlist", "Watchlist", content.watchlist, false)
+    addGenreShelves(content.shelves)
 end sub
 
 sub buildGenreRow()
@@ -459,21 +431,21 @@ sub buildGenreRow()
     end for
 end sub
 
-sub buildPortraitShelf(shelfId as string, title as string, items as object, kind as string)
+' content is a MediaLibrary shelf: its first cards, and whether there are more.
+sub buildPortraitShelf(shelfId as string, title as string, content as object, kind as string)
     row = makeShelfNodes(shelfId, title)
     tiles = []
     actions = []
-    visibleItems = items.Count()
-    if visibleItems > BrowseMaxShelfItems then visibleItems = BrowseMaxShelfItems
+    visibleItems = content.cards.Count()
     for i = 0 to visibleItems - 1
-        item = items[i]
+        item = content.cards[i]
         card = Swarm.CatalogCards.CreateTile(item, kind, m.appState, PortraitWidth, PortraitHeight)
         card.tile.translation = [i * PortraitStride, 0]
         row.appendChild(card.tile)
         tiles.Push(card.tile)
         actions.Push({ kind: kind, item: item, artUrl: card.artUrl })
     end for
-    if items.Count() > visibleItems
+    if content.more
         tile = CreateObject("roSGNode", "PosterTile")
         tile.tileWidth = PortraitWidth
         tile.tileHeight = PortraitHeight
@@ -508,10 +480,7 @@ sub addQuickShelf(shelfId as string, title as string, items as object, isContinu
     m.extraOrder.Push(shelfId)
     tiles = []
     actions = []
-    limit = 20
-    if isContinue then limit = 6
     for each candidate in items
-        if tiles.Count() >= limit then exit for
         card = CreateObject("roSGNode", "PosterTile")
         card.tileWidth = PortraitWidth
         card.tileHeight = PortraitHeight
@@ -531,7 +500,7 @@ sub addQuickShelf(shelfId as string, title as string, items as object, isContinu
                     detail = "S" + representative.season.ToStr() + " E" + representative.episode.ToStr()
                 end if
             else
-                count = Swarm.CatalogGrouping.PreviewSeasons(candidate.item.episodes).Count()
+                count = candidate.item.seasons
                 detail = count.ToStr() + " seasons"
                 if count = 1 then detail = "1 season"
             end if
@@ -550,14 +519,11 @@ sub addQuickShelf(shelfId as string, title as string, items as object, isContinu
 end sub
 
 ' CatalogTask already worked these out (bundle.*GenreShelves).
-sub addGenreShelves()
-    shelves = m.movieGenreShelves
-    if m.tab = "shows" then shelves = m.showGenreShelves
+sub addGenreShelves(shelves as object)
     for i = 0 to shelves.Count() - 1
         genre = shelves[i].genre
         shelfId = "genreShelf" + i.ToStr()
-        items = Swarm.CatalogStore.ShelfItems(shelves[i].items, m.entries, m.topKind)
-        buildPortraitShelf(shelfId, genre, items, m.topKind)
+        buildPortraitShelf(shelfId, genre, shelves[i], m.topKind)
         m.extraOrder.Push(shelfId)
         lastAction = m.shelves[shelfId].actions.Peek()
         if lastAction.grid <> invalid
@@ -569,7 +535,7 @@ end sub
 
 ' ---- search (submit-only, spans all kinds, grouped like the tab page) ----
 
-' Matching is a view filter and runs here. Grouping the matches runs on
+' MediaLibrary matches the titles. Grouping the matches runs on
 ' SearchTask, so results arrive after the page is already on screen.
 sub startSearch(keep = invalid as dynamic)
     page = newPage()
@@ -587,21 +553,11 @@ sub startSearch(keep = invalid as dynamic)
     end if
     m.focusZone = "topbar"
 
-    query = LCase(m.searchQuery)
-    matches = { movie: [], episode: [], track: [] }
-    for each entry in m.entries
-        if matches.DoesExist(entry.kind) and Swarm.CatalogCards.SearchMatches(entry, query)
-            if entry.kind <> "movie" or entry.extra_type = invalid or entry.extra_type = ""
-                matches[entry.kind].Push(entry)
-            end if
-        end if
-    end for
-
     m.emptyLabel.visible = true
     m.emptyLabel.text = "Searching…"
     m.searchTask = CreateObject("roSGNode", "SearchTask")
     m.searchTask.seq = m.searchSeq
-    m.searchTask.matches = matches
+    m.appState.mediaLibrary.callFunc("librarySearch", { query: LCase(m.searchQuery), task: m.searchTask })
     m.searchTask.observeField("result", "onSearchResult")
     m.searchTask.control = "RUN"
     applyFocus()
@@ -624,8 +580,8 @@ sub onSearchResult()
     if not isOnShow() then return
 
     for each found in result.shelves
-        items = Swarm.CatalogStore.ShelfItems(found.items, m.entries, found.kind)
-        buildPortraitShelf(found.id, found.title, items, found.kind)
+        content = m.appState.mediaLibrary.callFunc("libraryCards", { items: found.items, kind: found.kind, query: LCase(m.searchQuery), genre: found.genre })
+        buildPortraitShelf(found.id, found.title, content, found.kind)
         m.extraOrder.Push(found.id)
         action = m.shelves[found.id].actions.Peek()
         if action.grid <> invalid
@@ -928,7 +884,7 @@ sub requestShelfPreview()
     if m.itemIndex >= 0 and m.itemIndex < actions.Count()
         action = actions[m.itemIndex]
         if not action.DoesExist("previewEntry")
-            action.previewEntry = Swarm.CatalogCards.PreviewEntry(action.item, action.kind)
+            action.previewEntry = Swarm.CatalogCards.CardPreview(m.appState, action.item, action.kind)
         end if
         entry = action.previewEntry
         if entry <> invalid

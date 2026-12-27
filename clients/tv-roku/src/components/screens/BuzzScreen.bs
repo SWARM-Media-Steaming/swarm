@@ -241,11 +241,10 @@ sub playRecommendation()
         return
     end if
     sendBuzz("play", m.sessionId, invalid, m.mediaId)
-    for each e in m.appState.catalogEntries
-        if e.entry_key = m.mediaId
-            m.appState.callFunc("pushScreen", { screen: "player", data: { entry: e, resumePositionSecs: 0 } })
-            return
-        end if
-    end for
+    found = m.appState.mediaLibrary.callFunc("libraryEntry", { key: m.mediaId })
+    if found <> invalid
+        m.appState.callFunc("pushScreen", { screen: "player", data: { entry: found, resumePositionSecs: 0 } })
+        return
+    end if
     m.appState.callFunc("notify", { message: "That title is no longer in the catalog.", kind: "warning" })
 end sub

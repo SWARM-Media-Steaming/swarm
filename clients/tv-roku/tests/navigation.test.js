@@ -73,12 +73,13 @@ test("forgetting the server clears it and leaves only the first screen", () => {
     m.top.serverName = "SWARM Demo"
     m.top.authToken = "token"
     m.top.httpCaPem = "pem"
-    m.top.catalogCache = { entries: [1] }
-    m.top.catalogEntries = [1]
+    m.top.mediaLibrary = { holds: true, callFunc: sub(name, params)
+        if name = "libraryClear" then m.holds = false
+    end sub }
     forgetServer()
     result.saved = m.saved.Keys()
     result.memory = [m.top.serverBaseUrl, m.top.serverFingerprint, m.top.serverName, m.top.authToken, m.top.httpCaPem]
-    result.cache = [m.top.catalogCache, m.top.catalogEntries.Count()]
+    result.holdslibrary = m.top.mediaLibrary.holds
     result.stopsmedia = m.top.stopMediaRequested
     result.screen = m.top.currentScreen
     result.message = m.top.notification.message
@@ -87,7 +88,7 @@ test("forgetting the server clears it and leaves only the first screen", () => {
     assert.deepStrictEqual(result, {
         saved: [],
         memory: ["", "", "", "", ""],
-        cache: [null, 0],
+        holdslibrary: false,
         stopsmedia: true,
         screen: "dashboard",
         message: "Forgot this server.",

@@ -593,6 +593,10 @@ holds the focused item where it is when the contents change.
 - With Kid Mode on, a page or stream whose title leaves the library closes: a
   corrected rating may be why it left. A new `UiState` that holds a title must
   do so too, in `replaceEmbeddedCatalog` and `stopWhatKidModeHides`.
+- Minimized music and a stream being replaced hold the library too, and lead back
+  to it from any screen, Settings included. Anything new that holds one belongs in
+  `LibraryHolders`. Kid Mode rules change only through `applyKidModeRules`, which
+  filters every copy in the same step.
 - An arrow pressed before a picked tab or category is up waits for that page.
   Moving through the page about to be replaced loses the press.
 - Coming back to the library, that last page can be out of date (the title just

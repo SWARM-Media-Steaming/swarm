@@ -14,6 +14,7 @@ pub mod ws;
 
 use crate::config::PasskeyConfig;
 use crate::passkeys::Passkeys;
+use crate::routes::oauth::ProviderAccess;
 use crate::state::SharedState;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
@@ -117,6 +118,18 @@ pub fn build_router_with_passkeys(
     telemetry: sqlx::PgPool,
     passkeys: Option<&PasskeyConfig>,
 ) -> Router {
+    build_router_with_providers(state, static_dir, telemetry, passkeys, ProviderAccess::default())
+}
+
+/// The full router with the sign-in providers replaced. Only tests use this,
+/// to stand in a fake provider.
+pub fn build_router_with_providers(
+    state: SharedState,
+    static_dir: Option<&str>,
+    telemetry: sqlx::PgPool,
+    passkeys: Option<&PasskeyConfig>,
+    providers: ProviderAccess,
+) -> Router {
     let platform = platform::router(state.clone(), telemetry);
     let api = Router::new()
         .route("/auth/register", post(auth::register))
@@ -194,7 +207,8 @@ pub fn build_router_with_passkeys(
         .route("/demo", get(demo::availability))
         .route("/demo/join", post(demo::join))
         .route("/ws", get(ws::upgrade))
-        .layer(axum::Extension(Passkeys::new(passkeys)));
+        .layer(axum::Extension(Passkeys::new(passkeys)))
+        .layer(axum::Extension(providers));
 
     let mut router = Router::new()
         .nest("/api/v1", api)

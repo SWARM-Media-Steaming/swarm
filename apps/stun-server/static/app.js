@@ -92,6 +92,9 @@ function plural(n, word) {
 
 const PROVIDER_NAMES = { google: "Google", microsoft: "Microsoft", github: "GitHub", password: "Password", passkey: "Passkey", desktop: "Desktop app" };
 const PROVIDER_MARKS = { google: "G", microsoft: "⊞", github: "◆" };
+// Google's logo may only appear unaltered on its own button (.button.google).
+// https://developers.google.com/identity/branding-guidelines
+const GOOGLE_LOGO = `<img src="/google-g.png" width="20" height="20" alt="" />`;
 const KEY_MARK = `<svg class="key-mark" viewBox="0 0 24 24" width="16" height="16"><circle cx="8" cy="12" r="4.5" /><path d="M12.5 12H21v3.5M17 12v3" /></svg>`;
 
 // Every way an account can sign in, for the admin lists.
@@ -247,8 +250,8 @@ function renderSso() {
   const box = $("#sso-buttons");
   const ret = pendingDesktopFlow() ? `?return=${encodeURIComponent(`desktop=${pendingDesktopFlow()}`)}` : "";
   box.innerHTML = providers.map((p) => `
-    <a class="button secondary" href="/api/v1/oauth/${p}/start${ret}">
-      <span class="sso-mark" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
+    <a class="button ${p === "google" ? "google" : "secondary"}" href="/api/v1/oauth/${p}/start${ret}">
+      <span class="sso-mark" aria-hidden="true">${p === "google" ? GOOGLE_LOGO : PROVIDER_MARKS[p]}</span>
       Continue with ${PROVIDER_NAMES[p]}</a>`).join("");
   const passkey = authMode === "login" && passkeysSupported();
   $("#passkey-login").hidden = !passkey;
@@ -708,6 +711,9 @@ async function renderAccount() {
     <div><span>Role</span><b>${session.is_admin ? "Administrator" : "Member"}</b></div>`;
   const linked = session.linked_providers || [];
   const available = providers.filter((p) => !linked.includes(p));
+  // A provider that confirms the email of an unconfirmed account replaces its
+  // other sign-in methods. Microsoft never confirms one.
+  const replaces = (p) => !session.email_verified && p !== "microsoft";
   $("#account-providers").innerHTML = [
     `<div class="item"><span class="item-icon" aria-hidden="true">✱</span><div><div class="item-title">Password</div>
       <div class="item-meta">${session.has_password ? "Set" : "Not set. Add one below to sign in with email."}</div></div><span></span></div>`,
@@ -715,7 +721,7 @@ async function renderAccount() {
       <div><div class="item-title">${PROVIDER_NAMES[p]} <span class="pill green">Linked</span></div></div>
       <button type="button" class="button small ghost" data-unlink="${p}">Unlink</button></div>`),
     ...available.map((p) => `<div class="item"><span class="item-icon" aria-hidden="true">${PROVIDER_MARKS[p]}</span>
-      <div><div class="item-title">${PROVIDER_NAMES[p]}</div><div class="item-meta">Not linked</div></div>
+      <div><div class="item-title">${PROVIDER_NAMES[p]}</div><div class="item-meta">${replaces(p) ? "Not linked. Confirm your email first to keep your password and other sign-ins." : "Not linked"}</div></div>
       <a class="button small secondary" href="/api/v1/oauth/${p}/start?mode=link">Link</a></div>`),
   ].join("");
   $("#password-title").textContent = session.has_password ? "Change password" : "Set a password";
@@ -1198,7 +1204,7 @@ async function adminProviders() {
   $("#admin-body").innerHTML = `<div class="loading">Loading…</div>`;
   const settings = await api("/api/v1/admin/sso");
   const help = {
-    google: "Google Cloud Console → APIs &amp; Services → Credentials → OAuth client (Web application).",
+    google: "Google Cloud Console → Google Auth Platform → Clients → Create client → Web application. Copy the secret then, as Google shows it only once. Under Audience, choose Publish app so everyone can sign in.",
     microsoft: "Microsoft Entra admin center → App registrations → New registration (Web platform). Use tenant <code>common</code> for any Microsoft account.",
     github: "GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.",
   };

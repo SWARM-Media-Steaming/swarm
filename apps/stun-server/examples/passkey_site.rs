@@ -3,8 +3,10 @@
 //!
 //! It serves the real router and static pages against a scratch database
 //! (`SWARM_TEST_DATABASE_URL`, like the Rust tests), with one confirmed
-//! account and one still waiting for its emailed link. It prints
-//! `{"base", "email", "password", "unconfirmed_email", "verify_token"}` on one
+//! administrator and one account still waiting for its emailed link. Google is
+//! a fake one on 127.0.0.1, so another site to the browser, and is off until a
+//! test sets it up on the admin page. It prints `{"base", "email", "password",
+//! "unconfirmed_email", "verify_token", "client_id", "client_secret"}` on one
 //! line, then runs until its standard input closes and drops the database.
 
 use std::net::SocketAddr;
@@ -13,8 +15,12 @@ use std::time::Duration;
 use stun_server::config::{Config, PasskeyConfig};
 use stun_server::email::Mailer;
 use stun_server::hub::Hub;
+use stun_server::routes::oauth::ProviderAccess;
 use stun_server::security::{generate_token, hash_password, new_id, token_hash, AllocationLimiter, BruteForceBlocker};
 use stun_server::state::AppState;
+
+#[path = "../tests/support/fake_provider.rs"]
+mod fake_provider;
 
 const EMAIL: &str = "owner@example.com";
 const UNCONFIRMED_EMAIL: &str = "newcomer@example.com";
@@ -34,7 +40,8 @@ async fn main() {
         (&newcomer, UNCONFIRMED_EMAIL, None),
     ] {
         sqlx::query(
-            "INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO users (id, email, password_hash, email_verified_at, created_at, is_admin) \
+             VALUES ($1, $2, $3, $4, $5, $4 IS NOT NULL)",
         )
         .bind(id)
         .bind(email)
@@ -75,7 +82,7 @@ async fn main() {
             demo: Default::default(),
             smtp: None,
             admin_emails: Vec::new(),
-            secret_key: None,
+            secret_key: Some([9u8; 32]),
         },
         blocker: BruteForceBlocker::new(),
         activation_allocations: AllocationLimiter::new(20, hour),
@@ -87,11 +94,16 @@ async fn main() {
     });
     let passkeys = PasskeyConfig::resolve(&base, None).expect("localhost supports passkeys");
     let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
-    let router = stun_server::routes::build_router_with_passkeys(
+    let google = fake_provider::FakeProvider::start().await;
+    google.signed_in_as(serde_json::json!({
+        "sub": "google-owner", "email": "owner.private@gmail.com", "email_verified": true,
+    }));
+    let router = stun_server::routes::build_router_with_providers(
         state,
         Some(static_dir),
         db.clone(),
         Some(&passkeys),
+        ProviderAccess::fake(&google.origin),
     );
     tokio::spawn(async move {
         axum::serve(
@@ -109,6 +121,8 @@ async fn main() {
             "password": PASSWORD,
             "unconfirmed_email": UNCONFIRMED_EMAIL,
             "verify_token": verify_token,
+            "client_id": fake_provider::CLIENT_ID,
+            "client_secret": fake_provider::CLIENT_SECRET,
         })
     );
 

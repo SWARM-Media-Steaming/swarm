@@ -87,6 +87,37 @@ provider. Desktop sign-in uses the system browser, so it gets them too.
 
 Browser tests live in `apps/stun-server/tests/browser`.
 
+## Sign-in providers
+
+Google, Microsoft and GitHub sign-in is set up by an administrator on the account
+site. [Setup steps](../../deploy/stun-server/README.md#google-sign-in).
+
+| Route | Authentication and purpose |
+| --- | --- |
+| `GET /api/v1/oauth/{provider}/start` | No authentication, limited to 60 a minute per address. Sends the browser to the provider. `mode=link` needs a session. |
+| `GET /api/v1/oauth/{provider}/callback` | The state from `start`, once, within ten minutes, from the same browser. |
+| `DELETE /api/v1/me/providers/{provider}` | Session and CSRF. Unlink a provider. |
+| `GET /api/v1/admin/sso`, `PUT /api/v1/admin/sso/{provider}` | Administrator. Read and change the settings. The secret is never returned. |
+
+- **Known identity.** A linked identity signs in by the provider's account id,
+  whatever its email is now.
+- **Matching by email.** A new identity joins the account with its email only
+  when the provider speaks for that address today: any address GitHub has
+  verified, and for Google `@gmail.com` or a verified Workspace address (`hd` is
+  set). Microsoft never does. Everyone else signs in their usual way and links the
+  provider from the account page. An email with no account creates one.
+- **Unconfirmed accounts.** Someone else may have registered the address. When a
+  provider being linked, by email or from the account page, confirms the email of
+  an account that never confirmed it, the password, browser and desktop sessions,
+  other providers and email tokens are removed first, in the same transaction.
+  Devices and swarms stay. Code that opens a session or adds a sign-in method must
+  take `lock_sign_in_methods` or otherwise prove the account is unchanged, so it
+  cannot slip in behind the removal.
+- **Linking** finishes only while the session that started it is signed in.
+- **Fixed addresses.** Provider addresses are constants. Only
+  `build_router_with_providers`, used by tests, can replace them, and only with a
+  port on `127.0.0.1`. Do not add a setting for it.
+
 ## Public demo swarm
 
 A deployment can open one media-server-owned swarm to any TV, with no pairing
@@ -216,6 +247,7 @@ rebuilding.
 | --- | --- |
 | Credential theft and replay | Verified TLS, password hashing, hash-only server/session credentials, expiring single-use links, credential rotation and short operator sessions. |
 | Passkey misuse | `webauthn-rs` verifies every ceremony with user verification required, one origin and one domain. Challenges are single-use, expire in five minutes and are tied to the user or browser. Refused sign-ins count toward the address block and appear in the sign-in history. Challenges and credential data are never logged. |
+| Account taken over through a provider | An identity joins an existing account by email only when the provider speaks for the address. Confirming an unconfirmed account removes every earlier way in. State is single-use, expires in ten minutes and is tied to the browser; PKCE protects the code. Client secrets are encrypted at rest. |
 | Unauthorized enrollment | IP budgets, verified email, owner confirmation and independent managed claim proof. |
 | Cross-account access | Scope database reads and writes to the authenticated owner. Use independent credentials for operators and customer sessions. |
 | Device impersonation and code guessing | Certificate-backed remote pairing, short-lived codes, allocation limits and individually revocable memberships. Bound offline certificate admission to the cached roster expiry. |

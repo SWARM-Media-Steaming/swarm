@@ -754,6 +754,46 @@ test("Browse All is answered a page at a time, with a genre and with a search", 
     cases.forEach(({ label, total, titles, opens = null }, i) => assert.deepStrictEqual(seen[i], { total, titles, opens }, label));
 });
 
+test("Browse All previews the title in focus after a newer library arrives", () => {
+    const names = Array.from({ length: 20 }, (_, i) => `Title ${i + 10}`);
+    const make = {
+        movie: (name) => movie(name),
+        show: (name) => episode(name, name, 1, 1),
+    };
+    const before = Object.values(make).flatMap((one) => names.map(one));
+    const after = [...Object.values(make).map((one) => one("A new title")), ...before];
+    const { seen } = run([...LIBRARY_FILES, "components/screens/BrowseAllScreen.brs"], `
+    result.seen = []
+    for each kind in ["movie", "show"]
+        bundle = Swarm_CatalogStore_Prepare(${literal(before)}, invalid)
+        newer = Swarm_CatalogStore_Prepare(${literal(after)}, invalid)
+        newer.Append({ ok: true, server: "server-a", family: "off", thumbprint: "two" })
+        m.top = FakeNode("BrowseAllScreen")
+        m.top.appState = FakeNode("AppState")
+        m.top.appState.Append({ serverBaseUrl: "http://tv", authToken: "t", mediaLibrary: FakeLibrary(bundle) })
+        m.top.screenData = { kind: kind, title: "Top Rated" }
+        init_BrowseAllScreen()
+        m.gridTotal = invalid
+        loadBrowseGrid()
+        for each key in ["right", "right", "update", "down", "up", "left"]
+            if key = "update"
+                m.top.appState.mediaLibrary.callFunc("libraryAdopt", { task: { result: Swarm_CatalogStore_Pack(newer) }, source: "result", server: "server-a", family: "off" })
+            else
+                onKeyEvent(key, true)
+            end if
+            focused = ""
+            for each tile in m.top.findNode("browseGridTiles").children
+                if tile.isFocused then focused = tile.placeholderTitle
+            end for
+            result.seen.Push({ label: kind + " after " + key, focused: focused, previewed: m.top.appState.browsePreviewRequest.entry.title })
+        end for
+    end for`);
+    // The newer library has moved every title along by one.
+    assert.deepStrictEqual(seen.slice(0, 6).map(({ focused }) => focused),
+        ["Title 11", "Title 12", "Title 12", "Title 16", "Title 11", "Title 10"]);
+    for (const { label, focused, previewed } of seen) assert.strictEqual(previewed, focused, label);
+});
+
 test("nothing can be read once the library is cleared or belongs to another server or Kid Mode", () => {
     const result = run(LIBRARY_FILES, `
     result.seen = []

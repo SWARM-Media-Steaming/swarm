@@ -93,7 +93,10 @@ places is copied once per place. Object sharing only survives inside one compone
   as positions). `libraryAdopt` reads it from the task node, so no screen holds it.
 - `setRef`, `getRef` and `moveIntoField` need Roku OS 15, so they are not used.
 - Pause suggestions are scored after playback starts, a slice per `suggestTimer` tick,
-  once per title. Pausing only draws them.
+  once per title. The next episode and the Seasons button are looked up while the
+  stream loads. Pausing asks the library nothing.
+- A newer library can arrive while a screen is open, so never remember a title by its
+  position in a list.
 - Not yet measured on a Roku: memory at 13,000 entries, the time of one suggestion slice
   and of the first search, grid or next-episode question.
 

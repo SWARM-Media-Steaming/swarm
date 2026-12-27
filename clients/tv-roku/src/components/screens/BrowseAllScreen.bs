@@ -61,11 +61,15 @@ sub renderBrowseGrid()
         m.visibleGridCards[i].isFocused = i = relativeIndex
     end for
     if m.gridTotal = 0 then return
-    key = m.gridIndex.ToStr()
-    if not m.gridPreviewEntries.DoesExist(key)
-        m.gridPreviewEntries[key] = Swarm.CatalogCards.CardPreview(m.gridState, m.gridCards[relativeIndex], m.gridKind)
+    entry = m.gridCards[relativeIndex]
+    if m.gridKind <> "movie"
+        ' Kept by name: a newer library can move a title to another place.
+        key = Swarm.CatalogCards.MediaTitle(entry, m.gridKind)
+        if not m.gridPreviewEntries.DoesExist(key)
+            m.gridPreviewEntries[key] = Swarm.CatalogCards.CardPreview(m.gridState, entry, m.gridKind)
+        end if
+        entry = m.gridPreviewEntries[key]
     end if
-    entry = m.gridPreviewEntries[key]
     if entry <> invalid
         column = m.gridIndex mod GridColumns
         x = 89 + column * GridColumnStride

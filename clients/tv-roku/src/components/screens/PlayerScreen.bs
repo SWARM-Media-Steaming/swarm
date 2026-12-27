@@ -201,7 +201,8 @@ sub onNegotiateResult()
     m.video.visible = true
     m.statusLabel.text = ""
     m.video.control = "play"
-    m.nextResolved = false
+    ' While the video loads, so that pausing asks the library nothing.
+    resolveNext()
 end sub
 
 function streamFormatForEntry(entry as object) as string
@@ -483,11 +484,17 @@ sub updateUpNextFocus()
     m.cancelButton.isFocused = (m.upNextFocus = "cancel")
 end sub
 
+' The next episode, and whether the show has a Seasons page. Both are looked up
+' once for each title.
 function resolveNext() as dynamic
     if m.nextResolved
         return m.resolvedNext
     end if
     m.resolvedNext = m.appState.mediaLibrary.callFunc("libraryNextEpisode", { entry: m.entry })
+    m.hasShow = false
+    if m.entry.kind = "episode" and m.entry.show_title <> invalid
+        m.hasShow = m.appState.mediaLibrary.callFunc("libraryHasShow", { title: m.entry.show_title })
+    end if
     m.nextResolved = true
     return m.resolvedNext
 end function
@@ -1055,11 +1062,7 @@ sub buildPauseButtons()
     boost.isEnabled = false
     pauseOption("Audio language", "player/language", "audio", 68, m.video.availableAudioTracks.Count() > 0)
     pauseOption("Subtitles", "player/captions", "subtitles", 136, m.video.availableSubtitleTracks.Count() > 0)
-    hasShow = false
-    if m.entry.kind = "episode" and m.entry.show_title <> invalid
-        hasShow = m.appState.mediaLibrary.callFunc("libraryHasShow", { title: m.entry.show_title })
-    end if
-    if hasShow then pauseOption("Seasons", "player/seasons", "seasons", 204, true)
+    if m.hasShow then pauseOption("Seasons", "player/seasons", "seasons", 204, true)
     pauseOption("Report a problem", "", "report", 962, true)
 end sub
 

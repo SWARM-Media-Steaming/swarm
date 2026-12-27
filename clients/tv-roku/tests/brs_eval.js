@@ -191,9 +191,11 @@ const NODE_FIELDS = {
     activeSessionId: 'string',
     activeServerBaseUrl: 'string',
     h264OnlyTitles: 'assocarray',
+    browsePreviewRequest: 'assocarray',
   },
   MediaLibrary: {},
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  BrowsePreview: { ...GROUP_FIELDS, appState: 'node', presentation: 'assocarray' },
 };
 
 function typeMatches(type, value) {
@@ -210,7 +212,7 @@ function typeMatches(type, value) {
     case 'node':
       return value === null || value instanceof Node;
     case 'assocarray':
-      return value instanceof AA;
+      return value === null || value instanceof AA;
     case 'array':
       return Array.isArray(value);
     default:
@@ -871,6 +873,9 @@ class Interpreter {
           return target.children.length;
         case 'removechildrenindex':
           target.children.splice(args[1], args[0]);
+          return true;
+        case 'unobservefield':
+          target.observers.delete(String(args[0]).toLowerCase());
           return true;
         case 'observefield': {
           const key = String(args[0]).toLowerCase();

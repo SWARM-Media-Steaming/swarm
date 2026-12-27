@@ -7,7 +7,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { Interpreter, AA, Node, fromJson } = require("./brs_eval");
 const { FAKE_LIBRARY } = require("./fake_library");
+const { buildChildren } = require("./player_harness");
 
 const staging = path.join(__dirname, "..", "out", ".roku-deploy-staging");
 const brs = path.join(path.dirname(require.resolve("@rokucommunity/brs/package.json")), "bin", "cli.js");
@@ -802,6 +804,81 @@ test("Browse All previews the title in focus after a newer library arrives", () 
     assert.deepStrictEqual(seen.slice(0, 6).map(({ focused }) => focused),
         ["Title 11", "Title 12", "Title 12", "Title 16", "Title 11", "Title 10"]);
     for (const { label, focused, previewed } of seen) assert.strictEqual(previewed, focused, label);
+});
+
+// The real preview widget and its timers, through brs_eval.js. Only the server
+// and the video player are stood in for.
+function openPreview() {
+    const interp = new Interpreter();
+    const m = new AA();
+    const tasks = [];
+    interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
+    interp.nodeFactory = (type) => {
+        const node = new Node(interp, type);
+        if (type === "PlaybackTask") tasks.push(node);
+        return node;
+    };
+    interp.defineNative("Swarm.Theme.RoundCorners", () => null);
+    interp.defineNative("Swarm.Http.SecureMedia", () => null);
+    interp.loadFile("components/widgets/BrowsePreview.bs");
+    const top = new Node(interp, "BrowsePreview");
+    top.fields.set("visible", false);
+    buildChildren(interp, top, "BrowsePreview", "widgets");
+    m.set("top", top);
+    interp.callByName("init", [], m);
+    const appState = interp.nodeFactory("AppState");
+    appState.fields.set("serverBaseUrl", "http://tv");
+    appState.fields.set("authToken", "t");
+    top.fields.set("appState", appState);
+    interp.callByName("bindPreviewRequests", [], m);
+
+    const video = top.findNode("previewVideo");
+    const running = (id) => top.findNode(id).written("control").at(-1) === "start";
+    const fire = (id) => {
+        assert.ok(running(id), `${id} is running`);
+        top.findNode(id).platformSet("fire", true);
+    };
+    return {
+        interp, video, running, fire,
+        focus: (key, place) => appState.platformSet("browsePreviewRequest",
+            fromJson({ entry: { entry_key: key }, focusKey: key, bounds: [60, 100, 180, 270, 1237, 60], ...place })),
+        play: (sessionId) => {
+            fire("previewWarmup");
+            tasks.at(-1).platformSet("negotiateResult", fromJson({ ok: true, sessionId, path: "/hls" }));
+            fire("previewExpand");
+            video.platformSet("state", "playing");
+        },
+        shown: () => ({ preview: top.getField("visible"), video: video.getField("visible"), madeRoom: Boolean(top.getField("presentation")) }),
+        released: () => tasks.filter((task) => task.getField("operation") === "stop").map((task) => task.getField("sessionIdToStop")),
+    };
+}
+
+test("a preview that has played gives way to the title's artwork, once per focus", () => {
+    const shelf = { shelfId: "recentMovies", shelfIndex: 0 };
+    const cases = [
+        { label: "30 seconds on a shelf", place: shelf, end: (preview) => preview.fire("previewLimit") },
+        { label: "30 seconds in a grid", place: { alignment: "start" }, end: (preview) => preview.fire("previewLimit") },
+        { label: "stream over sooner", place: shelf, end: (preview) => preview.video.platformSet("state", "finished") },
+    ];
+    for (const { label, place, end } of cases) {
+        const preview = openPreview();
+        const playing = { preview: true, video: true, madeRoom: place === shelf };
+        const artwork = { preview: false, video: false, madeRoom: false };
+        preview.focus("first", place);
+        preview.play("session-1");
+        assert.deepStrictEqual(preview.shown(), playing, `${label}: playing`);
+        end(preview);
+        assert.deepStrictEqual(preview.shown(), artwork, `${label}: ended`);
+        assert.strictEqual(preview.video.getField("control"), "stop", label);
+        assert.deepStrictEqual(preview.released(), ["session-1"], label);
+        // An updated library asks again for the card still in focus.
+        preview.focus("first", place);
+        assert.strictEqual(preview.running("previewWarmup"), false, `${label}: does not play again`);
+        preview.focus("second", place);
+        preview.play("session-2");
+        assert.deepStrictEqual(preview.shown(), playing, `${label}: the next card plays`);
+        assert.deepStrictEqual(preview.interp.warnings, [], label);
+    }
 });
 
 test("nothing can be read once the library is cleared or belongs to another server or Kid Mode", () => {

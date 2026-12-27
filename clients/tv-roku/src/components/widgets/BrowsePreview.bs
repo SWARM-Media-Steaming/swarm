@@ -11,12 +11,11 @@ sub init()
     m.previewTimeout = m.top.findNode("previewTimeout")
     m.previewWarmup.observeField("fire", "warmFocusedPreview")
     m.previewExpand.observeField("fire", "allowPreviewExpansion")
-    m.previewLimit.observeField("fire", "freezeFocusedPreview")
+    m.previewLimit.observeField("fire", "endFocusedPreview")
     m.previewTimeout.observeField("fire", "finishFocusedPreview")
     m.previewVideo.observeField("state", "onBrowseVideoState")
     m.previewGeneration = 0
     m.previewSessionId = ""
-    m.previewFrozen = false
 end sub
 
 sub bindPreviewRequests()
@@ -134,19 +133,18 @@ sub onBrowseVideoState()
         m.previewTimeout.control = "stop"
         m.previewLimit.control = "start"
     else if m.previewVideo.state = "finished" and m.top.visible
-        freezeFocusedPreview()
+        endFocusedPreview()
     else if m.previewVideo.state = "finished" or m.previewVideo.state = "error"
         finishFocusedPreview()
     end if
 end sub
 
-sub freezeFocusedPreview()
-    if m.previewSessionId = "" then return
-    sessionId = m.previewSessionId
-    m.previewSessionId = ""
-    m.previewFrozen = true
-    m.previewVideo.control = "pause"
-    releaseBrowsePreview(sessionId, m.previewBaseUrl, m.previewAuthToken)
+' The preview has played: the card shows its artwork again. The request is
+' kept, so an updated library does not play it again under the same focus.
+sub endFocusedPreview()
+    request = m.previewRequest
+    finishFocusedPreview()
+    m.previewRequest = request
 end sub
 
 sub finishFocusedPreview()
@@ -160,10 +158,6 @@ sub finishFocusedPreview()
     m.previewVideo.visible = false
     m.previewRequest = invalid
     m.previewArmed = false
-    if m.previewFrozen
-        m.previewFrozen = false
-        m.previewVideo.control = "stop"
-    end if
     if m.previewSessionId = "" then return
     sessionId = m.previewSessionId
     m.previewSessionId = ""

@@ -215,9 +215,11 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
 
 - Use the same preview timing for shelf and grid cards. A focused movie or
   show warms the stream after two seconds. Expand after four seconds when the
-  stream is ready, then let up to 30 seconds play. Select a numbered season
-  and episode for a show preview. Release a superseded stream even when its
-  server response arrives after focus has moved.
+  stream is ready, then let up to 30 seconds play. The card then goes back to
+  its artwork, as on Fire TV, and plays again only after focus has moved.
+  Select a numbered season and episode for a show preview. Release a
+  superseded stream even when its server response arrives after focus has
+  moved.
 - The SceneGraph Video node accepted `play` after `prebuffer` on Backyard 55.
   Its firmware rejected `start` during the preview test. Use an advancing
   media-player position to verify the preview, alongside visible expansion

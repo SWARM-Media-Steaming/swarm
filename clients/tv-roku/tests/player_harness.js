@@ -50,9 +50,9 @@ const DEFAULTS = {
   SwarmButton: { visible: true, text: '', buttonWidth: 220, buttonHeight: 50, isFocused: false, isPressed: false, isEnabled: true },
 };
 
-// The node tree of a screen, from its real XML.
-function buildChildren(interp, top, screen) {
-  const xml = fs.readFileSync(path.join(ROKU, `src/components/screens/${screen}.xml`), 'utf8');
+// The node tree of a screen or widget, from its real XML.
+function buildChildren(interp, top, screen, folder = 'screens') {
+  const xml = fs.readFileSync(path.join(ROKU, `src/components/${folder}/${screen}.xml`), 'utf8');
 
   const body = xml.slice(xml.indexOf('<children>') + '<children>'.length, xml.indexOf('</children>'));
   const stack = [top];

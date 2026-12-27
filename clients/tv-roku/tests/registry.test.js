@@ -42,6 +42,7 @@ sub PrintStore(tag, store)
     end for
 end sub
 function FakeRegistry()
+    if m.spaceUnknown = true then return invalid
     return { GetSpaceAvailable: function()
         root = GetGlobalAA()
         if root.reported <> invalid then return root.reported
@@ -179,13 +180,16 @@ test("with storage nearly full, new progress is saved and the least useful recor
 });
 
 test("a failed flush makes room and tries once more", () => {
-    // Once by chance, and because the save does not really fit.
-    for (const [label, options] of [["one failure", { failFlushes: 1 }], ["over the limit", { spare: 20, body: `    m.reported = 100000
-${PROGRESS}` }]]) {
+    const cases = [
+        ["one failure", { failFlushes: 1 }],
+        ["over the limit", { spare: 20, body: `    m.reported = 100000\n${PROGRESS}` }],
+        ["over the limit, free space unknown", { spare: 20, body: `    m.spaceUnknown = true\n${PROGRESS}` }],
+    ];
+    for (const [label, options] of cases) {
         const { disk, output } = run({ body: PROGRESS, ...options });
         assert.ok(disk.watch.includes("fresh"), label);
         assert.ok(!output.includes("could not"), label);
-        // The registry reports plenty of room, so only the least useful go.
+        // Nothing reports a shortage, so only the least useful go.
         assert.deepEqual(disk.watch, ["fresh", "newUnfinished", "oldUnfinished"], label);
         assert.deepEqual([disk.liked, disk.watchlist], [["likedOne"], ["movie:listed"]], label);
         assertKeptPrivate(disk);

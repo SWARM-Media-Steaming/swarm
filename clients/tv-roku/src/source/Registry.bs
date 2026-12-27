@@ -116,14 +116,7 @@ namespace Swarm.Registry
     ' fit whatever is dropped, nothing is.
     function PlanSave(sectionName as string, key as string, text as dynamic, protectKey as string, extraBytes as integer) as object
         target = { section: sectionName, key: key, text: text }
-        needed = 0
-        growth = TextLength(text) - TextLength(ReadText(sectionName, key))
-        if growth > 0
-            shortfall = ReserveBytes + growth - CreateObject("roRegistry").GetSpaceAvailable()
-            if shortfall > 0
-                needed = shortfall
-            end if
-        end if
+        needed = SpaceShortfall(TextLength(text) - TextLength(ReadText(sectionName, key)))
         if needed + extraBytes = 0
             return [target]
         end if
@@ -185,6 +178,21 @@ namespace Swarm.Registry
         end for
         changes.Push(target)
         return changes
+    end function
+
+    ' Bytes to free so that growth more fits beside ReserveBytes. If the free
+    ' space cannot be read, the save still goes ahead: SaveText makes room if
+    ' it fails.
+    function SpaceShortfall(growth as integer) as integer
+        registry = CreateObject("roRegistry")
+        if growth <= 0 or registry = invalid
+            return 0
+        end if
+        shortfall = ReserveBytes + growth - registry.GetSpaceAvailable()
+        if shortfall < 0
+            return 0
+        end if
+        return shortfall
     end function
 
     function TextLength(text as dynamic) as integer

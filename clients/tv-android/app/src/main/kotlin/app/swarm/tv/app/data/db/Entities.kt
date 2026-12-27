@@ -135,7 +135,8 @@ data class ClientNotificationEntity(
 /**
  * A media server as the SWARM service last listed it, so a cold start can find
  * its saved library before the service answers. [serverJson] is a
- * `RosterServer`: a name, addresses and certificate, never a secret.
+ * `RosterServer` cut down by `AndroidConnectionStore` to its name, ids, address
+ * and certificate: never a secret, nor whatever else the server says of itself.
  */
 @Entity(tableName = "roster_server")
 data class RosterServerEntity(

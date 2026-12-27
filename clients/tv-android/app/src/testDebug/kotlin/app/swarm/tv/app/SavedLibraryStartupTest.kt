@@ -33,6 +33,7 @@ import app.swarm.tv.app.data.RosterServer
 import app.swarm.tv.app.data.SwarmViewModel
 import app.swarm.tv.app.data.UiState
 import app.swarm.tv.app.data.db.AppDatabase
+import app.swarm.tv.app.data.db.RosterServerEntity
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.CatalogScreen
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
@@ -120,6 +121,8 @@ class SavedLibraryStartupTest {
     /** The only address the media server answers at, and the one the service lists. */
     @Volatile private var serverAddress = "192.168.1.2:8544"
     @Volatile private var serviceStatus = 200
+    /** What the service says of the media server, apart from its address. */
+    @Volatile private var listedAs = device
 
     /** A second server, only approved over the home network, with a library of its own. */
     private val otherServer = LanServer("other", "Attic", "192.168.1.3", 8544, 8545, "ef".repeat(32))
@@ -143,8 +146,8 @@ class SavedLibraryStartupTest {
                             SwarmSummary("swarm", "Den"),
                             // As the real service does, a server that is off is listed without an address.
                             listOf(
-                                if (serverUp) device.copy(metadata = mapOf("peer_addr" to serverAddress))
-                                else device.copy(online = false, metadata = emptyMap()),
+                                if (serverUp) listedAs.copy(metadata = listedAs.metadata + ("peer_addr" to serverAddress))
+                                else listedAs.copy(online = false, metadata = listedAs.metadata - "peer_addr"),
                             ),
                         ),
                     )
@@ -346,6 +349,9 @@ class SavedLibraryStartupTest {
         viewModel.viewModelScope.cancel()
         repeat(20) { idle(); Thread.sleep(10) }
         closeDatabase()
+        // Anything still held back would otherwise keep waiting on a gate nothing opens.
+        serviceGate.countDown()
+        serverGate.countDown()
         serviceGate = CountDownLatch(1)
         serverGate = CountDownLatch(1)
         held = ""
@@ -523,6 +529,42 @@ class SavedLibraryStartupTest {
         viewModel.backFromMovieDetail()
         assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
         assertEquals(emptyList<SwarmDevice>(), viewModel.library()?.unreachable)
+    }
+
+    @Test
+    fun `the app opens whatever a server says of itself, and whatever was saved of it`() {
+        // Android can't read back a row over about 2 MB.
+        val tooLong = "x".repeat(3_000_000)
+        class Case(val label: String, val listedAs: SwarmDevice, val savedAs: String? = null, val remembered: Boolean = true)
+        listOf(
+            Case(
+                "3 MB of details, each as long as the service allows",
+                device.copy(metadata = (1..3_000).associate { "note-$it" to "x".repeat(1_000) }),
+            ),
+            Case("a name too long to keep", device.copy(name = tooLong), remembered = false),
+            Case("an entry already saved that is too long to read", device, savedAs = tooLong),
+        ).forEach { case ->
+            saveSwarmSession()
+            case.savedAs?.let {
+                val entry = RosterServerEntity(device.certFingerprint, it)
+                io { AppDatabase.getInstance(application).rosterServerDao().insertAll(listOf(entry)) }
+            }
+            listedAs = case.listedAs
+            serverGate.countDown()
+            serviceGate.countDown()
+            val first = viewModel()
+            await("${case.label}: never connected") { first.titles() != null && held == "v1" }
+            finish(first)
+
+            // The next launch, with every network call blocked again.
+            val next = viewModel()
+            if (!case.remembered) {
+                serverGate.countDown()
+                serviceGate.countDown()
+            }
+            await("${case.label}: the app did not open again") { next.titles() == listOf("Alpha", "Bravo", "Charlie") }
+            finish(next)
+        }
     }
 
     @Test

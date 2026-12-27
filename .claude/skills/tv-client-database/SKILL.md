@@ -100,6 +100,12 @@ each server's cached catalog before the service answers (#781). It is replaced
 whole after every roster fetch or removal, and cleared on a new connection.
 Catalog snapshots themselves stay as files (`AndroidCatalogCache`).
 
+A media server writes its own roster metadata, and Android throws on reading a
+row over about 2 MB. So only the ids, name, address and certificate are saved,
+up to a set length, and a list that can't be read is dropped and treated as
+none. Do the same for anything else that is read at startup and holds text from
+another device: a failure there stops the app from ever opening again.
+
 ## What deliberately stays OUT of this database
 
 - **Secrets** (`AndroidTokenStore`, the STUN access token) — stays in

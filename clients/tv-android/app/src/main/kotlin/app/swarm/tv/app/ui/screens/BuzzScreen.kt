@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,8 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -34,6 +40,7 @@ import app.swarm.tv.app.ui.theme.SwarmText
 import app.swarm.tv.core.peer.BuzzResponse
 
 /** Remote-first renderer for the structured screen model owned by the server. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BuzzScreen(
     response: BuzzResponse?,
@@ -45,6 +52,15 @@ fun BuzzScreen(
 ) {
     BackHandler(onBack = onBack)
     BuzzVoice(response?.voiceAsset)
+    val choices = response?.choices.orEmpty()
+    val actions = response?.actions.orEmpty()
+    // The answers are new buttons after every question, so each time the first
+    // one has to be selected again, or OK on the remote does nothing.
+    val firstAnswer = remember { FocusRequester() }
+    LaunchedEffect(response, loading) {
+        if (!loading && (choices.isNotEmpty() || actions.isNotEmpty())) firstAnswer.requestFocus()
+    }
+    fun answerModifier(isFirst: Boolean) = if (isFirst) Modifier.focusRequester(firstAnswer) else Modifier
     Row(
         modifier = Modifier.fillMaxSize().background(SwarmSurface).padding(56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -60,12 +76,20 @@ fun BuzzScreen(
             error?.let { Spacer(Modifier.height(12.dp)); Text(it, color = Color(0xffff7777), fontSize = 15.sp) }
             Spacer(Modifier.height(24.dp))
             if (loading) SwarmLoadingIndicator()
-            else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                response?.choices?.forEach { choice ->
-                    Button(onClick = { onChoice(choice.id) }, colors = swarmActionButtonColors()) { Text(choice.label) }
+            else FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                choices.forEachIndexed { index, choice ->
+                    Button(
+                        onClick = { onChoice(choice.id) },
+                        colors = swarmActionButtonColors(),
+                        modifier = answerModifier(index == 0),
+                    ) { Text(choice.label) }
                 }
-                response?.actions?.forEach { action ->
-                    Button(onClick = { onAction(action) }, colors = swarmActionButtonColors()) {
+                actions.forEachIndexed { index, action ->
+                    Button(
+                        onClick = { onAction(action) },
+                        colors = swarmActionButtonColors(),
+                        modifier = answerModifier(index == 0 && choices.isEmpty()),
+                    ) {
                         Text(action.replace('_', ' ').uppercase())
                     }
                 }

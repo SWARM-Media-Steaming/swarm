@@ -229,7 +229,6 @@ sealed class UiState {
     data class ConnectingDemo(val previous: Dashboard, val error: String? = null) : UiState()
     data class Activating(
         val code: String,
-        val expiresAt: String,
         val error: String? = null,
     ) : UiState()
     data class Dashboard(
@@ -1139,7 +1138,7 @@ class SwarmViewModel(
                     priorToken = null
                     api.createActivation(registration, null)
                 }
-                _state.value = UiState.Activating(activation.code, activation.expiresAt)
+                _state.value = UiState.Activating(activation.code)
                 while (true) {
                     delay(2_000)
                     val status = api.activationStatus(activation.activationId, activation.pollToken)
@@ -1147,11 +1146,7 @@ class SwarmViewModel(
                         ActivationStatus.PENDING -> Unit
                         ActivationStatus.EXPIRED -> {
                             val message = "This code expired. Go back and request a new one."
-                            _state.value = UiState.Activating(
-                                activation.code,
-                                activation.expiresAt,
-                                message,
-                            )
+                            _state.value = UiState.Activating(activation.code, message)
                             notify(message, ClientNotificationKind.WARNING)
                             return@launch
                         }

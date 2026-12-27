@@ -115,6 +115,12 @@ autoplaying into the next episode) — otherwise a recomposition that
 doesn't represent real navigation can steal focus back unexpectedly, or
 a genuine navigation can fail to re-request it.
 
+A full screen with a single button is the exception: use `OnlyButton`
+(`ui/components`). With a remote, Android selects that button by itself while
+the screen is still being swapped in, before the button can notice, so the pair
+above leaves it selected but white. Robolectric starts in touch mode and hides
+this; `OkButtonTest` turns that off and checks the drawn highlight.
+
 ## Avoid initial-state-flash: don't default state to the wrong screen
 
 `SwarmViewModel`'s `UiState` sealed class has a real `Loading` state

@@ -983,7 +983,6 @@ private fun SwarmApp(
             is UiState.Activating ->
                 ActivationCodeScreen(
                     code = state.code,
-                    expiresAt = state.expiresAt,
                     errorMessage = state.error,
                     onCancel = onCancelActivation,
                 )

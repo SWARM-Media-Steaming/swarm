@@ -75,6 +75,13 @@ jobs:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+      # The optimized build owners install: R8 can break it in ways the debug
+      # build does not show. Signed with the debug key, as there is no other here.
+      - name: Build and check the optimized release APK
+        run: |
+          ./gradlew :app:assembleRelease -PswarmUniversalApk
+          bash ../../scripts/ci/check-fire-tv-apk.sh \
+            app/build/outputs/apk/release/app-universal-release.apk --debug-signed-ok
       - name: Check that a library with no known licence stops the build
         run: node --test ../../scripts/ci/open-source-credits.test.mjs
 

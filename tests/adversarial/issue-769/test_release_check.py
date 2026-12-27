@@ -5,6 +5,7 @@ unzip and grep are the machine's. The APK has as many entries as the real one.
 """
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ case "$(basename "$0") $1 $2" in
   "aapt dump permissions") echo "uses-permission: name='android.permission.INTERNET'"
     [ -z "$EXTRA" ] || echo "uses-permission: name='$EXTRA'" ;;
   "apksigner verify --print-certs") echo "Signer #1 certificate DN: CN=SWARM" ;;
+  "dexdump -d "*) cat "$(dirname "$0")/kwik.txt" ;;
 esac
 """
 
@@ -38,11 +40,16 @@ class ReleaseCheckTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         tools = self.dir / "sdk/build-tools/35.0.0"
         tools.mkdir(parents=True)
-        for name in ("zipalign", "apksigner", "aapt"):
+        for name in ("zipalign", "apksigner", "aapt", "dexdump"):
             (tools / name).write_text(TOOL)
             (tools / name).chmod(0o755)
+        # Issue #780 requires a baseline profile and intact kwik reflection targets.
+        fixture = runpy.run_path(str(ROOT / "tests/adversarial/issue-780/test_baseline_location.py"))
+        (tools / "kwik.txt").write_text("\n".join(fixture["kwik_dump"]()))
         (self.dir / "out").mkdir()
         with zipfile.ZipFile(self.dir / "out/SWARM_1.0.0_fire-tv.apk", "w") as apk:
+            apk.writestr("assets/dexopt/baseline.prof", b"pro\x00010\x00")
+            apk.writestr("assets/dexopt/baseline.profm", b"prm\x00002\x00")
             names = ["classes.dex", "assets/credits/demo-credits.txt", "assets/credits/open-source.txt"]
             for name in names + [f"res/drawable-xhdpi-v4/item_{n:03}.png" for n in range(414)]:
                 apk.writestr(name, "x")
@@ -51,7 +58,7 @@ class ReleaseCheckTest(unittest.TestCase):
     def check(self, extra_permission=""):
         env = dict(os.environ, RUNNER_TEMP=str(self.dir), ANDROID_HOME=str(self.dir / "sdk"), EXTRA=extra_permission)
         return subprocess.run(
-            ["bash", "-e", str(self.dir / "check.sh")], env=env, capture_output=True, text=True, timeout=60
+            ["bash", "-e", str(self.dir / "check.sh")], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60
         )
 
     def test_a_good_apk_is_accepted_every_time(self):

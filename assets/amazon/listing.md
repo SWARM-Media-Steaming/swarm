@@ -5,41 +5,57 @@ demo library.
 
 **Title:** SWARM
 
-**Short description:** Stream your own movies, shows and music from your computer to your Fire TV.
+**Short description** (Fire TV shows only the first 200 characters):
 
-**Long description:**
+```text
+Watch your own movies and shows, and play your music, on your Fire TV. SWARM streams them straight from your computer. It's free, with no ads and no subscription.
+```
 
-SWARM turns the computer you already own into your personal media server, and
-puts your movies, TV shows and music on your Fire TV.
+**Long description** (4,000 characters at most, plain text). Keep the last paragraph: the demo titles are free to use only with credit.
 
-Install the free SWARM Server on your Mac, Windows or Linux computer, choose your
-media folders, then pair your TV with a short code. Your files stay on your
-computer. SWARM does not provide movies, shows or music.
+```text
+SWARM puts your own movies, TV shows and music on your Fire TV.
 
-At home, your TV finds your server on your network. Away from home, sign in and
-SWARM helps your devices find each other, then your computer streams directly to
-your TV over an encrypted connection.
+If you have media saved on a computer, SWARM turns that computer into your own private streaming service. Your files stay on your computer, and SWARM plays them on your TV.
 
-Want a look first? Choose "Try the demo server" on the first screen. No account
-is needed.
+Getting started is simple:
+1. Install the free SWARM Server on your Mac, Windows or Linux computer and sign in with a free account.
+2. Choose the folders that hold your movies, shows and music.
+3. Open SWARM on your Fire TV, pick your server, and enter the code from your TV on your computer.
 
-You need: SWARM Server, free from swarm-media.tv, running on a computer with your
-own media files.
-
-Screenshots include "Spring", "Big Buck Bunny", "Tears of Steel" and "Caminandes"
-(c) Blender Foundation, studio.blender.org, licensed under CC BY 3.0 and 4.0, and
-music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0.
-
-**Feature bullets:**
-
-- Watch your own movies and shows, and play your music, on the big screen
-- Pair your TV with a short code
-- Stream at home, or away over an encrypted connection
+What you can do:
+- Browse your whole library with artwork, all from your remote
 - Pick up where you left off with Continue Watching
-- Your library stays on your computer, with no ads
-- Try it instantly with the built-in demo
+- Save things for later in your Watchlist
+- Turn on Kid Mode when children are watching
+- Watch away from home over an encrypted connection
 
-**Keywords:** media server, home media, stream my movies, personal library, music player, video player, home theater
+Just want a look? Choose "Try the demo server" on the first screen. You don't need an account or a computer.
+
+SWARM is free. There are no ads and no subscription.
+
+Please note: SWARM plays media you already have. It does not come with movies, shows or music of its own. To watch your own library, your computer needs to be on with SWARM Server running.
+
+Need help? Visit swarm-media.tv/support or email support@swarm-media.tv.
+
+Screenshots include "Spring", "Big Buck Bunny", "Tears of Steel" and "Caminandes" (c) Blender Foundation, studio.blender.org, licensed under CC BY 3.0 and 4.0, and music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0.
+```
+
+**Feature bullets** (3 to 5, one per line, no symbols):
+
+```text
+Watch your own movies and shows, and play your own music, on the big screen
+Your files stay on your computer and stream straight to your TV
+Pick up where you left off with Continue Watching, and save titles to your Watchlist
+Watch at home, or away from home over an encrypted connection
+Free, with no ads and no subscription. Try the demo without an account
+```
+
+**Keywords:**
+
+```text
+media server, home media, personal media, media player, video player, music player, movie library, home theater, stream my movies, my videos, local media, watch my own movies, TV shows, music library, private streaming
+```
 
 **Privacy policy:** https://swarm-media.tv/privacy/
 

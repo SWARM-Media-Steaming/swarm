@@ -204,6 +204,67 @@ class BrowseSmoothnessTest {
     }
 
     @Test
+    fun `an arrow pressed while the picked category is prepared still counts`() {
+        fun card(key: String) = UatTestTags.CARD_MOVIE_PREFIX + key
+        fun tile(genre: String) = UatTestTags.FILTER_GENRE_PREFIX + genre
+        class Case(val label: String, val picked: String?, val presses: List<Int>, val arrow: Int, val focus: String)
+        val center = KeyEvent.KEYCODE_DPAD_CENTER
+        val down = KeyEvent.KEYCODE_DPAD_DOWN
+        val cases = listOf(
+            Case("picked, then down", null, listOf(center), down, card("Drama-1")),
+            Case("picked, then right", null, listOf(center), KeyEvent.KEYCODE_DPAD_RIGHT, tile("Western")),
+            Case("picked again to leave it, then down", "Drama", listOf(center), down, card("Action-1")),
+            Case("left from a title with Back, then down", "Drama", listOf(down, KeyEvent.KEYCODE_BACK), down,
+                card("Action-1")),
+        )
+        // Categories with as many titles each are listed by name: Action, Drama, Western.
+        val library = listOf("Action", "Drama", "Western").flatMap { genre ->
+            (1..2).map { movie("$genre-$it").let { m -> m.copy(entry = m.entry.copy(genres = listOf(genre))) } }
+        }
+        val scheduler = TestCoroutineScheduler()
+        val pages = cases.map { CatalogPageCache(StandardTestDispatcher(scheduler)) }
+        var current by mutableStateOf(0)
+        compose.setContent {
+            key(current) {
+                CatalogScreen(
+                    entries = library, loading = false, unreachable = emptyList(), playbackError = null,
+                    artworkUrl = { null }, artistPhotoUrl = { null }, onOpenMovie = {},
+                    onOpenMovieShelf = { _, _, _ -> }, onOpenArtistShelf = { _, _, _ -> }, onOpenArtist = { _, _ -> },
+                    onOpenShowShelf = { _, _, _ -> }, onOpenShow = { _, _ -> }, onOpenSwarm = {}, onOpenBuzz = {},
+                    onBack = {}, watchStates = emptyMap(), watchlistKeys = emptySet(), onPlay = {}, onPlayPaused = {},
+                    preview = { null }, onStartPreview = {}, onStopPreview = {}, onPreviewFinished = {},
+                    initialBrowseState = CatalogBrowseState(genreFilter = cases[current].picked), pages = pages[current],
+                )
+            }
+        }
+        fun prepare() {
+            repeat(4) {
+                compose.waitForIdle()
+                scheduler.advanceUntilIdle()
+            }
+            compose.waitForIdle()
+        }
+        fun focused() = compose.onAllNodes(isFocused()).fetchSemanticsNodes()
+            .map { it.config.getOrNull(SemanticsProperties.TestTag) }
+        cases.forEachIndexed { index, case ->
+            compose.runOnUiThread { current = index }
+            prepare()
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            if (focused() == listOf(tile("Action"))) press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            assertEquals("${case.label}: before", listOf(tile("Drama")), focused())
+            case.presses.forEach { key ->
+                if (key != KeyEvent.KEYCODE_BACK) press(key) else {
+                    compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                    compose.waitForIdle()
+                }
+            }
+            press(case.arrow)
+            prepare()
+            assertEquals(case.label, listOf(case.focus), focused())
+        }
+    }
+
+    @Test
     fun `artwork saved before is still fresh, and each image is hashed at most once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         fun url(name: String) = "http://127.0.0.1:41001/server/art/$name/poster?v=1"

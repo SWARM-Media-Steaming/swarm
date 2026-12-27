@@ -427,6 +427,10 @@ class SavedLibraryStartupTest {
             awaitLibrary(viewModel)
             case.open(viewModel)
             show(viewModel)
+            // The page is prepared on another thread, and a key pressed before it is up goes nowhere.
+            await("${case.label}: nothing took focus") {
+                compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
+            }
             repeat(10) { idle() }
             case.keys.forEach { press(it); repeat(10) { idle() } }
             // The same title can be in several rows.
@@ -751,6 +755,94 @@ class SavedLibraryStartupTest {
         card("b").assertIsFocused()
         card("c").assertDoesNotExist()
         card("d").assertExists()
+    }
+
+    @Test
+    fun `a title family mode comes to block leaves whatever page or player had it`() {
+        val family = listOf("Family")
+        fun episode(key: String, show: String, season: Int, number: Int) = CatalogEntry(
+            key, "fp-$key", MediaKind.EPISODE, key, size = 1, showTitle = show, season = season, episode = number,
+            rating = "TV-PG", genres = family,
+        )
+        val before = listOf(movie("a", "Alpha"), movie("c", "Charlie")).map { it.copy(rating = "PG", genres = family) } +
+            listOf(1, 2, 3).map { episode("kept-$it", "Kept", 1, it) } + episode("kept-21", "Kept", 2, 1) +
+            episode("gone-1", "Gone", 1, 1) +
+            song("s", "Song").copy(artist = "Artist", album = "Album", trackNumber = 1, genres = family)
+        val corrected = before.map {
+            when (it.entryKey) {
+                "c" -> it.copy(rating = "R")
+                "kept-2", "kept-21", "gone-1" -> it.copy(rating = "TV-MA")
+                "s" -> it.copy(genres = listOf("Other"))
+                else -> it
+            }
+        }
+        fun SwarmViewModel.entry(key: String) = library()!!.entries.first { it.entry.entryKey == key }
+        fun SwarmViewModel.show(name: String) = CatalogGrouping.browsableShows(library()!!.entries).first { it.show == name }
+        fun SwarmViewModel.artist() = CatalogGrouping.groupTracksByArtistAlbum(library()!!.entries).single()
+        fun describe(state: UiState): String = when (state) {
+            is UiState.Catalog -> "library"
+            is UiState.MovieShelf -> "grid of ${state.movies.map { it.entry.title }}"
+            is UiState.MovieDetail -> "page of ${state.entry.entry.title}"
+            is UiState.ArtistAlbums -> "page of ${state.artist.artist}"
+            is UiState.ShowSeasons ->
+                "page of ${state.show.show}, seasons ${state.show.seasons.map { it.season }}, in ${state.selectedSeason?.season}"
+            is UiState.Player -> "playing ${state.entry.entry.title}, then ${state.nextEntry?.entry?.title}, " +
+                "suggesting ${state.recommendations.map { it.entry.title }}"
+            else -> "$state"
+        }
+        class Open(val label: String, val open: (SwarmViewModel) -> Unit, val left: String, val then: (SwarmViewModel) -> Unit = {})
+        val answerPlay = { _: SwarmViewModel -> playGate.countDown() }
+        listOf(
+            Open("a movie page", { it.openMovieDetail(it.entry("c")) }, "library"),
+            Open("a movie page opened from the grid", {
+                it.openMovieShelf()
+                it.openMovieDetail((it.state.value as UiState.MovieShelf).movies.first { movie -> movie.entry.entryKey == "c" })
+            }, "grid of [Alpha]"),
+            Open("a show blocked altogether", { it.openShowSeasons(it.show("Gone")) }, "library"),
+            Open("a season blocked altogether", {
+                val show = it.show("Kept")
+                it.openShowSeasons(show)
+                it.selectShowSeason(show.seasons.first { season -> season.season == 2 })
+            }, "page of Kept, seasons [1], in null"),
+            Open("an artist", { it.openArtistAlbums(it.artist()) }, "library"),
+            Open("a movie playing", { it.start("c") }, "library"),
+            Open("a movie being prepared", {
+                playGate = CountDownLatch(1)
+                it.play(it.entry("c"))
+            }, "library", answerPlay),
+            Open("the gap before a movie", {
+                it.start("a")
+                playGate = CountDownLatch(1)
+                it.playPauseRecommendation(
+                    (it.state.value as UiState.Player).recommendations.first { movie -> movie.entry.entryKey == "c" },
+                )
+            }, "library", answerPlay),
+            Open("minimized music", { it.start("s"); it.minimizePlayback() }, "library"),
+            Open("an episode with a blocked one next", { it.start("kept-1") }, "playing kept-1, then kept-3, suggesting [Alpha]"),
+        ).forEach { case ->
+            saveSwarmSession(before)
+            io { AndroidKidModeStore(application).enable("1234", MediaKind.entries.toSet(), family.toSet(), "PG", "TV-PG") }
+            live = CatalogManifest("v1", before)
+            val viewModel = viewModel()
+            awaitLibrary(viewModel)
+            val stale = viewModel.entry("c")
+            case.open(viewModel)
+
+            live = CatalogManifest("v2", corrected)
+            serverGate.countDown()
+            serviceGate.countDown()
+            await("${case.label}: live data never arrived") { held == "v2" }
+            case.then(viewModel)
+            await("${case.label}: still ${describe(viewModel.state.value)}") { describe(viewModel.state.value) == case.left }
+            // A press can come from the page as it was a moment ago.
+            viewModel.openMovieDetail(stale)
+            viewModel.startBrowsePreview(stale)
+            viewModel.play(stale)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertEquals(case.label, case.left, describe(viewModel.state.value))
+            assertEquals(case.label, null, viewModel.minimizedPlayer.value ?: viewModel.browsePreview.value)
+            finish(viewModel)
+        }
     }
 
     @Test

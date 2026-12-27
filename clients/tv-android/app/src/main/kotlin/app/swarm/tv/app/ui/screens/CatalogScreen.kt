@@ -251,6 +251,10 @@ internal fun CatalogScreen(
     // with it. The tile that was clicked is remembered here so the row can
     // hand focus back to it, letting the user keep browsing categories.
     var categoryFocusGenre by remember { mutableStateOf<String?>(null) }
+    // An arrow pressed before the picked category's page is up. It is acted on
+    // from that tile once focus is there: moving through the page about to be
+    // replaced would lose the press.
+    var heldPress by remember { mutableStateOf<FocusDirection?>(null) }
     var topBarWasCovered by remember { mutableStateOf(false) }
     var automaticInitialFocusEnabled by remember { mutableStateOf(true) }
     val currentBrowseState by rememberUpdatedState(
@@ -327,6 +331,7 @@ internal fun CatalogScreen(
     val selectKind = { kind: KindFilter ->
         automaticInitialFocusEnabled = false
         kindFilter = kind
+        categoryFocusGenre = null
         genreFilter = null
         searchText = ""
         appliedSearchQuery = ""
@@ -336,10 +341,11 @@ internal fun CatalogScreen(
         searchText = ""
         appliedSearchQuery = ""
     }
-    val toggleGenre = { genre: String ->
+    val showGenre = { genre: String?, tile: String? ->
         automaticInitialFocusEnabled = false
-        categoryFocusGenre = genre
-        genreFilter = genre.takeUnless { it == genreFilter }
+        categoryFocusGenre = tile
+        heldPress = null
+        genreFilter = genre
     }
 
     // Back is layered: it first closes the search overlay, then (from
@@ -363,11 +369,7 @@ internal fun CatalogScreen(
     // is, and only then does the layered handling above apply. Registered last
     // so it wins over the two handlers above while a category is picked. Focus
     // is handed back to the tile that was open, as when un-picking it.
-    BackHandler(enabled = !searchOpen && genreFilter != null) {
-        automaticInitialFocusEnabled = false
-        categoryFocusGenre = genreFilter
-        genreFilter = null
-    }
+    BackHandler(enabled = !searchOpen && genreFilter != null) { showGenre(null, genreFilter) }
 
     // Categories follow the selected tab and are ranked by how many assets
     // carry each one. They belong to a tab's own page, so a search hides them.
@@ -434,8 +436,16 @@ internal fun CatalogScreen(
             listState = categoryListState,
             // Not until the page it was picked for is up, or focus would be lost with the old one.
             focusGenre = categoryFocusGenre.takeIf { pageCurrent },
-            onFocusHandled = { categoryFocusGenre = null },
-            onSelect = toggleGenre,
+            onFocusHandled = {
+                categoryFocusGenre = null
+                when (val press = heldPress) {
+                    null -> Unit
+                    FocusDirection.Down -> onNavigateDown?.invoke()
+                    else -> focusManager.moveFocus(press)
+                }
+                heldPress = null
+            },
+            onSelect = { genre -> showGenre(genre.takeUnless { it == genreFilter }, genre) },
             onNavigateDown = onNavigateDown,
         )
     }
@@ -443,10 +453,11 @@ internal fun CatalogScreen(
     Box(
         // Once the viewer moves, newly arrived data never moves focus or scrolls for them.
         modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-            if (event.type == KeyEventType.KeyDown && event.key in DIRECTION_KEYS) {
-                automaticInitialFocusEnabled = false
-            }
-            false
+            val press = DIRECTION_KEYS[event.key]?.takeIf { event.type == KeyEventType.KeyDown }
+            if (press != null) automaticInitialFocusEnabled = false
+            val pickPending = categoryFocusGenre != null && page != null && page.input.genre != genreFilter
+            if (press != null && pickPending) heldPress = press
+            press != null && pickPending
         },
     ) {
         // Small padding here, not the ~40dp this screen used to carry: MainActivity's
@@ -943,7 +954,12 @@ private const val CATEGORY_ROW_KEY = "catalog-categories"
 // keys, show and artist names), and a repeated key crashes the app.
 private const val BROWSE_ALL_KEY = 0
 
-private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+private val DIRECTION_KEYS = mapOf(
+    Key.DirectionUp to FocusDirection.Up,
+    Key.DirectionDown to FocusDirection.Down,
+    Key.DirectionLeft to FocusDirection.Left,
+    Key.DirectionRight to FocusDirection.Right,
+)
 
 /**
  * The fixed Netflix-style top bar: search icon, then Movies / Shows / Music

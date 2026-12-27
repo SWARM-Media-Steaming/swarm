@@ -590,6 +590,11 @@ holds the focused item where it is when the contents change.
 - The last page stays up while the next is prepared. A page made under other Kid
   Mode rules is dropped: keep `UiState.Catalog.restriction` set wherever
   `entries` are filtered.
+- With Kid Mode on, a page or stream whose title leaves the library closes: a
+  corrected rating may be why it left. A new `UiState` that holds a title must
+  do so too, in `replaceEmbeddedCatalog` and `stopWhatKidModeHides`.
+- An arrow pressed before a picked tab or category is up waits for that page.
+  Moving through the page about to be replaced loses the press.
 - Coming back to the library, that last page can be out of date (the title just
   watched has moved or gone). Rows and grids take an `InitialFocus`: they may
   scroll at once, but take focus only when the page has caught up.

@@ -45,7 +45,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -278,6 +277,7 @@ internal fun CatalogScreen(
     // into it. Keyed like the tile row: each pick starts a fresh grid at the top.
     val genreGridState = remember(genreFilter) { LazyGridState() }
     val categoryListState = remember(kindFilter) { LazyListState() }
+    val focusedRow = remember(kindFilter) { FocusedItem() }
     val focusNavigationScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
@@ -613,16 +613,16 @@ internal fun CatalogScreen(
                                 if (artists.isNotEmpty()) add("top-rated-music")
                                 musicGenreShelves.forEach { add("music-genre-${it.first}") }
                             }
-                            // Live data can add rows above the one in view; keep that one
-                            // where it is. This runs before the list is measured again.
+                            // Live data can add rows anywhere; keep the focused one (or, if
+                            // focus is elsewhere, the first in view) where it is. This runs
+                            // before the list is measured again.
                             DisposableEffect(entries) {
                                 if (!topBarHasFocus && genreFilter == null) {
-                                    catalogListState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.key != CATEGORY_ROW_KEY }
-                                        ?.let { inView ->
-                                            val index = rowKeys.indexOf(inView.key)
-                                            if (index >= 0) catalogListState.requestScrollToItem(index, -inView.offset)
-                                        }
+                                    val inView = catalogListState.layoutInfo.visibleItemsInfo.map { it.key }
+                                        .filter { it in rowKeys }
+                                    val anchor = focusedRow.key?.takeIf { it in inView }
+                                        ?: inView.firstOrNull { it != CATEGORY_ROW_KEY }
+                                    anchor?.let { catalogListState.holdInPlace(it, rowKeys) }
                                 }
                                 onDispose {}
                             }
@@ -694,7 +694,7 @@ internal fun CatalogScreen(
                                 ) {
                                     if (showCategoryRow) {
                                         item(key = CATEGORY_ROW_KEY, contentType = "categories") {
-                                            categoryRow(navigateToFirstCatalogEntry)
+                                            Box(focusedRow.track(CATEGORY_ROW_KEY)) { categoryRow(navigateToFirstCatalogEntry) }
                                         }
                                     }
                                     if (continueWatching.isNotEmpty()) {
@@ -719,6 +719,7 @@ internal fun CatalogScreen(
                                                     }
                                                 },
                                                 requestInitialFocus = automaticInitialFocusEnabled,
+                                                modifier = focusedRow.track("continue-watching"),
                                             )
                                         }
                                     }
@@ -738,6 +739,7 @@ internal fun CatalogScreen(
                                                 firstCardFocusRequester = catalogEntryFocusRequester.takeIf { firstSection == "watchlist" }
                                                     ?: watchlistRowFocusRequester,
                                                 requestInitialFocus = automaticInitialFocusEnabled,
+                                                modifier = focusedRow.track("watchlist"),
                                             )
                                         }
                                     }
@@ -761,6 +763,7 @@ internal fun CatalogScreen(
                                                 onPreviewFinished = previewFinished,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                                modifier = focusedRow.track("recently-added-movies"),
                                             )
                                         }
                                     }
@@ -782,6 +785,7 @@ internal fun CatalogScreen(
                                                 expandedPreviewEntryKey = expandedPreviewEntryKey,
                                                 onPreviewFocusChanged = previewFocusChanged,
                                                 onPreviewFinished = previewFinished,
+                                                modifier = focusedRow.track("top-rated-movies"),
                                             )
                                         }
                                     }
@@ -800,6 +804,7 @@ internal fun CatalogScreen(
                                             expandedPreviewEntryKey = expandedPreviewEntryKey,
                                             onPreviewFocusChanged = previewFocusChanged,
                                             onPreviewFinished = previewFinished,
+                                            modifier = focusedRow.track("movie-genre-$genre"),
                                         )
                                     }
                                     if (recentShows.isNotEmpty()) {
@@ -822,6 +827,7 @@ internal fun CatalogScreen(
                                                 onPreviewFinished = previewFinished,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                                modifier = focusedRow.track("recently-added-shows"),
                                             )
                                         }
                                     }
@@ -843,6 +849,7 @@ internal fun CatalogScreen(
                                                 expandedPreviewEntryKey = expandedPreviewEntryKey,
                                                 onPreviewFocusChanged = previewFocusChanged,
                                                 onPreviewFinished = previewFinished,
+                                                modifier = focusedRow.track("top-rated-shows"),
                                             )
                                         }
                                     }
@@ -860,6 +867,7 @@ internal fun CatalogScreen(
                                             expandedPreviewEntryKey = expandedPreviewEntryKey,
                                             onPreviewFocusChanged = previewFocusChanged,
                                             onPreviewFinished = previewFinished,
+                                            modifier = focusedRow.track("show-genre-$genre"),
                                         )
                                     }
                                     if (recentArtists.isNotEmpty()) {
@@ -882,6 +890,7 @@ internal fun CatalogScreen(
                                                 onPreviewFinished = previewFinished,
                                                 rowTestTag = UatTestTags.SHELF_RECENTLY_ADDED,
                                                 browseAllTestTag = UatTestTags.BROWSE_ALL_RECENTLY_ADDED,
+                                                modifier = focusedRow.track("recently-added-music"),
                                             )
                                         }
                                     }
@@ -903,6 +912,7 @@ internal fun CatalogScreen(
                                                 expandedPreviewEntryKey = expandedPreviewEntryKey,
                                                 onPreviewFocusChanged = previewFocusChanged,
                                                 onPreviewFinished = previewFinished,
+                                                modifier = focusedRow.track("top-rated-music"),
                                             )
                                         }
                                     }
@@ -921,6 +931,7 @@ internal fun CatalogScreen(
                                             expandedPreviewEntryKey = expandedPreviewEntryKey,
                                             onPreviewFocusChanged = previewFocusChanged,
                                             onPreviewFinished = previewFinished,
+                                            modifier = focusedRow.track("music-genre-$genre"),
                                         )
                                     }
                                 }
@@ -958,6 +969,7 @@ internal fun CatalogScreen(
 }
 
 private const val CATEGORY_ROW_KEY = "catalog-categories"
+private const val BROWSE_ALL_KEY = "browse-all"
 
 private val DIRECTION_KEYS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 
@@ -1180,6 +1192,7 @@ private fun CategoryRow(
             onFocusHandled()
         }
     }
+    val focusedTile = rememberFocusedItem(listState, remember(categories) { categories.map { it.genre } })
     Column(
         modifier = Modifier.fillMaxWidth()
             .testTag(UatTestTags.CATEGORY_ROW)
@@ -1197,10 +1210,11 @@ private fun CategoryRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
         ) {
-            itemsIndexed(
+            trackedItems(
+                focusedTile,
                 items = categories,
-                key = { _, category -> category.genre },
-                contentType = { _, _ -> "category" },
+                key = { it.genre },
+                contentType = { "category" },
             ) { index, category ->
                 CategoryTile(
                     label = category.genre,
@@ -1386,6 +1400,21 @@ private fun GenreFilteredGrid(
         Unit
     }
 
+    val focusedCard = rememberFocusedItem(
+        gridState,
+        remember(movies, shows, artists, hasHeader) {
+            buildList {
+                if (hasHeader) add(CATEGORY_ROW_KEY)
+                if (movies.isNotEmpty()) add("movies-header")
+                movies.forEach { add("movie-${it.entry.entryKey}") }
+                if (shows.isNotEmpty()) add("shows-header")
+                shows.forEach { add("show-${it.show}") }
+                if (artists.isNotEmpty()) add("artists-header")
+                artists.forEach { add("artist-${it.artist}") }
+            }
+        },
+    )
+
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(5),
@@ -1400,12 +1429,12 @@ private fun GenreFilteredGrid(
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 32.dp, bottom = 12.dp),
     ) {
         if (hasHeader) {
-            item(key = "catalog-categories", span = { GridItemSpan(maxLineSpan) }, contentType = "categories") {
-                header(navigateToFirstEntry)
+            item(key = CATEGORY_ROW_KEY, span = { GridItemSpan(maxLineSpan) }, contentType = "categories") {
+                Box(focusedCard.track(CATEGORY_ROW_KEY)) { header(navigateToFirstEntry) }
             }
         }
         if (movies.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Movies") }
+            item(key = "movies-header", span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Movies") }
             gridItemsIndexed(
                 items = movies,
                 key = { _, entry -> "movie-${entry.entry.entryKey}" },
@@ -1422,7 +1451,7 @@ private fun GenreFilteredGrid(
                     coordinator = previewCoordinator,
                     preview = preview,
                     onClick = { onOpenMovie(entry) },
-                    cardModifier = Modifier
+                    cardModifier = focusedCard.track("movie-${entry.entry.entryKey}")
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                         .then(if (additionalFocusRequester != null) Modifier.focusRequester(additionalFocusRequester) else Modifier)
                         .testTag(UatTestTags.CARD_MOVIE_PREFIX + entry.entry.entryKey),
@@ -1446,7 +1475,7 @@ private fun GenreFilteredGrid(
             }
         }
         if (shows.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Shows") }
+            item(key = "shows-header", span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Shows") }
             gridItemsIndexed(
                 items = shows,
                 key = { _, show -> "show-${show.show}" },
@@ -1464,7 +1493,7 @@ private fun GenreFilteredGrid(
                     coordinator = previewCoordinator,
                     preview = preview,
                     onClick = { onOpenShow(show, genre) },
-                    cardModifier = Modifier
+                    cardModifier = focusedCard.track("show-${show.show}")
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                         .then(if (additionalFocusRequester != null) Modifier.focusRequester(additionalFocusRequester) else Modifier)
                         .testTag(UatTestTags.CARD_SHOW_PREFIX + show.show),
@@ -1479,7 +1508,7 @@ private fun GenreFilteredGrid(
             }
         }
         if (artists.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Music") }
+            item(key = "artists-header", span = { GridItemSpan(maxLineSpan) }) { GridSectionHeader("Music") }
             gridItemsIndexed(
                 items = artists,
                 key = { _, artist -> "artist-${artist.artist}" },
@@ -1500,7 +1529,7 @@ private fun GenreFilteredGrid(
                         (restoreGridIndex == null && firstSection == "music" && index == 0)
                     ) firstFocusRequester else null,
                     additionalFocusRequester = firstEntryFocusRequester.takeIf { firstSection == "music" && index == 0 },
-                    widthModifier = Modifier.fillMaxWidth(),
+                    widthModifier = focusedCard.track("artist-${artist.artist}").fillMaxWidth(),
                     testTag = UatTestTags.CARD_ARTIST_PREFIX + artist.artist,
                 )
             }
@@ -1615,10 +1644,12 @@ private fun QuickAccessRow(
     firstCardFocusRequester: FocusRequester?,
     onNavigateDown: (() -> Unit)? = null,
     requestInitialFocus: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val artworkUrls = remember(items, artworkUrl) { items.map { artworkUrl(it.representative) } }
     PrefetchArtworkRow(listState, artworkUrls)
+    val focusedCard = rememberFocusedItem(listState, remember(items) { items.map { it.key } })
     val (targetIndex, focusRequester) = rememberRowFocusTarget(
         items.size,
         restoreFocusIndex = null,
@@ -1628,7 +1659,7 @@ private fun QuickAccessRow(
         requestInitialFocus = requestInitialFocus,
     )
     val rowTag = if (title == "Continue Watching") UatTestTags.ROW_CONTINUE_WATCHING else UatTestTags.ROW_WATCHLIST
-    Column(modifier = Modifier.testTag(rowTag)) {
+    Column(modifier = modifier.testTag(rowTag)) {
         ShelfHeader(title, fontSize = TOP_LEVEL_TITLE_SIZE)
         Spacer(Modifier.height(TOP_LEVEL_TITLE_SPACING))
         LazyRow(
@@ -1636,10 +1667,11 @@ private fun QuickAccessRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
         ) {
-            itemsIndexed(
+            trackedItems(
+                focusedCard,
                 items = items,
-                key = { _, item -> item.key },
-                contentType = { _, item -> "quick-${item.kind}" },
+                key = { it.key },
+                contentType = { "quick-${it.kind}" },
             ) { index, item ->
                 CatalogCard(
                     merged = item.representative,
@@ -1682,12 +1714,14 @@ private fun MovieRow(
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
     browseAllTestTag: String = UatTestTags.BROWSE_ALL_MOVIES,
+    modifier: Modifier = Modifier,
 ) {
     val visibleMovies = remember(movies) { movies.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = movies.size > MAX_SHELF_ITEMS
     val listState = rememberLazyListState()
     val artworkUrls = remember(visibleMovies, artworkUrl) { visibleMovies.map(artworkUrl) }
     PrefetchArtworkRow(listState, artworkUrls)
+    val focusedCard = rememberFocusedItem(listState, remember(visibleMovies) { visibleMovies.map { it.entry.entryKey } + BROWSE_ALL_KEY })
     val (targetIndex, focusRequester) = rememberRowFocusTarget(
         visibleMovies.size + if (showBrowseAllTile) 1 else 0,
         restoreFocusIndex,
@@ -1696,7 +1730,7 @@ private fun MovieRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MOVIES.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MOVIES.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         // contentPadding, not just the Column's own outer padding: tv-material3's
@@ -1707,10 +1741,11 @@ private fun MovieRow(
         // Reserving a little extra space inside the scrollable area gives the scale
         // animation room without moving any card's resting position.
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-            itemsIndexed(
+            trackedItems(
+                focusedCard,
                 items = visibleMovies,
-                key = { _, entry -> entry.entry.entryKey },
-                contentType = { _, _ -> "movie" },
+                key = { it.entry.entryKey },
+                contentType = { "movie" },
             ) { index, entry ->
                 CatalogCard(
                     entry,
@@ -1727,7 +1762,7 @@ private fun MovieRow(
                 )
             }
             if (showBrowseAllTile) {
-                item(key = "browse-all", contentType = "browse-all") {
+                trackedItem(focusedCard, BROWSE_ALL_KEY, "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenShelf(title, movies) },
                         testTag = browseAllTestTag,
@@ -1760,6 +1795,7 @@ private fun ShowShelfRow(
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
     browseAllTestTag: String = UatTestTags.BROWSE_ALL_SHOWS,
+    modifier: Modifier = Modifier,
 ) {
     val visibleShows = remember(shows) { shows.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = shows.size > MAX_SHELF_ITEMS
@@ -1776,6 +1812,7 @@ private fun ShowShelfRow(
         visibleShows.map { CatalogGrouping.previewSeasons(it).size }
     }
     PrefetchArtworkRow(listState, artworkUrls)
+    val focusedCard = rememberFocusedItem(listState, remember(visibleShows) { visibleShows.map { it.show } + BROWSE_ALL_KEY })
     val (targetIndex, focusRequester) = rememberRowFocusTarget(
         visibleShows.size + if (showBrowseAllTile) 1 else 0,
         restoreFocusIndex,
@@ -1784,14 +1821,15 @@ private fun ShowShelfRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_SHOWS.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_SHOWS.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-            itemsIndexed(
+            trackedItems(
+                focusedCard,
                 items = visibleShows,
-                key = { _, show -> show.show },
-                contentType = { _, _ -> "show" },
+                key = { it.show },
+                contentType = { "show" },
             ) { index, show ->
                 GroupCard(
                     title = show.show,
@@ -1809,7 +1847,7 @@ private fun ShowShelfRow(
                 )
             }
             if (showBrowseAllTile) {
-                item(key = "browse-all", contentType = "browse-all") {
+                trackedItem(focusedCard, BROWSE_ALL_KEY, "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenShowShelf(title, shows) },
                         testTag = browseAllTestTag,
@@ -1843,6 +1881,7 @@ private fun ArtistShelfRow(
     // duplicating the top-level UAT tags the instrumented suite navigates by.
     rowTestTag: String? = null,
     browseAllTestTag: String = UatTestTags.BROWSE_ALL_MUSIC,
+    modifier: Modifier = Modifier,
 ) {
     val visibleArtists = remember(artists) { artists.take(MAX_SHELF_ITEMS) }
     val showBrowseAllTile = artists.size > MAX_SHELF_ITEMS
@@ -1857,6 +1896,7 @@ private fun ArtistShelfRow(
         visibleArtists.map { it.randomPreviewTrack() }
     }
     PrefetchArtworkRow(listState, artistArtwork.map { it.artistPhoto ?: it.albumCoverFallback })
+    val focusedCard = rememberFocusedItem(listState, remember(visibleArtists) { visibleArtists.map { it.artist } + BROWSE_ALL_KEY })
     val (targetIndex, focusRequester) = rememberRowFocusTarget(
         visibleArtists.size + if (showBrowseAllTile) 1 else 0,
         restoreFocusIndex,
@@ -1865,14 +1905,15 @@ private fun ArtistShelfRow(
         defaultFocusRequester,
         requestInitialFocus,
     )
-    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MUSIC.takeIf { isTopLevel })?.let { Modifier.testTag(it) } ?: Modifier) {
+    Column(modifier = (rowTestTag ?: UatTestTags.SHELF_MUSIC.takeIf { isTopLevel })?.let { modifier.testTag(it) } ?: modifier) {
         ShelfHeader(title, if (isTopLevel) TOP_LEVEL_TITLE_SIZE else GENRE_TITLE_SIZE)
         Spacer(Modifier.height(if (isTopLevel) TOP_LEVEL_TITLE_SPACING else GENRE_TITLE_SPACING))
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-            itemsIndexed(
+            trackedItems(
+                focusedCard,
                 items = visibleArtists,
-                key = { _, artist -> artist.artist },
-                contentType = { _, _ -> "artist" },
+                key = { it.artist },
+                contentType = { "artist" },
             ) { index, artist ->
                 val albumCount = artist.albums.size
                 val artwork = artistArtwork[index]
@@ -1895,7 +1936,7 @@ private fun ArtistShelfRow(
                 )
             }
             if (showBrowseAllTile) {
-                item(key = "browse-all", contentType = "browse-all") {
+                trackedItem(focusedCard, BROWSE_ALL_KEY, "browse-all") {
                     BrowseAllTile(
                         onClick = { onOpenArtistShelf(title, artists) },
                         testTag = browseAllTestTag,

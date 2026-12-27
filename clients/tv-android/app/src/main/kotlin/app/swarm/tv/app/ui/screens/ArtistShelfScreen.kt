@@ -61,6 +61,7 @@ fun ArtistShelfScreen(
     val sortedArtists = remember(artists) { artists.sortedBy { browseAllSortKey(it.artist) } }
     val firstCardFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
+    val focusedCard = rememberFocusedItem(gridState, remember(sortedArtists) { sortedArtists.map { it.artist } })
     val focusIndex = remember(sortedArtists, initialFocusKey) {
         initialFocusKey?.let { key -> sortedArtists.indexOfFirst { it.artist == key }.takeIf { it >= 0 } } ?: 0
     }
@@ -94,7 +95,7 @@ fun ArtistShelfScreen(
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             ) {
-                itemsIndexed(sortedArtists) { index, artist ->
+                itemsIndexed(sortedArtists, key = { _, artist -> artist.artist }) { index, artist ->
                     val focusModifier = if (index == focusIndex) Modifier.focusRequester(firstCardFocusRequester) else Modifier
                     val artwork = remember(artist, artworkUrl, artistPhotoUrl) {
                         artist.artworkUrls(artworkUrl, artistPhotoUrl)
@@ -103,7 +104,8 @@ fun ArtistShelfScreen(
                         onClick = { onOpenArtist(artist) },
                         colors = CardDefaults.colors(containerColor = SwarmSurface),
                         modifier = focusModifier.fillMaxWidth()
-                            .testTag(UatTestTags.GRID_ARTIST_PREFIX + artist.artist),
+                            .testTag(UatTestTags.GRID_ARTIST_PREFIX + artist.artist)
+                            .then(focusedCard.track(artist.artist)),
                     ) {
                         ArtworkImage(
                             label = artist.artist,

@@ -87,6 +87,7 @@ fun MovieShelfScreen(
     }
     val firstCardFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
+    val focusedCard = rememberFocusedItem(gridState, remember(sortedMovies) { sortedMovies.map { it.entry.entryKey } })
     val focusIndex = remember(sortedMovies, initialFocusKey) {
         initialFocusKey?.let { key -> sortedMovies.indexOfFirst { it.entry.entryKey == key }.takeIf { it >= 0 } } ?: 0
     }
@@ -149,6 +150,7 @@ fun MovieShelfScreen(
                                 .wrapContentWidth(align = previewAlignment, unbounded = true)
                                 .requiredWidth(previewWidth)
                                 .testTag(UatTestTags.GRID_MOVIE_PREFIX + movie.entry.entryKey)
+                                .then(focusedCard.track(movie.entry.entryKey))
                                 .onFocusChanged { focusState ->
                                     if (isFocused != focusState.isFocused) {
                                         isFocused = focusState.isFocused

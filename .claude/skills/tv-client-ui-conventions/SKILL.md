@@ -575,3 +575,8 @@ automatic initial focus once the viewer presses a D-pad direction
 library: key on what identifies the title (`entry.fingerprint`), never on the
 entry itself, whose details can change (`MovieDetailScreen`). Never set `loading` for a refresh of a library
 that is already on screen (`refreshLibraryInPlace`, not `openCatalog`).
+
+A lazy list only follows its first visible item, so anything added between that
+one and the focused one pushes focus away. Give every item in a browse list or
+grid a key and track it with `rememberFocusedItem` (`FocusedItem.kt`), which
+holds the focused item where it is when the contents change.

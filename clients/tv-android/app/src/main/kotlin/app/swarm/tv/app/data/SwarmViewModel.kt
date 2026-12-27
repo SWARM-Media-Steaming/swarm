@@ -666,6 +666,13 @@ class SwarmViewModel(
     private val notificationServers = mutableMapOf<String, SwarmDevice>()
     private val playbackConnectionTracker = PlaybackConnectionTracker()
 
+    /** What came of asking the SWARM service for this TV's servers. */
+    private class RosterAnswer(
+        val serviceUnreachable: Boolean,
+        /** The library on screen came from a server that is gone, so another screen has already replaced it. */
+        val leftLibrary: Boolean,
+    )
+
     /** The server list as last written to [connectionStore]. */
     private var savedServers: List<RosterServer> = emptyList()
     /** Connecting behind a saved library that is already on screen. */
@@ -854,8 +861,7 @@ class SwarmViewModel(
      * are asked directly meanwhile, so they don't wait for the service.
      */
     private fun connectSavedSwarmSession(saved: SavedConnection, token: String) {
-        /** Null if there was nothing to ask, else whether the service was unreachable. */
-        suspend fun askService(): Boolean? = coroutineScope {
+        suspend fun askService(): RosterAnswer? = coroutineScope {
             val url = resolveSavedBaseUrl(saved, token)
             if (baseUrl == saved.baseUrl) {
                 baseUrl = url
@@ -883,49 +889,95 @@ class SwarmViewModel(
                     Log.w(logTag, "could not reach the saved servers directly", error)
                 }
             }
-            var serviceUnreachable = service.await() == true
+            var answer = service.await()
             direct.cancel()
-            applyStartupRoster(serviceUnreachable)
-            // The dashboard asks again by itself; a library left on screen has to as well.
-            while (serviceUnreachable) {
+            applyStartupRoster(answer)
+            // The dashboard asks again by itself. A library left on screen has to as well,
+            // while the service hasn't answered or a server is out of reach: one switched on
+            // later is only listed with its address then.
+            while (answer != null) {
                 delay(DASHBOARD_PRESENCE_REFRESH_MS)
-                if (_state.value is UiState.Dashboard) continue
+                val missing = _unreachableServerFingerprints.value
+                val hadAnswered = !answer.serviceUnreachable
+                if (_state.value is UiState.Dashboard || (hadAnswered && missing.isEmpty())) continue
                 if (accessToken != token) break // signed in afresh meanwhile
+                fun routesToMissing() = rosterServers.filter { it.fingerprint in missing }
+                    .map { it.device.online to it.device.metadata }
                 val before = rosterServers
-                serviceUnreachable = askService() ?: break
-                if (!serviceUnreachable || rosterServers != before) applyStartupRoster(serviceUnreachable)
+                val routesBefore = routesToMissing()
+                answer = askService() ?: break
+                val news = if (hadAnswered) {
+                    routesToMissing() != routesBefore
+                } else {
+                    !answer.serviceUnreachable || rosterServers != before
+                }
+                if (news) applyStartupRoster(answer)
             }
         }
     }
 
     /** The service has answered, or failed to, behind a saved library. */
-    private fun applyStartupRoster(serviceUnreachable: Boolean) {
-        if (_testingMode.value != null) return
-        val dashboard = knownDevices()
-        settingsReturnDashboard = settingsReturnDashboard?.copy(devices = dashboard)
+    private fun applyStartupRoster(answer: RosterAnswer?) {
+        if (_testingMode.value != null || answer?.leftLibrary == true) return
         val current = _state.value
         if (current is UiState.Dashboard) {
             // Set directly: a viewer who came here is not sent back to the library.
             if (!current.connectionSetup) {
-                _state.value = current.copy(devices = dashboard, serviceUnreachable = serviceUnreachable)
+                _state.value = current.copy(
+                    devices = knownDevices(),
+                    serviceUnreachable = answer?.serviceUnreachable == true,
+                )
             }
             return
         }
-        val catalog = openCatalogState() ?: return
-        val devices = effectiveCatalogDevices(dashboard)
-        val kept = devices.mapTo(hashSetOf()) { normalizeFingerprint(it.certFingerprint) }
-        val removed = catalog.devices.filter { normalizeFingerprint(it.certFingerprint) !in kept }
-        if (removed.isEmpty()) {
-            refreshLibraryInPlace()
-            return
+        if (openCatalogState() != null) refreshLibraryInPlace()
+    }
+
+    /**
+     * This TV was taken off a server, or its demo ended: that library goes,
+     * wherever a copy is held. The one on screen is replaced; the ones minimized
+     * music, a stream still starting, Settings or Add Server would lead back to
+     * no longer do. Returns whether the one on screen went.
+     */
+    private fun dropRemovedLibraries(serviceUnreachable: Boolean): Boolean {
+        val dashboard = knownDevices()
+        fun UiState.Dashboard.upToDate() = if (connectionSetup) this else copy(devices = dashboard)
+        settingsReturnDashboard = settingsReturnDashboard?.upToDate()
+        activationReturnState = activationReturnState?.upToDate()
+
+        val open = openCatalogState()
+        val music = _minimizedPlayer.value
+        val musicLibrary = music?.previous?.embeddedCatalog()
+        val starting = pendingPlaybackReplacement?.player
+        val known = dashboard.mapTo(hashSetOf()) { normalizeFingerprint(it.certFingerprint) }
+        fun UiState.Catalog.removed() = devices.filter { normalizeFingerprint(it.certFingerprint) !in known }
+        val removed = listOfNotNull(open, musicLibrary, starting?.previous?.embeddedCatalog())
+            .flatMapTo(hashSetOf()) { library -> library.removed().map { it.deviceId } }
+        if (removed.isEmpty()) return false
+
+        val leavesLibrary = open != null && open.removed().isNotEmpty()
+        if (leavesLibrary || starting != null || music == null || musicLibrary == null || music.serverId in removed) {
+            stopAllStreaming()
+        } else {
+            // Another server is playing it, so it goes on, with only what is left behind it.
+            val remaining = musicLibrary.copy(
+                devices = musicLibrary.devices.filterNot { it.deviceId in removed },
+                dashboardDevices = dashboard,
+                entries = musicLibrary.entries.mapNotNull { entry ->
+                    (entry.sources - removed).takeIf { it.isNotEmpty() }?.let { entry.copy(sources = it) }
+                },
+            )
+            _minimizedPlayer.value = music.copy(previous = replaceEmbeddedCatalog(music.previous, remaining))
+            recomputeActiveTrackSuccessor()
         }
-        // This TV was taken off a server, or its demo ended: that library goes.
-        stopAllStreaming()
+        removed.forEach(catalogSession::disconnect)
+        if (!leavesLibrary) return false
+
         catalogUpdatesJob?.cancel()
         catalogLoadGeneration += 1
-        removed.forEach { catalogSession.disconnect(it.deviceId) }
         val remaining = UiState.Dashboard(dashboard, serviceUnreachable = serviceUnreachable)
         if (dashboard.any(::isConnectedMediaServer)) openCatalog(remaining) else _state.value = remaining
+        return true
     }
 
     /** Fetches live data for the library on screen. Focus, scrolling and the
@@ -4177,17 +4229,19 @@ class SwarmViewModel(
     }
 
     /** Asks SWARM for the device list of every server this TV is on at once:
-     * the servers don't depend on each other, so neither do the answers. Returns
-     * whether the service was unreachable, or null if nothing was asked. */
-    private suspend fun fetchRosters(): Boolean? {
+     * the servers don't depend on each other, so neither do the answers. A
+     * library from a server that is gone goes with it. Null if nothing was asked. */
+    private suspend fun fetchRosters(): RosterAnswer? {
         val api = client ?: return null
         val token = accessToken ?: return null
         // A temporary testing identity isn't on any of these lists.
         if (cachedSwarms.isEmpty() || _testingMode.value != null) return null
+        val signedOut = hashSetOf<String>()
         val fetched = coroutineScope {
-            cachedSwarms.map { swarm -> async { swarm.id to fetchRoster(api, token, swarm.id) } }.awaitAll()
+            cachedSwarms.map { swarm -> async { swarm.id to fetchRoster(api, token, swarm.id, signedOut) } }.awaitAll()
         }.toMap().filterKeys { id -> cachedSwarms.any { it.id == id } } // one may have been removed meanwhile
-        if (fetched.isEmpty() || _testingMode.value != null) return null
+        // An answer about a sign-in that has since been replaced says nothing about the new one.
+        if (fetched.isEmpty() || _testingMode.value != null || accessToken != token) return null
         // Some installs saved an id made up before SWARM assigned this TV one.
         fetched.values.filterIsInstance<RosterFetch.Loaded>()
             .firstNotNullOfOrNull { list ->
@@ -4195,7 +4249,8 @@ class SwarmViewModel(
             }
             ?.let { deviceId = it.deviceId }
         val demoSwarmIds = cachedSwarms.filter { it.name == DEMO_SERVER_NAME }.mapTo(hashSetOf()) { it.id }
-        rosterServers = mergeRosters(fetched, rosterServers)
+        val listed = rosterServers.map { it.copy(swarmIds = it.swarmIds - signedOut) }
+        rosterServers = mergeRosters(fetched, listed)
             .filterNot { it.fingerprint in removedServers }
             .map { server ->
                 if (server.swarmIds.singleOrNull()?.let { it in demoSwarmIds } == true) {
@@ -4204,8 +4259,11 @@ class SwarmViewModel(
                     server
                 }
             }
+        val serviceUnreachable = fetched.values.all { it is RosterFetch.Failed }
+        // At once, before anything can be opened from the list just replaced.
+        val leftLibrary = dropRemovedLibraries(serviceUnreachable)
         persistServers()
-        return fetched.values.all { it is RosterFetch.Failed }
+        return RosterAnswer(serviceUnreachable, leftLibrary)
     }
 
     /** Remembered so the saved library can be found before the service answers. */
@@ -4217,7 +4275,9 @@ class SwarmViewModel(
     }
 
     private suspend fun loadRoster(openBrowseWhenConnected: Boolean = false) {
-        val serviceUnreachable = fetchRosters() ?: return
+        val answer = fetchRosters() ?: return
+        if (answer.leftLibrary) return
+        val serviceUnreachable = answer.serviceUnreachable
 
         val previous = _state.value as? UiState.Dashboard
         if (previous == null && !openBrowseWhenConnected) return
@@ -4235,20 +4295,21 @@ class SwarmViewModel(
         }
     }
 
-    private suspend fun fetchRoster(api: StunApiClient, token: String, swarmId: String): RosterFetch = try {
+    /** [signedOut] gains [swarmId] if the service no longer knows this TV's sign-in. */
+    private suspend fun fetchRoster(
+        api: StunApiClient,
+        token: String,
+        swarmId: String,
+        signedOut: MutableSet<String>,
+    ): RosterFetch = try {
         RosterFetch.Loaded(api.swarmDevices(token, swarmId).devices)
     } catch (error: StunClientError) {
         if (error.removedThisTv) {
             RosterFetch.Removed
         } else {
             Log.w(logTag, "could not refresh a server's device list", error)
-            // The service no longer knows this TV's sign-in (a demo that ended,
-            // for one), so what it last listed is not to be kept.
-            if (error is StunClientError.Api && error.status == 401) {
-                rosterServers = rosterServers.mapNotNull { server ->
-                    (server.swarmIds - swarmId).takeIf { it.isNotEmpty() }?.let { server.copy(swarmIds = it) }
-                }
-            }
+            // A demo that ended, for one: what the service last listed is not to be kept.
+            if (error.isUnauthorized) signedOut += swarmId
             RosterFetch.Failed(error.message)
         }
     }

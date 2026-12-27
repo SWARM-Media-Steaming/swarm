@@ -6504,6 +6504,35 @@
         "servers": []
       },
       "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/issue-786/roku_failed_save_keeps_history.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-786-failed-save-keeps-history",
+      "name": "Adversarial: issue #786 one failed Roku save keeps unfinished titles, likes and the watchlist",
+      "origin": "adversarial",
+      "parallel": true,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/issue-786/roku_failed_save_keeps_history.test.js",
+          "clients/tv-roku/package.json",
+          "clients/tv-roku/package-lock.json",
+          "clients/tv-roku/src/source/Registry.bs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 120
     }
   ]
 }

@@ -86,8 +86,17 @@ android {
             // BuildConfig.DEBUG so the fast `uat` build below can carry them.
             buildConfigField("boolean", "TESTING_HOOKS", "true")
         }
+        // What owners install: R8-optimized like `uat`, so it runs as fast as
+        // the build tested on low-end Fire TVs. R8 can break reflection
+        // without any error, so CI checks the built APK
+        // (scripts/ci/check-fire-tv-apk.sh).
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             buildConfigField("boolean", "TESTING_HOOKS", "false")
             signingConfig = if (keystoreFile.exists()) {
                 signingConfigs.getByName("release")
@@ -100,12 +109,14 @@ android {
         // A debuggable APK runs with ART's AOT compilation disabled (the
         // device reports `run-from-apk`) and Compose without R8, which made
         // the debug install on a low-end Fire TV (MT7632, 1.7 GB, API 28)
-        // feel far slower than the Roku client. `uat` is non-debuggable,
-        // R8-optimized, ships a baseline profile, and is signed with the
+        // feel far slower than the Roku client. `uat` is `release` (so
+        // non-debuggable, R8-optimized, with a baseline profile) signed with the
         // debug key so it installs over a debug build in place (same
-        // package, same signature, no data wipe). It keeps TESTING_HOOKS so
+        // package, same signature, no data wipe). It adds TESTING_HOOKS so
         // tv_e2e_suite.sh / tv_uat_suite.sh run unchanged against it with
         // --skip-install after installing both APKs with -PswarmTestBuildType=uat.
+        // It also keeps the library code the test APK links against, so R8
+        // strips less here than from `release`.
         create("uat") {
             initWith(getByName("release"))
             isDebuggable = false
@@ -114,11 +125,8 @@ android {
             buildConfigField("boolean", "TESTING_HOOKS", "true")
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-                "proguard-uat-test-support.pro",
-            )
+            // On top of the release rules that initWith copied.
+            proguardFiles("proguard-uat-test-support.pro")
             testProguardFiles("proguard-test-rules.pro")
         }
     }

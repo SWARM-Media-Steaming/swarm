@@ -20,6 +20,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # AGP needs 17, not whatever `ja
 ./gradlew :core:interopTest  # opt-in cross-process protocol tests (see note below)
 ./gradlew :app:assembleDebug # full APK (armeabi-v7a + arm64-v8a splits); needs $ANDROID_HOME
 ./gradlew :app:assembleUat   # optimized sideload APKs for real Fire TV hardware
+./gradlew :app:assembleRelease -PswarmUniversalApk  # what owners install, also R8-optimized
 ./gradlew :core:throughputBench  # transport speed; see docs/reference/tv-throughput.md
 ```
 
@@ -41,6 +42,13 @@ toolchain version-skew bug, not a real finding (`compileDebugKotlin` and
 The build also writes the open-source and demo credits shown under Settings,
 About (`buildSrc`, from the release classpath and `deploy/demo/content.yaml`).
 It fails for a library with no known licence; see `licenses/`.
+
+`release` and `uat` are both optimized by R8 (`app/proguard-rules.pro`). CI
+builds the release APK on every pull request and checks it with
+`scripts/ci/check-fire-tv-apk.sh`: not debuggable, baseline profile present, and
+the kwik members SWARM reaches by reflection still there. `release` strips more
+library code than `uat`, which keeps what the instrumented tests link against, so
+a `uat` pass does not prove `release`.
 
 ## Deploy and test on a Fire TV
 

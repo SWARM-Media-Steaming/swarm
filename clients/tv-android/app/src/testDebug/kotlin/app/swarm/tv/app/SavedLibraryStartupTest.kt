@@ -878,11 +878,20 @@ class SavedLibraryStartupTest {
         }
         class Case(
             val label: String, val playing: String?, val library: List<String>?, val rulesFirst: Boolean = false,
+            /** Play from the full music grid, and lose the artist page to a move on to another artist. */
+            val fromGrid: Boolean = false,
             val act: (SwarmViewModel) -> Unit,
         )
         listOf(
             Case("rules that allow the music", "Song s", allowed) { it.turnOn(MediaKind.MOVIE, MediaKind.TRACK) },
             Case("rules that block the music", null, null) { it.turnOn(MediaKind.MOVIE) },
+            // #853: the first rules close the artist page, leaving only the grid behind the stream.
+            Case("rules tightened over music whose artist page was closed", "Other Song", listOf("a", "c", "Other Song"), fromGrid = true) {
+                it.enableKidMode("1234", MediaKind.entries.toSet(), setOf("Family"), null, null)
+                await("family mode never came on") { it.kidModeSettings.value != null }
+                it.updateKidModeRules(MediaKind.entries.toSet(), setOf("Family"), "PG", null)
+                await("the rating limit never counted") { it.kidModeSettings.value?.maxMovieRating == "PG" }
+            },
             Case("rules between two songs", "Song t", allowed) {
                 it.turnOnBeforeNextSong()
                 await("the next song never started") { it.minimizedPlayer.value != null }
@@ -897,8 +906,13 @@ class SavedLibraryStartupTest {
                 await("still ${behindMusic(it)}") { behindMusic(it) == allowed - "c" }
             },
         ).forEach { case ->
-            saveHomeNetworkSession(before)
-            live = CatalogManifest("v1", before)
+            // The grid case adds a second artist, the only music its rules will keep, as one
+            // song in place of "t" so that shuffle has one way to go.
+            val saved = if (!case.fromGrid) before else before.filterNot { it.entryKey == "t" }.map {
+                if (it.kind == MediaKind.MOVIE) it.copy(genres = listOf("Family")) else it
+            } + song("o", "Other Song").copy(artist = "Other", album = "Album", trackNumber = 1, genres = listOf("Family"))
+            saveHomeNetworkSession(saved)
+            live = CatalogManifest("v1", saved)
             playRefused = false
             // The case before left its rules on.
             io { AndroidKidModeStore(application).disable() }
@@ -909,8 +923,29 @@ class SavedLibraryStartupTest {
             }
             val viewModel = viewModel()
             awaitLibrary(viewModel)
-            viewModel.start("s")
+            if (!case.fromGrid) {
+                viewModel.start("s")
+            } else {
+                viewModel.openArtistShelf()
+                viewModel.openArtistAlbums((viewModel.state.value as UiState.ArtistShelf).artists.first { it.artist == "Artist" })
+                serverGate.countDown()
+                viewModel.play((viewModel.state.value as UiState.ArtistAlbums).artist.albums.single().tracks.first())
+                await("s never played") { viewModel.playing("s") }
+                // Shuffle all songs, the way on to another artist.
+                repeat(2) { viewModel.toggleShuffle() }
+                await("no song of another artist queued") {
+                    (viewModel.state.value as? UiState.Player)?.nextEntry?.entry?.title == "Other Song"
+                }
+                viewModel.playNext()
+                await("the other artist's song never played") {
+                    (viewModel.state.value as? UiState.Player)?.title == "Other Song"
+                }
+            }
             viewModel.minimizePlayback()
+            if (case.fromGrid) {
+                viewModel.backFromArtistAlbums()
+                viewModel.backFromArtistShelf()
+            }
             viewModel.backToDashboard()
             viewModel.openSettings()
             assertTrue(case.label, viewModel.state.value is UiState.Settings)
@@ -919,6 +954,7 @@ class SavedLibraryStartupTest {
             assertEquals(case.label, case.playing, viewModel.minimizedPlayer.value?.title)
             viewModel.restoreMinimizedPlayback()
             viewModel.stopPlayback()
+            if (case.fromGrid) viewModel.backFromArtistShelf()
             assertEquals(case.label, case.library, viewModel.titles())
             finish(viewModel)
         }

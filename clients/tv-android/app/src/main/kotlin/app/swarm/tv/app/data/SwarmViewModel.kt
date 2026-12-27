@@ -392,9 +392,11 @@ private fun connectionSetupDashboard(error: String? = null) = UiState.Dashboard(
 /** The [UiState.Catalog] embedded in any screen built on top of it — every browse/detail state carries one. */
 private fun UiState.embeddedCatalog(): UiState.Catalog? = when (this) {
     is UiState.Catalog -> this
+    is UiState.ArtistShelf -> catalog
     is UiState.ArtistAlbums -> catalog
     is UiState.MovieShelf -> catalog
     is UiState.MovieDetail -> previous.embeddedCatalog()
+    is UiState.ShowShelf -> catalog
     is UiState.Buzz -> catalog
     is UiState.ShowSeasons -> catalog
     else -> null
@@ -458,16 +460,13 @@ private fun UiState.browsePreviewCatalog(): UiState.Catalog? = when (this) {
     else -> null
 }
 
-/** Catalog state relevant to diagnostics, including screens that wrap their
+/** The library this screen holds a copy of, including screens that wrap their
  * browse origin for playback transitions. */
-private fun UiState.diagnosticCatalog(): UiState.Catalog? = when (this) {
+private fun UiState.heldCatalog(): UiState.Catalog? = when (this) {
     is UiState.Player -> previous.embeddedCatalog()
     is UiState.PreparingPlayback -> previous.embeddedCatalog()
     else -> embeddedCatalog()
 }
-
-/** The library this screen holds a copy of, whichever kind of screen it is. */
-private fun UiState.heldCatalog(): UiState.Catalog? = diagnosticCatalog() ?: browsePreviewCatalog()
 
 /** Restores the dashboard that launched STUN activation and surfaces the
  * failure in its existing error area. */
@@ -2502,7 +2501,7 @@ class SwarmViewModel(
     private fun replaceEmbeddedCatalog(state: UiState, catalog: UiState.Catalog): UiState {
         // The same titles group the same way. A server's status can change on
         // the main thread, so that alone must never regroup the library.
-        val sameTitles = (state.embeddedCatalog() ?: state.browsePreviewCatalog())?.entries === catalog.entries
+        val sameTitles = state.embeddedCatalog()?.entries === catalog.entries
         val keepMissing = catalog.restriction?.enabled != true
         return when (state) {
             is UiState.Catalog -> catalog
@@ -3319,7 +3318,7 @@ class SwarmViewModel(
         val name = deviceName ?: "Fire TV"
         val occurredAtMs = System.currentTimeMillis()
         val stateSnapshot = _state.value
-        val catalogSnapshot = stateSnapshot.diagnosticCatalog()
+        val catalogSnapshot = stateSnapshot.heldCatalog()
         val connectionMode = if (localSession) "lan" else "swarm"
         val clientCertFingerprint = certFingerprint
         val swarmIdSnapshot = rosterServers.firstOrNull { it.device.deviceId == device.deviceId }?.swarmIds?.firstOrNull()

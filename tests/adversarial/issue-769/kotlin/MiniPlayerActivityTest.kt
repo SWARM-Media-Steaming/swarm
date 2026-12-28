@@ -115,7 +115,7 @@ class MiniPlayerActivityTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         scenario.onActivity { activity = it }
         await("the app never finished starting") { viewModel.state.value is UiState.Dashboard }
-        set("_state", UiState.Settings("", "TV"))
+        set("_state", UiState.Settings("TV"))
         val entry = MergedEntry(
             fingerprint = "song", sources = listOf("server"),
             entry = CatalogEntry(entryKey = "song", fingerprint = "song", kind = MediaKind.TRACK, title = "Song", size = 1),
@@ -125,7 +125,7 @@ class MiniPlayerActivityTest {
             UiState.Player(
                 url = "http://127.0.0.1:${server.localPort}/song", title = "Song", playbackMode = PlaybackMode.DIRECT,
                 fingerprint = "song", resumePositionSecs = 100.0, positionOffsetSecs = 0.0, maxBitrate = 1_000_000L,
-                mediaDurationSecs = 600.0, entry = entry, nextEntry = null, previous = UiState.Settings("", "TV"),
+                mediaDurationSecs = 600.0, entry = entry, nextEntry = null, previous = UiState.Settings("TV"),
                 serverId = "server", sessionId = "song", musicQueueId = "queue",
             ),
         )

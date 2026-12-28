@@ -58,7 +58,7 @@ with a reason iOS forces. See the
 
 ## Catalog & browsing
 
-On Android and iOS, shelf and grid cards use artwork with the title as the accessible name.
+On Android and iOS, shelf and grid cards use artwork, and screen readers hear the title and any details line.
 The title appears inside the picture area while artwork loads or when it is unavailable.
 Continue Watching keeps its progress bar and viewing details below the artwork.
 

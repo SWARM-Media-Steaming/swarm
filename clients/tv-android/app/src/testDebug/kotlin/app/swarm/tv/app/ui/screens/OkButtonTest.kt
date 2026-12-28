@@ -14,8 +14,13 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.ui.theme.SwarmAccent
+import app.swarm.tv.core.catalog.MergedEntry
+import app.swarm.tv.core.catalog.SeasonGroup
+import app.swarm.tv.core.catalog.ShowGroup
 import app.swarm.tv.core.peer.BuzzChoice
 import app.swarm.tv.core.peer.BuzzResponse
+import app.swarm.tv.core.peer.CatalogEntry
+import app.swarm.tv.core.peer.MediaKind
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,7 +67,7 @@ class OkButtonTest {
     }
 
     @Test
-    fun `ok works on every screen that opens with one button to press`() {
+    fun `ok works on every screen that Android could select a button on first`() {
         var screen by mutableStateOf("starting up")
         compose.setContent {
             when (screen) {
@@ -82,10 +87,15 @@ class OkButtonTest {
                     onFetchManualServer = {}, onClearManualServer = {}, onDisconnectServer = {},
                     onReconnectServer = {}, onRemoveServer = {}, onBackToBrowse = {},
                 )
+                "show" -> SeasonScreen(
+                    show = show, seasonArtworkUrl = { null }, episodeArtworkUrl = { null }, onPlayEpisode = {},
+                    onBack = {}, selectedSeason = null, onSelectSeason = { if (it != null) pressed += "show" },
+                    isWatchlisted = false, onToggleWatchlist = { pressed += "watchlist" },
+                )
             }
         }
 
-        val screens = listOf("demo", "resume", "first screen", "demo", "first screen")
+        val screens = listOf("demo", "resume", "first screen", "show", "demo", "first screen", "show")
         screens.forEach {
             screen = it
             compose.waitForIdle()
@@ -94,6 +104,11 @@ class OkButtonTest {
 
         assertEquals(screens, pressed)
     }
+
+    private val show = ShowGroup("Show", listOf(SeasonGroup(1, listOf(MergedEntry(
+        fingerprint = "episode", sources = listOf("server"),
+        entry = CatalogEntry("episode", "episode", MediaKind.EPISODE, "Episode", size = 1, season = 1, episode = 1),
+    )))))
 
     private fun buzz(text: String, choices: List<String> = emptyList(), actions: List<String> = emptyList()) =
         BuzzResponse("session", "question", text, choices = choices.map { BuzzChoice(it, it) }, actions = actions)
@@ -112,8 +127,8 @@ class OkButtonTest {
         val window = compose.activity.window.decorView
         val drawn = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
         compose.runOnUiThread { window.draw(Canvas(drawn)) }
-        // Just inside the left edge, before the label starts.
-        return drawn.getPixel(button.left.toInt() + 24, button.center.y.toInt()) == SwarmAccent.toArgb()
+        // A button is filled and a row is framed, so look from the left edge to where the label starts.
+        return (0..24).any { drawn.getPixel(button.left.toInt() + it, button.center.y.toInt()) == SwarmAccent.toArgb() }
     }
 
     /** Tests start as if on a touch screen, where Android never selects anything by itself. */

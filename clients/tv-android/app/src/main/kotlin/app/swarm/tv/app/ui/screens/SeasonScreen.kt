@@ -121,6 +121,9 @@ fun SeasonScreen(
     val inEpisodes = selectedSeason != null
 
     var seasonPaneFocused by remember { mutableStateOf(false) }
+    // Android may have selected a button in this pane by itself as the screen
+    // opened, one that shows no highlight. That is not the viewer's choice.
+    var opening by remember(show.show) { mutableStateOf(true) }
     val highlightedSeasonRequester = remember { FocusRequester() }
     val firstEpisodeRequester = remember { FocusRequester() }
     val seasonListState = rememberLazyListState(initialFirstVisibleItemIndex = displayedIndex)
@@ -141,9 +144,10 @@ fun SeasonScreen(
             val index = section.focusIndex(lastFocusedEpisodeFingerprint)
             if (index != null) episodeListState.focusBrowseItem(index, firstEpisodeRequester)
             else onSelectSeason(null)
-        } else if (!seasonPaneFocused) {
+        } else if (opening || !seasonPaneFocused) {
             seasonListState.focusBrowseItem(displayedIndex, highlightedSeasonRequester)
         }
+        opening = false
     }
     LaunchedEffect(displayedSection?.headerIndex, displayed?.let(::seasonKey), inEpisodes) {
         val section = displayedSection ?: return@LaunchedEffect

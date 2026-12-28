@@ -23,6 +23,16 @@ open in a browser but refuse automatic downloads.
 
 Roku runs two automatic tests. Failing either one blocks the submission.
 
+- **Static Analysis** starts when a package is saved. Only errors block. 0.4.60 had
+  none, and 10 warnings: four for `InitClientCertificates()`, which Roku will remove,
+  five for memory monitoring calls we do not make, and one for the dialog signals
+  below.
+- **App Behavior Analysis** is started by hand, after the deep links are saved. It
+  took about 25 minutes. It checks launch and playback speed, three deep links and
+  the screensaver on a Roku of theirs, through the public demo, so the demo must be
+  up. 0.4.60 passed all six on an Ultra (4800X). It does not test Back, captions,
+  instant replay or browsing with the remote.
+
 ## What blocks a submission
 
 - **Launch signal (3.2).** Call `signalBeacon("AppLaunchComplete")` once, when the
@@ -111,7 +121,13 @@ Roku has confirmed that reading, so:
   demo library, because the reviewer has no media server.
 - Screenshots show only the demo library.
 - A server release updates the demo server by itself, so do not break it while a
-  version is in review.
+  version is in review. It can take up to a day: see the
+  [demo runbook](../../deploy/demo/README.md). Check the demo again after it.
+- **Schedule publishing** opens after both tests pass. A first release goes out on a
+  weekday between 10 am and 5 pm Pacific, two business days later at the earliest.
+  It needs release notes (1,500 characters) and three statements that only the
+  person may tick: tested and within Roku's agreements, authority and rights to the
+  content, and privacy laws.
 
 ## Testing on a real Roku
 

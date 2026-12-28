@@ -78,7 +78,8 @@ picture and answer. Change it in the same change that makes it untrue.
   is how they see the app. It must stay there and work without an account, and
   the testing note must say so.
 - **Do not break the demo while a version is in review.** A server release updates
-  the demo server by itself, so check it before submitting and after every release.
+  the demo server by itself, within a day. Check the demo before submitting and
+  again once it runs the new release.
 - **Test the exact file you send** on a real Fire TV: the demo, a film, an
   episode, a song, Home and back, Back out of every screen, and an update over the
   version before it.

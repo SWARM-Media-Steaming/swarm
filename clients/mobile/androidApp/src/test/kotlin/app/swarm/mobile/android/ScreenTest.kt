@@ -4,6 +4,8 @@ package app.swarm.mobile.android
 import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -58,6 +60,7 @@ abstract class ScreenTest {
         screen.waitForIdle()
     }
 
+    protected fun artwork(title: String) = screen.onAllNodesWithContentDescription(title).onFirst()
     protected fun press(label: String) = screen.onNodeWithText(label).performScrollTo().performClick()
     protected fun pressIcon(label: String) = screen.onNodeWithContentDescription(label).performClick()
 

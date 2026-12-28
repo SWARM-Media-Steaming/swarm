@@ -67,6 +67,8 @@ Roku runs two automatic tests. Failing either one blocks the submission.
 - **The `*` button (4.4)** belongs to Roku while a video plays. Use it only while
   our own controls cover the video.
 - **Instant replay (4.9)** goes back 10 to 25 seconds.
+- **Not for us yet:** Continue Watching (4.13) and Instant Resume (4.14) start to
+  count above 5 million streaming hours a month.
 - **Thumbnails while winding (4.7)** for anything over 15 minutes. They come from
   the server, as a BIF file or as HLS or DASH thumbnails.
 - **Saved positions (4.10)** for anything over 15 minutes, kept for 30 days or more.
@@ -95,8 +97,16 @@ Roku has confirmed that reading, so:
 
 ## The listing and the review
 
-- A 540 x 405 store picture without transparency, a name and description without
-  the word "Roku", and a support address, email and phone number.
+- A 540 x 405 poster without transparency, up to six screenshots of 1920 x 1080
+  (JPEG or PNG), a name of 30 characters, a description of 300 characters for the
+  TV and one of 1,500 for the web, all without the word "Roku". There is no video.
+- Privacy, terms, support and "learn more" pages, and the name, email and phone
+  number of an administrative and a technical contact.
+- The dashboard takes only a `.pkg` signed on a Roku. Its form also names `.zip`, but
+  refuses ours with "Package file has an invalid header" (tried 2026-12-27).
+- The deep link form opens only after a package is uploaded.
+- Countries, "made for kids", a category and an age rating. An app with anything
+  unrated in it is "Content Not Rated".
 - Sample deep links for each `mediaType`. They must point at titles in the public
   demo library, because the reviewer has no media server.
 - Screenshots show only the demo library.
@@ -115,5 +125,7 @@ Roku has confirmed that reading, so:
 
 ## Never
 
-- Never submit, accept an agreement or answer a legal question for the person.
+- Never submit without being asked to. When asked, fill in the dashboard, but the
+  person confirms the answers they declare, accepts the agreements, and types every
+  password.
 - Never say it is ready while something under "What blocks a submission" is open.

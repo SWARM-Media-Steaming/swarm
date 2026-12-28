@@ -5,9 +5,16 @@ Text, pictures and answers for the SWARM Roku app. The
 Screenshots show only the public demo library. Change this page in the same
 change that makes it untrue.
 
-**Name:** SWARM
+**App name:** SWARM Media (30 characters at most)
 
-**Description** (no use of the word "Roku"):
+**Description on the device** (300 characters at most):
+
+```text
+Watch your own movies and shows, and play your music, on your TV. SWARM streams them from your computer. Free, with no ads and no subscription. No computer at hand? Choose "Try the demo server". SWARM plays media you already have and does not include any.
+```
+
+**Description online** (1,500 characters at most). Never use the word "Roku" here.
+Keep the last paragraph: the demo titles are free to use only with credit.
 
 ```text
 Watch your own movies and shows, and play your music, on your TV. SWARM streams them straight from your computer. It's free, with no ads and no subscription.
@@ -27,9 +34,11 @@ Need help? Visit swarm-media.tv/support or email support@swarm-media.tv.
 Screenshots include "Spring", "Big Buck Bunny", "Tears of Steel" and "Caminandes" (c) Blender Foundation, studio.blender.org, licensed under CC BY 3.0 and 4.0, and music by Kevin MacLeod, incompetech.com, licensed under CC BY 4.0, and by Kimiko Ishizaka, licensed under CC0.
 ```
 
-**Keywords:** media server, home media, personal media, media player, my movies, my music, home theater, local media
-
 **Privacy policy:** https://swarm-media.tv/privacy/
+
+**Terms of use:** https://swarm-media.tv/terms/
+
+**Learn more:** https://swarm-media.tv/
 
 **Support:** support@swarm-media.tv, https://swarm-media.tv/support/. Roku also
 asks for a phone number, which only you can give.
@@ -59,27 +68,34 @@ You declare these to Roku, so read them before you submit.
 
 | Question | Answer |
 | --- | --- |
-| Category | Movies & TV, or the closest one offered |
+| Countries | United States, Canada and United Kingdom. Domestic region: United States |
+| Category | Personal Media |
 | Language | English |
-| Price and countries | Free. No in-app purchases, no subscription |
-| Advertisements | None |
-| Directed to children | No |
-| Account or sign-in required | You decide. The TV app has no sign-in, and the demo needs none. SWARM Server on the computer needs a free SWARM account |
-| Content rating | The demo films include science-fiction action (Tears of Steel) and slapstick |
+| Monetization | "I will not be monetizing my app" |
+| Made for kids | No |
+| Can users sign in to your app | No. The TV app has no sign-in, and the demo needs none. SWARM Server on the computer needs a free SWARM account |
+| App age rating | "Content Not Rated - Parental Guidance Advised", because the viewer's own library is not rated |
 
 ## Pictures
 
 | Field | File |
 | --- | --- |
-| Store picture, 540 x 405, no transparency | `store-picture-540x405.png` |
-| Screenshots, 1280 x 720 | All files in `screenshots/` |
+| App poster, 540 x 405, no transparency | `app-poster-540x405.png` |
+| Screenshots, up to six, 1920 x 1080 | All files in `screenshots/` |
+
+The form has no field for a video.
 
 ## The package
 
 The store takes a package signed on a Roku, not the `_roku.zip` of a release.
-You make it on your own Roku, because it needs its developer password: install
-the release file, open the Packager on the Roku's developer page, enter a name
-and the signing password, and download the `.pkg` file.
+You make it on your own Roku, because it needs its passwords.
+
+1. Only the first time, make the signing key: run `nc <Roku address> 8080` in a
+   terminal, type `genkey` and press Enter. It shows a password and a developer
+   ID. Save both.
+2. Install the release file on that Roku.
+3. Open the Roku's developer page in a browser and choose Packager. Enter a name
+   and the signing password, and download the `.pkg` file.
 
 **Always use the same signing key.** With another key an update loses the
 viewer's connection and history. Keep the signing password and one signed

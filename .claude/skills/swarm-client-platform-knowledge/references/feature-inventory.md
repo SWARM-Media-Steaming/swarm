@@ -58,6 +58,10 @@ with a reason iOS forces. See the
 
 ## Catalog & browsing
 
+On Android and iOS, shelf and grid cards use artwork with the title as the accessible name.
+The title appears inside the picture area while artwork loads or when it is unavailable.
+Continue Watching keeps its progress bar and viewing details below the artwork.
+
 | Feature | Fire TV | Roku | Android | iOS | Notes |
 |---|---|---|---|---|---|
 | Merged multi-server catalog | Complete | Not implemented | Complete | Complete | Roku v1 talks to exactly one paired server (see "Use several media servers at once" above). Fire TV loads servers side by side, shows each as it arrives, names any it can't reach, and falls back to another server that holds the same file. |

@@ -1,8 +1,6 @@
 package app.swarm.mobile.android
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,7 +30,7 @@ class PlaybackScreenTest : ScreenTest() {
     }
 
     private fun startMovie(): AppModel = startWithLibrary().also {
-        screen.onAllNodesWithText("Bees").onFirst().performClick()
+        artwork("Bees").performClick()
         press("Play")
         screen.onNodeWithContentDescription("Pause").assertIsDisplayed()
     }
@@ -73,7 +71,7 @@ class PlaybackScreenTest : ScreenTest() {
     fun `music goes on in the background and is still there on return`() {
         val model = startWithLibrary()
         screen.onNodeWithText("Music").performClick()
-        screen.onAllNodesWithText("The Drones").onFirst().performClick()
+        artwork("The Drones").performClick()
         press("Play album")
         screen.onNodeWithContentDescription("Pause").assertIsDisplayed()
 
@@ -94,7 +92,7 @@ class PlaybackScreenTest : ScreenTest() {
     fun `a video that cannot start says why and offers to try again`() {
         val model = startWithLibrary()
         platform.servers.outOfReach[STUDIO.certFingerprint] = ConnectionAttempt()
-        screen.onAllNodesWithText("Bees").onFirst().performClick()
+        artwork("Bees").performClick()
         press("Play")
         screen.onNodeWithText(connectionFailureMessage(ConnectionFailure.SERVER_OFF, STUDIO.name)).assertIsDisplayed()
 

@@ -7017,6 +7017,41 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-876/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.CardSpokenNameTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-876-card-spoken-name",
+      "name": "Adversarial: issue #876 VoiceOver still reads a card's viewing details",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-876/init.gradle",
+          "tests/adversarial/issue-876/src/CardSpokenNameTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
     }
   ]
 }

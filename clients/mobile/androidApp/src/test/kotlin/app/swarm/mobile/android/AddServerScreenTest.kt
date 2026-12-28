@@ -2,8 +2,6 @@ package app.swarm.mobile.android
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -80,7 +78,7 @@ class AddServerScreenTest : ScreenTest() {
     @Test
     fun `the demo is not sent problem reports`() {
         joinDemo()
-        screen.onAllNodesWithText("Big Buck Bunny").onFirst().performClick()
+        artwork("Big Buck Bunny").performClick()
         press("Report a problem")
         screen.onNodeWithText(ProblemReportCategory.entries.first().label).performClick()
         sees("The demo server doesn't take problem reports.")

@@ -245,7 +245,9 @@ fun MediaCard(
     val focused by touches.collectIsFocusedAsState()
     val edge = if (pressed) Swarm.AccentHot else if (focused) Swarm.Accent else Swarm.Border
     Column(
-        modifier.clickable(touches, indication = null, role = Role.Button, onClick = onClick),
+        modifier
+            .clickable(touches, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = title },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box {
@@ -256,7 +258,6 @@ fun MediaCard(
             )
             if (progress != null) ProgressLine(progress, Modifier.align(Alignment.BottomCenter).padding(8.dp))
         }
-        Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (subtitle != null) {
             Text(subtitle, color = Swarm.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

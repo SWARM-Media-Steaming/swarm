@@ -32,6 +32,11 @@ repository root, sideload the app using the Roku's IP address.
 The script prompts for the developer password if `SWARM_ROKU_PASSWORD` is
 unset. The desktop server's Roku HTTP media port defaults to 8546.
 
+## Package for the store
+
+`scripts/package_roku.py` signs a release on a real Roku and saves the `.pkg`
+file the store takes. See the [listing](../../assets/roku/listing.md#the-package).
+
 ## Test without a Roku
 
 `npm test` in `clients/tv-roku` builds the app and runs the navigation,

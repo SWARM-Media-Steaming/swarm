@@ -88,14 +88,14 @@ The form has no field for a video.
 ## The package
 
 The store takes a package signed on a Roku, not the `_roku.zip` of a release.
-You make it on your own Roku, because it needs its passwords.
+You make it on your own Roku, because it needs your passwords:
 
-1. Only the first time, make the signing key: run `nc <Roku address> 8080` in a
-   terminal, type `genkey` and press Enter. It shows a password and a developer
-   ID. Save both.
-2. Install the release file on that Roku.
-3. Open the Roku's developer page in a browser and choose Packager. Enter a name
-   and the signing password, and download the `.pkg` file.
+```bash
+python3 scripts/package_roku.py <Roku address> <the release's _roku.zip>
+```
+
+It installs that file, signs it and saves the `.pkg` in `clients/tv-roku/out/`.
+On a Roku without a signing key it makes one first and shows its password once.
 
 **Always use the same signing key.** With another key an update loses the
 viewer's connection and history. Keep the signing password and one signed

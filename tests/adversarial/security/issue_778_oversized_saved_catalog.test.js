@@ -21,7 +21,7 @@ const local = createRequire(path.join(roku, "package.json"));
 const { Program } = local("brighterscript");
 const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.json")), "bin/cli.js");
 const files = [
-    "source/Theme.bs", "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
+    "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
     "source/CatalogCards.bs", "source/QuickAccess.bs", "source/Registry.bs", "components/tasks/CatalogTask.bs",
     "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
@@ -69,9 +69,6 @@ end function
 function NodeFor(kind)
     return {
         children: [], translation: [0, 0], entryUrl: "", text: "", state: "stop"
-        hasField: function(name)
-            return false
-        end function
         findNode: function(id)
             return NodeFor(id)
         end function

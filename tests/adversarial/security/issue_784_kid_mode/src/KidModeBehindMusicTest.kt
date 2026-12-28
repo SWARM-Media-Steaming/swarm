@@ -77,7 +77,7 @@ class KidModeBehindMusicTest {
         )
         ReflectionHelpers.setField(fixture, "live", CatalogManifest("v1", library))
         ReflectionHelpers.getField<CountDownLatch>(fixture, "serverGate").countDown()
-        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel", ReflectionHelpers.ClassParameter.from(String::class.java, ""))
+        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel")
         await("the library never opened") { model.state.value is UiState.Catalog }
         assertEquals("before Kid Mode", setOf("Adult", "Family", "Song"), shown())
 

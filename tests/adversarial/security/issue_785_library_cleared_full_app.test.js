@@ -51,20 +51,17 @@ end sub`],
 sub init()
     m.top.poster = CreateObject("roSGNode", "Poster")
 end sub`],
-    RSGPalette: ["Node", fields({ colors: "assocarray" })],
-    TextEditBox: ["Group", fields({ maxTextLength: "integer" })],
-    StandardPinPadDialog: ["Group", `<field id="buttonSelected" type="integer" alwaysNotify="true" />
-${fields({ title: "string", buttons: "array", pin: "string", textEditBox: "node", close: "boolean" })}`, `
+    PinPad: ["Group", fields({ pinLength: "integer" })],
+    PinDialog: ["Group", `<field id="buttonSelected" type="integer" alwaysNotify="true" />
+${fields({ title: "string", buttons: "array", pin: "string", pinPad: "node" })}`, `
 sub init()
-    m.top.textEditBox = CreateObject("roSGNode", "TextEditBox")
+    m.top.pinPad = CreateObject("roSGNode", "PinPad")
 end sub`],
 };
 
 const NETWORK = `
 function TestTransfer()
     return {
-        SetRequest: sub(method)
-        end sub
         SetUrl: sub(url)
             _brs_.testData.request = url
         end sub
@@ -196,17 +193,8 @@ sub TestAct(steps)
         if action = "run"
             while data.tasks.Count() > 0
                 task = data.tasks.Shift()
-                if task.subtype() = "ServerCodeTask"
-                    ' It asks until somebody enters its code.
-                    data.codeTask = task
-                else if task.control <> "STOP"
-                    task.callFunc("testRun", 0)
-                end if
+                task.callFunc("testRun", 0)
             end while
-        else if action = "approve"
-            ' The owner enters the code on the other server.
-            TestAct(["run"])
-            data.codeTask.callFunc("testRun", 0)
         else if action = "pin"
             data.scene.dialog.pin = "1234"
             data.scene.dialog.buttonSelected = 0
@@ -279,9 +267,17 @@ function buildApp() {
             .replaceAll("m.top.getScene()", "_brs_.testData.scene")
             .replaceAll("ReadAsciiFile(", "TestRead(")
             .replaceAll("cachefs:/", "tmp:/")
-            .replaceAll("sleep(250)", "");
+            .replaceAll("sleep(2000)", "");
         fs.writeFileSync(path.join(app, name), code + (extra[path.basename(name)] ?? ""));
     }
+    // Discovery always finds the same second server.
+    fs.writeFileSync(path.join(app, "components/tasks/MdnsDiscoveryTask.brs"), `sub init()
+    m.top.functionName = "doRun"
+end sub
+sub doRun()
+    m.top.discoveredServers = [{ name: "Other", host: "other", httpMediaPort: 80, fingerprint: "other" }]
+end sub
+`);
     edit("components/app/MediaLibrary.xml", "<interface>", '<interface><function name="testMemory" />');
     edit("components/app/MainScene.xml", "<interface>", '<interface><field id="dialog" type="node" />');
     for (const name of ["Albums", "Browse", "BrowseAll", "Dashboard", "MovieDetail", "Seasons", "Settings"]) {
@@ -320,7 +316,7 @@ const libraryOf = (server) => {
 const all = (server) => ["cartoon", "drama", "gentle", "song", "violent"].map((name) => `${server} ${name}`);
 const namesIn = (texts) => [...new Set(texts.join("\n").match(/(?:home|other|demo) (?:cartoon|drama|gentle|song|violent)/g))].sort();
 
-const ADDRESS = { home: "http://192.168.0.2:8546", other: "http://192.168.0.3:8546", demo: "https://demo.example" };
+const ADDRESS = { home: "http://home:80", other: "http://other:80", demo: "https://demo.example" };
 const SERVICE = "https://stun.swarm-media.tv/api/v1";
 const answers = {
     [`${SERVICE}/demo`]: { available: true },
@@ -332,35 +328,23 @@ const answers = {
 for (const [server, address] of Object.entries(ADDRESS)) {
     answers[`${address}/catalog/thumbprint`] = { thumbprint: server };
     answers[`${address}/catalog/manifest`] = { thumbprint: server, entries: libraryOf(server) };
+    answers[`${address}/pair/begin`] = { activation_id: "a", poll_token: "p", code: "12345678", expires_in_seconds: 300 };
+    answers[`${address}/pair/poll`] = { status: "approved", token: `${server} token` };
 }
-// The code on screen is taken by the second server.
-Object.assign(answers, {
-    [`${SERVICE}/activations`]: { activation_id: "a", poll_token: "p", code: "12345678", access_token: "access" },
-    [`${SERVICE}/activations/a`]: { status: "approved", device_id: "tv", swarm: { id: "own" } },
-    [`${SERVICE}/swarms/own/devices`]: {
-        devices: [{ device_type: "server", name: "Other", cert_fingerprint: "other", online: true,
-            metadata: { peer_addr: "192.168.0.3:4000", http_media_port: "8546" } }],
-    },
-});
 
 // ---- what the viewer does ----
 
 const times = (count, key) => Array(count).fill(key);
-// The library's Settings icon opens My Servers, which leads on to Settings.
-const myServers = [...times(4, "right"), "OK"];
-const settings = [...myServers, "right", "right", "OK"];
+const settings = [...times(4, "right"), "OK"];
 const family = [...settings, "right", "OK", "down", "OK"];
+const lan = [...settings, ...times(3, "right"), "OK", "run"];
 // Movies up to G and shows up to TV-Y, then Save changes.
 const kidModeOn = [...family, "pin", "pin", ...times(3, "down"), "OK", "down", "OK", "down", "down", "OK"];
 const hideShows = [...family, "pin", "down", "OK", ...times(5, "down"), "OK"];
 const kidModeOff = [...family, "pin", ...times(7, "down"), "OK"];
-// From Settings, back through My Servers.
-const openLibrary = ["back", "back", "run"];
-// On My Servers: the saved server, Remove this server, then Remove.
-const remove = ["down", "OK", "OK", "right", "OK"];
-const forget = [...myServers, ...remove];
-// Use another server.
-const pairAnother = [...myServers, "right", "OK", "approve", "run"];
+const openLibrary = ["back", "run"];
+const forgetInSettings = [...lan, "down", "down", "OK"];
+const pairInSettings = [...lan, ...times(3, "down"), "OK", "run"];
 
 const forChildren = ["home cartoon", "home gentle", "home song"];
 const cases = [
@@ -377,14 +361,14 @@ const cases = [
         endsOn: "catalog",
     },
     {
-        label: "forgotten, demo joined, another server paired and then forgotten",
-        steps: ["run", "ask", ...forget, "look", "run", "down", "OK", "run", "look",
-            ...pairAnother, "look", ...forget, "look"],
+        label: "forgotten in Settings, demo joined, another server paired and then forgotten on the first screen",
+        steps: ["run", "ask", ...forgetInSettings, "look", "run", "up", "OK", "run", "look",
+            "back", "run", ...times(4, "down"), "OK", "run", "look", "back", "run", "down", "down", "OK", "look"],
         holds: [[], all("demo"), all("other"), []],
     },
     {
-        label: "another server paired from My Servers",
-        steps: ["run", "ask", ...pairAnother, "look"],
+        label: "another server paired from Settings",
+        steps: ["run", "ask", ...pairInSettings, "look"],
         holds: [all("other")],
     },
     {
@@ -403,14 +387,14 @@ const cases = [
     },
     {
         label: "forgotten during the download",
-        meanwhile: forget,
+        meanwhile: forgetInSettings,
         steps: ["run", "look", "restart", "run", "look"],
         holds: [[], []],
         endsOn: "dashboard",
     },
     {
         label: "another server paired during the download",
-        meanwhile: pairAnother,
+        meanwhile: pairInSettings,
         steps: ["run", "look", "restart", "run", "look"],
         holds: [all("other"), all("other")],
         endsOn: "catalog",

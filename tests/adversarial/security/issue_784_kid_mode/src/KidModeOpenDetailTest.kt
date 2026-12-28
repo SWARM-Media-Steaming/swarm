@@ -64,7 +64,7 @@ class KidModeOpenDetailTest {
             AndroidKidModeStore(ApplicationProvider.getApplicationContext())
                 .enable("1234", setOf(MediaKind.MOVIE), null, "PG", null)
         }
-        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel", ReflectionHelpers.ClassParameter.from(String::class.java, ""))
+        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel")
         await("Saved library did not open") { model.state.value is UiState.Catalog }
         val saved = (model.state.value as UiState.Catalog).entries
         assertEquals(original.map { it.fingerprint }.toSet(), saved.map { it.fingerprint }.toSet())

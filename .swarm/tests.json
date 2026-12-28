@@ -4171,6 +4171,7 @@
           "tests/adversarial/issue-709/init.gradle",
           "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
           "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
           "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
           "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
           "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
@@ -4208,6 +4209,45 @@
           "tests/adversarial/issue-709/init.gradle",
           "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
           "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
+          "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
+          "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
+          "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1200
+    },
+    {
+      "command": [
+        "./clients/mobile/gradlew",
+        "-p",
+        "clients/mobile",
+        "--init-script",
+        "../../tests/adversarial/issue-709/init.gradle",
+        ":androidApp:testDebugUnitTest",
+        "--tests",
+        "app.swarm.mobile.android.ShelfNamedGenreTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-709-shelf-named-genre",
+      "name": "Adversarial: issue #709 a genre named like a shelf does not crash the library",
+      "origin": "adversarial",
+      "parallel": false,
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/mobile/gradlew",
+          "tests/adversarial/issue-709/init.gradle",
+          "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
+          "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
           "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
           "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
           "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
@@ -4245,6 +4285,7 @@
           "tests/adversarial/issue-709/init.gradle",
           "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
           "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
           "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
           "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
           "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
@@ -4282,6 +4323,7 @@
           "tests/adversarial/issue-709/init.gradle",
           "tests/adversarial/issue-709/src/HomeOnlyServerReasonTest.kt",
           "tests/adversarial/issue-709/src/ReportPrivacyTest.kt",
+          "tests/adversarial/issue-709/src/ShelfNamedGenreTest.kt",
           "tests/adversarial/issue-709/src/VideoLimitsTest.kt",
           "clients/mobile/androidApp/src/test/kotlin/app/swarm/mobile/android/ScreenTest.kt",
           "clients/mobile/shared/src/commonTest/kotlin/app/swarm/mobile/fakes/Fakes.kt"
@@ -5274,8 +5316,7 @@
           "clients/tv-roku/src/source/QuickAccess.bs",
           "clients/tv-roku/src/source/Registry.bs",
           "clients/tv-roku/src/components/tasks/CatalogTask.bs",
-          "clients/tv-roku/src/components/screens/BrowseScreen.bs",
-          "clients/tv-roku/src/source/Theme.bs"
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs"
         ],
         "mounts": [],
         "servers": []
@@ -5312,8 +5353,7 @@
           "clients/tv-roku/src/source/QuickAccess.bs",
           "clients/tv-roku/src/source/Registry.bs",
           "clients/tv-roku/src/components/tasks/CatalogTask.bs",
-          "clients/tv-roku/src/components/screens/BrowseScreen.bs",
-          "clients/tv-roku/src/source/Theme.bs"
+          "clients/tv-roku/src/components/screens/BrowseScreen.bs"
         ],
         "mounts": [],
         "servers": []
@@ -6805,15 +6845,12 @@
           "clients/tv-roku/src/components/screens/SettingsScreen.bs",
           "clients/tv-roku/src/components/tasks/CatalogTask.bs",
           "clients/tv-roku/src/components/tasks/DemoTask.bs",
-          "clients/tv-roku/src/components/tasks/ServerCodeTask.bs",
+          "clients/tv-roku/src/components/tasks/PairingTask.bs",
           "clients/tv-roku/src/components/tasks/StartupTask.bs",
           "clients/tv-roku/src/source/CatalogStore.bs",
           "clients/tv-roku/src/source/FamilyMode.bs",
           "clients/tv-roku/src/source/Http.bs",
-          "clients/tv-roku/src/source/Registry.bs",
-          "clients/tv-roku/src/source/Theme.bs",
-          "clients/tv-roku/src/components/tasks/ServerCheckTask.bs",
-          "clients/tv-roku/src/source/Connection.bs"
+          "clients/tv-roku/src/source/Registry.bs"
         ],
         "mounts": [],
         "servers": []

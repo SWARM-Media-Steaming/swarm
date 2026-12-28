@@ -74,7 +74,7 @@ class KidModeDroppedPageTest {
             fixture, "saveHomeNetworkSession", ReflectionHelpers.ClassParameter.from(List::class.java, saved),
         )
         ReflectionHelpers.setField(fixture, "live", CatalogManifest(if (saved == live) "v1" else "v2", live))
-        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel", ReflectionHelpers.ClassParameter.from(String::class.java, ""))
+        model = ReflectionHelpers.callInstanceMethod(fixture, "viewModel")
         await("the library never opened") { model.state.value is UiState.Catalog }
     }
 

@@ -7,14 +7,14 @@
 //! unresponsive (every tab stuck on "Loading…") for as long as the scan
 //! took, which for a large network-mounted library is many minutes.
 //!
-//! Proves `start()` no longer does this: it returns quickly regardless of
-//! library size, and a command that doesn't itself touch scanning (like
+//! Proves `start()` no longer does this: it returns before the scan has run,
+//! and a command that doesn't itself touch scanning (like
 //! `status()`) stays responsive even while the initial scan is still
 //! running in the background.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use swarm_media::roots::MediaRoot;
 use swarm_server::{ServerConfig, ServerCore, TokenStoreMode};
 
@@ -36,60 +36,38 @@ fn config(data_dir: std::path::PathBuf, media_root: std::path::PathBuf) -> Serve
     }
 }
 
-/// `start()`'s own duration must not scale with library size — previously
-/// it did, linearly, because it awaited the full scan inline.
+/// `start()` must hand back the core with the initial scan still to do, whatever
+/// the library size. This asserts that order directly: comparing `start()`
+/// durations failed on shared CI runners, where disk noise alone separates two
+/// identical starts by most of a second.
 #[tokio::test]
-async fn start_returns_quickly_regardless_of_library_size() {
+async fn start_returns_before_the_initial_scan() {
     let base =
         std::env::temp_dir().join(format!("swarm-nonblocking-startup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-
-    let empty_root = base.join("empty");
-    std::fs::create_dir_all(&empty_root).unwrap();
-    let started = Instant::now();
-    let empty_core = ServerCore::start(config(base.join("empty-data"), empty_root))
-        .await
-        .unwrap();
-    let empty_elapsed = started.elapsed();
-
-    let big_root = base.join("big");
-    std::fs::create_dir_all(&big_root).unwrap();
+    let media_root = base.join("media");
     for i in 0..1000 {
-        let path = big_root.join(format!("movies/Movie {i}/Movie.{i}.mkv"));
+        let path = media_root.join(format!("movies/Movie {i}/Movie.{i}.mkv"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, vec![7u8; 4096]).unwrap();
     }
-    let started = Instant::now();
-    let big_core = ServerCore::start(config(base.join("big-data"), big_root))
+
+    let core = ServerCore::start(config(base.join("data"), media_root))
         .await
         .unwrap();
-    let big_elapsed = started.elapsed();
-
-    // The invariant is "start() does not scale with library size", not any
-    // one absolute number — a shared CI runner is far slower and noisier than
-    // a dev laptop, so assert relatively (the 1000-file start is not
-    // dramatically slower than the empty one) with only a loose absolute
-    // backstop for the "scan awaited inline again" regression this guards.
     assert!(
-        empty_elapsed < Duration::from_secs(5),
-        "empty-root start() took {empty_elapsed:?} — something other than scanning is blocking"
-    );
-    assert!(
-        big_elapsed < empty_elapsed + Duration::from_millis(750)
-            && big_elapsed < Duration::from_secs(5),
-        "1000-file start() took {big_elapsed:?} vs {empty_elapsed:?} for an empty root — \
-        looks like the initial scan is being awaited inline again"
+        core.initial_scan_pending(),
+        "start() waited for the initial scan instead of leaving it in the background"
     );
 
     // The background scan does still genuinely happen and finish correctly
     // — this isn't "the scan silently never runs", just "it doesn't block
     // startup".
-    let report = big_core.wait_for_scan().await.unwrap();
+    let report = core.wait_for_scan().await.unwrap();
     assert_eq!(report.added, 1000);
-    assert_eq!(big_core.library.entry_count().await.unwrap(), 1000);
+    assert_eq!(core.library.entry_count().await.unwrap(), 1000);
 
     let _ = std::fs::remove_dir_all(&base);
-    drop(empty_core);
 }
 
 /// The real symptom: every OTHER command (not just start() itself) was

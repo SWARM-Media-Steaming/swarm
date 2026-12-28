@@ -1,5 +1,5 @@
 /** Client configuration for this TV. SWARM membership is managed directly
- * from [SwarmDashboardScreen], where the "Add Server" action lives next to
+ * from [SwarmDashboardScreen], where "Add another server" lives next to
  * "Browse library". */
 package app.swarm.tv.app.ui.screens
 
@@ -59,11 +59,9 @@ import java.util.Date
 
 @Composable
 fun SwarmSettingsScreen(
-    baseUrl: String,
     deviceName: String,
     busy: Boolean,
     errorMessage: String?,
-    onUpdateBaseUrl: (baseUrl: String) -> Unit,
     onUpdateDeviceName: (name: String) -> Unit,
     onBack: () -> Unit,
     kidModeSettings: KidModeSettings?,
@@ -79,7 +77,6 @@ fun SwarmSettingsScreen(
     onEnableTestingMode: () -> Unit,
     onDisableTestingMode: () -> Unit,
 ) {
-    var baseUrlField by remember(baseUrl) { mutableStateOf(baseUrl) }
     var deviceNameField by remember(deviceName) { mutableStateOf(deviceName) }
     var section by remember { mutableStateOf(SettingsSection.GENERAL) }
 
@@ -173,16 +170,8 @@ fun SwarmSettingsScreen(
             SettingsSection.GENERAL -> SettingsPanel(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
-                Text("Connection", color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("This TV", color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
-                SettingFieldRow(
-                    value = baseUrlField,
-                    onValueChange = { baseUrlField = it },
-                    label = "SWARM server URL",
-                    saveEnabled = !busy && baseUrlField.isNotBlank() && baseUrlField != baseUrl,
-                    onSave = { onUpdateBaseUrl(baseUrlField) },
-                )
-                Spacer(Modifier.height(10.dp))
                 SettingFieldRow(
                     value = deviceNameField,
                     onValueChange = { deviceNameField = it },

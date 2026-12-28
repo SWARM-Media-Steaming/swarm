@@ -148,6 +148,7 @@ class FakePairing : LanPairing {
 }
 
 class FakeService : SwarmService {
+    var givesCodes = true
     var status = ActivationStatus.PENDING
 
     /** What the owner's server is called once it approved this device. */
@@ -159,8 +160,10 @@ class FakeService : SwarmService {
     val lists = mutableMapOf<String, List<SwarmDevice>>()
     val left = mutableListOf<String>()
 
-    override suspend fun createActivation(device: DeviceRegistration, accessToken: String?) =
-        CreateActivationResponse("activation", "87654321", "poll", "token", "2030-01-01T00:00:00Z")
+    override suspend fun createActivation(device: DeviceRegistration, accessToken: String?): CreateActivationResponse {
+        if (!givesCodes) throw StunClientError.Network("no route")
+        return CreateActivationResponse("activation", "87654321", "poll", "token", "2030-01-01T00:00:00Z")
+    }
 
     override suspend fun activationStatus(activationId: String, pollToken: String) =
         ActivationStatusResponse(status, "phone", approvedInto, "2030-01-01T00:00:00Z")

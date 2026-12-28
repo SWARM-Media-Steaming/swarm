@@ -28,17 +28,15 @@ This is a development build that changes whenever you build the code. For everyd
 2. Install the app, and accept the prompt on the TV:
 
    ```bash
-   export SWARM_RENDEZVOUS_URL=https://stun.swarm-media.tv
    scripts/deploy_fire_tv.sh
    ```
 
    It finds your TVs and asks which one. You can also add the TV's address, as in
    `scripts/deploy_fire_tv.sh 192.168.0.148`.
 
-   To use the local service from `run_now.sh` instead, leave out the `export` line and add `--debug`.
+   To use the local service from `run_now.sh` instead of the public one, add `--debug`.
 
-3. On the TV, pick your server, or choose **Connect through SWARM**. Enter the code it shows in SWARM Server
-   under **My Devices**.
+3. The TV shows a code. Enter it in SWARM Server under **My Devices**.
 
 The address is on the TV under **Settings → My Fire TV → About → Network**. The script installs over the
 existing app, so the TV stays connected, then checks that the app keeps running. Add `-f` to follow its log.

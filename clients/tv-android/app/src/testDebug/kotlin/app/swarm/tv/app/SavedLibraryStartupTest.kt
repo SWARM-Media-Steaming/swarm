@@ -75,6 +75,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -166,7 +167,9 @@ class SavedLibraryStartupTest {
         start()
     }
 
-    /** Add Server's requests: a code that nobody approves. */
+    /** A server's owner has entered the code this TV shows. */
+    @Volatile private var codeTaken = false
+
     private fun addServerCode(request: RecordedRequest) = MockResponse().setBody(
         if (request.method == "POST") {
             SwarmJson.encodeToString(
@@ -176,7 +179,11 @@ class SavedLibraryStartupTest {
         } else {
             SwarmJson.encodeToString(
                 ActivationStatusResponse.serializer(),
-                ActivationStatusResponse(ActivationStatus.PENDING, expiresAt = "2099-01-01T00:00:00Z"),
+                if (codeTaken) {
+                    ActivationStatusResponse(ActivationStatus.APPROVED, "tv", SwarmSummary("swarm", "Den"), "2099-01-01T00:00:00Z")
+                } else {
+                    ActivationStatusResponse(ActivationStatus.PENDING, expiresAt = "2099-01-01T00:00:00Z")
+                },
             )
         },
     )
@@ -254,7 +261,7 @@ class SavedLibraryStartupTest {
 
     private val discovery = LanDiscoveryManager(application)
 
-    private fun viewModel(): SwarmViewModel {
+    private fun viewModel(serviceUrl: String = ""): SwarmViewModel {
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(
             """
             -----BEGIN CERTIFICATE-----
@@ -275,7 +282,7 @@ class SavedLibraryStartupTest {
             AndroidLikedEntriesStore(application), AndroidKidModeStore(application),
             AndroidClientNotificationStore(application), discovery,
             AndroidLanConnectionStore(application), AndroidDisconnectedServerStore(application),
-            AndroidCatalogCache(application), "", { "" },
+            AndroidCatalogCache(application), serviceUrl, { "" },
         )
         // Replaced before startup gets past its first disk read.
         val connect = { target: SwarmDevice, _: X509Certificate, _: PrivateKey ->
@@ -395,6 +402,25 @@ class SavedLibraryStartupTest {
         assertTrue(compose.onAllNodesWithText("Bravo Two").fetchSemanticsNodes().isNotEmpty())
         card("b").assertIsFocused()
         assertEquals(false, viewModel.library()?.loading)
+    }
+
+    @Test
+    fun `a new TV shows a code, opens the library of the server that takes it, and remembers that server`() {
+        serverGate.countDown()
+        serviceGate.countDown()
+        val viewModel = viewModel(serviceUrl = service.url("/").toString())
+        await("setup never opened") { viewModel.state.value is UiState.Dashboard }
+        viewModel.viewModelScope.launch { viewModel.showServerCode("TV") }
+        await("no code was shown") { viewModel.serverCode.value.code == "ABCD" }
+
+        codeTaken = true
+        await("the library never opened") { viewModel.titles() == listOf("Alpha", "Bravo", "Charlie") }
+        finish(viewModel)
+
+        val restarted = viewModel()
+        awaitLibrary(restarted)
+        assertEquals(listOf("Alpha", "Bravo", "Charlie"), restarted.titles())
+        finish(restarted)
     }
 
     @Test
@@ -746,14 +772,7 @@ class SavedLibraryStartupTest {
                 overDashboard(it)
                 serviceStatus = status
             }, backToMusic),
-            Place("Add Server", {
-                it.backToDashboard()
-                it.startActivation("TV")
-                await("no code was shown") { it.state.value is UiState.Activating }
-            }) {
-                it.cancelActivation()
-                it.browseCatalog()
-            },
+            Place("the dashboard", { it.backToDashboard() }) { it.browseCatalog() },
         )
         for ((answer, reason) in listOf(403 to "removed", 401 to "demo ended")) places.forEach { place ->
             val label = "$reason, ${place.label}"

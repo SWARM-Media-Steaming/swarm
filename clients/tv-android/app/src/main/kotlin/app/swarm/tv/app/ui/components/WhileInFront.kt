@@ -1,4 +1,4 @@
-package app.swarm.tv.app
+package app.swarm.tv.app.ui.components
 
 import android.net.ConnectivityManager
 import android.net.Network
@@ -17,11 +17,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 
 /**
- * Runs [watch] while [needed] and the app is in front. It starts over, so asks
+ * Runs [work] while [needed] and the app is in front. It starts over, so asks
  * at once, when the app returns to the front or the network comes back.
  */
 @Composable
-internal fun WatchDemoAvailability(needed: Boolean, watch: suspend () -> Unit) {
+internal fun WhileInFront(needed: Boolean, work: suspend () -> Unit) {
     val context = LocalContext.current.applicationContext
     var networkReturns by remember { mutableIntStateOf(0) }
     DisposableEffect(context, needed) {
@@ -50,6 +50,6 @@ internal fun WatchDemoAvailability(needed: Boolean, watch: suspend () -> Unit) {
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, needed, networkReturns) {
-        if (needed) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { watch() }
+        if (needed) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { work() }
     }
 }

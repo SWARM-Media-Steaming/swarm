@@ -38,8 +38,8 @@
 #   ANDROID_HOME    default ~/Library/Android/sdk
 #   JAVA_HOME       default /opt/homebrew/opt/openjdk@17
 #   SWARM_LAN_IP    optional LAN-IP override shared with run_now.sh
-#   SWARM_RENDEZVOUS_URL  SWARM service embedded in this debug build; when
-#                         unset, this script uses this Mac's LAN IP on :8080
+#   SWARM_RENDEZVOUS_URL  SWARM service built into the app. Defaults to the public
+#                         one, or with --debug to this Mac's LAN IP on :8080
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../clients/tv-android"
@@ -87,7 +87,7 @@ fi
 # Embed its current LAN address so a Mac DHCP change does not leave the TV
 # retrying an obsolete saved IP forever. An explicit environment value still
 # wins for testing against a remote/public service.
-if [ -z "${SWARM_RENDEZVOUS_URL:-}" ]; then
+if [ "$VARIANT" = "debug" ] && [ -z "${SWARM_RENDEZVOUS_URL:-}" ]; then
     host_ip="${SWARM_LAN_IP:-}"
     if [ -z "$host_ip" ]; then
         for iface in en0 en1; do
@@ -97,11 +97,7 @@ if [ -z "${SWARM_RENDEZVOUS_URL:-}" ]; then
     fi
     [ -z "$host_ip" ] || export SWARM_RENDEZVOUS_URL="http://$host_ip:8080"
 fi
-if [ -n "${SWARM_RENDEZVOUS_URL:-}" ]; then
-    echo "==> Debug SWARM service: $SWARM_RENDEZVOUS_URL"
-else
-    echo "==> No SWARM service URL detected; LAN-only discovery will still work."
-fi
+echo "==> SWARM service: ${SWARM_RENDEZVOUS_URL:-the public one}"
 
 # Scans this Mac's /24 for hosts with adb's TCP port open, connects to each
 # long enough to read ro.product.manufacturer, and keeps only the ones that

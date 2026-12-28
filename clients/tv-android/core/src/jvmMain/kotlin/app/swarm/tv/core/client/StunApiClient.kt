@@ -8,6 +8,7 @@
  */
 package app.swarm.tv.core.client
 
+import app.swarm.tv.app.data.CodeService
 import app.swarm.tv.core.rest.ApiError
 import app.swarm.tv.core.rest.ActivationStatusResponse
 import app.swarm.tv.core.rest.CreateActivationRequest
@@ -37,7 +38,7 @@ import java.util.concurrent.TimeUnit
 class StunApiClient(
     baseUrl: String,
     private val http: OkHttpClient = OkHttpClient(),
-) {
+) : CodeService {
     companion object {
         private val demoHttp = OkHttpClient.Builder()
             .callTimeout(5, TimeUnit.SECONDS)
@@ -57,10 +58,10 @@ class StunApiClient(
     suspend fun registerDevice(code: String, device: DeviceRegistration): RegisterDeviceResponse =
         postJson("/api/v1/devices/register", RegisterDeviceRequest(code, device), bearer = null)
 
-    suspend fun createActivation(device: DeviceRegistration, accessToken: String? = null): CreateActivationResponse =
+    override suspend fun createActivation(device: DeviceRegistration, accessToken: String?): CreateActivationResponse =
         postJson("/api/v1/activations", CreateActivationRequest(device), bearer = accessToken)
 
-    suspend fun activationStatus(activationId: String, pollToken: String): ActivationStatusResponse =
+    override suspend fun activationStatus(activationId: String, pollToken: String): ActivationStatusResponse =
         getJson("/api/v1/activations/$activationId", bearer = pollToken)
 
     suspend fun demoAvailability(): DemoAvailabilityResponse =

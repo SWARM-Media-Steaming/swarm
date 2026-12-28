@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -48,10 +49,15 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import app.swarm.tv.app.data.LanPairingActivation
 import app.swarm.tv.app.data.LanServer
+import app.swarm.tv.app.data.ServerCode
+import app.swarm.tv.app.data.addServerLabel
 import app.swarm.tv.app.data.isMediaServer
 import app.swarm.tv.app.data.normalizeFingerprint
 import app.swarm.tv.app.ui.UatTestTags
+import app.swarm.tv.app.ui.components.OnlyButton
+import app.swarm.tv.app.ui.components.ServerCodeText
 import app.swarm.tv.app.ui.components.TvOutlinedTextField
+import app.swarm.tv.app.ui.components.WhileInFront
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
 import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.app.ui.theme.SwarmAccentHot
@@ -80,11 +86,13 @@ fun SwarmDashboardScreen(
     lanError: String?,
     manualLanServer: LanServer?,
     deviceName: String,
-    joinServerError: String?,
+    /** Null while this TV can't show a code. */
+    serverCode: ServerCode?,
     serviceUnreachable: Boolean = false,
     onBrowseCatalog: () -> Unit,
     onOpenSettings: () -> Unit,
-    onAddServer: () -> Unit,
+    /** Keeps [serverCode] working until a server takes it, then returns. */
+    onShowServerCode: suspend () -> Unit,
     onConnectLan: (LanServer, String) -> Unit,
     onStartLanPairing: (LanServer, String) -> Unit,
     onCancelLanPairing: () -> Unit,
@@ -98,6 +106,8 @@ fun SwarmDashboardScreen(
 ) {
     val initialActionFocusRequester = remember { FocusRequester() }
     val firstServerFocusRequester = remember { FocusRequester() }
+    /** Until then Android could select a button that can't draw its highlight yet, as [OnlyButton] explains. */
+    var ready by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
     /** A server that still has to approve this TV. */
     var selectedLanServer by remember { mutableStateOf<LanServer?>(null) }
@@ -113,7 +123,6 @@ fun SwarmDashboardScreen(
         disconnectedServerFingerprints,
         unreachableServerFingerprints,
     )
-    val nearbyServers = nearbyServers(lanServers, myServers)
     val selectedServer = myServers.firstOrNull { it.fingerprint == selectedServerFingerprint }
     val modalOpen = showExitConfirm || selectedServer != null || removingServer != null ||
         selectedLanServer != null || showAddServer || showManualEntry
@@ -121,14 +130,18 @@ fun SwarmDashboardScreen(
         it.isMediaServer() && it.online && normalizeFingerprint(it.certFingerprint) !in disconnectedServerFingerprints
     }
     val browse = browseAction(hasConnectedServer, myServers)
-    val hasServerRows = myServers.isNotEmpty() || nearbyServers.isNotEmpty()
-    val downToFirstServer = if (hasServerRows) {
+    val downToFirstServer = if (myServers.isNotEmpty()) {
         Modifier.focusProperties { down = firstServerFocusRequester }
     } else {
         Modifier
     }
 
-    LaunchedEffect(modalOpen) {
+    WhileInFront(needed = serverCode != null && (connectionSetup || showAddServer)) {
+        onShowServerCode()
+        showAddServer = false
+    }
+    LaunchedEffect(modalOpen, connectionSetup) {
+        ready = true
         if (!modalOpen) initialActionFocusRequester.requestFocus()
     }
     LaunchedEffect(pairedLanFingerprints, selectedLanServer?.certFingerprint) {
@@ -163,7 +176,7 @@ fun SwarmDashboardScreen(
                 // Only ever block here. This overrides what the buttons below
                 // say, so `true` would let the remote rest on the hidden demo
                 // button (#769).
-                .focusProperties { if (modalOpen) canFocus = false },
+                .focusProperties { if (modalOpen || !ready) canFocus = false },
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -179,57 +192,57 @@ fun SwarmDashboardScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Sits next to "Browse library" on the main SWARM page for
-                    // every connection kind (including a LAN-only session) —
-                    // this is the one entry point to the STUN activation flow
-                    // (#158).
-                    Button(
-                        onClick = {
-                            showAddServer = true
-                        },
-                        modifier = downToFirstServer
-                            .then(
-                                if (connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
-                            )
-                            .testTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON),
-                        colors = swarmActionButtonColors(),
-                    ) { Text("Add Server") }
-                    Button(
-                        onClick = {
-                            when (browse) {
-                                is BrowseAction.OpenCatalog -> onBrowseCatalog()
-                                // Found and paired but not connected yet: connect, which
-                                // opens the catalog itself once it succeeds.
-                                is BrowseAction.ConnectFirst -> onConnectLan(browse.server, deviceName)
-                                BrowseAction.Unavailable -> Unit
-                            }
-                        },
-                        enabled = browse != BrowseAction.Unavailable,
-                        modifier = downToFirstServer.then(
-                            if (!connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
-                        ).testTag(UatTestTags.DASHBOARD_BROWSE_BUTTON),
-                        colors = swarmActionButtonColors(),
-                    ) { Text("Browse library") }
+                    if (!connectionSetup || myServers.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                when (browse) {
+                                    is BrowseAction.OpenCatalog -> onBrowseCatalog()
+                                    // Found and paired but not connected yet: connect, which
+                                    // opens the catalog itself once it succeeds.
+                                    is BrowseAction.ConnectFirst -> onConnectLan(browse.server, deviceName)
+                                    BrowseAction.Unavailable -> Unit
+                                }
+                            },
+                            enabled = browse != BrowseAction.Unavailable,
+                            modifier = downToFirstServer.then(
+                                if (!connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
+                            ).testTag(UatTestTags.DASHBOARD_BROWSE_BUTTON),
+                            colors = swarmActionButtonColors(),
+                        ) { Text("Browse library") }
+                    }
+                    if (!connectionSetup) {
+                        Button(
+                            onClick = { showAddServer = true },
+                            modifier = downToFirstServer.testTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON),
+                            colors = swarmActionButtonColors(),
+                        ) { Text(addServerLabel(myServers.isNotEmpty())) }
+                    }
                     Button(
                         onClick = onOpenSettings,
-                        modifier = downToFirstServer.testTag(UatTestTags.DASHBOARD_SETTINGS_BUTTON),
+                        // Nothing needs pressing to add the first server, so the
+                        // remote rests on the least surprising button.
+                        modifier = downToFirstServer.then(
+                            if (connectionSetup) Modifier.focusRequester(initialActionFocusRequester) else Modifier,
+                        ).testTag(UatTestTags.DASHBOARD_SETTINGS_BUTTON),
                         colors = swarmActionButtonColors(),
                     ) { Text("Settings") }
                 }
             }
             Spacer(Modifier.height(24.dp))
 
-            if (connectionSetup) {
-                Text(
-                    "Connect through SWARM for access away from home, or select a media server found on this network.",
-                    color = SwarmMuted,
-                    fontSize = 14.sp,
-                )
-                Spacer(Modifier.height(18.dp))
-            }
-            joinServerError?.let {
-                Text(it, color = SwarmError, fontSize = 12.sp)
-                Spacer(Modifier.height(12.dp))
+            if (connectionSetup && serverCode != null) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SwarmSurface).padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ServerCodeText(serverCode, firstLibraryLoad)
+                    Text(
+                        "No SWARM Server yet? Get it at swarm-media.tv.",
+                        color = SwarmMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
             }
 
             LazyColumn(
@@ -261,15 +274,11 @@ fun SwarmDashboardScreen(
                             onClick = { selectedServerFingerprint = server.fingerprint },
                         )
                     }
-                    item { Spacer(Modifier.height(14.dp)) }
-                }
-                item {
-                    Text("Found on this network (${nearbyServers.size})", color = SwarmMuted, fontSize = 14.sp)
                 }
                 if (lanError != null && selectedLanServer == null) {
                     item { Text(lanError, color = SwarmError, fontSize = 12.sp) }
                 }
-                if (lanPairingBusy && selectedLanServer == null && lanError == null) {
+                if (lanPairingBusy && selectedLanServer == null && lanError == null && serverCode?.approved != true) {
                     item {
                         if (firstLibraryLoad) {
                             Text(FIRST_LIBRARY_LOAD, color = SwarmText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -278,65 +287,31 @@ fun SwarmDashboardScreen(
                         }
                     }
                 }
-                item {
-                    // Unicast fallback for when multicast announcements can't
-                    // be seen (VPN, filtered Wi-Fi): same pairing flow, the
-                    // server is just named by address instead of discovered.
-                    Button(
-                        onClick = { showManualEntry = true },
-                        modifier = Modifier.testTag(UatTestTags.MANUAL_ENTRY_BUTTON),
-                        colors = swarmActionButtonColors(),
-                    ) { Text("Enter IP address") }
-                }
-                if (nearbyServers.isEmpty()) {
-                    item {
-                        Text(
-                            if (myServers.any { it.onLan }) {
-                                "No other media servers found on this network."
-                            } else {
-                                "No media servers found on this network."
-                            },
-                            color = SwarmMuted,
-                            fontSize = 14.sp,
-                        )
-                    }
-                } else {
-                    itemsIndexed(nearbyServers, key = { _, server -> "nearby-${server.certFingerprint}" }) { index, server ->
-                        ServerRow(
-                            modifier = if (myServers.isEmpty() && index == 0) {
-                                Modifier.focusRequester(firstServerFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                            name = server.name,
-                            subtitle = "Select to show an approval code on this TV",
-                            onLan = true,
-                            status = null,
-                            onClick = {
-                                if (!lanPairingBusy) {
-                                    selectedLanServer = server
-                                    onStartLanPairing(server, deviceName)
-                                }
-                            },
-                        )
-                    }
-                }
             }
-            // The demo can turn up while the viewer is choosing, so its place is
-            // kept from the start: nothing else moves or loses focus (#769).
+            // The demo can turn up at any moment, so its place is kept from the
+            // start: nothing else moves or loses focus (#769).
             if (connectionSetup) {
                 val offered = onTryDemo != null
                 Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { onTryDemo?.invoke() },
-                    enabled = offered && !lanPairingBusy,
-                    modifier = Modifier
-                        .testTag(UatTestTags.DASHBOARD_DEMO_BUTTON)
-                        .alpha(if (offered) 1f else 0f)
-                        .focusProperties { canFocus = offered }
-                        .then(if (offered) Modifier else Modifier.clearAndSetSemantics {}),
-                    colors = swarmActionButtonColors(),
-                ) { Text("Try the demo server") }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Right would otherwise jump from the last button up to Settings.
+                    EnterAddressButton(serverCode, Modifier.focusProperties { if (!offered) right = FocusRequester.Cancel }) {
+                        showManualEntry = true
+                    }
+                    Button(
+                        onClick = { onTryDemo?.invoke() },
+                        enabled = offered && !lanPairingBusy,
+                        modifier = Modifier
+                            .testTag(UatTestTags.DASHBOARD_DEMO_BUTTON)
+                            .alpha(if (offered) 1f else 0f)
+                            .focusProperties {
+                                canFocus = offered
+                                right = FocusRequester.Cancel
+                            }
+                            .then(if (offered) Modifier else Modifier.clearAndSetSemantics {}),
+                        colors = swarmActionButtonColors(),
+                    ) { Text("Try the demo server") }
+                }
             }
         }
 
@@ -391,15 +366,16 @@ fun SwarmDashboardScreen(
             )
         }
 
-        if (showAddServer) {
+        if (showAddServer && serverCode != null) {
             AddServerOverlay(
-                onAdd = {
+                title = addServerLabel(myServers.isNotEmpty()),
+                code = serverCode,
+                firstLibraryLoad = firstLibraryLoad,
+                onEnterAddress = {
                     showAddServer = false
-                    onAddServer()
+                    showManualEntry = true
                 },
-                onDismiss = {
-                    showAddServer = false
-                },
+                onDismiss = { showAddServer = false },
             )
         }
 
@@ -426,7 +402,7 @@ private fun ServerRow(
     name: String,
     subtitle: String,
     onLan: Boolean,
-    status: ServerStatus?,
+    status: ServerStatus,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -454,12 +430,10 @@ private fun ServerRow(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onLan) Badge("LAN", SwarmAccent)
-                status?.let {
-                    Badge(
-                        text = it.label,
-                        color = if (it == ServerStatus.CONNECTED) SwarmGreen else SwarmMuted,
-                    )
-                }
+                Badge(
+                    text = status.label,
+                    color = if (status == ServerStatus.CONNECTED) SwarmGreen else SwarmMuted,
+                )
             }
         }
     }
@@ -471,9 +445,9 @@ private fun ServerRow(
 internal fun myServersMessage(hasServers: Boolean, serviceUnreachable: Boolean): String? = when {
     serviceUnreachable && hasServers ->
         "Can't reach the SWARM service right now, so servers on other networks may be missing or offline."
-    serviceUnreachable -> "Can't reach the SWARM service right now. Servers found on this network are listed below."
+    serviceUnreachable -> "Can't reach the SWARM service right now. Your servers appear here when it is back."
     hasServers -> null
-    else -> "No servers yet. Select Add Server to connect one."
+    else -> "No servers yet. Select ${addServerLabel(false)} to connect one."
 }
 
 internal fun serverSubtitle(server: MyServerRow): String = when (server.status) {
@@ -505,28 +479,39 @@ internal fun browseAction(hasConnectedServer: Boolean, servers: List<MyServerRow
 
 @Composable
 private fun AddServerOverlay(
-    onAdd: () -> Unit,
+    title: String,
+    code: ServerCode,
+    firstLibraryLoad: Boolean,
+    onEnterAddress: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val actionFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { actionFocusRequester.requestFocus() }
-
     ModalSurface {
-        Text("Add Server", color = SwarmText, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(6.dp))
-        Text("This TV will show a temporary code. Enter it under My Devices in the media server app to approve this TV. Servers you already use stay connected.", color = SwarmMuted, fontSize = 13.sp)
+        Text(title, color = SwarmText, fontSize = 20.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = onAdd,
-            modifier = Modifier
-                .focusRequester(actionFocusRequester)
-                .testTag(UatTestTags.ADD_SERVER_START_BUTTON),
-            colors = swarmActionButtonColors(),
-        ) {
-            Text("Show activation code", fontWeight = FontWeight.Bold)
+        ServerCodeText(code, firstLibraryLoad)
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OnlyButton(onDismiss, Modifier.testTag(UatTestTags.ACTIVATION_CANCEL_BUTTON)) {
+                Text(if (code.approved) "Close" else "Cancel", fontWeight = FontWeight.Bold)
+            }
+            EnterAddressButton(code, onClick = onEnterAddress)
         }
     }
+}
+
+/** The way out for a TV that can't get a code: no SWARM service, and no server
+ * that it can discover. Once a code arrives the button goes, but never from
+ * under the highlight. */
+@Composable
+private fun EnterAddressButton(code: ServerCode?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    var highlighted by remember { mutableStateOf(false) }
+    if (code?.unavailable == false && !highlighted) return
+    Button(
+        onClick = onClick,
+        modifier = modifier.onFocusChanged { highlighted = it.hasFocus }.testTag(UatTestTags.MANUAL_ENTRY_BUTTON),
+        colors = swarmActionButtonColors(),
+    ) { Text("Enter IP address") }
 }
 
 @Composable

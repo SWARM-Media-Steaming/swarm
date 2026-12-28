@@ -6,6 +6,7 @@ package app.swarm.mobile.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import app.swarm.tv.app.data.CodeService
 import app.swarm.tv.app.data.LanPairing
 import app.swarm.tv.app.data.LanServer
 import app.swarm.tv.app.data.ProblemReportDiagnostics
@@ -20,8 +21,6 @@ import app.swarm.tv.core.peer.LikeToggle
 import app.swarm.tv.core.peer.PlaybackMode
 import app.swarm.tv.core.peer.SubtitleTrack
 import app.swarm.tv.core.peer.TrackLyrics
-import app.swarm.tv.core.rest.ActivationStatusResponse
-import app.swarm.tv.core.rest.CreateActivationResponse
 import app.swarm.tv.core.rest.DeviceRegistration
 import app.swarm.tv.core.rest.RegisterDeviceResponse
 import app.swarm.tv.core.rest.SwarmDevice
@@ -92,9 +91,7 @@ interface ServerDiscovery {
 }
 
 /** The SWARM service's REST calls. All throw `StunClientError` on failure. */
-interface SwarmService {
-    suspend fun createActivation(device: DeviceRegistration, accessToken: String?): CreateActivationResponse
-    suspend fun activationStatus(activationId: String, pollToken: String): ActivationStatusResponse
+interface SwarmService : CodeService {
     suspend fun demoAvailable(): Boolean
     suspend fun joinDemo(device: DeviceRegistration): RegisterDeviceResponse
     suspend fun serversOf(accessToken: String, swarmId: String): List<SwarmDevice>

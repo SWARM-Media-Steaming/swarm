@@ -1,8 +1,8 @@
 /**
  * Adding a server: this device shows a code, its owner types that code into
- * SWARM Server, and the device is let in. The same steps and wire protocols
- * as the Fire TV app, over the home network or the SWARM service, plus the
- * public demo server, which needs no code.
+ * SWARM Server, and the device is let in. [ServerAdder.code] is the one any
+ * server takes, kept by the same code as on Fire TV. The rest is for a server
+ * named by its address, and for the public demo server, which needs no code.
  */
 package app.swarm.mobile.connect
 
@@ -12,18 +12,21 @@ import app.swarm.mobile.data.Membership
 import app.swarm.mobile.data.SavedState
 import app.swarm.mobile.platform.Platform
 import app.swarm.mobile.platform.SwarmService
+import app.swarm.tv.app.data.CODE_ON_ITS_WAY
 import app.swarm.tv.app.data.DEMO_CONNECTION_FAILED
 import app.swarm.tv.app.data.DEMO_SERVER_NAME
 import app.swarm.tv.app.data.DEMO_UNAVAILABLE
 import app.swarm.tv.app.data.LanServer
 import app.swarm.tv.app.data.RosterServer
+import app.swarm.tv.app.data.ServerApproval
+import app.swarm.tv.app.data.ServerCode
+import app.swarm.tv.app.data.ServerCodes
 import app.swarm.tv.app.data.awaitDemoConnection
 import app.swarm.tv.app.data.demoJoinError
 import app.swarm.tv.app.data.parseManualServerInput
 import app.swarm.tv.app.data.selectDemoServer
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.client.StunClientError
-import app.swarm.tv.core.rest.ActivationStatus
 import app.swarm.tv.core.rest.DeviceRegistration
 import app.swarm.tv.core.rest.DeviceType
 import app.swarm.tv.core.rest.SwarmDevice
@@ -45,12 +48,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** What is being added, kept so "Try again" can repeat it. */
 sealed interface AddRequest {
-    /** Any server, through the SWARM service: works at home and away. */
-    data object Swarm : AddRequest
-
-    /** One found on this network. */
-    data class Home(val server: LanServer) : AddRequest
-
     /** One whose address was typed in, for networks that hide it from discovery. */
     data class Address(val text: String) : AddRequest
     data object Demo : AddRequest
@@ -60,7 +57,7 @@ sealed interface AddState {
     val request: AddRequest
 
     data class Working(override val request: AddRequest, val message: String) : AddState
-    data class ShowingCode(override val request: AddRequest, val code: String, val serverName: String?) : AddState
+    data class ShowingCode(override val request: AddRequest, val code: String, val serverName: String) : AddState
     data class Failed(override val request: AddRequest, val message: String) : AddState
 }
 
@@ -76,12 +73,23 @@ class ServerAdder(
     private val saved: SavedState,
     private val notices: Notices,
     private val scope: CoroutineScope,
+    /** Servers on this network that haven't approved this device. */
+    nearby: StateFlow<List<LanServer>>,
     /** A server just let this device in. Its library is passed along if it was loaded on the way. */
     private val onAdded: (List<MergedEntry>?) -> Unit,
 ) {
     private var job: Job? = null
     private val current = MutableStateFlow<AddState?>(null)
     val state: StateFlow<AddState?> = current.asStateFlow()
+
+    private val codes = ServerCodes(
+        platform.pairing,
+        ::registration,
+        nearby,
+        service = { platform.service },
+        accessToken = { saved.membership.value?.let { platform.tokens.load() } },
+    )
+    val code: StateFlow<ServerCode> = codes.current
 
     private val demoIsUp = MutableStateFlow(false)
 
@@ -106,13 +114,11 @@ class ServerAdder(
 
     fun start(request: AddRequest) {
         job?.cancel()
-        val message = if (request == AddRequest.Demo) "Connecting to the demo server…" else "Getting a code…"
+        val message = if (request == AddRequest.Demo) "Connecting to the demo server…" else CODE_ON_ITS_WAY
         current.value = AddState.Working(request, message)
         job = scope.launch {
             try {
                 when (request) {
-                    AddRequest.Swarm -> addThroughService()
-                    is AddRequest.Home -> addAtHome(request, request.server)
                     is AddRequest.Address -> addByAddress(request)
                     AddRequest.Demo -> addDemo()
                 }
@@ -120,7 +126,7 @@ class ServerAdder(
                 throw error
             } catch (error: StunClientError) {
                 platform.log("could not add a server", error)
-                fail(request, if (error is StunClientError.Network) SERVICE_UNREACHABLE else error.message.orEmpty())
+                fail(request, error.message.orEmpty())
             }
         }
     }
@@ -154,41 +160,14 @@ class ServerAdder(
         appVersion = platform.device.appVersion,
     )
 
-    private suspend fun addThroughService() {
-        val request = AddRequest.Swarm
-        val service = platform.service ?: return fail(request, NO_SERVICE)
-        var existing = saved.membership.value?.let { platform.tokens.load() }
-        val activation = try {
-            service.createActivation(registration(), existing)
-        } catch (error: StunClientError) {
-            if (existing == null || !error.isUnauthorized) throw error
-            // A demo membership, or one the service no longer knows, can't take a private server.
-            existing = null
-            service.createActivation(registration(), null)
-        }
-        current.value = AddState.ShowingCode(request, activation.code, serverName = null)
-        var failures = 0
-        while (true) {
-            delay(POLL_MS)
-            val answer = try {
-                service.activationStatus(activation.activationId, activation.pollToken).also { failures = 0 }
-            } catch (error: StunClientError.Network) {
-                if (++failures >= MAX_POLL_FAILURES) throw error
-                continue
-            }
-            when (answer.status) {
-                ActivationStatus.PENDING -> Unit
-                ActivationStatus.EXPIRED -> return fail(request, CODE_EXPIRED)
-                ActivationStatus.APPROVED -> {
-                    val deviceId = answer.deviceId ?: throw StunClientError.Decode("approved activation had no device")
-                    val swarm = answer.swarm ?: throw StunClientError.Decode("approved activation had no swarm")
-                    val token = existing ?: activation.accessToken
-                    withContext(NonCancellable) {
-                        saveMembership(token, deviceId, swarm, keepOthers = existing != null)
-                        welcome(serversOf(service, token, swarm.id), swarm.id)
-                    }
-                    return finish(swarm.name)
-                }
+    /** Keeps [code] working until a server takes it. Run it for as long as the code can be seen. */
+    suspend fun showCode() = codes.showUntilApproved { approval ->
+        when (approval) {
+            is ServerApproval.AtHome -> trust(approval.server)
+            is ServerApproval.ThroughService -> {
+                saveMembership(approval.accessToken, approval.deviceId, approval.swarm, approval.keepsOthers)
+                platform.service?.let { welcome(serversOf(it, approval.accessToken, approval.swarm.id), approval.swarm.id) }
+                finish(approval.swarm.name)
             }
         }
     }
@@ -257,6 +236,10 @@ class ServerAdder(
                 }
             }
         }
+        trust(server)
+    }
+
+    private fun trust(server: LanServer) {
         saved.homeServers.value = saved.homeServers.value.filterNot { it.fingerprint == server.fingerprint } + server
         saved.hiddenServers.value -= server.fingerprint
         saved.revokedServers.value = saved.revokedServers.value.filterNot { it.fingerprint == server.fingerprint }
@@ -314,7 +297,5 @@ class ServerAdder(
 
     private companion object {
         const val CODE_EXPIRED = "This code expired. Try again to get a new one."
-        const val SERVICE_UNREACHABLE =
-            "Can't reach the SWARM service. If the server is on this network, choose it from the list or enter its IP address."
     }
 }

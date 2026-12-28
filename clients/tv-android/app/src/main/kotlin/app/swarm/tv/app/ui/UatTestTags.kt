@@ -73,8 +73,7 @@ object UatTestTags {
     const val MANUAL_ENTRY_FIELD = "uat_manual_entry_field"
     const val MANUAL_ENTRY_SUBMIT_BUTTON = "uat_manual_entry_submit_button"
 
-    // STUN "Add Server" activation flow (launched from SwarmDashboardScreen).
-    const val ADD_SERVER_START_BUTTON = "uat_add_server_start_button"
+    // The code that adds a server, on the first screen and under "Add another server".
     const val ACTIVATION_CODE = "uat_activation_code"
     const val ACTIVATION_CANCEL_BUTTON = "uat_activation_cancel_button"
 

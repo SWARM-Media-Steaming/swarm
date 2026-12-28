@@ -22,7 +22,7 @@ class IosDiscovery internal constructor(private val native: IosNative) : ServerD
     }
 
     fun denied() {
-        warning.value = "Local network access is off. Allow it in Settings → Privacy & Security → Local Network → SWARM, or use a code."
+        warning.value = "Local network access is off, so SWARM can't find a server at home. Allow it in Settings → Privacy & Security → Local Network → SWARM."
     }
 
     fun found(name: String, host: String, peer: Int, pair: Int, fingerprint: String) {

@@ -7,8 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Main SWARM page -> "Add Server" (next to "Browse library") -> STUN
- * activation -> cancellation, driven through the real TV UI (#158).
+ * Main SWARM page -> "Add another server" (next to "Browse library") -> STUN
+ * code -> cancellation, driven through the real TV UI (#158).
  */
 class AddServerFromDashboardUatTest : UatTestBase() {
 
@@ -20,9 +20,6 @@ class AddServerFromDashboardUatTest : UatTestBase() {
         waitForTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON)
         composeTestRule.onNodeWithTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON).assertIsDisplayed()
         selectTagWithDpad(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON)
-
-        waitForTag(UatTestTags.ADD_SERVER_START_BUTTON)
-        selectTagWithDpad(UatTestTags.ADD_SERVER_START_BUTTON)
 
         waitForTag(UatTestTags.ACTIVATION_CODE, timeoutMs = 45_000)
         val digits = composeTestRule.textUnderTag(UatTestTags.ACTIVATION_CODE).filter(Char::isDigit)

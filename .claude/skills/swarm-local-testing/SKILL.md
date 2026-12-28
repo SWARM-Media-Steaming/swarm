@@ -36,9 +36,10 @@ in the platform app-data directory and intentionally survive script restarts.
 
 Managed activation is the normal remote-network flow:
 
-1. On the TV choose **Add Server**, then **Show activation code**.
+1. Open SWARM on the TV. With no server yet, the first screen shows a code. To
+   add one more, choose **Add another server**.
 2. Open the media server's **My Devices** tab.
-3. Enter the TV's short-lived activation code and approve it.
+3. Enter the TV's code and approve it. A new code replaces one that runs out.
 4. The client stores the connection and opens the library.
 
 Each server approves the TV separately. To use two, repeat this with the
@@ -48,16 +49,19 @@ The SWARM service transports activation and rendezvous, but users should not
 need to know the implementation term STUN. The legacy account/swarm/join-code
 web UI remains a compatibility fallback, not the first-run path.
 
-For a same-LAN connection, the TV lists servers under **Found on this network** automatically. Click
-the server, ask it to show an activation code, and enter that eight-digit code
-in the media-server My Devices page. LAN transport takes precedence when the same
-server is also available through SWARM and does not require the internet
-rendezvous service after trust is established.
+The TV shows no list of servers to add. When the SWARM service can't be reached,
+a server on the same network gives the code instead, for itself only; enter it on
+the same My Devices page. With neither, the TV offers **Enter IP address**. To see
+these, build with `-PswarmRendezvousUrl=https://stun.invalid`.
+
+LAN transport takes precedence when the same server is also available through
+SWARM, and does not require the internet rendezvous service after trust is
+established.
 
 Debug and optimized `uat` APKs expose a **Testing** tab in TV Settings. Its explicit toggle enables
 a non-persistent 10-minute session, shows a red banner on every screen, and
-uses visible code `00000000`. Manual use still requires entering that code in
-the desktop UI. `tv_e2e_suite.sh` uses the safer unattended path: an
+uses visible code `00000000`. For manual use, choose **Enter IP address** on the
+TV, then enter that code in the desktop UI. `tv_e2e_suite.sh` uses the safer unattended path: an
 authorized-adb launch extra plus a random host-only control token auto-approves
 an isolated testing certificate. Turning the mode off removes the connection;
 startup destroys any leftover testing key, and the server grant independently

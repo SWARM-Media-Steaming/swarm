@@ -31,9 +31,9 @@ visibly flash the wrong screen for however long the restore's network round-trip
 
 `Loading`, `PlaybackLoading` (mid-session handoff, e.g. next-episode/reseek — keep the
 last video frame or a plain black backdrop, never a spinner overlay), `PreparingPlayback`
-(fresh play request; shows title+artwork+a Resume-when-ready affordance), `RequestingActivation`,
-`Activating` (shows the pairing code), `ConnectingDemo` (Fire TV demo join and connection),
-`Dashboard`, `Settings`, `Catalog`, `ArtistShelf`,
+(fresh play request; shows title+artwork+a Resume-when-ready affordance),
+`ConnectingDemo` (Fire TV demo join and connection),
+`Dashboard` (with no server yet it shows the approval code itself; there is no separate code state), `Settings`, `Catalog`, `ArtistShelf`,
 `ArtistAlbums`, `MovieShelf`, `MovieDetail`, `ShowShelf`, `ShowSeasons`, `Player` (branches
 internally to a video vs. music treatment based on `MediaKind`). `MovieShelf` /
 `ShowShelf` / `ArtistShelf` carry the originating catalog-shelf title (Movies/Shows/Music

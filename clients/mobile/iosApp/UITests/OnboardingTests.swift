@@ -11,8 +11,6 @@ final class OnboardingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--fake-approval"]
         app.launch()
-        // A sentence above the button says the same.
-        element(app, "Get a code", .button).tap()
         _ = element(app, "1 2 3 4 5 6 7 8")
     }
 
@@ -20,7 +18,6 @@ final class OnboardingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--test-peer"]
         app.launch()
-        element(app, "Test server").tap()
         element(app, "Test Pattern").tap()
         element(app, "Play").tap()
         // The actual player clock has advanced, not just the loading screen. It

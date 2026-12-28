@@ -42,12 +42,12 @@ import app.swarm.mobile.AppModel
 import app.swarm.mobile.KidRules
 import app.swarm.mobile.PIN_LENGTH
 import app.swarm.mobile.Page
-import app.swarm.mobile.connect.AddRequest
 import app.swarm.mobile.connect.ServerRow
 import app.swarm.mobile.connect.ServerStanding
 import app.swarm.mobile.data.DataSettings
 import app.swarm.mobile.data.ResolvedProblem
 import app.swarm.tv.app.data.RatingScale
+import app.swarm.tv.app.data.addServerLabel
 import app.swarm.tv.core.peer.MediaKind
 
 @Composable
@@ -103,7 +103,7 @@ private fun ServersSection(model: AppModel) {
     val rows by model.servers.rows.collectAsState()
     Section("My Servers") {
         rows.forEach { row -> ServerCard(model, row) }
-        SwarmButton("Add Server", { model.navigator.open(Page.AddServer) }, icon = Icons.Add)
+        SwarmButton(addServerLabel(rows.isNotEmpty()), { model.navigator.open(Page.AddServer) }, icon = Icons.Add)
     }
 }
 
@@ -111,10 +111,7 @@ private fun ServersSection(model: AppModel) {
 @Composable
 private fun ServerCard(model: AppModel, row: ServerRow) {
     var removing by remember { mutableStateOf(false) }
-    fun getCode() {
-        model.navigator.open(Page.AddServer)
-        if (model.platform.service != null) model.addServer(AddRequest.Swarm)
-    }
+    fun getCode() = model.navigator.open(Page.AddServer)
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Swarm.Surface).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

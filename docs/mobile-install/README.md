@@ -36,12 +36,10 @@ different keys, so one can't install over the other. You will have to add your s
 
 ### 2. Connect it to your SWARM Server
 
-1. Open **SWARM** on the phone, on the same Wi-Fi as your computer.
-2. Tap your server under **On this network**. If it isn't there, or you are away from home, tap **Get a
-   code**.
-3. The phone shows an 8-digit code. On the computer, open SWARM Server, go to **My Devices → Approve a
-   device**, enter the code and approve the phone. The code lasts about five minutes.
-4. Your library opens on the phone. You only do this once.
+1. Open **SWARM** on the phone, at home or away. It shows an 8-digit code.
+2. On the computer, open SWARM Server, go to **My Devices → Approve a device**, enter the code and
+   approve the phone. When a code runs out, the phone shows a new one.
+3. Your library opens on the phone. You only do this once.
 
 No server yet? Tap **Try the demo server**, when it is offered.
 
@@ -76,9 +74,8 @@ A copy you build can't install over a downloaded one, or the other way round. Un
 | There is no `_android.apk` file | Look for a newer release on the [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases) page |
 | "Unknown app blocked" | On Samsung, turn off **Auto Blocker** while you install. See [step 1](#1-download-and-install) |
 | "App not installed" when you open the file | The phone has a copy you built yourself, or a newer one. Uninstall it, then try again. You will have to add your servers again |
-| The app doesn't find your server | Check that SWARM Server is running and both are on the same Wi-Fi, not a guest network. Or tap **Enter IP address** |
+| The app can't get a code | Check the internet connection. Without one, SWARM Server must be running and both must be on the same Wi-Fi, not a guest network. Or tap **Enter IP address** |
 | It works at home but not away | Some mobile networks block direct connections, and the app says so. Try another Wi-Fi network, or check that **My Devices → Remote access → Set up my router automatically** is on in SWARM Server |
-| There is no **Get a code** button in your own build | It was built without the SWARM service address. Build it with `scripts/deploy_android.sh` |
 | `SDK location not found` | Set `ANDROID_HOME` to the folder of your Android SDK, which Android Studio shows in its SDK settings |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` or `INSTALL_FAILED_VERSION_DOWNGRADE` | The phone has a downloaded, newer or differently signed copy. Uninstall it, then install again |
 
@@ -160,14 +157,12 @@ simulator you only need the Mac.
 1. Install [SWARM Server](https://github.com/SWARM-Media-Steaming/swarm/releases)
    on your computer. Add a media folder and leave the server running. Install FFmpeg and ffprobe
    there for files such as MKV that need conversion.
-2. Join the same Wi-Fi. Allow SWARM to use the local network. Tap the
-   server in the list, or choose **Enter IP address** and type its address.
-   To connect from elsewhere, use **Get a code** with the service enabled
-   on both devices.
-3. In **My Devices** on the computer, enter the eight digits shown on your
-   phone or tablet. Check the device name and approve it. The library opens
+2. Open SWARM on the phone or tablet. It shows a code of eight digits, which
+   works at home and away. If no code appears, join the same Wi-Fi as the
+   computer and allow SWARM to use the local network.
+3. In **My Devices** on the computer, enter those eight digits. Check the device name and approve it. The library opens
    on the phone. Choose a title and tap **Play**.
-4. To add another computer, use **Settings → Add Server**. To explore
+4. To add another computer, use **Settings → Add another server**. To explore
    without a computer, choose **Try the demo server** on the first screen
    when the service offers it.
 
@@ -200,8 +195,8 @@ scripts/deploy_ios.sh --simulator
 | No device or device locked | Use a data cable, unlock the device and trust the Mac. |
 | Developer Mode off | Turn it on under Privacy & Security, restart and confirm. |
 | Developer untrusted | Trust the developer under General → VPN & Device Management. |
-| No servers found | Allow SWARM under Privacy & Security → Local Network. Check the computer’s firewall and Wi-Fi. |
-| Code expired | Get another code and enter it in My Devices. |
-| No demo or Get a code button | Set the service address and rebuild. The demo also needs space for another viewer. |
+| No code appears | Check the internet connection. Without one, allow SWARM under Privacy & Security → Local Network, and check the computer’s firewall and Wi-Fi. |
+| Code expired | A new one appears by itself. Enter that one in My Devices. |
+| No demo button | The demo has no space for another viewer right now, or the phone is offline. |
 | Network blocks playback | Try home Wi-Fi. Away from home, enable automatic router setup on the server. Some networks block the UDP connection SWARM needs. |
 | Video will not play | Check that FFmpeg and ffprobe are installed and conversion is enabled on your computer. |

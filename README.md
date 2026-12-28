@@ -13,8 +13,8 @@ never sees your media.
    [Releases](https://github.com/SWARM-Media-Steaming/swarm/releases). Open it, sign in with a SWARM
    account and choose your media folder.
 2. **Install the app** on your TV or phone (below).
-3. **Connect them.** Pick your server in the app. It shows an 8-digit code. Enter the code in SWARM Server
-   under **My Devices → Approve a device**.
+3. **Connect them.** Open the app. It shows an 8-digit code. Enter the code in SWARM Server under
+   **My Devices → Approve a device**.
 
 Windows, Linux, network drives and settings: [SWARM Server guide](docs/media-server/README.md).
 
@@ -68,7 +68,7 @@ every step and the common problems.
 Turn on **ADB debugging** on the TV, then run this and pick your TV from the list:
 
 ```bash
-SWARM_RENDEZVOUS_URL=https://stun.swarm-media.tv scripts/deploy_fire_tv.sh
+scripts/deploy_fire_tv.sh
 ```
 
 More: [Fire TV setup](docs/development/README.md#install-on-a-fire-tv).

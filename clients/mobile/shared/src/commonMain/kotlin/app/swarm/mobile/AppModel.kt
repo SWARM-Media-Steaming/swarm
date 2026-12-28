@@ -26,8 +26,10 @@ import app.swarm.tv.core.rest.SwarmDevice
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
@@ -56,7 +58,7 @@ class AppModel(
     val kidMode = KidMode(saved, notices)
     val servers = Servers(platform, saved, notices, scope)
     val library = Library(platform, saved, servers, notices, scope, background)
-    val adder = ServerAdder(platform, saved, notices, scope, ::onServerAdded)
+    val adder = ServerAdder(platform, saved, notices, scope, servers.nearby, ::onServerAdded)
     val reporter = ProblemReporter(
         platform, saved, servers, library, notices, scope, background,
         deviceName = { adder.deviceName },
@@ -77,7 +79,9 @@ class AppModel(
             video != null || if (none) adding != null else pages != listOf(Page.Root(Tab.MOVIES))
         }.stateIn(scope, SharingStarted.Eagerly, false)
 
-    private var foreground = false
+    private val inFront = MutableStateFlow(false)
+    val onScreen: StateFlow<Boolean> = inFront.asStateFlow()
+    private var foreground by inFront::value
     private var refreshing: Job? = null
     private var loadedAt: Long? = null
 

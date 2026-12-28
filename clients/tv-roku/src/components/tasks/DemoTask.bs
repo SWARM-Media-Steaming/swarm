@@ -6,7 +6,7 @@ sub init()
 end sub
 
 sub doRun()
-    serviceBase = Swarm.Demo.ServiceUrl()
+    serviceBase = Swarm.Demo.ServiceUrl
     if m.top.operation = "availability"
         response = Swarm.Http.Get(serviceBase + "/api/v1/demo", "", Swarm.Demo.RequestLimitMs)
         available = response.ok and response.json <> invalid and response.json.available = true

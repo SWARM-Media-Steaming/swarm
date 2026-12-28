@@ -111,7 +111,7 @@ class AndroidConnectionStore(context: Context) {
         swarmDao.replaceAll(swarms.toEntities())
     }
 
-    /** Config-page edit: where this device connects next. Takes effect on the next connection attempt — doesn't touch anything already in flight. */
+    /** Where this device connects next, after its service moved to another address. */
     suspend fun updateBaseUrl(baseUrl: String) = withContext(Dispatchers.IO) {
         val existing = connectionDao.get() ?: return@withContext
         connectionDao.upsert(existing.copy(baseUrl = baseUrl, updatedAt = System.currentTimeMillis()))

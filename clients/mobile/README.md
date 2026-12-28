@@ -62,7 +62,7 @@ CI runs all of these for every change (`test-mobile` in
 
 | Gradle property | Environment variable | What it sets |
 | --- | --- | --- |
-| `swarmRendezvousUrl` | `SWARM_RENDEZVOUS_URL` | Address of the SWARM service. Must start with `https://`. Without it, codes from the service, the demo and connections away from home are off |
+| `swarmRendezvousUrl` | `SWARM_RENDEZVOUS_URL` | Address of the SWARM service. Must start with `https://`. Defaults to `https://stun.swarm-media.tv` |
 | `swarmVersionCode` | `SWARM_VERSION_CODE` | Version code. Defaults to the number of commits |
 | `swarmVersionName` | `SWARM_VERSION_NAME` | Version shown in Settings |
 | `swarmIosTargets` | | `false` leaves out the iOS targets, which saves a large download |

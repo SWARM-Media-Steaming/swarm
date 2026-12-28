@@ -53,6 +53,8 @@ abstract class ScreenTest {
     /** Lets time pass for the app, which is what waiting, polling and countdowns go by. */
     protected fun pass(seconds: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+        // What a page runs itself goes by the page's own clock.
+        screen.mainClock.advanceTimeBy(seconds * 1_000)
         screen.waitForIdle()
     }
 

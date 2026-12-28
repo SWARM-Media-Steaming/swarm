@@ -31,7 +31,6 @@ import app.swarm.tv.core.peer.TrackLyrics
 import app.swarm.tv.core.proxy.PeerLoopbackProxy
 import app.swarm.tv.core.rest.DeviceRegistration
 import app.swarm.tv.core.rest.DeviceType
-import app.swarm.tv.core.rest.ActivationStatus
 import app.swarm.tv.core.rest.RegisterDeviceResponse
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.rest.SwarmSummary
@@ -61,6 +60,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -225,18 +225,12 @@ sealed class UiState {
          * [cancelPlaybackPreparation]/[stopAllStreaming] if they walk away. */
         val prepared: Player? = null,
     ) : UiState()
-    data object RequestingActivation : UiState()
     data class ConnectingDemo(val previous: Dashboard, val error: String? = null) : UiState()
-    data class Activating(
-        val code: String,
-        val error: String? = null,
-    ) : UiState()
     data class Dashboard(
         /** Every server this TV can use, whether or not it can be reached right now. */
         val devices: List<SwarmDevice>,
         /** Nothing has approved this TV yet. */
         val connectionSetup: Boolean = false,
-        val joinServerError: String? = null,
         /** The last roster fetch failed, so the SWARM service itself could not
          * be reached. Distinct from a server being offline: with the service
          * down every server is unknowable through it, and the dashboard must
@@ -245,7 +239,6 @@ sealed class UiState {
         val demoAvailable: Boolean = false,
     ) : UiState()
     data class Settings(
-        val baseUrl: String,
         val deviceName: String,
         val busy: Boolean = false,
         val error: String? = null,
@@ -384,11 +377,7 @@ private fun ArtistGroup.tracks(): List<MergedEntry> = albums.flatMap { it.tracks
 private const val DEMO_RETRY_FIRST_MS = 1_000L
 private const val DEMO_RETRY_MAX_MS = 30_000L
 
-private fun connectionSetupDashboard(error: String? = null) = UiState.Dashboard(
-    devices = emptyList(),
-    connectionSetup = true,
-    joinServerError = error,
-)
+private fun connectionSetupDashboard() = UiState.Dashboard(devices = emptyList(), connectionSetup = true)
 
 /** The [UiState.Catalog] embedded in any screen built on top of it — every browse/detail state carries one. */
 private fun UiState.embeddedCatalog(): UiState.Catalog? = when (this) {
@@ -467,13 +456,6 @@ private fun UiState.heldCatalog(): UiState.Catalog? = when (this) {
     is UiState.Player -> previous.embeddedCatalog()
     is UiState.PreparingPlayback -> previous.embeddedCatalog()
     else -> embeddedCatalog()
-}
-
-/** Restores the dashboard that launched STUN activation and surfaces the
- * failure in its existing error area. */
-private fun UiState.withActivationError(message: String): UiState = when (this) {
-    is UiState.Dashboard -> copy(joinServerError = message)
-    else -> this
 }
 
 /**
@@ -636,7 +618,6 @@ class SwarmViewModel(
     private var accessToken: String? = null
     private var deviceId: String? = null
     private var signaling: SignalingClient? = null
-    private var activationJob: Job? = null
     private var demoJob: Job? = null
     private var lanPairingJob: Job? = null
     private var testingModeTimerJob: Job? = null
@@ -677,8 +658,6 @@ class SwarmViewModel(
     private var continueAfterPreloadSessionId: String? = null
     private var nextTrackPreloadJob: Job? = null
     private var nextTrackPreloadSessionId: String? = null
-    /** Dashboard to restore when Add Server's activation is cancelled or fails. */
-    private var activationReturnState: UiState.Dashboard? = null
     /** The servers' device lists this TV is on, one per server that approved
      * it. In-memory for the running session, same as [accessToken] — see
      * [AndroidConnectionStore]'s doc comment. */
@@ -993,14 +972,13 @@ class SwarmViewModel(
     /**
      * This TV was taken off a server, or its demo ended: that library goes,
      * wherever a copy is held. The one on screen is replaced; the ones minimized
-     * music, a stream still starting, Settings or Add Server would lead back to
-     * no longer do. Returns whether the one on screen went.
+     * music, a stream still starting or Settings would lead back to no longer
+     * do. Returns whether the one on screen went.
      */
     private fun dropRemovedLibraries(serviceUnreachable: Boolean): Boolean {
         val dashboard = knownDevices()
         fun UiState.Dashboard.upToDate() = if (connectionSetup) this else copy(devices = dashboard)
         settingsReturnDashboard = settingsReturnDashboard?.upToDate()
-        activationReturnState = activationReturnState?.upToDate()
 
         val open = openCatalogState()
         val music = _minimizedPlayer.value
@@ -1099,101 +1077,65 @@ class SwarmViewModel(
     private val StunClientError.removedThisTv: Boolean
         get() = this is StunClientError.Api && status == 403 && code == "forbidden"
 
-    /** Starts the TV-first activation flow. A connected client reuses its
-     * saved SWARM service address; first-run builds use the configured one.
-     * Only the short-lived code is shown to the user.
-     * The future device token stays in memory and is persisted only after
-     * the media server explicitly approves this TV. */
-    fun startActivation(deviceName: String) {
-        val returnState = _state.value as? UiState.Dashboard ?: return
-        activationReturnState = returnState
-        val url = activationServiceUrl()
-        if (url.isEmpty()) {
-            val message = "This app build does not have a SWARM service configured."
-            _state.value = returnState.withActivationError(message)
-            notify(message, ClientNotificationKind.ERROR)
-            activationReturnState = null
-            return
-        }
-        val name = deviceName.ifBlank { "Fire TV" }
-        activationJob?.cancel()
-        activationJob = viewModelScope.launch {
-            _state.value = UiState.RequestingActivation
-            val api = StunApiClient(url)
-            val registration = DeviceRegistration(
-                name = name,
+    /** The name the next server sees this TV as. */
+    private var codeDeviceName = "Fire TV"
+    private val serverCodes = ServerCodes(
+        pairing = lanDiscovery,
+        registration = {
+            DeviceRegistration(
+                name = codeDeviceName,
                 deviceType = DeviceType.CLIENT,
                 machineId = machineId,
                 certFingerprint = certFingerprint,
                 platform = "android-tv",
                 appVersion = "0.1.0",
             )
-            var priorToken = accessToken
-            try {
-                val activation = try {
-                    api.createActivation(registration, priorToken)
-                } catch (error: StunClientError) {
-                    if (priorToken == null || !error.isUnauthorized) throw error
-                    // The service no longer knows this TV, so it starts over.
-                    priorToken = null
-                    api.createActivation(registration, null)
-                }
-                _state.value = UiState.Activating(activation.code)
-                while (true) {
-                    delay(2_000)
-                    val status = api.activationStatus(activation.activationId, activation.pollToken)
-                    when (status.status) {
-                        ActivationStatus.PENDING -> Unit
-                        ActivationStatus.EXPIRED -> {
-                            val message = "This code expired. Go back and request a new one."
-                            _state.value = UiState.Activating(activation.code, message)
-                            notify(message, ClientNotificationKind.WARNING)
-                            return@launch
-                        }
-                        ActivationStatus.APPROVED -> {
-                            val approvedDeviceId = status.deviceId ?: throw StunClientError.Decode("approved activation had no device")
-                            val approvedSwarm = status.swarm ?: throw StunClientError.Decode("approved activation had no swarm")
-                            val effectiveToken = priorToken ?: activation.accessToken
-                            saveApprovedMembership(
-                                api, url, name,
-                                RegisterDeviceResponse(effectiveToken, approvedDeviceId, approvedSwarm),
-                                reuseToken = priorToken != null,
-                            )
-                            establishSignaling(url, effectiveToken, approvedDeviceId)
-                            restoreRemovedServers(api, effectiveToken, approvedSwarm.id)
-                            activationReturnState = null
-                            notify("${approvedSwarm.name} was added.", ClientNotificationKind.SUCCESS)
-                            loadRoster(openBrowseWhenConnected = true)
-                            return@launch
-                        }
-                    }
-                }
-            } catch (e: StunClientError) {
-                // Name the unreachable address and point at the LAN paths:
-                // "failed to connect" alone sent users down the SWARM-only
-                // hole when their server was sitting on the same network.
-                val detail = e.message ?: "Could not start TV activation."
-                val message = "$detail (SWARM service $url unreachable. " +
-                    "If the media server is on this network, choose it under " +
-                    "Found on this network or enter its IP address instead.)"
-                _state.value = activationReturnState
-                    ?.withActivationError(message)
-                    ?: connectionSetupDashboard(message)
-                notify(message, ClientNotificationKind.ERROR)
-                activationReturnState = null
+        },
+        nearby = lanDiscovery.servers.map { found ->
+            val mine = _pairedLanFingerprints.value + rosterServers.map { it.fingerprint }
+            found.filterNot { normalizeFingerprint(it.certFingerprint) in mine }
+        },
+        service = { activationServiceUrl().takeIf { it.isNotEmpty() }?.let { StunApiClient(it) } },
+        // A sign-in only means something to the service that gave it.
+        accessToken = { accessToken?.takeIf { baseUrl?.trim()?.trimEnd('/') == activationServiceUrl() } },
+    )
+    val serverCode: StateFlow<ServerCode> = serverCodes.current
+
+    /** Shows a code until a server takes it, then connects to that server.
+     * Runs for as long as the code can be seen. This TV's sign-in stays in
+     * memory and is saved only once the server has approved it. */
+    suspend fun showServerCode(deviceName: String) {
+        if (_testingMode.value != null) return
+        codeDeviceName = deviceName.ifBlank { "Fire TV" }
+        serverCodes.showUntilApproved { approval ->
+            // Goes on by itself if the viewer leaves the screen now.
+            viewModelScope.launch { onServerApproval(approval, codeDeviceName) }.join()
+        }
+    }
+
+    private suspend fun onServerApproval(approval: ServerApproval, name: String) {
+        when (approval) {
+            is ServerApproval.AtHome -> onHomeServerApproval(approval.server, name)
+            is ServerApproval.ThroughService -> {
+                val url = activationServiceUrl()
+                val api = StunApiClient(url)
+                saveApprovedMembership(
+                    api, url, name,
+                    RegisterDeviceResponse(approval.accessToken, approval.deviceId, approval.swarm),
+                    reuseToken = approval.keepsOthers,
+                )
+                establishSignaling(url, approval.accessToken, approval.deviceId)
+                restoreRemovedServers(api, approval.accessToken, approval.swarm.id)
+                notify("${approval.swarm.name} was added.", ClientNotificationKind.SUCCESS)
+                loadRoster(openBrowseWhenConnected = true)
             }
         }
     }
 
-    fun cancelActivation() {
-        activationJob?.cancel()
-        activationJob = null
-        _state.value = activationReturnState ?: connectionSetupDashboard()
-        activationReturnState = null
-    }
-
+    /** Where codes and the demo come from. The servers already in use may be
+     * listed on another service, which then takes new ones as well. */
     private fun activationServiceUrl(): String =
-        baseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        baseUrl?.takeIf { cachedSwarms.isNotEmpty() }?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
             ?: rendezvousUrl.trim().trimEnd('/')
 
     private suspend fun saveApprovedMembership(
@@ -1623,14 +1565,18 @@ class SwarmViewModel(
                 }
             }
 
-            // Approval and catalog loading are separate operations. Persist
-            // trust immediately so a slow first QUIC connection never asks
-            // the user to repeat an activation that already succeeded.
-            saveLanConnection(server, trimmedName)
-            _lanPairingActivation.value = null
-            notify("${server.name} approved this TV.", ClientNotificationKind.SUCCESS)
-            connectLanServerNow(server, trimmedName, knownPaired = false)
+            onHomeServerApproval(server, trimmedName)
         }
+    }
+
+    private suspend fun onHomeServerApproval(server: LanServer, name: String) {
+        // Approval and catalog loading are separate operations. Persist
+        // trust immediately so a slow first QUIC connection never asks
+        // the user to repeat an activation that already succeeded.
+        saveLanConnection(server, name)
+        _lanPairingActivation.value = null
+        notify("${server.name} approved this TV.", ClientNotificationKind.SUCCESS)
+        connectLanServerNow(server, name, knownPaired = false)
     }
 
     fun cancelLanPairing() {
@@ -2037,27 +1983,9 @@ class SwarmViewModel(
         if (current !is UiState.Dashboard) return
         settingsReturnDashboard = current
         _state.value = UiState.Settings(
-            baseUrl = baseUrl.orEmpty(),
             deviceName = deviceName.orEmpty(),
             availableGenres = lastKnownGenres,
         )
-    }
-
-    /** Config-page edit: where this device connects next — see [AndroidConnectionStore.updateBaseUrl]. */
-    fun updateBaseUrl(newBaseUrl: String) {
-        val current = _state.value
-        if (current !is UiState.Settings) return
-        val trimmed = newBaseUrl.trim()
-        if (trimmed.isEmpty()) {
-            val message = "Enter a SWARM server URL."
-            _state.value = current.copy(error = message)
-            notify(message, ClientNotificationKind.ERROR)
-            return
-        }
-        baseUrl = trimmed
-        _state.value = current.copy(baseUrl = trimmed, error = null)
-        viewModelScope.launch { connectionStore.updateBaseUrl(trimmed) }
-        notify("SWARM server address saved.", ClientNotificationKind.SUCCESS)
     }
 
     /** Config-page edit: the locally-remembered device label — see [AndroidConnectionStore.updateDeviceName] for why this never renames the device on the server. */
@@ -4559,7 +4487,6 @@ class SwarmViewModel(
         if (previous == null && !openBrowseWhenConnected) return
         val dashboard = UiState.Dashboard(
             devices = dashboardDevices(rosterServers.map { it.device }),
-            joinServerError = previous?.joinServerError?.takeIf { serviceUnreachable },
             serviceUnreachable = serviceUnreachable,
         )
         val connected = dashboard.devices.any(::isConnectedMediaServer)

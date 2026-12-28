@@ -7,8 +7,11 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.lifecycle.Lifecycle
@@ -23,9 +26,11 @@ import app.swarm.tv.app.data.AndroidLikedEntriesStore
 import app.swarm.tv.app.data.AndroidWatchStateStore
 import app.swarm.tv.app.data.AndroidWatchlistStore
 import app.swarm.tv.app.data.LanDiscoveryManager
+import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.data.SwarmViewModel
 import app.swarm.tv.app.data.UiState
 import app.swarm.tv.app.ui.UatTestTags
+import app.swarm.tv.app.ui.components.WhileInFront
 import app.swarm.tv.app.ui.screens.SwarmDashboardScreen
 import app.swarm.tv.core.token.InMemoryTokenStore
 import okhttp3.mockwebserver.Dispatcher
@@ -131,19 +136,19 @@ class DemoButtonTest {
         return viewModel
     }
 
-    private fun show(viewModel: SwarmViewModel) = compose.setContent {
+    private fun show(viewModel: SwarmViewModel, code: () -> ServerCode? = { null }) = compose.setContent {
         val state by viewModel.state.collectAsState()
         val dashboard = state as? UiState.Dashboard ?: return@setContent
-        WatchDemoAvailability(
+        WhileInFront(
             needed = dashboard.connectionSetup && !dashboard.demoAvailable,
-            watch = viewModel::watchDemoAvailability,
+            work = viewModel::watchDemoAvailability,
         )
         SwarmDashboardScreen(
             connectionSetup = dashboard.connectionSetup, devices = emptyList(), lanServers = emptyList(),
             pairedLanServers = emptyList(), pairedLanFingerprints = emptySet(),
             disconnectedServerFingerprints = emptySet(), unreachableServerFingerprints = emptySet(),
             lanPairingBusy = false, lanPairingActivation = null, lanError = null, manualLanServer = null,
-            deviceName = "TV", joinServerError = null, onBrowseCatalog = {}, onOpenSettings = {}, onAddServer = {},
+            deviceName = "TV", serverCode = code(), onBrowseCatalog = {}, onOpenSettings = {}, onShowServerCode = {},
             onConnectLan = { _, _ -> }, onStartLanPairing = { _, _ -> }, onCancelLanPairing = {},
             onFetchManualServer = {}, onClearManualServer = {}, onDisconnectServer = {}, onReconnectServer = {},
             onRemoveServer = {}, onBackToBrowse = {},
@@ -164,10 +169,11 @@ class DemoButtonTest {
     @Test
     fun `the button appears after failed checks without moving focus, and the checks stop`() {
         show(viewModel())
-        compose.onNodeWithTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON).assertIsFocused()
-        // As far down as the remote goes: it must stop short of the hidden
+        compose.onNodeWithTag(UatTestTags.DASHBOARD_SETTINGS_BUTTON).assertIsFocused()
+        // As far as the remote goes: it must stop short of the hidden
         // button, or the next Select would start the demo once it appears.
         repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         compose.onNodeWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).assertIsFocused()
         assertTrue(!offered())
 
@@ -175,9 +181,29 @@ class DemoButtonTest {
 
         assertEquals(3, requests.get())
         compose.onNodeWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag(UatTestTags.DASHBOARD_DEMO_BUTTON).assertIsFocused()
         assertQuiet("found")
+    }
+
+    @Test
+    fun `an address is asked for only without a code, and never taken from under the highlight`() {
+        available = false
+        var code by mutableStateOf(ServerCode("12345678"))
+        show(viewModel()) { code }
+        fun offered() = compose.onAllNodesWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).fetchSemanticsNodes().isNotEmpty()
+        assertTrue(!offered())
+
+        code = ServerCode(unavailable = true)
+        compose.waitForIdle()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        code = ServerCode("87654321")
+        compose.waitForIdle()
+        compose.onNodeWithTag(UatTestTags.MANUAL_ENTRY_BUTTON).assertIsFocused()
+
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithTag(UatTestTags.DASHBOARD_SETTINGS_BUTTON).assertIsFocused()
+        assertTrue(!offered())
     }
 
     @Test
@@ -211,7 +237,7 @@ class DemoButtonTest {
         assertTrue("no check when the network came back", requests.get() > before)
 
         val setup = state.value as UiState.Dashboard
-        compose.runOnUiThread { state.value = UiState.Settings("url", "TV") }
+        compose.runOnUiThread { state.value = UiState.Settings("TV") }
         assertQuiet("screen left")
         compose.runOnUiThread { state.value = setup.copy(connectionSetup = false) }
         assertQuiet("a server was added")

@@ -86,8 +86,8 @@ for running the automated suites against the optimized APK.
   via `aapt dump badging`: `LEANBACK_LAUNCHER` present,
   `android.hardware.touchscreen` explicitly not required,
   `android.software.leanback` required, no Google-Play-Services dependency.
-  Screens: connection landing page (automatically discovered LAN servers,
-  first-time 8-digit LAN pairing, plus short-lived SWARM activation) and a
+  Screens: a first screen that shows an 8-digit code any SWARM Server takes
+  (from a server on the LAN while the SWARM service is out of reach) and a
   dashboard with My Servers (every server, whether or not it is reachable,
   each added and removed on its own). A saved SWARM session takes startup
   priority; otherwise the servers paired on the LAN are restored,

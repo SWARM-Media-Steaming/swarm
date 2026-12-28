@@ -34,7 +34,7 @@ android {
         }.getOrNull()
         versionCode = setting("swarmVersionCode", "SWARM_VERSION_CODE")?.toIntOrNull() ?: gitHeight ?: 1
         versionName = setting("swarmVersionName", "SWARM_VERSION_NAME") ?: "0.1.0-dev"
-        val serviceUrl = setting("swarmRendezvousUrl", "SWARM_RENDEZVOUS_URL").orEmpty()
+        val serviceUrl = (setting("swarmRendezvousUrl", "SWARM_RENDEZVOUS_URL") ?: "https://stun.swarm-media.tv")
             .replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "SWARM_SERVICE_URL", "\"$serviceUrl\"")
     }

@@ -4,11 +4,9 @@ package app.swarm.mobile.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -36,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +49,11 @@ import app.swarm.mobile.connect.AddRequest
 import app.swarm.mobile.connect.AddState
 import app.swarm.mobile.resources.Res
 import app.swarm.mobile.resources.mascot
-import app.swarm.tv.app.data.LanServer
+import app.swarm.tv.app.data.CODE_APPROVED
+import app.swarm.tv.app.data.CODE_ON_ITS_WAY
+import app.swarm.tv.app.data.CODE_UNAVAILABLE
+import app.swarm.tv.app.data.CODE_WAITING
+import app.swarm.tv.app.data.addServerLabel
 import org.jetbrains.compose.resources.painterResource
 
 const val PRIVACY_POLICY = "https://swarm-media.tv/privacy/"
@@ -63,7 +64,7 @@ fun AddServerPage(model: AppModel, first: Boolean) {
     val adding by model.adder.state.collectAsState()
     LaunchedEffect(Unit) { model.adder.checkDemo() }
     Column {
-        if (!first || adding != null) PageBar("Add Server", { model.back() })
+        if (!first || adding != null) PageBar(addServerLabel(hasServers = !first), { model.back() })
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
@@ -91,39 +92,21 @@ fun AddServerPage(model: AppModel, first: Boolean) {
 
 @Composable
 private fun Choices(model: AppModel, first: Boolean) {
-    val nearby by model.servers.nearby.collectAsState()
-    val network by model.platform.network.state.collectAsState()
+    val code by model.adder.code.collectAsState()
     val demo by model.adder.demoAvailable.collectAsState()
     val discoveryProblem by model.platform.discovery.problem.collectAsState()
     if (first) {
-        Image(painterResource(Res.drawable.mascot), contentDescription = null, Modifier.size(120.dp))
+        Image(painterResource(Res.drawable.mascot), contentDescription = null, Modifier.size(96.dp))
         Text("Welcome to SWARM", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
         Text(
-            "Watch and listen to the library on your own computer. Install SWARM Server there, then add it here.",
+            "Watch and listen to the library on your own computer. Get SWARM Server for it at swarm-media.tv.",
             color = Swarm.Muted,
             textAlign = TextAlign.Center,
         )
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Heading("On this network")
-        when {
-            !network.online -> Text("You're offline. Check your internet connection.", color = Swarm.Muted)
-            network.mobileData ->
-                Text("You're on mobile data. Join your home Wi-Fi to find your server, or use a code.", color = Swarm.Muted)
-            discoveryProblem != null -> Text(discoveryProblem.orEmpty(), color = Swarm.Muted)
-            nearby.isEmpty() ->
-                Text("No new servers found yet. Check that SWARM Server is running on a computer on this Wi-Fi.", color = Swarm.Muted)
-            else -> nearby.forEach { server -> NearbyServer(server) { model.addServer(AddRequest.Home(server)) } }
-        }
-    }
-    if (model.platform.service != null) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Heading("Anywhere")
-            Text("Get a code and enter it in SWARM Server on your computer. This also works away from home.", color = Swarm.Muted)
-            SwarmButton("Get a code", { model.addServer(AddRequest.Swarm) }, Modifier.fillMaxWidth())
-        }
-    }
-    AddressEntry { model.addServer(AddRequest.Address(it)) }
+    ServerCodeCard(model)
+    discoveryProblem?.let { Text(it, color = Swarm.Muted, textAlign = TextAlign.Center) }
+    AddressEntry(offered = code.unavailable) { model.addServer(AddRequest.Address(it)) }
     if (demo) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Heading("No server yet?")
@@ -136,31 +119,52 @@ private fun Choices(model: AppModel, first: Boolean) {
     }
 }
 
+/** The code that adds any server. It is there from the start and replaced when it runs out. */
 @Composable
-private fun NearbyServer(server: LanServer, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        Modifier.fillMaxWidth().clip(shape).background(Swarm.Surface).border(1.dp, Swarm.Border, shape)
-            .clickable(onClickLabel = "Add this server", role = Role.Button, onClick = onClick)
-            .heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun ServerCodeCard(model: AppModel) {
+    val code by model.adder.code.collectAsState()
+    val onScreen by model.onScreen.collectAsState()
+    val network by model.platform.network.state.collectAsState()
+    // Asks again at once when the connection comes back.
+    LaunchedEffect(onScreen, network.online) { if (onScreen) model.adder.showCode() }
+    val digits = code.code
+    Column(
+        // Keeps its height, so nothing below it moves as the code changes.
+        Modifier.fillMaxWidth().heightIn(min = 190.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
-        Text(server.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Text("Add", color = Swarm.Accent, style = MaterialTheme.typography.labelLarge)
+        if (digits == null) {
+            val message = when {
+                code.approved -> CODE_APPROVED
+                code.unavailable -> CODE_UNAVAILABLE
+                else -> CODE_ON_ITS_WAY
+            }
+            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, textAlign = TextAlign.Center)
+        } else {
+            Text(code.instructions, textAlign = TextAlign.Center)
+            Digits(digits)
+            Text(CODE_WAITING, color = Swarm.Muted, textAlign = TextAlign.Center)
+        }
     }
 }
 
+/**
+ * The way out for a device that can't get a code: no SWARM service, and no
+ * server that it can discover. Once opened it stays, so a code that arrives
+ * doesn't interrupt the typing.
+ */
 @Composable
-private fun AddressEntry(onConnect: (String) -> Unit) {
+private fun AddressEntry(offered: Boolean, onConnect: (String) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
     if (!open) {
-        TextButton({ open = true }) { Text("Enter IP address") }
+        if (offered) TextButton({ open = true }) { Text("Enter IP address") }
         return
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("Enter IP address")
-        Text("For a server on this network that isn't in the list, such as 192.168.0.126.", color = Swarm.Muted)
+        Text("For a server on this network, such as 192.168.0.126.", color = Swarm.Muted)
         OutlinedTextField(
             address,
             { address = it },
@@ -175,23 +179,31 @@ private fun AddressEntry(onConnect: (String) -> Unit) {
     }
 }
 
-/** The code, big enough to read from across a desk. */
+/** Waiting for one server on this network to let this device in. */
 @Composable
 private fun Code(state: AddState.ShowingCode, onCancel: () -> Unit) {
     Text(
-        state.serverName?.let { "Add $it" } ?: "Your code",
+        "Add ${state.serverName}",
         Modifier.padding(top = 24.dp),
         style = MaterialTheme.typography.headlineMedium,
         textAlign = TextAlign.Center,
     )
     Text("On your computer, open SWARM Server and enter this code under My Devices.", color = Swarm.Muted, textAlign = TextAlign.Center)
+    Digits(state.code)
+    Text("Waiting for approval. The code lasts about five minutes.", color = Swarm.Muted, textAlign = TextAlign.Center)
+    SwarmButton("Cancel", onCancel, quiet = true)
+}
+
+/** Big enough to read from across a desk. */
+@Composable
+private fun Digits(code: String) {
     val shape = RoundedCornerShape(16.dp)
     Text(
-        state.code.chunked(4).joinToString(" "),
+        code.chunked(4).joinToString(" "),
         Modifier.clip(shape).background(Swarm.Surface).border(1.dp, Swarm.Accent, shape).padding(horizontal = 24.dp, vertical = 18.dp)
             // Read out digit by digit, not as a number in the millions.
             .semantics {
-                contentDescription = state.code.toList().joinToString(" ")
+                contentDescription = code.toList().joinToString(" ")
                 liveRegion = LiveRegionMode.Polite
             },
         color = Swarm.Accent,
@@ -201,6 +213,4 @@ private fun Code(state: AddState.ShowingCode, onCancel: () -> Unit) {
         lineHeight = 40.sp,
         textAlign = TextAlign.Center,
     )
-    Text("Waiting for approval. The code lasts about five minutes.", color = Swarm.Muted, textAlign = TextAlign.Center)
-    SwarmButton("Cancel", onCancel, quiet = true)
 }

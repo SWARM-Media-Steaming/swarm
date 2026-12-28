@@ -2,7 +2,8 @@
 <!--
   SWARM home / server connection screen -- Roku analogue of
   SwarmDashboardScreen.kt, scoped LAN-first for v1 (see
-  platform-notes/roku.md): discovers servers via mDNS, pairs over
+  platform-notes/roku.md): discovers servers via mDNS, shows a code by
+  itself when there is one to pair with, pairs over
   /pair/begin + /pair/poll (matching Fire TV's LanPairingOverlay, folded
   into this screen rather than a separate top-level state), and once
   connected offers Browse Library / Settings / Forget this server.
@@ -14,8 +15,9 @@
     </interface>
     <children>
         <Timer id="demoRetryTimer" duration="1" repeat="true" />
+        <Timer id="lookAgainTimer" duration="3" />
         <Label id="heading" translation="[120, 90]" text="SWARM" color="0x00C2FFFF" />
-        <Label id="subheading" translation="[120, 150]" width="1200" color="0x9FB0C9FF" />
+        <Label id="subheading" translation="[120, 150]" width="1040" wrap="true" color="0x9FB0C9FF" />
         <Group id="buttonList" translation="[120, 230]" />
 
         <!-- "Try the demo server": connecting, then a failure with a way back -->
@@ -30,13 +32,13 @@
         <!-- Pairing overlay -->
         <Group id="pairingOverlay" visible="false">
             <Rectangle color="0x000000D8" width="1920" height="1080" />
-            <Group translation="[490, 200]">
-                <Rectangle id="pairingCard" width="300" height="320" color="0x151F32FF" />
-                <Label id="pairingTitle" translation="[24, 24]" width="252" text="Pair with this server" color="0xECF6FFFF" />
-                <Label id="pairingBody" translation="[24, 64]" width="252" wrap="true" color="0x9FB0C9FF" text="Enter this code on the media server's SWARM page" />
-                <Label id="pairingCode" translation="[24, 150]" width="252" horizAlign="center" color="0x00C2FFFF" />
-                <Label id="pairingStatus" translation="[24, 210]" width="252" wrap="true" color="0x9FB0C9FF" />
-                <SwarmButton id="pairingCancelButton" translation="[24, 260]" text="Cancel" buttonWidth="252" />
+            <Group translation="[340, 160]">
+                <Rectangle id="pairingCard" width="600" height="400" color="0x151F32FF" />
+                <Label id="pairingTitle" translation="[30, 28]" width="540" horizAlign="center" color="0xECF6FFFF" />
+                <Label id="pairingBody" translation="[30, 78]" width="540" wrap="true" horizAlign="center" color="0x9FB0C9FF" text="On your computer, open SWARM Server, choose My Devices and enter this code." />
+                <Label id="pairingCode" translation="[30, 164]" width="540" horizAlign="center" font="font:LargeBoldSystemFont" color="0x00C2FFFF" />
+                <Label id="pairingStatus" translation="[30, 232]" width="540" wrap="true" horizAlign="center" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+                <SwarmButton id="pairingCancelButton" translation="[174, 322]" text="Back" buttonWidth="252" />
             </Group>
         </Group>
     </children>

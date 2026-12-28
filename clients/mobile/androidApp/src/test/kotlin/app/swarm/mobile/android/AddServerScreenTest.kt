@@ -1,14 +1,17 @@
 package app.swarm.mobile.android
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import app.swarm.mobile.fakes.CABIN
 import app.swarm.mobile.fakes.DEMO
 import app.swarm.mobile.fakes.STUDIO
 import app.swarm.mobile.fakes.movie
+import app.swarm.tv.app.data.CODE_UNAVAILABLE
 import app.swarm.tv.app.data.DEMO_CONNECTION_FAILED
 import app.swarm.tv.app.data.DEMO_UNAVAILABLE
 import app.swarm.tv.app.data.ProblemReportCategory
@@ -22,34 +25,36 @@ class AddServerScreenTest : ScreenTest() {
     private fun sees(text: String) = screen.onNodeWithText(text).assertIsDisplayed()
 
     @Test
-    fun `a server on this network lets the device in once its owner enters the code`() {
-        platform.nearby.value = listOf(STUDIO)
+    fun `without the service a server at home gives the code, found by itself or by its address`() {
+        platform.service.givesCodes = false
         platform.servers.libraries[STUDIO.certFingerprint] = listOf(movie("Bees"))
-        start()
+        val model = start()
+        sees(CODE_UNAVAILABLE)
 
-        press("Studio Mac")
+        press("Enter IP address")
+        screen.onNode(hasSetTextAction()).performTextInput(STUDIO.host)
+        press("Connect")
+        sees("Add Studio Mac")
         sees("1234 5678")
+        press("Cancel")
 
+        platform.nearby.value = listOf(STUDIO)
+        pass(seconds = 1)
+        sees("1234 5678")
         platform.pairing.status = "approved"
-        pass(seconds = 2)
-        sees("Studio Mac was added.")
-        screen.onNodeWithText("Top Rated").assertIsDisplayed()
+        pass(seconds = 4)
+        assertEquals(listOf("Studio Mac"), model.servers.rows.value.map { it.name })
+        sees("Top Rated")
     }
 
     @Test
-    fun `an expired code can be replaced and then lets the device in from anywhere`() {
-        platform.service.status = ActivationStatus.EXPIRED
+    fun `the first screen shows a code that lets the device in from anywhere`() {
         platform.service.lists["cabin-list"] = listOf(CABIN)
         platform.servers.libraries[CABIN.certFingerprint] = listOf(movie("Bees"))
         val model = start()
-
-        press("Get a code")
         sees("8765 4321")
-        pass(seconds = 2)
-        sees("This code expired. Try again to get a new one.")
+        screen.onNodeWithText("Enter IP address").assertDoesNotExist()
 
-        platform.service.status = ActivationStatus.PENDING
-        press("Try again")
         platform.service.status = ActivationStatus.APPROVED
         pass(seconds = 2)
         assertEquals(listOf("Cabin"), model.servers.rows.value.map { it.name })

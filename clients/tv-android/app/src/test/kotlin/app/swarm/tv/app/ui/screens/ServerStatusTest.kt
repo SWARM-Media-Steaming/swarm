@@ -99,10 +99,10 @@ class ServerStatusTest {
     @Test
     fun `an unreachable SWARM service is reported as that, not as having no servers`() {
         assertEquals(
-            "Can't reach the SWARM service right now. Servers found on this network are listed below.",
+            "Can't reach the SWARM service right now. Your servers appear here when it is back.",
             myServersMessage(hasServers = false, serviceUnreachable = true),
         )
-        assertEquals("No servers yet. Select Add Server to connect one.", myServersMessage(false, false))
+        assertEquals("No servers yet. Select Add a server to connect one.", myServersMessage(false, false))
         assertEquals(null, myServersMessage(hasServers = true, serviceUnreachable = false))
     }
 

@@ -12,9 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.ui.theme.SwarmAccent
 import app.swarm.tv.core.peer.BuzzChoice
 import app.swarm.tv.core.peer.BuzzResponse
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -60,21 +62,30 @@ class OkButtonTest {
     }
 
     @Test
-    fun `ok works on every screen with a single button`() {
+    fun `ok works on every screen that opens with one button to press`() {
         var screen by mutableStateOf("starting up")
         compose.setContent {
             when (screen) {
                 "demo" -> DemoConnectionScreen(error = null, onBack = { pressed += "demo" })
-                "asking" -> ActivationRequestScreen(onCancel = { pressed += "asking" })
-                "code" -> ActivationCodeScreen("12345678", errorMessage = null, onCancel = { pressed += "code" })
                 "resume" -> PreparingPlaybackScreen(
                     title = "Movie", artworkUrl = null, startPaused = true, resumeRequested = false, ready = true,
                     onResume = { pressed += "resume" }, onCancel = {},
                 )
+                "first screen" -> SwarmDashboardScreen(
+                    connectionSetup = true, devices = emptyList(), lanServers = emptyList(),
+                    pairedLanServers = emptyList(), pairedLanFingerprints = emptySet(),
+                    disconnectedServerFingerprints = emptySet(), unreachableServerFingerprints = emptySet(),
+                    lanPairingBusy = false, lanPairingActivation = null, lanError = null, manualLanServer = null,
+                    deviceName = "TV", serverCode = ServerCode("12345678"), onBrowseCatalog = {},
+                    onOpenSettings = { pressed += "first screen" }, onShowServerCode = { awaitCancellation() },
+                    onConnectLan = { _, _ -> }, onStartLanPairing = { _, _ -> }, onCancelLanPairing = {},
+                    onFetchManualServer = {}, onClearManualServer = {}, onDisconnectServer = {},
+                    onReconnectServer = {}, onRemoveServer = {}, onBackToBrowse = {},
+                )
             }
         }
 
-        val screens = listOf("demo", "asking", "code", "resume", "demo")
+        val screens = listOf("demo", "resume", "first screen", "demo", "first screen")
         screens.forEach {
             screen = it
             compose.waitForIdle()

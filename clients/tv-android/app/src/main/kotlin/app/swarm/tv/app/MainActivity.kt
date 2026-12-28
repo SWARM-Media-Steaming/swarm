@@ -70,6 +70,7 @@ import app.swarm.tv.app.data.ResolvedProblemNotification
 import app.swarm.tv.app.data.LanDiscoveryManager
 import app.swarm.tv.app.data.LanPairingActivation
 import app.swarm.tv.app.data.LanServer
+import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.data.AndroidWatchStateStore
 import app.swarm.tv.app.data.AndroidWatchlistStore
 import app.swarm.tv.app.data.WatchlistKeys
@@ -81,6 +82,7 @@ import app.swarm.tv.app.data.androidMachineId
 import app.swarm.tv.app.data.resolveDeviceName
 import app.swarm.tv.app.ui.components.SwarmStartupImage
 import app.swarm.tv.app.ui.components.ClientToastHost
+import app.swarm.tv.app.ui.components.WhileInFront
 import app.swarm.tv.app.ui.components.rememberClientToastHostState
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.AlbumScreen
@@ -95,8 +97,6 @@ import app.swarm.tv.app.ui.screens.MiniPlayerBar
 import app.swarm.tv.app.ui.screens.MovieDetailScreen
 import app.swarm.tv.app.ui.screens.MovieShelfScreen
 import app.swarm.tv.app.ui.screens.MusicPlayerScreen
-import app.swarm.tv.app.ui.screens.ActivationCodeScreen
-import app.swarm.tv.app.ui.screens.ActivationRequestScreen
 import app.swarm.tv.app.ui.screens.PlayerScreen
 import app.swarm.tv.app.ui.screens.PlaybackOutageTracker
 import app.swarm.tv.app.ui.screens.PreparingPlaybackScreen
@@ -279,9 +279,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val state by viewModel.state.collectAsState()
                     val dashboard = state as? UiState.Dashboard
-                    WatchDemoAvailability(
+                    WhileInFront(
                         needed = dashboard?.connectionSetup == true && !dashboard.demoAvailable,
-                        watch = viewModel::watchDemoAvailability,
+                        work = viewModel::watchDemoAvailability,
                     )
                     val likedFingerprints by viewModel.likedFingerprints.collectAsState()
                     val watchStates by viewModel.watchStates.collectAsState()
@@ -296,6 +296,7 @@ class MainActivity : ComponentActivity() {
                     val lastReleasedPlaybackSession by viewModel.lastReleasedPlaybackSession.collectAsState()
                     val transportRecoveryGeneration by viewModel.transportRecoveryGeneration.collectAsState()
                     val lanServers by viewModel.lanServers.collectAsState()
+                    val serverCode by viewModel.serverCode.collectAsState()
                     val lanPairingBusy by viewModel.lanPairingBusy.collectAsState()
                     val firstLibraryLoad by viewModel.firstLibraryLoad.collectAsState()
                     val lanPairingActivation by viewModel.lanPairingActivation.collectAsState()
@@ -370,8 +371,8 @@ class MainActivity : ComponentActivity() {
                         artistPhotoUrl = viewModel::artistPhotoUrl,
                         artistPhotoThumbnailUrl = viewModel::artistPhotoThumbnailUrl,
                         fullArtworkUrl = viewModel::fullArtworkUrl,
-                        onStartActivation = viewModel::startActivation,
-                        onCancelActivation = viewModel::cancelActivation,
+                        serverCode = serverCode.takeIf { testingMode == null },
+                        onShowServerCode = { viewModel.showServerCode(defaultDeviceName) },
                         onStartDemo = { viewModel.startDemo(defaultDeviceName, BuildConfig.VERSION_NAME) },
                         onBackFromDemo = viewModel::backFromDemo,
                         onBrowseCatalog = viewModel::browseCatalog,
@@ -403,7 +404,6 @@ class MainActivity : ComponentActivity() {
                         onPlaybackBuffering = viewModel::reportPlaybackBuffering,
                         onPlaybackQualityReduced = viewModel::reportPlaybackQualityReduced,
                         onOpenSettings = viewModel::openSettings,
-                        onUpdateBaseUrl = viewModel::updateBaseUrl,
                         onUpdateDeviceName = viewModel::updateDeviceName,
                         onBackFromSettings = viewModel::backFromSettings,
                         onOpenMovie = viewModel::openMovieDetail,
@@ -540,8 +540,8 @@ private fun SwarmApp(
     artistPhotoUrl: (MergedEntry) -> String?,
     artistPhotoThumbnailUrl: (MergedEntry) -> String?,
     fullArtworkUrl: (MergedEntry) -> String?,
-    onStartActivation: (deviceName: String) -> Unit,
-    onCancelActivation: () -> Unit,
+    serverCode: ServerCode?,
+    onShowServerCode: suspend () -> Unit,
     onStartDemo: () -> Unit,
     onBackFromDemo: () -> Unit,
     onBrowseCatalog: () -> Unit,
@@ -573,7 +573,6 @@ private fun SwarmApp(
     onPlaybackBuffering: () -> Unit,
     onPlaybackQualityReduced: () -> Unit,
     onOpenSettings: () -> Unit,
-    onUpdateBaseUrl: (baseUrl: String) -> Unit,
     onUpdateDeviceName: (name: String) -> Unit,
     onBackFromSettings: () -> Unit,
     onOpenMovie: (MergedEntry) -> Unit,
@@ -976,16 +975,8 @@ private fun SwarmApp(
                     onResume = onResumePreparingPlayback,
                     onCancel = onCancelPlaybackPreparation,
                 )
-            is UiState.RequestingActivation ->
-                ActivationRequestScreen(onCancel = onCancelActivation)
             is UiState.ConnectingDemo ->
                 DemoConnectionScreen(error = state.error, onBack = onBackFromDemo)
-            is UiState.Activating ->
-                ActivationCodeScreen(
-                    code = state.code,
-                    errorMessage = state.error,
-                    onCancel = onCancelActivation,
-                )
             is UiState.Dashboard ->
                 SwarmDashboardScreen(
                     connectionSetup = state.connectionSetup,
@@ -1003,11 +994,11 @@ private fun SwarmApp(
                     deviceName = defaultDeviceName,
                     onFetchManualServer = onFetchManualServer,
                     onClearManualServer = onClearManualServer,
-                    joinServerError = state.joinServerError,
+                    serverCode = serverCode,
                     serviceUnreachable = state.serviceUnreachable,
                     onBrowseCatalog = onBrowseCatalog,
                     onOpenSettings = onOpenSettings,
-                    onAddServer = { onStartActivation(defaultDeviceName) },
+                    onShowServerCode = onShowServerCode,
                     onTryDemo = onStartDemo.takeIf { state.connectionSetup && state.demoAvailable },
                     onConnectLan = onConnectLan,
                     onStartLanPairing = onStartLanPairing,
@@ -1019,11 +1010,9 @@ private fun SwarmApp(
                 )
             is UiState.Settings ->
                 SwarmSettingsScreen(
-                    baseUrl = state.baseUrl,
                     deviceName = state.deviceName,
                     busy = state.busy,
                     errorMessage = state.error,
-                    onUpdateBaseUrl = onUpdateBaseUrl,
                     onUpdateDeviceName = onUpdateDeviceName,
                     onBack = onBackFromSettings,
                     kidModeSettings = kidModeSettings,

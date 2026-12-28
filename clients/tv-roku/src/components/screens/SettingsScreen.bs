@@ -7,8 +7,6 @@ sub init()
     m.settingsPanes = [m.top.findNode("generalSettingsPane"), m.top.findNode("familySettingsPane"), m.top.findNode("notificationsSettingsPane"), m.top.findNode("lanSettingsPane")]
     m.settingsServerUrl = m.top.findNode("settingsServerUrl")
     m.deviceNameField = m.top.findNode("deviceNameField")
-    m.stunUrl = m.top.findNode("stunUrlField")
-    m.stunStatus = m.top.findNode("stunStatus")
     m.familyRows = m.top.findNode("familyRows")
     m.familyStatus = m.top.findNode("familyStatus")
     m.lanRows = m.top.findNode("lanServerRows")
@@ -25,20 +23,11 @@ end sub
 
 sub onAppStateSet()
     m.appState = m.top.appState
-    settings = Swarm.Registry.LoadSettings()
     m.deviceNameField.text = m.appState.deviceName
-    m.activeStunUrl = settings.stunUrl
-    if m.activeStunUrl = invalid then m.activeStunUrl = ""
-    paintStunSetting()
-end sub
-
-sub paintStunSetting()
-    m.stunUrl.text = m.activeStunUrl
-    if m.activeStunUrl = "" then m.stunUrl.text = "Set SWARM server URL"
 end sub
 
 function activeSettingsFields() as object
-    if m.settingsSection = 0 then return [m.stunUrl, m.deviceNameField]
+    if m.settingsSection = 0 then return [m.deviceNameField]
     fields = []
     group = m.lanRows
     if m.settingsSection = 1 then group = m.familyRows
@@ -68,12 +57,9 @@ sub openSettingsInput(fieldName as string)
     if fieldName = "genres"
         m.nameDialog.title = "Allowed genres, separated by commas"
         m.nameDialog.text = m.familyDraft.genres.Keys().Join(", ")
-    else if fieldName = "device"
+    else
         m.nameDialog.title = "Device name"
         m.nameDialog.text = m.appState.deviceName
-    else
-        m.nameDialog.title = "SWARM server URL"
-        m.nameDialog.text = m.activeStunUrl
     end if
     m.nameDialog.buttons = ["Save", "Cancel"]
     m.nameDialog.observeField("buttonSelected", "onSettingsInput")
@@ -95,59 +81,14 @@ sub onSettingsInput()
         end for
         drawFamilySettings()
         applySettingsFocus()
-    else if m.settingsInput = "device"
+    else
         if input = "" then return
         settings = Swarm.Registry.LoadSettings()
         settings.deviceName = input
         Swarm.Registry.SaveSettings(settings)
         m.appState.deviceName = input
         m.deviceNameField.text = input
-    else
-        setSettingsStunUrl(input)
     end if
-end sub
-
-sub setSettingsStunUrl(input as string)
-    if m.healthTask <> invalid then return
-    while Right(input, 1) = "/"
-        input = Left(input, Len(input) - 1)
-    end while
-    if input = ""
-        storeSettingsStun("")
-        m.stunStatus.text = ""
-        return
-    end if
-    origin = CreateObject("roRegex", "^https://[a-z0-9.-]+(:[0-9]{1,5})?$", "i")
-    if not origin.IsMatch(input)
-        m.stunStatus.text = "Enter an HTTPS server URL, such as https://swarm.example.com."
-        return
-    end if
-    m.stunStatus.text = "Checking SWARM server..."
-    m.healthTask = CreateObject("roSGNode", "SettingsRequestTask")
-    m.healthTask.requestKind = "health"
-    m.healthTask.baseUrl = input
-    m.healthTask.observeField("settingsResult", "onSettingsHealth")
-    m.healthTask.control = "RUN"
-end sub
-
-sub onSettingsHealth()
-    result = m.healthTask.settingsResult
-    if result = invalid then return
-    if result.ok
-        storeSettingsStun(m.healthTask.baseUrl)
-        m.stunStatus.text = "SWARM service is reachable."
-    else
-        m.stunStatus.text = "Could not reach the SWARM service at that URL."
-    end if
-    m.healthTask = invalid
-end sub
-
-sub storeSettingsStun(input as string)
-    settings = Swarm.Registry.LoadSettings()
-    settings.stunUrl = input
-    Swarm.Registry.SaveSettings(settings)
-    m.activeStunUrl = input
-    paintStunSetting()
 end sub
 
 sub scanSettingsLan()
@@ -305,11 +246,7 @@ sub selectSettingsControl()
         if m.settingsSection = 2 then requestSettingsNotifications()
         if m.settingsSection = 3 then scanSettingsLan()
     else if m.settingsSection = 0
-        if index = 0
-            openSettingsInput("stun")
-        else
-            openSettingsInput("device")
-        end if
+        openSettingsInput("device")
     else if m.settingsSection = 1
         chooseFamilySetting(index)
     else if m.settingsSection = 3

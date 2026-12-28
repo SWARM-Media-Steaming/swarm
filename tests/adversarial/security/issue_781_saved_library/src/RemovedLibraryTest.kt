@@ -254,14 +254,7 @@ class RemovedLibraryTest {
     )
 
     @Test
-    fun `cancelling Add Server does not lead back to a removed server's library`() = libraryIsGoneAfter(
-        Away("Add Server open", { viewModel ->
-            viewModel.backToDashboard()
-            viewModel.startActivation("TV")
-            await("no code was shown") { viewModel.state.value is UiState.Activating }
-        }) { viewModel ->
-            viewModel.cancelActivation()
-            viewModel.browseCatalog()
-        },
+    fun `the dashboard does not lead back to a removed server's library`() = libraryIsGoneAfter(
+        Away("the dashboard open", { it.backToDashboard() }) { it.browseCatalog() },
     )
 }

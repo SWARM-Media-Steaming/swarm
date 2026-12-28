@@ -8,7 +8,7 @@ import "pkg:/source/Registry.bs"
 
 namespace Swarm.Demo
 
-    const DefaultServiceUrl = "https://stun.swarm-media.tv"
+    const ServiceUrl = "https://stun.swarm-media.tv"
     const ServerName = "SWARM Demo"
     const ConnectTimeoutMs = 35000
     const RequestLimitMs = 8000
@@ -37,12 +37,6 @@ namespace Swarm.Demo
         retry.waitSeconds = retry.waitSeconds * 2
         if retry.waitSeconds > RetryMaxSeconds then retry.waitSeconds = RetryMaxSeconds
         return true
-    end function
-
-    function ServiceUrl() as string
-        saved = Swarm.Registry.LoadSettings().stunUrl
-        if saved = invalid or saved = "" then return DefaultServiceUrl
-        return saved
     end function
 
     function Sha256Hex(text as string) as string

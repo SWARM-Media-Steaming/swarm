@@ -44,7 +44,7 @@ android {
         multiDexEnabled = true
         val rendezvousUrl = providers.gradleProperty("swarmRendezvousUrl")
             .orElse(providers.environmentVariable("SWARM_RENDEZVOUS_URL"))
-            .orElse("")
+            .orElse("https://stun.swarm-media.tv")
             .get()
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")

@@ -225,7 +225,7 @@ class StunApiClientTest {
         )
         for ((case, body) in cases) {
             server.enqueue(MockResponse().setResponseCode(200).setBody(body))
-            val error = assertThrows<StunClientError.Decode>(case) { client.createActivation(sampleDevice()) }
+            val error = assertThrows<StunClientError.Decode>(case) { client.createActivation(sampleDevice(), null) }
             assertFalse("5ecret" in error.stackTraceToString(), case)
         }
     }

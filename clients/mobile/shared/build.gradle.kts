@@ -98,6 +98,7 @@ compose.resources {
 tasks.register("writeIosSettings") {
     val output = layout.buildDirectory.file("iosSettings.xcconfig")
     val service = providers.gradleProperty("swarmRendezvousUrl").orElse(providers.environmentVariable("SWARM_RENDEZVOUS_URL"))
+        .orElse("https://stun.swarm-media.tv")
     val name = providers.gradleProperty("swarmVersionName").orElse(providers.environmentVariable("SWARM_VERSION_NAME"))
     val number = providers.gradleProperty("swarmVersionCode").orElse(providers.environmentVariable("SWARM_VERSION_CODE"))
     val height = providers.exec {
@@ -105,7 +106,7 @@ tasks.register("writeIosSettings") {
         isIgnoreExitValue = true
     }.standardOutput.asText
     doLast {
-        val url = service.orNull.orEmpty().trim().trimEnd('/')
+        val url = service.get().trim().trimEnd('/')
         require(url.isEmpty() || url.matches(Regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._~/-]+)*"))) {
             "Set swarmRendezvousUrl to an HTTPS service address."
         }

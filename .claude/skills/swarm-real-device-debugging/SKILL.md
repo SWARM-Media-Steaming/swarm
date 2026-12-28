@@ -261,8 +261,8 @@ effect — this app is D-pad/focus-driven only, consistent with the "no
 touchscreen required" Fire TV design goal). Real technique, developed the
 hard way:
 
-- **`adb shell input text "..."`** works for the two real `OutlinedTextField`s
-  (STUN URL, device name) — it injects into whichever field currently has
+- **`adb shell input text "..."`** works for the real `OutlinedTextField`s
+  (device name, server IP address) — it injects into whichever field currently has
   focus, no need to open the on-screen keyboard first.
 - **`adb shell input keyevent KEYCODE_TAB`** moves focus forward between
   the two text fields reliably. `KEYCODE_DPAD_DOWN` from a focused text

@@ -7,6 +7,7 @@ sub init()
     m.subheading = m.top.findNode("subheading")
     m.buttonList = m.top.findNode("buttonList")
     m.pairingOverlay = m.top.findNode("pairingOverlay")
+    m.pairingTitle = m.top.findNode("pairingTitle")
     m.pairingCode = m.top.findNode("pairingCode")
     m.pairingStatus = m.top.findNode("pairingStatus")
     m.pairingCancelButton = m.top.findNode("pairingCancelButton")
@@ -22,12 +23,15 @@ sub init()
     m.demoRetryTimer = m.top.findNode("demoRetryTimer")
     m.demoRetryTimer.observeField("fire", "onDemoRetryTick")
     m.availabilityTask = invalid
+    m.lookAgainTimer = m.top.findNode("lookAgainTimer")
+    m.lookAgainTimer.observeField("fire", "startDiscovery")
 
     m.mode = "list"
     m.buttons = []
     m.buttonActions = []
     m.focusedIndex = 0
     m.discovered = []
+    m.codeShown = false
 
     m.top.setFocus(true)
 end sub
@@ -47,10 +51,11 @@ sub onDashboardScreenData()
 end sub
 
 sub refreshConnectedState()
-    if m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> ""
+    if isConnected()
         m.subheading.text = "Connected to " + m.appState.serverName
     else
-        m.subheading.text = "Select a media server found on this network."
+        m.subheading.text = "Looking for SWARM Server on this network. Get it for your computer at swarm-media.tv."
+        if m.discovered.Count() > 0 then m.subheading.text = "Select a media server found on this network."
     end if
     rebuildButtons()
 end sub
@@ -70,8 +75,21 @@ sub onDiscovered()
         print "DashboardScreen: discovery finished, count="; discovered.Count()
         m.discovered = discovered
     end if
-    rebuildButtons()
+    refreshConnectedState()
+    ' Gone once another screen replaces this one.
+    if isConnected() or m.top.getParent() = invalid then return
+    if m.discovered.Count() = 0
+        ' SWARM Server may still be starting, so keep looking.
+        m.lookAgainTimer.control = "start"
+    else if m.discovered.Count() = 1 and m.mode = "list" and not m.codeShown
+        ' Nothing to choose: show its code right away, once.
+        startPairing(m.discovered[0])
+    end if
 end sub
+
+function isConnected() as boolean
+    return m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> ""
+end function
 
 sub rebuildButtons()
     ' Servers and the demo button arrive late; keep the highlight where it is.
@@ -90,7 +108,7 @@ sub rebuildButtons()
     end if
 
     y = 0
-    connected = (m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "")
+    connected = isConnected()
 
     if connected
         addButton("Browse Library", { action: "browse" }, y)
@@ -204,16 +222,15 @@ end sub
 ' A TV still joining the network, or one slow reply, must not hide the demo
 ' button for good, so keep asking while this screen has no server.
 sub watchDemoAvailability()
-    if m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "" then return
+    if isConnected() then return
     m.demoRetry = Swarm.Demo.NewRetry()
     checkDemoAvailability()
     m.demoRetryTimer.control = "start"
 end sub
 
 sub onDemoRetryTick()
-    connected = (m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> "")
     ' Gone once another screen replaces this one.
-    if connected or m.demoAvailable or m.top.getParent() = invalid
+    if isConnected() or m.demoAvailable or m.top.getParent() = invalid
         m.demoRetryTimer.control = "stop"
         return
     end if
@@ -307,7 +324,9 @@ end sub
 
 sub startPairing(server as object)
     m.pairingServer = server
+    m.codeShown = true
     m.mode = "pairing"
+    m.pairingTitle.text = "Pair with " + server.name
     m.pairingOverlay.visible = true
     m.pairingCode.text = ""
     m.pairingStatus.text = "Requesting a pairing code..."
@@ -332,11 +351,11 @@ sub onPairingStateChanged()
         m.pairingStatus.text = "Requesting a pairing code..."
     else if state.status = "waiting"
         m.pairingCode.text = chunkCode(state.code)
-        m.pairingStatus.text = "Waiting for approval..."
+        m.pairingStatus.text = "Waiting for approval. When this code runs out, a new one appears here."
     else if state.status = "approved"
         completePairing(state)
     else if state.status = "expired"
-        m.pairingStatus.text = "This code expired. Select OK or Back and try again."
+        startPairing(m.pairingServer)
     else if state.status = "cancelled"
         closePairingOverlay()
     else if state.status = "error"

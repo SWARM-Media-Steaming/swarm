@@ -88,12 +88,21 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 }
 
 #if DEBUG
-// The test server learns the new installation's public pin once. Only
-// discovery is supplied here. Catalog, negotiation and playback use Rust.
+// The test server learns the new installation's public pin once. Only discovery
+// and its owner's approval are supplied here. Catalog, negotiation and playback
+// use Rust.
 private final class TestPeer: Native {
     private var peer: (Int32, String)?
     private var fetching = false
     private var target: IosDiscovery?
+
+    override func request(operation: String, argument: String, json: String, reply: IosReply) -> IosCancellation {
+        guard operation == "pair" else {
+            return super.request(operation: operation, argument: argument, json: json, reply: reply)
+        }
+        reply.finish(json: #"{"result":{"ok":true,"code":"12345678","activationId":"test","pollToken":"test","status":"approved"}}"#, body: "")
+        return FakeOperation()
+    }
 
     override func browse(discovery: IosDiscovery?) {
         target = discovery

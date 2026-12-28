@@ -43,8 +43,8 @@ class AboutSettingsTest {
         var left = 0
         compose.setContent {
             SwarmSettingsScreen(
-                baseUrl = "https://example", deviceName = "TV", busy = false, errorMessage = null,
-                onUpdateBaseUrl = {}, onUpdateDeviceName = {}, onBack = { left++ }, kidModeSettings = null,
+                deviceName = "TV", busy = false, errorMessage = null,
+                onUpdateDeviceName = {}, onBack = { left++ }, kidModeSettings = null,
                 availableGenres = emptyList(), onEnableKidMode = { _, _, _, _, _ -> },
                 onUpdateKidModeRules = { _, _, _, _ -> }, onDisableKidMode = {}, notifications = emptyList(),
                 onDismissNotification = {}, onRefreshNotifications = {}, testingModeAvailable = false,

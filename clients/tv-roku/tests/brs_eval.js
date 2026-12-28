@@ -105,6 +105,11 @@ const GROUP_FIELDS = {
 const NODE_FIELDS = {
   Group: { ...GROUP_FIELDS, clippingRect: 'array' },
   SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  DashboardScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  BusySpinner: { ...GROUP_FIELDS, poster: 'node', control: 'string' },
+  MdnsDiscoveryTask: { control: 'string', listenSeconds: 'integer', discoveredServers: 'array' },
+  PairingTask: { control: 'string', baseUrl: 'string', deviceName: 'string', pairingState: 'assocarray', cancelRequested: 'boolean' },
+  DemoTask: { control: 'string', operation: 'string', deviceName: 'string', deviceId: 'string', demoResult: 'assocarray' },
   PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', scaleRotateCenter: 'array', isFocused: 'boolean', placeholderTitle: 'string', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
   LandscapeTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderTitle: 'string', entryUrl: 'string', authToken: 'string' },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
@@ -867,6 +872,8 @@ class Interpreter {
           target.children.splice(index, 1);
           return true;
         }
+        case 'getparent':
+          return target.parent || null;
         case 'getchild':
           return target.children[args[0]] || null;
         case 'getchildcount':

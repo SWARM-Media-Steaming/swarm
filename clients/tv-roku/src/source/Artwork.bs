@@ -46,18 +46,4 @@ namespace Swarm.Artwork
         return path
     end function
 
-    ' Cache key mirrors ArtworkCacheTest.kt: identity is server + entry +
-    ' kind + version + width, deliberately excluding nothing volatile here
-    ' since Roku's cache key IS the request URL (no transient routing detail
-    ' like a loopback proxy port ever enters it, unlike Fire TV's proxy
-    ' URLs -- see platform-notes/roku.md's "Artwork" section).
-    function CacheFileName(fullUrl as string) as string
-        digest = CreateObject("roEVPDigest")
-        digest.Setup("sha1")
-        hashBytes = CreateObject("roByteArray")
-        hashBytes.FromAsciiString(fullUrl)
-        hashHex = digest.Process(hashBytes)
-        return hashHex + ".img"
-    end function
-
 end namespace

@@ -21,5 +21,6 @@
         <function name="libraryNextEpisode" />
         <function name="libraryHasShow" />
         <function name="librarySuggest" />
+        <function name="libraryLink" />
     </interface>
 </component>

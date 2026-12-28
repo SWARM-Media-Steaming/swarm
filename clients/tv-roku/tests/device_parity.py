@@ -129,17 +129,17 @@ class DeviceParity(unittest.TestCase):
         self.assert_back_exits()
 
     # Named to run last: it changes which server the TV is connected to.
-    def test_zz_forget_the_demo_server_from_settings(self):
+    def test_zz_forget_the_demo_server_from_my_servers(self):
         roku = self.roku
         self.open_catalog()
         roku.keys("Right", "Right", "Right", "Right", "Select")
-        roku.wait("Settings", lambda: roku.node("SettingsScreen"))
-        roku.keys("Right", "Right", "Right", "Select")
-        connected = roku.wait("the connected server", lambda: settings_lan_connected(roku))
-        if not connected.get("text").startswith("Connected to SWARM Demo "):
+        roku.wait("My Servers", lambda: roku.node("DashboardScreen"))
+        if roku.node("serverRowName").get("text") != "SWARM Demo":
             self.skipTest("The TV is not connected to SWARM Demo; forgetting would remove its real "
                           "pairing, which needs a person to restore.")
-        roku.keys("Down", "Down", "Select")
+        roku.keys("Down", "Select")
+        roku.wait("the server's own box", lambda: roku.node("modalCard"))
+        roku.keys("Select", "Right", "Select")  # Remove this server, then Remove.
         try:
             roku.wait("the first screen", lambda: roku.node("DashboardScreen"))
             self.assert_back_exits()
@@ -154,7 +154,7 @@ class DeviceParity(unittest.TestCase):
         self.relaunch()
         roku.wait("the first screen", lambda: roku.node("DashboardScreen"), timeout=35)
         roku.wait("the demo button", lambda: demo_button(roku))
-        roku.keys("Up", "Select")  # It is the last button, so Up wraps to it.
+        roku.keys("Down", "Select")
         roku.wait("the demo library", lambda: roku.node("BrowseScreen"), timeout=60)
 
     def test_catalog_and_movie_detail(self):
@@ -233,34 +233,36 @@ class DeviceParity(unittest.TestCase):
         roku = self.roku
         self.open_catalog()
         roku.keys("Left", "Select")
-        roku.wait("the native search keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the native search keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.keys("Back", "Right", "Right", "Right", "Right", "Select")
         roku.wait("Ask Buzz", lambda: roku.node("BuzzScreen"))
         self.assertEqual(roku.node("buzzText").get("text"), "How should I pick tonight?")
         roku.keys("Back")
         roku.wait("catalog after Buzz", lambda: roku.node("BrowseScreen"))
         roku.keys("Right", "Select")
+        roku.wait("My Servers", lambda: roku.node("DashboardScreen"))
+        roku.wait("the connected server",
+                  lambda: label(roku, "serverRowStatus", "Connected"))
+        roku.keys("Right", "Right", "Select")
         roku.wait("Settings", lambda: roku.node("SettingsScreen"))
         roku.keys("Down", "Select")
-        roku.wait("the device name keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the device name keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.keys("Back", "Up", "Right", "Select")
         roku.wait("Family settings", lambda: roku.node("familyStatus"))
         roku.keys("Down", "Select")
-        roku.wait("the Kid Mode PIN screen", lambda: roku.node("PinDialog"))
-        roku.keys("Back", "Up", "Right", "Right", "Select")
-        roku.wait("LAN servers settings", lambda: roku.node("lanServerRows"))
-        connected = roku.wait("the connected LAN server", lambda: settings_lan_connected(roku))
-        self.assertIn("http://", connected.get("text"))
-        roku.keys("Left", "Select")
+        roku.wait("the Kid Mode PIN screen", lambda: roku.node("StandardPinPadDialog"))
+        roku.keys("Back", "Up", "Right", "Select")
         roku.wait("the notification inbox", lambda: roku.node("notificationSummary"))
         roku.keys("Back")
-        roku.wait("catalog after Settings", lambda: roku.node("BrowseScreen"))
+        roku.wait("My Servers after Settings", lambda: roku.node("DashboardScreen"))
+        roku.keys("Back")
+        roku.wait("catalog after My Servers", lambda: roku.node("BrowseScreen"))
 
     def test_search_finds_a_movie_at_the_start_of_its_title(self):
         roku = self.roku
         self.open_catalog()
         roku.keys("Left", "Select")
-        roku.wait("the native search keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the native search keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.type_text("Short Circuit")
         roku.keys("Enter")
         roku.wait("the Fire TV-style Top Rated results shelf",
@@ -288,7 +290,7 @@ class DeviceParity(unittest.TestCase):
         roku = self.roku
         self.open_catalog()
         roku.keys("Left", "Select")
-        roku.wait("the native search keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the native search keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.type_text("rick and morty")
         roku.keys("Enter")
         results = roku.wait("a show result from the Movies tab", lambda: roku.node("showResultsRow"))
@@ -301,7 +303,7 @@ class DeviceParity(unittest.TestCase):
         roku = self.roku
         self.open_catalog()
         roku.keys("Left", "Select")
-        roku.wait("the native search keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the native search keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.type_text("the")
         roku.keys("Enter")
         results = roku.wait("the broad movie search results", lambda: roku.node("movieResultsRow"))
@@ -319,7 +321,7 @@ class DeviceParity(unittest.TestCase):
         roku = self.roku
         self.open_catalog()
         roku.keys("Left", "Select")
-        roku.wait("the native search keyboard", lambda: roku.node("KeyboardDialog"))
+        roku.wait("the native search keyboard", lambda: roku.node("StandardKeyboardDialog"))
         roku.type_text("zzzuatnomatchzzz")
         roku.keys("Enter")
         roku.wait("the empty search state",
@@ -415,17 +417,7 @@ class DeviceParity(unittest.TestCase):
 
 
 def demo_button(roku):
-    buttons = roku.node("buttonList")
-    if buttons is None:
-        return None
-    return next((node for node in buttons.iter("Label") if node.get("text") == "Try the demo server"), None)
-
-
-def settings_lan_connected(roku):
-    server = roku.node("settingsServerUrl")
-    if server is not None and server.get("text", "").startswith("Connected to "):
-        return server
-    return None
+    return roku.node("demoOfferButton")
 
 
 def paused_after_seek(roku, original_position):

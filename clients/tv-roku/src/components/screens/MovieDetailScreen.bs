@@ -1,20 +1,11 @@
+import "pkg:/source/Http.bs"
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Artwork.bs"
 import "pkg:/source/Theme.bs"
 
 sub init()
     m.backdrop = m.top.findNode("backdrop")
-    m.scrimLeft = m.top.findNode("scrimLeft")
-    m.scrimMid = m.top.findNode("scrimMid")
-    m.scrimRight = m.top.findNode("scrimRight")
-    scrim = Swarm.Theme.ShapeEffect(m.scrimLeft)
-    m.hasGradientScrim = scrim <> invalid
-    if m.hasGradientScrim
-        m.scrimLeft.width = 1216
-        scrim.gradientStyle = "linear"
-        scrim.gradientAngle = 90
-        scrim.gradientColors = ["0x000000EB", "0x0000008C", "0x00000026"]
-    end if
+    m.scrim = m.top.findNode("scrim")
     m.posterTile = m.top.findNode("poster")
     m.titleLabel = m.top.findNode("title")
     m.metaLine = m.top.findNode("metaLine")
@@ -58,26 +49,21 @@ sub maybePopulate()
 end sub
 
 sub populate()
-    ' Backdrop art is bearer-authed: fetch to cachefs first (a bare
-    ' Poster.uri with the remote URL 401s without the header).
     backdropUrl = Swarm.Artwork.Backdrop(m.appState.serverBaseUrl, m.entry, 1280)
     if backdropUrl <> invalid
-        task = CreateObject("roSGNode", "ArtworkTask")
-        task.url = backdropUrl
-        task.authToken = m.appState.authToken
-        task.ObserveField("localPath", "onBackdropLoaded")
-        m.backdropTask = task
-        task.control = "RUN"
+        m.backdrop.observeField("loadStatus", "onBackdropStatus")
+        m.backdrop.visible = true
+        Swarm.Http.ShowPicture(m.backdrop, backdropUrl, m.appState.authToken)
     end if
-
-    m.posterTile.authToken = m.appState.authToken
-    m.posterTile.entryUrl = Swarm.Artwork.FullPoster(m.appState.serverBaseUrl, m.entry)
 
     displayTitle = m.entry.title
     if m.entry.scraped_title <> invalid and m.entry.scraped_title <> ""
         displayTitle = m.entry.scraped_title
     end if
     m.titleLabel.text = displayTitle
+    m.posterTile.authToken = m.appState.authToken
+    m.posterTile.placeholderTitle = displayTitle
+    m.posterTile.entryUrl = Swarm.Artwork.FullPoster(m.appState.serverBaseUrl, m.entry)
 
     if m.entry.year <> invalid
         m.metaLine.text = m.entry.year.ToStr()
@@ -132,14 +118,9 @@ sub populate()
     applyFocus()
 end sub
 
-sub onBackdropLoaded()
-    localPath = m.backdropTask.localPath
-    if localPath <> invalid and localPath <> ""
-        m.backdrop.uri = localPath
-        m.backdrop.visible = true
-        m.scrimLeft.visible = true
-        m.scrimMid.visible = not m.hasGradientScrim
-        m.scrimRight.visible = not m.hasGradientScrim
+sub onBackdropStatus()
+    if m.backdrop.loadStatus = "ready"
+        m.scrim.visible = true
     end if
 end sub
 

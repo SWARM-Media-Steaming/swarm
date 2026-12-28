@@ -230,23 +230,15 @@ test("a save that cannot work costs no history", () => {
     }
 });
 
-test("pairing refuses a server reply that is too large to save", () => {
+test("a server's reply that is too large to save is refused", () => {
     const cases = [
-        ["usual size", 1400, 64, "approved"],
-        ["large certificate", 5000, 64, "error"],
-        ["large token", 1400, 5000, "error"],
+        ["usual size", 1400, 64, true],
+        ["large certificate", 5000, 64, false],
+        ["large token", 1400, 5000, false],
     ];
-    const task = fs.readFileSync(path.join(staging, "components/tasks/PairingTask.brs"), "utf8").replace("sleep(2000)", "sleep(1)");
-    for (const [label, certificate, token, status] of cases) {
-        const { result } = run({ extra: `${task}
-function Swarm_Http_PostJson(url, body)
-    if Right(url, 6) = "/begin" then return { ok: true, status: 200, json: { activation_id: "a", poll_token: "p", code: "12345678", expires_in_seconds: 60 } }
-    return { ok: true, status: 200, json: { status: "approved", http_ca_pem: String(${certificate}, "x"), token: String(${token}, "x") } }
-end function
-`, body: `    m.top = { baseUrl: "http://192.0.2.66", deviceName: "Den", cancelRequested: false }
-    doRun()
-    result.status = m.top.pairingState.status` });
-        assert.equal(result.status, status, label);
+    for (const [label, certificate, token, fits] of cases) {
+        const { result } = run({ body: `    result.fits = Swarm_Registry_PairingFits(String(${certificate}, "x"), String(${token}, "x"))` });
+        assert.equal(result.fits, fits, label);
     }
 });
 

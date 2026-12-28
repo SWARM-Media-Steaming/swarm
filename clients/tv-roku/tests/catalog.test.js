@@ -106,6 +106,9 @@ function FakeNode(kind)
         setField: sub(name, value)
             m[name] = value
         end sub
+        hasField: function(name)
+            return false
+        end function
         setFocus: sub(value)
         end sub
         isInFocusChain: function()
@@ -121,6 +124,7 @@ function FakeNode(kind)
         end function
         callFunc: sub(name, params)
             if name = "notify" then m.notified = params.message
+            if name = "pushScreen" then m.pushed = params
         end sub
     }
     if kind = "PosterTile"
@@ -326,7 +330,7 @@ test("sorted views keep ties in library order and put missing values last", () =
 });
 
 const SCREEN = [...STORE, "source/CatalogCards.brs", "source/QuickAccess.brs", "source/Artwork.brs",
-    "components/tasks/SearchTask.brs", "components/app/MediaLibrary.brs", "components/screens/BrowseScreen.brs"];
+    "components/tasks/SearchTask.brs", "components/app/MediaLibrary.brs", "source/Theme.brs", "components/screens/BrowseScreen.brs"];
 
 test("a saved copy that stops the library from opening is not used again", () => {
     // In a stopped launch the app crashes, or the viewer closes it, before the
@@ -589,6 +593,27 @@ test("a key press writes focus to at most two tiles, and returning to a tab buil
     assert.deepStrictEqual(result, { most: 2, built: 0, restored: [true, true, true], focusedontopbar: 0 });
 });
 
+test("the last tile of a long shelf opens all of its titles", () => {
+    const shelf = (kind) => many(25, (i) => (kind === "movie" ? movie(id("m", i), { genres: [] }) : {
+        kind: "episode", entry_key: id("e", i), fingerprint: id("e", i), title: "Pilot",
+        show_title: id("Show ", i), season: 1, episode: 1, added_at: i, genres: [],
+    }));
+    const { seen } = run(SCREEN, `
+    result.seen = []${["movie", "episode"].map((kind) => `
+    bundle = Swarm_CatalogStore_Prepare(${literal(shelf(kind))}, invalid)
+    bundle.Append({ ok: true, server: "server-a", family: "off", thumbprint: "${kind}" })
+    mount(bundle, {})
+    press([${kind === "movie" ? "" : `"right", "OK", `}"down"])
+    for i = 1 to 25
+        press(["right"])
+    end for
+    onBrowseAll = m.focused.placeholderType
+    press(["OK"])
+    pushed = m.top.appState.pushed
+    result.seen.Push([onBrowseAll, pushed.screen, pushed.data.kind])`).join("")}`, MOUNT);
+    assert.deepStrictEqual(seen, [["Browse All", "browseAll", "movie"], ["Browse All", "browseAll", "show"]]);
+});
+
 test("the focused genre button is on screen along the row and after coming back to it", () => {
     const genres = many(12, (i) => movie(id("g", i), { genres: [id("Genre ", i)] }));
     const changes = [
@@ -808,8 +833,9 @@ test("Browse All previews the title in focus after a newer library arrives", () 
 
 // The real preview widget and its timers, through brs_eval.js. Only the server
 // and the video player are stood in for.
-function openPreview() {
+function openPreview({ autoplay = true } = {}) {
     const interp = new Interpreter();
+    interp.objectFactory = (kind) => (kind === "roDeviceInfo" ? { brsMethods: { isautoplayenabled: () => autoplay } } : null);
     const m = new AA();
     const tasks = [];
     interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
@@ -878,6 +904,74 @@ test("a preview that has played gives way to the title's artwork, once per focus
         preview.play("session-2");
         assert.deepStrictEqual(preview.shown(), playing, `${label}: the next card plays`);
         assert.deepStrictEqual(preview.interp.warnings, [], label);
+    }
+});
+
+test("no preview starts while autoplay is off on the Roku", () => {
+    const preview = openPreview({ autoplay: false });
+    preview.focus("first", { shelfId: "recentMovies", shelfIndex: 0 });
+    assert.strictEqual(preview.running("previewWarmup"), false);
+});
+
+test("a picture that fails is asked for again, three times, and then given up", () => {
+    const cases = [
+        { label: "there at once", answers: ["ready"], shown: true, delays: [] },
+        { label: "server busy, then there", answers: ["failed", "failed", "ready"], shown: true, delays: [0.7, 1.4] },
+        { label: "never there", answers: ["failed", "failed", "failed", "failed"], shown: false, delays: [0.7, 1.4, 2.1] },
+    ];
+    for (const { label, answers, shown, delays } of cases) {
+        const interp = new Interpreter();
+        const m = new AA();
+        const asked = [];
+        interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
+        interp.nodeFactory = (type) => new Node(interp, type);
+        interp.defineNative("Swarm.Theme.ShapeEffect", () => null);
+        interp.defineNative("Swarm.Http.ShowPicture", (poster, address, token) => {
+            asked.push([address, token]);
+            poster.setField("uri", address);
+        });
+        interp.loadFile("components/widgets/ArtworkImage.bs");
+        const top = new Node(interp, "ArtworkImage");
+        for (const [name, value] of Object.entries({ imageWidth: 173, imageHeight: 260, cornerRadius: 8, placeholderType: "Movie", placeholderTitle: "Spring", authToken: "t", url: "http://tv/art?v=1" })) top.fields.set(name, value);
+        buildChildren(interp, top, "ArtworkImage", "widgets");
+        m.set("top", top);
+        interp.callByName("init", [], m);
+        interp.callByName("onUrlChanged", [], m);
+        const picture = top.findNode("picture");
+        const timer = top.findNode("retryTimer");
+        const waited = [];
+        answers.forEach((status, attempt) => {
+            picture.platformSet("loadStatus", status);
+            assert.strictEqual(top.getField("fetched"), true, `${label}: the next card may load`);
+            if (attempt === answers.length - 1) return;
+            waited.push(Number(timer.getField("duration").toFixed(1)));
+            assert.deepStrictEqual([top.getField("failed"), picture.getField("visible")], [false, false], `${label}: placeholder while waiting`);
+            timer.platformSet("fire", true);
+        });
+        assert.deepStrictEqual(waited, delays, label);
+        assert.deepStrictEqual([top.getField("ready"), top.getField("failed"), picture.getField("visible")], [shown, !shown, shown], label);
+        assert.strictEqual(new Set(asked.map(([address]) => address)).size, answers.length, `${label}: Roku never answers a retry from memory`);
+        assert.ok(asked.every(([address, token]) => address.startsWith("http://tv/art?v=1") && token === "t"), label);
+        assert.deepStrictEqual(interp.warnings, [], label);
+    }
+});
+
+test("requests made through AppState are heard once, however often AppState changes", () => {
+    const cases = [
+        ["components/widgets/ToastHost.bs", "ToastHost", "onAppStateSet", "notification"],
+        ["components/widgets/BrowsePreview.bs", "BrowsePreview", "bindPreviewRequests", "browsePreviewRequest"],
+        ["components/screens/MusicPlayerScreen.bs", "MusicPlayerScreen", "observeMusicRequests", "musicRequest"],
+    ];
+    for (const [file, type, handler, field] of cases) {
+        const interp = new Interpreter();
+        interp.loadFile(file);
+        const m = new AA();
+        const top = new Node(interp, type);
+        const appState = new Node(interp, "AppState");
+        top.fields.set("appState", appState);
+        m.set("top", top);
+        for (let i = 0; i < 3; i += 1) interp.callByName(handler, [], m);
+        assert.strictEqual(appState.observers.get(field.toLowerCase()).length, 1, type);
     }
 });
 

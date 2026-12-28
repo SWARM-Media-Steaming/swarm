@@ -1,9 +1,11 @@
 # SWARM for Roku
 
 The Roku app is built with BrighterScript and SceneGraph. It connects to a
-paired SWARM server over the LAN and provides Movies, Shows, Music, Search,
-Ask Buzz, and General settings. With no saved server it also offers **Try the
-demo server** when the hosted demo is open. The Fire TV app is the reference for the
+SWARM server at home and provides Movies, Shows, Music, Search, Ask Buzz and
+settings. With no saved server it shows a code to enter in SWARM Server, and
+**Try the demo server** when the hosted demo is open. Before a change to the
+listing or the package, read the
+[Roku store rules](../../.claude/rules/roku-store.md). The Fire TV app is the reference for the
 layout, artwork, navigation, and playback controls.
 
 The [feature inventory](../../.claude/skills/swarm-client-platform-knowledge/references/feature-inventory.md)
@@ -50,7 +52,7 @@ Protocol. It checks movie and episode playback, both pause flows, hover
 preview timing and playback, Continue Watching, Watchlist, genre navigation,
 search results and query restoration, Music, Ask Buzz, the Settings tabs, and
 Back leaving SWARM from a relaunched library. When the TV is connected to SWARM
-Demo it also forgets that server from Settings and reconnects; otherwise that
+Demo it also forgets that server from My Servers and reconnects; otherwise that
 case is skipped, so a real pairing is never removed. Playback assertions
 sample the device-reported position and require it to advance.
 

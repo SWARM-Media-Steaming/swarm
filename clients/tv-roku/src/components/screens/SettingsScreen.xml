@@ -9,7 +9,6 @@
             <TabButton id="generalSettingsTab" buttonWidth="128" buttonHeight="54" text="General" isSelected="true" />
             <TabButton id="familySettingsTab" translation="[141,0]" buttonWidth="128" buttonHeight="54" text="Family" />
             <TabButton id="notificationSettingsTab" translation="[282,0]" buttonWidth="170" buttonHeight="54" text="Notifications" />
-            <TabButton id="lanSettingsTab" translation="[465,0]" buttonWidth="153" buttonHeight="54" text="LAN servers" />
         </Group>
         <Rectangle id="settingsPanel" translation="[75,137]" width="1130" height="524" color="0x151F32FF" />
         <Group id="generalSettingsPane">
@@ -17,11 +16,6 @@
             <Label translation="[104,219]" text="Device name" color="0x9FB0C9FF" font="font:SmallSystemFont" />
             <TabButton id="deviceNameField" translation="[104,249]" buttonWidth="708" buttonHeight="56" />
             <Label translation="[104,316]" width="1040" wrap="true" color="0x9FB0C9FF" font="font:SmallSystemFont" text="The device name is stored on this TV. Existing SWARM server entries keep their names." />
-        </Group>
-        <Group id="lanSettingsPane" visible="false">
-            <Label translation="[104,164]" text="LAN servers" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />
-            <Label id="settingsServerUrl" translation="[104,216]" width="1040" color="0x9FB0C9FF" />
-            <Group id="lanServerRows" translation="[104,263]" />
         </Group>
         <Group id="familySettingsPane" visible="false">
             <Label translation="[104,164]" text="Kid Mode" font="font:MediumBoldSystemFont" color="0xECF6FFFF" />

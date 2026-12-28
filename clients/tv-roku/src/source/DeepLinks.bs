@@ -1,0 +1,58 @@
+' Links that open one title, from the Roku home screen or another device: a
+' contentId and a mediaType (Roku certification 5.1 and 5.2).
+'
+' A contentId names a title by its words, because every media server holds
+' another library: "big-buck-bunny" or "big-buck-bunny-2008" for a movie,
+' "caminandes" for a show, "caminandes.s1e2" for an episode. An entry's
+' fingerprint works too. "demo." in front lets a TV that has no server yet
+' connect to the public demo for it.
+namespace Swarm.DeepLinks
+    const DemoPrefix = "demo."
+
+    ' From Main's arguments or an roInputEvent. invalid without a title.
+    function FromArguments(args as dynamic) as dynamic
+        if args = invalid or args.contentId = invalid or args.mediaType = invalid then return invalid
+        contentId = args.contentId.ToStr().Trim()
+        mediaType = LCase(args.mediaType.ToStr().Trim())
+        if contentId = "" or mediaType = "" or Len(contentId) > 255 then return invalid
+        return { contentId: contentId, mediaType: mediaType }
+    end function
+
+    function IsDemo(link as dynamic) as boolean
+        return link <> invalid and LCase(Left(link.contentId, Len(DemoPrefix))) = DemoPrefix
+    end function
+
+    ' { id, name, season, episode, kind }, kind being "movie", "episode",
+    ' "series", "season" or "".
+    function Parse(link as object) as object
+        id = link.contentId
+        if IsDemo(link) then id = Mid(id, Len(DemoPrefix) + 1)
+        wanted = { id: LCase(id), name: Slug(id), season: 1, episode: 1, kind: "" }
+        kinds = { movie: "movie", tvspecial: "movie", shortformvideo: "movie", episode: "episode", series: "series", season: "season" }
+        if kinds.DoesExist(link.mediaType) then wanted.kind = kinds[link.mediaType]
+        numbers = CreateObject("roRegex", "^(.*)\.s([0-9]{1,4})(e([0-9]{1,4}))?$", "i").Match(id)
+        if numbers.Count() > 2
+            wanted.name = Slug(numbers[1])
+            wanted.season = Val(numbers[2], 10)
+            if numbers.Count() > 4 then wanted.episode = Val(numbers[4], 10)
+        end if
+        return wanted
+    end function
+
+    ' "Big Buck Bunny (2008)" becomes "big-buck-bunny-2008".
+    function Slug(text as string) as string
+        dashed = CreateObject("roRegex", "[^a-z0-9]+", "").ReplaceAll(LCase(text), "-")
+        return CreateObject("roRegex", "^-|-$", "").ReplaceAll(dashed, "")
+    end function
+
+    function IsMovie(entry as object, wanted as object) as boolean
+        if entry.kind <> "movie" or entry.extra_type <> invalid then return false
+        if entry.fingerprint = wanted.id then return true
+        ' Cheap for the thousands of titles that are something else.
+        if LCase(Left(entry.title, 1)) <> Left(wanted.name, 1) then return false
+        name = Slug(entry.title)
+        if name = wanted.name then return true
+        return entry.year <> invalid and name + "-" + entry.year.ToStr() = wanted.name
+    end function
+
+end namespace

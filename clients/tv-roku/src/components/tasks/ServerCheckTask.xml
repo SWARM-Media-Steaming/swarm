@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Asks whether the saved server is there (Swarm.Connection.Check), or takes
+  this TV off the list of a server that it no longer uses. Used by
+  DashboardScreen and AppState; StartupTask checks for itself.
+-->
+<component name="ServerCheckTask" extends="Task">
+    <interface>
+        <!-- "check" or "leave" -->
+        <field id="operation" type="string" value="check" />
+        <field id="connection" type="assocarray" />
+        <field id="authToken" type="string" />
+        <!-- { state, connection } -->
+        <field id="checkResult" type="assocarray" />
+    </interface>
+</component>

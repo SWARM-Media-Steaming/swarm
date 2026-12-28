@@ -25,9 +25,12 @@ ${body}
 end sub
 `);
         // The headless runner has no roRegistrySection or cachefs:/, so stand
-        // in for the three calls forgetting makes.
+        // in for the calls that forgetting makes.
         const registry = path.join(directory, "registry.brs");
-        fs.writeFileSync(registry, `sub Swarm_Registry_ClearConnection()
+        fs.writeFileSync(registry, `function Swarm_Registry_LoadConnection()
+    return { demo: true, swarmId: "demo" }
+end function
+sub Swarm_Registry_ClearConnection()
     m.saved.Delete("connection")
 end sub
 sub Swarm_Registry_ClearAuthToken()
@@ -76,7 +79,7 @@ test("forgetting the server clears it and leaves only the first screen", () => {
     m.top.mediaLibrary = { holds: true, callFunc: sub(name, params)
         if name = "libraryClear" then m.holds = false
     end sub }
-    forgetServer()
+    forgetServer({ message: "Removed." })
     result.saved = m.saved.Keys()
     result.memory = [m.top.serverBaseUrl, m.top.serverFingerprint, m.top.serverName, m.top.authToken, m.top.httpCaPem]
     result.holdslibrary = m.top.mediaLibrary.holds
@@ -91,7 +94,7 @@ test("forgetting the server clears it and leaves only the first screen", () => {
         holdslibrary: false,
         stopsmedia: true,
         screen: "dashboard",
-        message: "Forgot this server.",
+        message: "Removed.",
         afterback: { screen: "dashboard", exits: true },
     });
 });

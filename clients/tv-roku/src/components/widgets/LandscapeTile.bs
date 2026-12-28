@@ -1,13 +1,6 @@
-import "pkg:/source/Theme.bs"
-
 sub init()
-    m.placeholder = m.top.findNode("placeholder")
-    m.poster = m.top.findNode("poster")
+    m.artwork = m.top.findNode("artwork")
     m.focusBorder = m.top.findNode("focusBorder")
-    m.episodeSymbol = m.top.findNode("episodeSymbol")
-    m.episodePlaceholderTitle = m.top.findNode("episodePlaceholderTitle")
-    Swarm.Theme.RoundCorners(m.placeholder, 6)
-    Swarm.Theme.RoundCorners(m.poster, 6)
     m.landscapeCaption = m.top.findNode("landscapeCaption")
     m.landscapeProgress = m.top.findNode("landscapeProgress")
     render()
@@ -16,18 +9,8 @@ end sub
 sub render()
     w = m.top.tileWidth
     h = m.top.tileHeight
-    m.placeholder.width = w
-    m.placeholder.height = h
-    m.poster.width = w
-    m.poster.height = h
-    m.poster.loadWidth = w
-    m.poster.loadHeight = h
-    m.episodeSymbol.width = w * 0.42
-    m.episodeSymbol.height = h * 0.62
-    m.episodeSymbol.translation = [w * 0.29, h * 0.19]
-    m.episodePlaceholderTitle.width = w - 16
-    m.episodePlaceholderTitle.translation = [8, h - 30]
-    m.episodePlaceholderTitle.text = m.top.placeholderTitle
+    m.artwork.imageWidth = w
+    m.artwork.imageHeight = h
     m.landscapeCaption.translation = [6, h + 6]
     m.landscapeCaption.width = w - 12
     m.landscapeCaption.text = m.top.caption
@@ -40,25 +23,4 @@ sub render()
     m.focusBorder.height = h + 8
     m.focusBorder.visible = m.top.isFocused
     m.focusBorder.color = "0xFFFFFFFF"
-end sub
-
-sub onEntryUrlChanged()
-    m.poster.visible = false
-    if m.top.entryUrl = invalid or m.top.entryUrl = ""
-        return
-    end if
-    task = CreateObject("roSGNode", "ArtworkTask")
-    task.url = m.top.entryUrl
-    task.authToken = m.top.authToken
-    task.ObserveField("localPath", "onArtworkLoaded")
-    m.artworkTask = task
-    task.control = "RUN"
-end sub
-
-sub onArtworkLoaded()
-    localPath = m.artworkTask.localPath
-    if localPath <> invalid and localPath <> ""
-        m.poster.uri = localPath
-        m.poster.visible = true
-    end if
 end sub

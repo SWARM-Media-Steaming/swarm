@@ -1,0 +1,107 @@
+import "pkg:/source/Theme.bs"
+import "pkg:/source/Http.bs"
+
+const ArtworkRetries = 3
+const ArtworkRetrySeconds = 0.7
+
+sub init()
+    m.background = m.top.findNode("background")
+    m.symbol = m.top.findNode("symbol")
+    m.placeholderLabel = m.top.findNode("placeholderLabel")
+    m.picture = m.top.findNode("picture")
+    m.retryTimer = m.top.findNode("retryTimer")
+    m.backgroundShape = Swarm.Theme.ShapeEffect(m.background)
+    if m.backgroundShape <> invalid
+        m.backgroundShape.gradientStyle = "linear"
+        m.backgroundShape.gradientAngle = 135
+        ' SurfaceMuted to a fifth of Accent over Surface, as on Fire TV.
+        m.backgroundShape.gradientColors = ["0x1F2A44FF", "0x11405BFF"]
+        m.backgroundShape.gradientStops = [0, 1]
+    end if
+    m.pictureShape = Swarm.Theme.ShapeEffect(m.picture)
+    m.picture.observeField("loadStatus", "onPictureStatus")
+    m.retryTimer.observeField("fire", "fetchPicture")
+    render()
+end sub
+
+sub render()
+    w = m.top.imageWidth
+    h = m.top.imageHeight
+    for each node in [m.background, m.picture]
+        node.width = w
+        node.height = h
+    end for
+    m.picture.loadWidth = w
+    m.picture.loadHeight = h
+    if m.backgroundShape <> invalid then m.backgroundShape.borderRadius = [m.top.cornerRadius]
+    if m.pictureShape <> invalid then m.pictureShape.borderRadius = [m.top.cornerRadius]
+
+    kind = m.top.placeholderType
+    isVideo = kind = "Movie" or kind = "Show"
+    isLink = kind = "Browse All"
+    m.symbol.visible = kind <> "" and not isLink
+    ' Assigned once per kind: the same picture is not loaded again.
+    symbolUri = "pkg:/images/mascot.png"
+    if isVideo then symbolUri = "pkg:/images/movie_placeholder.png"
+    if m.symbol.visible and m.symbol.uri <> symbolUri then m.symbol.uri = symbolUri
+    symbolSize = w * 0.48
+    if symbolSize > h * 0.6 then symbolSize = h * 0.6
+    m.symbol.width = symbolSize
+    m.symbol.height = symbolSize
+    m.symbol.translation = [(w - symbolSize) / 2, (h - symbolSize) / 2]
+
+    text = kind
+    if isVideo then text = m.top.placeholderTitle
+    if isLink then text = "Browse" + Chr(10) + "All  →"
+    m.placeholderLabel.text = text
+    ' Smaller pictures have their title right beside them.
+    m.placeholderLabel.visible = h >= 130
+    m.placeholderLabel.translation = [10, 10]
+    m.placeholderLabel.width = w - 20
+    m.placeholderLabel.height = h - 20
+    m.placeholderLabel.vertAlign = "bottom"
+    if isLink then m.placeholderLabel.vertAlign = "center"
+end sub
+
+sub onUrlChanged()
+    m.retryTimer.control = "stop"
+    m.retries = 0
+    clearPicture()
+    m.top.fetched = false
+    m.top.ready = false
+    m.top.failed = false
+    m.top.pictureUri = ""
+    if m.top.url <> "" then fetchPicture()
+end sub
+
+sub clearPicture()
+    m.picture.visible = false
+    m.picture.uri = ""
+end sub
+
+sub fetchPicture()
+    address = m.top.url
+    ' Another address, so that Roku asks the server again.
+    if m.retries > 0 then address = address + "&try=" + m.retries.ToStr()
+    m.picture.visible = true
+    Swarm.Http.ShowPicture(m.picture, address, m.top.authToken)
+end sub
+
+sub onPictureStatus()
+    status = m.picture.loadStatus
+    if status <> "ready" and status <> "failed" then return
+    if status = "ready"
+        m.top.pictureUri = m.picture.uri
+        m.top.ready = true
+    else
+        clearPicture()
+        if m.retries >= ArtworkRetries
+            m.top.failed = true
+        else
+            m.retries = m.retries + 1
+            m.retryTimer.duration = ArtworkRetrySeconds * m.retries
+            m.retryTimer.control = "start"
+        end if
+    end if
+    m.top.fetched = true
+end sub

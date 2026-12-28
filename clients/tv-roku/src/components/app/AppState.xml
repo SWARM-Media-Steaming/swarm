@@ -48,6 +48,12 @@
 
         <field id="notification" type="assocarray" alwaysNotify="true" />
 
+        <!-- Set by the library once it has drawn a page or an error, and by
+             the player once a picture is on: what a deep link and the launch
+             signal wait for. -->
+        <field id="libraryShown" type="boolean" alwaysNotify="true" />
+        <field id="playbackShown" type="boolean" alwaysNotify="true" />
+
         <!-- Playback session bookkeeping. Exactly one negotiation at a time;
              every abandoned reservation must be released via /stop -- see
              state-model.md's "Playback session & negotiation discipline". -->
@@ -61,8 +67,12 @@
         <field id="musicDockRequested" type="boolean" alwaysNotify="true" />
 
         <function name="pushScreen" />
+        <function name="openLibrary" />
         <function name="replacePlayerWithSeasons" />
         <function name="popScreen" />
+        <function name="startCodes" />
+        <function name="stopCodes" />
+        <function name="useServer" />
         <function name="forgetServer" />
         <function name="notify" />
     </interface>

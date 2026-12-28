@@ -774,6 +774,8 @@ impl ServerCore {
             http_media_tls,
             link_status_rx,
             serving_rx,
+            (!demo_mode).then(|| allowed.clone()),
+            identity.fingerprint.clone(),
         )
         .await?;
         // Startup always schedules an initial scan below. Start in the active
@@ -1770,12 +1772,18 @@ impl ServerCore {
         }
     }
 
+    /// Where approved devices on the same network find this server, for the
+    /// roster. A Roku uses the HTTP port, every other client the peer port.
+    fn home_address(&self) -> BTreeMap<String, String> {
+        let peer_addr = swarm_p2p::local_addr::detect_local_addr(self.listen_addr.port());
+        BTreeMap::from([
+            ("peer_addr".to_string(), peer_addr.to_string()),
+            ("http_media_port".to_string(), self.http_media_addr.port().to_string()),
+        ])
+    }
+
     fn server_registration(&self, device_name: &str, machine_id: String) -> DeviceRegistration {
-        let mut metadata = BTreeMap::new();
-        metadata.insert(
-            "peer_addr".to_string(),
-            swarm_p2p::local_addr::detect_local_addr(self.listen_addr.port()).to_string(),
-        );
+        let mut metadata = self.home_address();
         if let Some(url) = self.demo_public_url.get() {
             metadata.insert(demo_mode::HTTP_URL_METADATA.to_string(), url.clone());
         }
@@ -2796,11 +2804,7 @@ impl ServerCore {
         // fails the allowed-peer sync below — a stale address just means a
         // client's next connect attempt uses last-known-good info, same
         // spirit as the peer route memory the Kotlin/Rust P2P clients keep.
-        let mut self_metadata = BTreeMap::new();
-        self_metadata.insert(
-            "peer_addr".to_string(),
-            swarm_p2p::local_addr::detect_local_addr(self.listen_addr.port()).to_string(),
-        );
+        let mut self_metadata = self.home_address();
         if self.demo_mode {
             // An empty value removes an address this server no longer serves.
             self_metadata.insert(

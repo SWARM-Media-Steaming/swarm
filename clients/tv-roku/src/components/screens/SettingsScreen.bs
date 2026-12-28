@@ -3,20 +3,17 @@ import "pkg:/source/Theme.bs"
 import "pkg:/source/FamilyMode.bs"
 
 sub init()
-    m.settingsTabs = [m.top.findNode("generalSettingsTab"), m.top.findNode("familySettingsTab"), m.top.findNode("notificationSettingsTab"), m.top.findNode("lanSettingsTab")]
-    m.settingsPanes = [m.top.findNode("generalSettingsPane"), m.top.findNode("familySettingsPane"), m.top.findNode("notificationsSettingsPane"), m.top.findNode("lanSettingsPane")]
-    m.settingsServerUrl = m.top.findNode("settingsServerUrl")
+    m.settingsTabs = [m.top.findNode("generalSettingsTab"), m.top.findNode("familySettingsTab"), m.top.findNode("notificationSettingsTab")]
+    m.settingsPanes = [m.top.findNode("generalSettingsPane"), m.top.findNode("familySettingsPane"), m.top.findNode("notificationsSettingsPane")]
     m.deviceNameField = m.top.findNode("deviceNameField")
     m.familyRows = m.top.findNode("familyRows")
     m.familyStatus = m.top.findNode("familyStatus")
-    m.lanRows = m.top.findNode("lanServerRows")
     m.notificationRows = m.top.findNode("notificationRows")
     m.notificationSummary = m.top.findNode("notificationSummary")
     Swarm.Theme.RoundCorners(m.top.findNode("settingsPanel"), 16)
     m.settingsSection = 0
     m.settingsTabIndex = 0
     m.settingsFieldIndex = -1
-    m.discoveredSettingsServers = []
     m.settingsNotifications = []
     applySettingsFocus()
 end sub
@@ -29,8 +26,7 @@ end sub
 function activeSettingsFields() as object
     if m.settingsSection = 0 then return [m.deviceNameField]
     fields = []
-    group = m.lanRows
-    if m.settingsSection = 1 then group = m.familyRows
+    group = m.familyRows
     if m.settingsSection = 2 then group = m.notificationRows
     for i = 0 to group.getChildCount() - 1
         fields.Push(group.getChild(i))
@@ -53,7 +49,7 @@ end sub
 
 sub openSettingsInput(fieldName as string)
     m.settingsInput = fieldName
-    m.nameDialog = CreateObject("roSGNode", "KeyboardDialog")
+    m.nameDialog = CreateObject("roSGNode", "StandardKeyboardDialog")
     if fieldName = "genres"
         m.nameDialog.title = "Allowed genres, separated by commas"
         m.nameDialog.text = m.familyDraft.genres.Keys().Join(", ")
@@ -70,7 +66,7 @@ sub onSettingsInput()
     if m.nameDialog = invalid then return
     choice = m.nameDialog.buttonSelected
     input = m.nameDialog.text.Trim()
-    m.top.getScene().dialog = invalid
+    m.nameDialog.close = true
     m.nameDialog = invalid
     if choice <> 0 then return
     if m.settingsInput = "genres"
@@ -91,66 +87,10 @@ sub onSettingsInput()
     end if
 end sub
 
-sub scanSettingsLan()
-    if m.settingsDiscovery <> invalid then return
-    m.settingsServerUrl.text = "Looking for SWARM servers..."
-    renderSettingsLanRows()
-    m.settingsDiscovery = CreateObject("roSGNode", "MdnsDiscoveryTask")
-    m.settingsDiscovery.listenSeconds = 6
-    m.settingsDiscovery.observeField("discoveredServers", "onSettingsDiscovery")
-    m.settingsDiscovery.control = "RUN"
-end sub
-
-sub onSettingsDiscovery()
-    servers = m.settingsDiscovery.discoveredServers
-    if servers = invalid then return
-    m.settingsDiscovery = invalid
-    m.discoveredSettingsServers = servers
-    if m.appState.serverBaseUrl <> ""
-        m.settingsServerUrl.text = "Connected to " + m.appState.serverName + "  •  " + m.appState.serverBaseUrl
-    else if servers.Count() = 0
-        m.settingsServerUrl.text = "No SWARM servers found on the LAN."
-    else
-        m.settingsServerUrl.text = "Select a SWARM server to pair with this TV."
-    end if
-    renderSettingsLanRows()
-    applySettingsFocus()
-end sub
-
-sub renderSettingsLanRows()
-    clearSettingsRows(m.lanRows)
-    addSettingsRow(m.lanRows, "Rescan", 0)
-    m.settingsLanActions = []
-    ' Listed before the servers so it never moves when discovery finishes, and
-    ' offered even when no server is found.
-    if m.appState.serverBaseUrl <> ""
-        addSettingsRow(m.lanRows, "Forget this server", 1)
-        m.settingsLanActions.Push({ forget: true })
-    end if
-    serverCount = 0
-    for each server in m.discoveredSettingsServers
-        if serverCount >= 5 then exit for
-        serverCount = serverCount + 1
-        connected = server.fingerprint = m.appState.serverFingerprint
-        status = "  •  Available"
-        if connected then status = "  •  Connected"
-        addSettingsRow(m.lanRows, server.name + status, m.settingsLanActions.Count() + 1)
-        m.settingsLanActions.Push({ server: server, connected: connected })
-    end for
-    ' Seven rows only fit inside the panel when packed like Kid Mode's.
-    if m.lanRows.getChildCount() > 6
-        for i = 0 to m.lanRows.getChildCount() - 1
-            row = m.lanRows.getChild(i)
-            row.buttonHeight = 43
-            row.translation = [0, i * 49]
-        end for
-    end if
-end sub
-
 sub requestSettingsNotifications(notificationId = "" as string)
     if m.notificationTask <> invalid then return
     if m.appState.serverBaseUrl = ""
-        m.notificationSummary.text = "Pair with a media server to see notifications."
+        m.notificationSummary.text = "Connect a media server to see notifications."
         return
     end if
     m.notificationSummary.text = "Checking for notifications..."
@@ -203,9 +143,9 @@ sub showSettingsNotification(item as object)
     if message = invalid or message = "" then message = item.original_message
     if message = invalid or message = "" then message = item.originalMessage
     if message = invalid or message = "" then message = "The media server marked this problem resolved."
-    m.notificationDialog = CreateObject("roSGNode", "Dialog")
+    m.notificationDialog = CreateObject("roSGNode", "StandardMessageDialog")
     m.notificationDialog.title = "Reported problem resolved"
-    m.notificationDialog.message = message
+    m.notificationDialog.message = [message]
     m.notificationDialog.buttons = ["Dismiss notification", "Back"]
     m.notificationSelection = item.id.ToStr()
     m.notificationDialog.observeField("buttonSelected", "onNotificationChoice")
@@ -215,7 +155,7 @@ end sub
 sub onNotificationChoice()
     if m.notificationDialog = invalid then return
     choice = m.notificationDialog.buttonSelected
-    m.top.getScene().dialog = invalid
+    m.notificationDialog.close = true
     m.notificationDialog = invalid
     if choice = 0 then requestSettingsNotifications(m.notificationSelection)
 end sub
@@ -244,22 +184,10 @@ sub selectSettingsControl()
         m.settingsSection = m.settingsTabIndex
         if m.settingsSection = 1 then drawFamilySettings()
         if m.settingsSection = 2 then requestSettingsNotifications()
-        if m.settingsSection = 3 then scanSettingsLan()
     else if m.settingsSection = 0
         openSettingsInput("device")
     else if m.settingsSection = 1
         chooseFamilySetting(index)
-    else if m.settingsSection = 3
-        if index = 0
-            scanSettingsLan()
-        else
-            action = m.settingsLanActions[index - 1]
-            if action.forget = true
-                m.appState.callFunc("forgetServer", invalid)
-            else if not action.connected
-                m.appState.callFunc("pushScreen", { screen: "dashboard", data: { pairServer: action.server } })
-            end if
-        end if
     else if index < m.settingsNotifications.Count()
         showSettingsNotification(m.settingsNotifications[index])
     end if
@@ -362,9 +290,9 @@ end sub
 
 sub openFamilyPin(title as string, action as string)
     m.familyPinAction = action
-    m.familyPinDialog = CreateObject("roSGNode", "PinDialog")
+    m.familyPinDialog = CreateObject("roSGNode", "StandardPinPadDialog")
     m.familyPinDialog.title = title
-    m.familyPinDialog.pinPad.pinLength = 4
+    m.familyPinDialog.textEditBox.maxTextLength = 4
     m.familyPinDialog.buttons = ["OK", "Cancel"]
     m.familyPinDialog.observeField("buttonSelected", "onFamilyPinSelected")
     m.top.getScene().dialog = m.familyPinDialog
@@ -374,7 +302,7 @@ sub onFamilyPinSelected()
     if m.familyPinDialog = invalid then return
     choice = m.familyPinDialog.buttonSelected
     pin = m.familyPinDialog.pin
-    m.top.getScene().dialog = invalid
+    m.familyPinDialog.close = true
     m.familyPinDialog = invalid
     if choice <> 0
         m.newFamilyPin = ""

@@ -45,6 +45,8 @@ sub init()
 end sub
 
 sub observeMusicRequests()
+    ' Runs again whenever a field of AppState changes; see ToastHost.
+    if m.musicAppState <> invalid or m.top.appState = invalid then return
     m.musicAppState = m.top.appState
     m.musicAppState.observeField("musicRequest", "onMusicRequest")
 end sub
@@ -204,8 +206,9 @@ sub onMusicArtworkReady()
     if not m.musicCover.artworkReady then return
     m.musicCover.visible = true
     m.musicMascot.visible = false
-    m.musicMiniArt.uri = m.musicCover.localArtworkPath
-    m.musicBackdrop.uri = m.musicCover.localArtworkPath
+    for each picture in [m.musicMiniArt, m.musicBackdrop]
+        Swarm.Http.ShowPicture(picture, m.musicCover.artworkUri, m.musicAppState.authToken)
+    end for
     m.musicBackdrop.visible = true
 end sub
 

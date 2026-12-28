@@ -9,6 +9,6 @@
         <field id="appState" type="node" onChange="onAppStateSet" />
     </interface>
     <children>
-        <LayoutGroup id="stack" layoutDirection="vert" itemSpacings="[10]" horizAlignment="right" />
+        <LayoutGroup id="stack" layoutDirection="vert" itemSpacings="[10]" horizAlignment="right" vertAlignment="bottom" />
     </children>
 </component>

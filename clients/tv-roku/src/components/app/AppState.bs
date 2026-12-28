@@ -1,4 +1,4 @@
-' Navigation history, forgetting the server and toast dispatch shared by the
+' Navigation history, the server this TV uses and toast dispatch, shared by the
 ' screens.
 import "pkg:/source/Registry.bs"
 import "pkg:/source/CatalogStore.bs"
@@ -41,10 +41,105 @@ function popScreen(params = invalid as dynamic) as void
     end if
 end function
 
+' The library with nothing to go back to, as at startup.
+function openLibrary(params = invalid as dynamic) as void
+    m.navigationHistory.Clear()
+    m.top.screenData = {}
+    m.top.currentScreen = "catalog"
+end function
+
+' Gets a code that lets this TV into a server, and connects once somebody has
+' entered it. Here rather than on the first screen, so that a server that takes
+' the code while the viewer moves on is not lost.
+function startCodes(params = invalid as dynamic) as object
+    if m.codeTask <> invalid then return m.codeTask
+    m.codeTask = CreateObject("roSGNode", "ServerCodeTask")
+    m.codeTask.deviceName = m.top.deviceName
+    m.codeTask.deviceId = m.top.deviceId
+    m.codeTask.knownFingerprint = m.top.serverFingerprint
+    if m.keptCode <> invalid then m.codeTask.issued = m.keptCode
+    m.keptCode = invalid
+    m.codeTask.observeField("approval", "onCodeApproved")
+    m.codeTask.observeField("notice", "onCodeNotice")
+    m.codeTask.control = "RUN"
+    return m.codeTask
+end function
+
+' The code is kept for the next time, and one already taken is seen through.
+function stopCodes(params = invalid as dynamic) as void
+    if m.codeTask = invalid then return
+    shown = m.codeTask.shown
+    if shown <> invalid and shown.approved = true and params.always <> true then return
+    m.keptCode = m.codeTask.issued
+    m.codeTask.unobserveField("approval")
+    m.codeTask.unobserveField("notice")
+    m.codeTask.control = "STOP"
+    m.codeTask = invalid
+end function
+
+sub onCodeApproved()
+    if m.codeTask = invalid then return
+    approval = m.codeTask.approval
+    if approval = invalid or approval.token = invalid then return
+    useServer(approval)
+    notify({ message: approval.connection.serverName + " approved this TV.", kind: "success" })
+end sub
+
+sub onCodeNotice()
+    if m.codeTask <> invalid and m.codeTask.notice <> "" then notify({ message: m.codeTask.notice, kind: "warning" })
+end sub
+
+' Makes a server this TV's one server and opens its library.
+' params: { connection, token, reachable }
+function useServer(params as object) as void
+    state = m.top
+    connection = params.connection
+    stopCodes({ always: true })
+    nextSwarmId = ""
+    if connection.swarmId <> invalid then nextSwarmId = connection.swarmId
+    dropServer(nextSwarmId)
+    Swarm.Registry.SaveConnection(connection)
+    Swarm.Registry.SaveAuthToken(params.token)
+    state.authToken = params.token
+    state.serverBaseUrl = connection.baseUrl
+    state.serverFingerprint = connection.serverFingerprint
+    state.serverName = connection.serverName
+    state.httpCaPem = connection.httpCaPem
+    if params.reachable
+        openLibrary()
+    else
+        state.screenData = { unreachable: true }
+        state.currentScreen = "dashboard"
+    end if
+end function
+
 ' Drops the saved server and returns to the first screen with no history.
-function forgetServer(params = invalid as dynamic) as void
+' params: { message, removedByServer (optional) }
+function forgetServer(params as object) as void
+    state = m.top
+    keepListed = ""
+    if params.removedByServer = true then keepListed = invalid
+    dropServer(keepListed)
+    state.screenData = {}
+    state.currentScreen = "dashboard"
+    kind = "success"
+    if params.removedByServer = true then kind = "warning"
+    notify({ message: params.message, kind: kind })
+end function
+
+' Everything this TV holds of the saved server. Also takes the TV off that
+' server's list, unless it is on nextSwarmId, which it stays on, or
+' nextSwarmId is invalid.
+sub dropServer(nextSwarmId as dynamic)
     state = m.top
     state.stopMediaRequested = true
+    saved = Swarm.Registry.LoadConnection()
+    if saved <> invalid and saved.swarmId <> invalid and saved.demo <> true and nextSwarmId <> invalid and saved.swarmId <> nextSwarmId
+        m.leaveTask = CreateObject("roSGNode", "ServerCheckTask")
+        m.leaveTask.operation = "leave"
+        m.leaveTask.connection = saved
+        m.leaveTask.control = "RUN"
+    end if
     Swarm.Registry.ClearConnection()
     Swarm.Registry.ClearAuthToken()
     Swarm.CatalogStore.Forget()
@@ -56,11 +151,9 @@ function forgetServer(params = invalid as dynamic) as void
     state.mediaLibrary.callFunc("libraryClear", {})
     state.catalogThumbprint = ""
     state.catalogTask = invalid
+    state.catalogUnverified = false
     m.navigationHistory.Clear()
-    state.screenData = {}
-    state.currentScreen = "dashboard"
-    notify({ message: "Forgot this server.", kind: "warning" })
-end function
+end sub
 
 ' params: { message: string, kind: "success" | "warning" | "error" }
 function notify(params as object) as void

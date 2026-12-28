@@ -1,6 +1,5 @@
 import "pkg:/source/Registry.bs"
-import "pkg:/source/Http.bs"
-import "pkg:/source/Demo.bs"
+import "pkg:/source/Connection.bs"
 import "pkg:/source/CatalogStore.bs"
 
 sub init()
@@ -33,18 +32,19 @@ sub doRun()
         return
     end if
 
-    ' Nested: only a demo connection has the fields refreshDemo reads.
-    if connection.demo = true
-        if not refreshDemo(connection)
-            ' The membership expired: back to the first screen, which offers
-            ' the demo again.
-            Swarm.Registry.ClearConnection()
-            Swarm.Registry.ClearAuthToken()
-            Swarm.CatalogStore.Forget()
-            appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
-            return
+    checked = Swarm.Connection.Check(connection, token)
+    if checked.state = "removed"
+        ' Back to the first screen, which offers a code and the demo again.
+        Swarm.Registry.ClearConnection()
+        Swarm.Registry.ClearAuthToken()
+        Swarm.CatalogStore.Forget()
+        appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
+        if connection.demo <> true
+            appState.callFunc("notify", { message: connection.serverName + " no longer lets this TV in. Enter the new code to come back.", kind: "warning" })
         end if
+        return
     end if
+    connection = checked.connection
 
     appState.authToken = token
     appState.serverBaseUrl = connection.baseUrl
@@ -54,32 +54,13 @@ sub doRun()
         appState.httpCaPem = connection.httpCaPem
     end if
 
-    ' Probe reachability the same way restoreSession() does on Fire TV -- a
-    ' stale/unreachable saved connection still shows the dashboard rather
-    ' than blocking forever or silently bouncing back to pairing.
-    response = Swarm.Http.Get(connection.baseUrl + "/catalog/thumbprint", token)
-    if response.ok
+    ' A saved server that can't be reached still shows the first screen rather
+    ' than blocking forever or asking for a code again.
+    if checked.state = "connected"
         ' The library checks its saved catalog against this.
-        appState.catalogThumbprint = Swarm.CatalogStore.ThumbprintOf(response.json)
+        appState.catalogThumbprint = Swarm.CatalogStore.ThumbprintOf(checked.reply)
         appState.callFunc("pushScreen", { screen: "catalog", data: {} })
     else
         appState.callFunc("pushScreen", { screen: "dashboard", data: { unreachable: true } })
     end if
 end sub
-
-' Asking for the roster keeps a demo membership alive (it expires a week after
-' the TV was last seen) and picks up a new server address. False only when the
-' SWARM service says the membership is gone.
-function refreshDemo(connection as object) as boolean
-    roster = Swarm.Demo.Roster(connection.serviceUrl, connection.swarmId, connection.accessToken, Swarm.Demo.RequestLimitMs)
-    if roster.status = 401 or roster.status = 403 then return false
-    if not roster.ok then return true
-    server = Swarm.Demo.SelectServer(roster.json, connection.deviceId)
-    address = Swarm.Demo.ServerUrl(server)
-    if address <> ""
-        connection.baseUrl = address
-        connection.serverFingerprint = server.cert_fingerprint
-        Swarm.Registry.SaveConnection(connection)
-    end if
-    return true
-end function

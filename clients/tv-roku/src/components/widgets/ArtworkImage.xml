@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  A picture from the server over a placeholder that is there from the start,
+  as Fire TV's ArtworkImage (MusicArtwork.kt) draws and loads it.
+-->
+<component name="ArtworkImage" extends="Group">
+    <interface>
+        <field id="url" type="string" onChange="onUrlChanged" />
+        <field id="authToken" type="string" />
+        <field id="imageWidth" type="float" onChange="render" />
+        <field id="imageHeight" type="float" onChange="render" />
+        <field id="cornerRadius" type="float" value="8" onChange="render" />
+        <!-- "Movie", "Show", "Artist", "Album" or "Browse All". -->
+        <field id="placeholderType" type="string" value="" onChange="render" />
+        <field id="placeholderTitle" type="string" value="" onChange="render" />
+        <!-- The first request for url has finished, with or without a picture. -->
+        <field id="fetched" type="boolean" />
+        <field id="ready" type="boolean" />
+        <!-- No picture, after every retry. -->
+        <field id="failed" type="boolean" />
+        <!-- The address the picture came from, once ready. -->
+        <field id="pictureUri" type="string" />
+    </interface>
+    <children>
+        <Rectangle id="background" color="0x1F2A44FF" />
+        <Poster id="symbol" loadDisplayMode="scaleToFit" />
+        <Label id="placeholderLabel" horizAlign="center" wrap="true" maxLines="2" font="font:SmallBoldSystemFont" color="0x00C2FFFF" />
+        <Poster id="picture" visible="false" loadDisplayMode="scaleToZoom" />
+        <Timer id="retryTimer" />
+    </children>
+</component>

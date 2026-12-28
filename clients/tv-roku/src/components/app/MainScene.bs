@@ -1,4 +1,7 @@
 import "pkg:/source/Theme.bs"
+import "pkg:/source/Registry.bs"
+import "pkg:/source/CatalogStore.bs"
+import "pkg:/source/DeepLinks.bs"
 
 ' Root scene controller. Observes AppState.currentScreen and mounts exactly
 ' one screen component at a time -- the SceneGraph analogue of
@@ -13,6 +16,21 @@ sub init()
         backdrop.gradientColors = ["0x0E2B40FF", "0x101828FF", "0x101828FF", "0x22262BFF"]
         backdrop.gradientStops = [0, 0.3, 0.72, 1]
     end if
+    ' Roku's own keyboards and dialogs in SWARM's colors.
+    palette = CreateObject("roSGNode", "RSGPalette")
+    palette.colors = {
+        DialogBackgroundColor: Swarm.Theme.Surface
+        DialogItemColor: Swarm.Theme.TextColor
+        DialogTextColor: Swarm.Theme.TextColor
+        DialogSecondaryTextColor: Swarm.Theme.MutedColor
+        DialogSecondaryItemColor: Swarm.Theme.Border
+        DialogFocusColor: Swarm.Theme.Accent
+        DialogFocusItemColor: Swarm.Theme.OnAccent
+        DialogInputFieldColor: Swarm.Theme.SurfaceMuted
+        DialogKeyboardColor: Swarm.Theme.SurfaceMuted
+        DialogFootprintColor: Swarm.Theme.Border
+    }
+    m.top.palette = palette
     m.appState = m.top.findNode("appState")
     m.appState.mediaLibrary = m.top.findNode("mediaLibrary")
     m.screenContainer = m.top.findNode("screenContainer")
@@ -29,6 +47,10 @@ sub init()
 
     m.appState.observeField("stopMediaRequested", "onStopMediaRequested")
     m.appState.observeField("currentScreen", "onScreenChanged")
+    m.settleTimer = m.top.findNode("settleTimer")
+    m.settleTimer.observeField("fire", "onSettled")
+    m.appState.observeField("libraryShown", "onLibraryShown")
+    m.appState.observeField("playbackShown", "signalLaunched")
     mountScreen(m.appState.currentScreen, {})
 
     m.startupTask = CreateObject("roSGNode", "StartupTask")
@@ -42,6 +64,73 @@ sub onScreenChanged()
         m.musicPlayer.callFunc("closeMusic")
     end if
     mountScreen(m.appState.currentScreen, m.appState.screenData)
+    if m.appState.currentScreen = "dashboard" then m.settleTimer.control = "start"
+end sub
+
+' ---- deep links and the launch signal ----
+
+sub onDeepLink()
+    m.link = m.top.deepLink
+    m.settleTimer.control = "start"
+end sub
+
+sub onLibraryShown()
+    m.settleTimer.control = "start"
+end sub
+
+' Not in the observers themselves: they can run while a screen is still being
+' put up, and this may replace it.
+sub onSettled()
+    screen = m.appState.currentScreen
+    ' StartupTask is still finding out which screen comes first.
+    if screen = "loading" then return
+    if m.link = invalid
+        signalLaunched()
+        return
+    end if
+    if m.appState.serverBaseUrl = ""
+        ' The link waits for the code, or connects to the demo by itself.
+        signalLaunched()
+        if screen <> "dashboard"
+            m.appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
+        else if Swarm.DeepLinks.IsDemo(m.link)
+            m.screenContainer.getChild(0).callFunc("openDemo", {})
+        end if
+        return
+    end if
+
+    family = Swarm.CatalogStore.FamilyKey(Swarm.Registry.LoadSettings().family)
+    held = m.appState.mediaLibrary.callFunc("libraryStatus", { server: m.appState.serverFingerprint, family: family })
+    if not held.ready
+        if screen = "catalog" or screen = "dashboard"
+            ' Loading, empty or out of reach. The viewer sees which.
+            if m.appState.libraryShown = true or screen = "dashboard" then signalLaunched()
+        else
+            m.appState.callFunc("pushScreen", { screen: "catalog", data: {} })
+        end if
+        return
+    end if
+    found = m.appState.mediaLibrary.callFunc("libraryLink", m.link)
+    m.link = invalid
+    if found.entry = invalid and found.show = invalid
+        ' Not in this library: its first page.
+        signalLaunched()
+        if screen <> "catalog" then m.appState.callFunc("openLibrary", {})
+        return
+    end if
+    if screen = "player" then m.screenContainer.getChild(0).callFunc("closePlayer", {})
+    if found.entry <> invalid
+        m.appState.callFunc("pushScreen", { screen: "player", data: { entry: found.entry, resumePositionSecs: found.positionSecs } })
+    else
+        m.appState.callFunc("pushScreen", { screen: "seasons", data: { show: found.show, focusEpisodeFingerprint: found.focusFingerprint } })
+    end if
+end sub
+
+' Roku measures how long SWARM takes to open up to here (certification 3.2).
+sub signalLaunched()
+    if m.launchSignaled = true then return
+    m.launchSignaled = true
+    m.top.signalBeacon("AppLaunchComplete")
 end sub
 
 sub onStopMediaRequested()

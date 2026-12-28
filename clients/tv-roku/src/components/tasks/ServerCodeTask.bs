@@ -1,0 +1,270 @@
+import "pkg:/source/Http.bs"
+import "pkg:/source/Demo.bs"
+import "pkg:/source/Connection.bs"
+import "pkg:/source/Mdns.bs"
+import "pkg:/source/Registry.bs"
+
+const PollMs = 2000
+' A TV can lose its network for a moment while its owner walks to the computer.
+const MaxPollFailures = 15
+const RetryFirstMs = 5000
+const RetryMaxMs = 60000
+const HomeSearchSeconds = 4
+const NotReadyMessage = "A server approved this TV but isn't answering yet. Try again with the new code."
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    issued = m.top.issued
+    if issued <> invalid and issued.code = invalid then issued = invalid
+    ' A code that ran out without ever working must not be replaced at once, or
+    ' asking would go on forever.
+    worked = issued <> invalid
+    retryMs = RetryFirstMs
+    while true
+        if issued = invalid
+            m.top.shown = {}
+            issued = newCode()
+            worked = false
+        end if
+        m.top.issued = issued
+        m.top.shown = { code: issued.code, serverName: issued.serverName, secondCode: issued.secondCode }
+
+        outcome = follow(issued, worked)
+        issued = invalid
+        m.top.issued = {}
+        if outcome.status = "approved"
+            m.top.shown = { approved: true }
+            result = connect(outcome)
+            if result.approval <> invalid
+                m.top.approval = result.approval
+                return
+            end if
+            issued = result.issued
+            worked = false
+            if result.notice <> invalid then m.top.notice = result.notice
+        else if outcome.status = "replaced"
+            issued = outcome.issued
+            worked = false
+        else if outcome.status = "expired"
+            retryMs = RetryFirstMs
+        else
+            m.top.shown = { unavailable: true }
+            issued = pause(retryMs)
+            worked = false
+            retryMs = longer(retryMs)
+        end if
+    end while
+end sub
+
+function longer(waitMs as integer) as integer
+    if waitMs * 2 > RetryMaxMs then return RetryMaxMs
+    return waitMs * 2
+end function
+
+function newCode() as object
+    retryMs = RetryFirstMs
+    while true
+        issued = codeFromService()
+        if issued = invalid then issued = codeFromHome()
+        if issued <> invalid then return issued
+        m.top.shown = { unavailable: true }
+        issued = pause(retryMs)
+        if issued <> invalid then return issued
+        retryMs = longer(retryMs)
+    end while
+end function
+
+function codeFromService() as dynamic
+    ' A new secret each time: whoever approves this code gets a TV of its own.
+    secret = Swarm.Demo.NewSecret()
+    response = Swarm.Http.PostJson(Swarm.Demo.ServiceUrl + "/api/v1/activations", {
+        device: Swarm.Demo.Registration(m.top.deviceName, m.top.deviceId, secret)
+    }, "", Swarm.Demo.RequestLimitMs)
+    given = response.json
+    if not response.ok or given = invalid or given.code = invalid or given.access_token = invalid then return invalid
+    return {
+        code: given.code
+        activationId: given.activation_id
+        pollToken: given.poll_token
+        accessToken: given.access_token
+        secret: secret
+    }
+end function
+
+function codeFromHome() as dynamic
+    for each server in Swarm.Mdns.Discover(HomeSearchSeconds)
+        if server.fingerprint <> m.top.knownFingerprint
+            issued = codeFromServer("http://" + server.host + ":" + server.httpMediaPort.ToStr(), server.name, server.fingerprint)
+            if issued <> invalid then return issued
+        end if
+    end for
+    return invalid
+end function
+
+' A code that only the server at baseUrl takes.
+function codeFromServer(baseUrl as string, name as string, fingerprint as string) as dynamic
+    response = Swarm.Http.PostJson(baseUrl + "/pair/begin", { name: m.top.deviceName }, "", Swarm.Demo.RequestLimitMs)
+    given = response.json
+    if not response.ok or given = invalid or given.code = invalid then return invalid
+    if fingerprint = ""
+        ' The library kept on this TV belongs to a fingerprint. Older servers
+        ' don't say theirs, so their address has to do.
+        fingerprint = baseUrl
+        if given.server_fingerprint <> invalid then fingerprint = given.server_fingerprint
+    end if
+    if name = ""
+        name = "SWARM Media Server"
+        if given.server_name <> invalid then name = given.server_name
+    end if
+    return {
+        code: given.code
+        activationId: given.activation_id
+        pollToken: given.poll_token
+        baseUrl: baseUrl
+        serverName: name
+        serverFingerprint: fingerprint
+    }
+end function
+
+' Waits, unless the viewer types the address of a server that gives a code.
+function pause(waitMs as integer) as dynamic
+    waited = 0
+    while true
+        address = m.top.enteredAddress
+        if address <> invalid and address <> ""
+            m.top.enteredAddress = ""
+            issued = codeFromTyped(address)
+            if issued <> invalid then return issued
+        end if
+        if waited >= waitMs then return invalid
+        sleep(250)
+        waited = waited + 250
+    end while
+end function
+
+function codeFromTyped(address as string) as dynamic
+    baseUrl = Swarm.Connection.TypedUrl(address)
+    if baseUrl = ""
+        m.top.addressResult = { ok: false, errorMessage: "Type the server's address on this network, for example 192.168.0.126." }
+        return invalid
+    end if
+    issued = codeFromServer(baseUrl, "", "")
+    if issued = invalid
+        m.top.addressResult = { ok: false, errorMessage: "No SWARM Server answered at that address. Check it, and that the server is running." }
+    else
+        m.top.addressResult = { ok: true }
+    end if
+    return issued
+end function
+
+' Until somebody enters the code or it stops working.
+' { status: "approved" | "expired" | "lost" | "replaced", ... }
+function follow(issued as object, worked as boolean) as object
+    failures = 0
+    while true
+        typed = pause(PollMs)
+        if typed <> invalid then return { status: "replaced", issued: typed }
+        answer = ask(issued)
+        if answer.status = "silent"
+            failures = failures + 1
+            if failures >= MaxPollFailures then return { status: "lost" }
+        else if answer.status = "pending"
+            failures = 0
+            worked = true
+        else if answer.status = "expired" and not worked
+            return { status: "lost" }
+        else
+            return answer
+        end if
+    end while
+end function
+
+function ask(issued as object) as object
+    if issued.secret <> invalid
+        response = Swarm.Http.Get(Swarm.Demo.ServiceUrl + "/api/v1/activations/" + issued.activationId, issued.pollToken, Swarm.Demo.RequestLimitMs)
+        if response.status <= 0 then return { status: "silent" }
+        answer = response.json
+        if not response.ok or answer = invalid then return { status: "lost" }
+        if answer.status = "pending" or answer.status = "expired" then return { status: answer.status }
+        if answer.device_id = invalid or answer.swarm = invalid then return { status: "lost" }
+        return { status: "approved", issued: issued, deviceId: answer.device_id, swarmId: answer.swarm.id }
+    end if
+
+    response = Swarm.Http.PostJson(issued.baseUrl + "/pair/poll", {
+        activation_id: issued.activationId
+        poll_token: issued.pollToken
+    }, "", Swarm.Demo.RequestLimitMs)
+    answer = response.json
+    if not response.ok or answer = invalid then return { status: "silent" }
+    if answer.status = "pending" or answer.status = "expired" then return { status: answer.status }
+    if answer.status <> "approved" or answer.token = invalid then return { status: "lost" }
+    certificate = ""
+    if answer.http_ca_pem <> invalid then certificate = answer.http_ca_pem
+    return { status: "approved", issued: issued, token: answer.token, httpCaPem: certificate }
+end function
+
+' { approval }, or { issued } when the server also wants a code of its own, or
+' { notice }.
+function connect(approved as object) as object
+    issued = approved.issued
+    if issued.secret <> invalid then return connectThroughService(approved)
+    if not Swarm.Registry.PairingFits(approved.httpCaPem, approved.token)
+        return { notice: "This server sent a reply this TV cannot save." }
+    end if
+    return { approval: {
+        connection: {
+            baseUrl: issued.baseUrl
+            serverName: issued.serverName
+            serverFingerprint: issued.serverFingerprint
+            httpCaPem: approved.httpCaPem
+        }
+        token: approved.token
+        reachable: true
+    } }
+end function
+
+function connectThroughService(approved as object) as object
+    issued = approved.issued
+    silent = invalid
+    elapsed = CreateObject("roTimespan")
+    while elapsed.TotalMilliseconds() < Swarm.Demo.ConnectTimeoutMs
+        roster = Swarm.Demo.Roster(Swarm.Demo.ServiceUrl, approved.swarmId, issued.accessToken, Swarm.Demo.RequestLimitMs)
+        for each server in Swarm.Connection.ServersIn(roster.json)
+            reply = Swarm.Connection.Probe(server.baseUrl, issued.secret)
+            if reply.ok then return { approval: approvalFor(server, approved, true) }
+            if reply.status = 401 and not server.takesServiceCodes
+                again = codeFromServer(server.baseUrl, server.serverName, server.serverFingerprint)
+                if again <> invalid
+                    again.secondCode = true
+                    return { issued: again }
+                end if
+            end if
+            if silent = invalid then silent = server
+        end for
+        sleep(1000)
+    end while
+    if silent = invalid then return { notice: NotReadyMessage }
+    ' Approved, but not reachable from here: kept, so that the TV connects once
+    ' both are on the same network.
+    return { approval: approvalFor(silent, approved, false) }
+end function
+
+function approvalFor(server as object, approved as object, reachable as boolean) as object
+    return {
+        connection: {
+            baseUrl: server.baseUrl
+            serverName: server.serverName
+            serverFingerprint: server.serverFingerprint
+            httpCaPem: ""
+            serviceUrl: Swarm.Demo.ServiceUrl
+            swarmId: approved.swarmId
+            accessToken: approved.issued.accessToken
+            deviceId: approved.deviceId
+        }
+        token: approved.issued.secret
+        reachable: reachable
+    }
+end function

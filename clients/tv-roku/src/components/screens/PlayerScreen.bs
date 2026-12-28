@@ -223,6 +223,7 @@ sub onVideoStateChanged()
     videoState = m.video.state
     if videoState = "playing" or videoState = "error" then m.pausedSeekLoading = false
     if videoState = "playing"
+        if not m.hasPlayed then m.appState.playbackShown = true
         m.hasPlayed = true
         m.retryPositionSecs = invalid
         if m.suggestions = invalid then m.suggestTimer.control = "start"
@@ -412,12 +413,7 @@ sub showUpNext(mode as string)
         artUrl = Swarm.Artwork.Poster(m.appState.serverBaseUrl, nextEntry, 320)
     end if
     if artUrl <> invalid
-        task = CreateObject("roSGNode", "ArtworkTask")
-        task.url = artUrl
-        task.authToken = m.appState.authToken
-        task.ObserveField("localPath", "onUpNextArtLoaded")
-        m.upNextArtTask = task
-        task.control = "RUN"
+        Swarm.Http.ShowPicture(m.upNextArt, artUrl, m.appState.authToken)
     end if
     m.playNowButton.text = "Play now (" + m.upNextSeconds.ToStr() + ")"
     m.upNextGroup.visible = true
@@ -425,13 +421,6 @@ sub showUpNext(mode as string)
     updateUpNextFocus()
     m.upNextTimer.control = "stop"
     m.upNextTimer.control = "start"
-end sub
-
-sub onUpNextArtLoaded()
-    localPath = m.upNextArtTask.localPath
-    if localPath <> invalid and localPath <> ""
-        m.upNextArt.uri = localPath
-    end if
 end sub
 
 sub onUpNextTick()
@@ -653,7 +642,7 @@ function onPausedKey(key as string) as boolean
             m.pauseIndex = 0
         end if
         applyPauseFocus()
-    else if key = "rev" or key = "rewind"
+    else if key = "rev" or key = "rewind" or key = "replay"
         seekBy(-15.0)
     else if key = "fwd" or key = "fastforward"
         seekBy(15.0)
@@ -1254,6 +1243,10 @@ sub applyPausedSeek(resumeAfter = false as boolean)
     seekPlayer(relative)
     if resumeAfter then m.video.control = "resume"
 end sub
+
+function closePlayer(params = invalid as dynamic) as void
+    teardown()
+end function
 
 sub teardown()
     if m.torndown

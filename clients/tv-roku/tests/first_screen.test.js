@@ -1,87 +1,415 @@
 "use strict";
-// The real first screen through brs_eval.js. Only the network tasks, timers and
-// drawing are stubbed.
+// Connecting to a server: the real first screen with the real AppState, and
+// the real ServerCodeTask, through brs_eval.js. Only the network, the clock,
+// the registry and drawing are stubbed.
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { Interpreter, AA, Node, fromJson } = require("./brs_eval");
 const { buildChildren } = require("./player_harness");
 
+const plain = (value) => {
+    if (value instanceof AA) return Object.fromEntries(value.keys().map((key) => [key, plain(value.get(key))]));
+    return Array.isArray(value) ? value.map(plain) : value;
+};
+
+// ---- the screen ----
+
 const DEFAULTS = {
     Group: { visible: true },
     Label: { visible: true, text: "" },
-    SwarmButton: { text: "", isFocused: false },
+    SwarmButton: { visible: true, text: "", isFocused: false },
 };
-const den = { name: "Den", host: "192.0.2.10", httpMediaPort: 8546, httpMediaTlsPort: 8547, fingerprint: "den" };
-const attic = { ...den, name: "Attic", host: "192.0.2.11", fingerprint: "attic" };
+const den = { baseUrl: "http://192.168.0.10:8546", serverName: "Den", serverFingerprint: "den", httpCaPem: "", swarmId: "den-list", accessToken: "a", deviceId: "d", serviceUrl: "https://service" };
+const attic = { ...den, baseUrl: "http://192.168.0.11:8546", serverName: "Attic", serverFingerprint: "attic", swarmId: "attic-list" };
 
-function open() {
+function openTv({ saved = null, screenData = {} } = {}) {
+    const store = { connection: fromJson(saved), token: saved && "saved-token" };
+    const app = new Interpreter();
+    const tasks = { ServerCodeTask: [], ServerCheckTask: [], DemoTask: [], StandardKeyboardDialog: [] };
+    const appM = new AA();
+    let screen;
+    const tv = { store, tasks, app };
+
+    const setUp = (interp) => {
+        interp.nodeFactory = (type) => {
+            const node = new Node(interp, type);
+            for (const [name, value] of Object.entries(DEFAULTS[type] || {})) node.fields.set(name, value);
+            if (tasks[type]) tasks[type].push(node);
+            return node;
+        };
+        interp.defineNative("Swarm.Registry.LoadConnection", () => store.connection);
+        interp.defineNative("Swarm.Registry.SaveConnection", (value) => { store.connection = value; });
+        interp.defineNative("Swarm.Registry.SaveAuthToken", (value) => { store.token = value; });
+        interp.defineNative("Swarm.Registry.ClearConnection", () => { store.connection = null; });
+        interp.defineNative("Swarm.Registry.ClearAuthToken", () => { store.token = null; });
+        interp.defineNative("Swarm.CatalogStore.Forget", () => null);
+        interp.defineNative("Swarm.Theme.RoundCorners", () => null);
+        // Both components observe the same task, each with handlers of its own.
+        interp.invokeHandler = (handler) => {
+            if (app.resolveFunction(handler, "")) app.callByName(handler, [], appM);
+            else if (screen) screen.interp.callByName(handler, [], screen.m);
+        };
+        interp.onCallFunc = (target, name, args) => (target.type === "AppState" ? app.callByName(name, args, appM) : null);
+    };
+
+    setUp(app);
+    app.loadFile("components/app/AppState.bs");
+    const appState = app.nodeFactory("AppState");
+    const values = { currentScreen: "loading", serverBaseUrl: "", serverName: "", serverFingerprint: "", authToken: "", deviceName: "TV", deviceId: "tv", mediaLibrary: new Node(app, "MediaLibrary") };
+    if (saved) Object.assign(values, { serverBaseUrl: saved.baseUrl, serverName: saved.serverName, serverFingerprint: saved.serverFingerprint, authToken: "saved-token" });
+    for (const [name, value] of Object.entries(values)) appState.fields.set(name, value);
+    appM.set("top", appState);
+    app.callByName("init", [], appM);
+
+    // What MainScene does when AppState names a screen.
+    tv.mount = () => {
+        if (screen) screen.top.parent = null;
+        const interp = new Interpreter();
+        setUp(interp);
+        for (const file of ["source/Demo.bs", "source/Theme.bs", "components/screens/DashboardScreen.bs"]) interp.loadFile(file);
+        const top = new Node(interp, "DashboardScreen");
+        buildChildren(interp, top, "DashboardScreen");
+        top.findNode("demoSpinner").fields.set("poster", new Node(interp, "Poster"));
+        top.scene = new Node(interp, "Scene");
+        const m = new AA();
+        m.set("top", top);
+        screen = { interp, top, m };
+        interp.callByName("init", [], m);
+        top.fields.set("appState", appState);
+        interp.callByName("onDashboardReady", [], m);
+        top.fields.set("screenData", appState.getField("screenData"));
+        interp.callByName("onDashboardReady", [], m);
+        top.parent = new Node(interp, "Group");
+    };
+    app.callByName("pushScreen", [fromJson({ screen: "dashboard", data: screenData })], appM);
+    tv.mount();
+
+    const node = (id) => screen.top.findNode(id);
+    tv.state = (name) => appState.getField(name);
+    tv.press = (...keys) => keys.forEach((key) => screen.interp.callByName("onKeyEvent", [key, true], screen.m));
+    tv.newest = (type) => tasks[type].at(-1);
+    tv.code = (shown) => tv.newest("ServerCodeTask").platformSet("shown", fromJson(shown));
+    tv.demo = (available) => tv.newest("DemoTask").platformSet("demoResult", fromJson({ available }));
+    tv.checked = (state, connection) => tv.newest("ServerCheckTask").platformSet("checkResult", fromJson({ state, connection }));
+    tv.codeOnScreen = () => plain(node("firstCode").getField("shown")).code;
+    tv.modal = () => node("modal").getField("visible");
+    tv.buttons = () => ["browseButton", "addButton", "settingsButton", "addressButton", "demoOfferButton", "modalFirst", "modalSecond"]
+        .map(node).filter((button) => button.getField("visible") && (tv.modal() || !button.getField("id").startsWith("modal")));
+    tv.offers = (text) => tv.buttons().some((button) => button.getField("text") === text);
+    tv.highlight = () => {
+        const lit = tv.buttons().filter((button) => button.getField("isFocused") && button.getField("id").startsWith("modal") === tv.modal());
+        assert.ok(lit.length <= 1, "one highlight at a time");
+        return lit.length ? lit[0].getField("text") : null;
+    };
+    return tv;
+}
+
+test("a TV with no server shows a code by itself and keeps it across Settings", () => {
+    const tv = openTv();
+    assert.equal(tv.newest("ServerCodeTask").getField("control"), "RUN");
+    assert.equal(tv.highlight(), "Settings");
+    tv.code({ code: "12345678" });
+    assert.equal(tv.codeOnScreen(), "12345678");
+
+    tv.newest("ServerCodeTask").platformSet("issued", fromJson({ code: "12345678", secret: "s" }));
+    tv.press("OK");
+    assert.equal(tv.state("currentScreen"), "settings");
+    assert.equal(tv.newest("ServerCodeTask").getField("control"), "STOP");
+    tv.mount();
+    assert.equal(tv.tasks.ServerCodeTask.length, 2);
+    assert.equal(tv.newest("ServerCodeTask").getField("issued").get("code"), "12345678");
+});
+
+test("buttons that come and go never take the highlight along", () => {
+    const tv = openTv();
+    assert.ok(!tv.offers("Enter IP address"));
+    tv.press("down");
+    assert.equal(tv.highlight(), "Settings", "nothing below yet");
+    tv.code({ unavailable: true });
+    tv.demo(true);
+    assert.equal(tv.highlight(), "Settings");
+    tv.press("down");
+    assert.equal(tv.highlight(), "Enter IP address");
+    tv.code({ code: "12345678" });
+    assert.equal(tv.highlight(), "Enter IP address", "still under the highlight");
+    tv.press("right");
+    assert.equal(tv.highlight(), "Try the demo server");
+    assert.ok(!tv.offers("Enter IP address"));
+    tv.press("up");
+    assert.equal(tv.highlight(), "Settings");
+});
+
+test("a typed address goes to the code task, and its answer closes the keyboard or says why not", () => {
+    const tv = openTv();
+    tv.code({ unavailable: true });
+    tv.press("down", "OK");
+    const dialog = tv.newest("StandardKeyboardDialog");
+    dialog.fields.set("text", " 192.168.0.9 ");
+    dialog.platformSet("buttonSelected", 0);
+    const task = tv.newest("ServerCodeTask");
+    assert.equal(task.getField("enteredAddress"), "192.168.0.9");
+    task.platformSet("addressResult", fromJson({ ok: false, errorMessage: "No." }));
+    assert.deepEqual(dialog.getField("message"), ["No."]);
+    assert.notEqual(dialog.getField("close"), true);
+    task.platformSet("addressResult", fromJson({ ok: true }));
+    assert.equal(dialog.getField("close"), true);
+});
+
+test("a server that takes the code while the viewer is in Settings still connects", () => {
+    const tv = openTv();
+    tv.code({ approved: true });
+    tv.press("OK");
+    assert.equal(tv.state("currentScreen"), "settings");
+    tv.newest("ServerCodeTask").platformSet("approval", fromJson({ connection: den, token: "secret", reachable: true }));
+    assert.equal(tv.state("currentScreen"), "catalog");
+    assert.equal(tv.state("serverBaseUrl"), den.baseUrl);
+    assert.equal(tv.store.token, "secret");
+    assert.equal(tv.store.connection.get("serverName"), "Den");
+});
+
+test("using another server replaces this one and takes the TV off its list", () => {
+    const tv = openTv({ saved: den });
+    assert.equal(tv.highlight(), "Browse library");
+    tv.checked("connected", den);
+    assert.equal(tv.tasks.ServerCodeTask.length, 0, "no code is asked for until it is wanted");
+    tv.press("right", "OK");
+    assert.equal(tv.newest("ServerCodeTask").getField("knownFingerprint"), "den");
+    assert.equal(tv.highlight(), "Cancel");
+    tv.press("back");
+    assert.equal(tv.modal(), false);
+    assert.equal(tv.store.connection.get("serverName"), "Den", "closing it changes nothing");
+
+    tv.press("OK");
+    tv.newest("ServerCodeTask").platformSet("approval", fromJson({ connection: attic, token: "new", reachable: true }));
+    assert.equal(tv.state("serverName"), "Attic");
+    assert.equal(tv.store.token, "new");
+    const leaving = tv.newest("ServerCheckTask");
+    assert.equal(leaving.getField("operation"), "leave");
+    assert.equal(leaving.getField("connection").get("swarmId"), "den-list");
+});
+
+test("removing the server asks first, with Cancel highlighted", () => {
+    const tv = openTv({ saved: den });
+    tv.press("down", "OK", "OK");
+    assert.equal(tv.highlight(), "Cancel");
+    tv.press("OK");
+    assert.equal(tv.store.connection.get("serverName"), "Den");
+    tv.press("OK", "OK", "right", "OK");
+    assert.equal(tv.store.connection, null);
+    assert.equal(tv.state("serverBaseUrl"), "");
+    assert.equal(tv.state("currentScreen"), "dashboard");
+    assert.equal(tv.newest("ServerCheckTask").getField("operation"), "leave");
+});
+
+test("a saved server is kept while it can't be reached and dropped once it removed this TV", () => {
+    const tv = openTv({ saved: den, screenData: { unreachable: true } });
+    tv.checked("unreachable", den);
+    assert.equal(tv.state("serverName"), "Den");
+    const checks = tv.tasks.ServerCheckTask.length;
+    const { press } = tv;
+    press("down");
+    assert.equal(tv.tasks.ServerCheckTask.length, checks);
+    tv.mount();
+    tv.checked("connected", { ...den, baseUrl: "http://192.168.0.77:8546" });
+    assert.equal(tv.state("serverBaseUrl"), "http://192.168.0.77:8546", "it moved");
+
+    tv.mount();
+    tv.checked("removed", den);
+    assert.equal(tv.store.connection, null);
+    assert.equal(tv.state("currentScreen"), "dashboard");
+    assert.notEqual(tv.newest("ServerCheckTask").getField("operation"), "leave", "nothing left to leave");
+});
+
+test("the demo connects over the code, which comes back when the demo is cancelled", () => {
+    const tv = openTv();
+    tv.code({ code: "12345678" });
+    tv.demo(true);
+    tv.press("down", "OK");
+    assert.equal(tv.newest("ServerCodeTask").getField("control"), "STOP");
+    tv.press("back");
+    assert.equal(tv.newest("DemoTask").getField("cancelRequested"), true);
+    assert.equal(tv.newest("ServerCodeTask").getField("control"), "RUN");
+
+    tv.press("OK");
+    tv.newest("DemoTask").platformSet("demoResult", fromJson({ ok: true, token: "demo", connection: { ...den, demo: true, serverName: "SWARM Demo" } }));
+    assert.equal(tv.state("currentScreen"), "catalog");
+    assert.equal(tv.state("serverName"), "SWARM Demo");
+});
+
+// ---- getting a code ----
+
+class Done extends Error {}
+const SERVICE = "https://stun.swarm-media.tv/api/v1";
+
+// Runs the task against `net`, a function of (method, url, token, body, second)
+// that answers [status, json] or nothing for no answer. `at` holds things the
+// viewer does, by second.
+function getCode({ net, home = [], known = "", issued = null, at = {}, seconds = 120 }) {
     const interp = new Interpreter();
-    interp.defineNative("Swarm.Theme.RoundCorners", () => null);
-    for (const file of ["source/Demo.bs", "components/screens/DashboardScreen.bs"]) interp.loadFile(file);
-    const tasks = { MdnsDiscoveryTask: [], PairingTask: [], DemoTask: [] };
-    interp.nodeFactory = (type) => {
-        const node = new Node(interp, type);
-        for (const [name, value] of Object.entries(DEFAULTS[type] || {})) node.fields.set(name, value);
-        if (tasks[type]) tasks[type].push(node);
-        return node;
+    for (const file of ["source/Demo.bs", "source/Connection.bs", "components/tasks/ServerCodeTask.bs"]) interp.loadFile(file);
+    let clock = 0;
+    const requests = [];
+    const done = new Set();
+    const top = new Node(interp, "ServerCodeTask");
+    for (const [name, value] of Object.entries({ deviceName: "TV", deviceId: "tv", knownFingerprint: known, issued: fromJson(issued), enteredAddress: "" })) top.fields.set(name, value);
+    const pass = (ms) => {
+        clock += ms;
+        for (const [second, act] of Object.entries(at)) {
+            if (clock >= second * 1000 && !done.has(second)) {
+                done.add(second);
+                act(top);
+            }
+        }
+        if (clock > seconds * 1000) throw new Done();
+    };
+    const send = (method, url, token, body) => {
+        pass(50);
+        requests.push({ method, url, token, body, second: clock / 1000 });
+        const [status, json] = net(method, url, token, body, clock / 1000) || [0, null];
+        return fromJson({ status, ok: status >= 200 && status < 300, json });
+    };
+    interp.defineNative("Swarm.Http.Get", (url, token) => send("GET", url, token));
+    interp.defineNative("Swarm.Http.PostJson", (url, body, token) => send("POST", url, token, plain(body)));
+    interp.defineNative("Swarm.Mdns.Discover", (listen) => {
+        pass(listen * 1000);
+        return fromJson(home);
+    });
+    interp.defineNative("Swarm.Registry.PairingFits", () => true);
+    let secrets = 0;
+    interp.defineNative("Swarm.Demo.NewSecret", () => `secret-${++secrets}`);
+    interp.defineNative("Swarm.Demo.Registration", (name, id, secret) => fromJson({ name, machine_id: id, cert_fingerprint: `hash of ${secret}` }));
+    interp.defineNative("sleep", (ms) => pass(ms));
+    interp.objectFactory = (kind) => {
+        const start = clock;
+        if (kind === "roTimespan") return { brsMethods: { totalmilliseconds: () => clock - start } };
+        return null;
     };
     const m = new AA();
-    interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
-    const top = new Node(interp, "DashboardScreen");
-    buildChildren(interp, top, "DashboardScreen");
-    top.findNode("demoSpinner").fields.set("poster", new Node(interp, "Poster"));
-    top.parent = new Node(interp, "Group");
     m.set("top", top);
-    interp.callByName("init", [], m);
-    const appState = interp.nodeFactory("AppState");
-    for (const [name, value] of Object.entries({ serverBaseUrl: "", serverName: "", serverFingerprint: "", deviceName: "TV", deviceId: "tv" })) appState.fields.set(name, value);
-    top.fields.set("appState", appState);
-    interp.callByName("onAppStateSet", [], m);
-
-    const text = (id) => top.findNode(id).getField("text");
+    try {
+        interp.callByName("doRun", [], m);
+    } catch (stopped) {
+        if (!(stopped instanceof Done)) throw stopped;
+    }
+    assert.deepEqual(interp.warnings, []);
     return {
-        tasks,
-        found: (...servers) => {
-            tasks.MdnsDiscoveryTask.at(-1).platformSet("discoveredServers", fromJson(servers));
-        },
-        pairing: (state) => {
-            tasks.PairingTask.at(-1).platformSet("pairingState", fromJson(state));
-        },
-        lookAgain: () => {
-            assert.equal(top.findNode("lookAgainTimer").getField("control"), "start");
-            top.findNode("lookAgainTimer").platformSet("fire", null);
-        },
-        press: (key) => interp.callByName("onKeyEvent", [key, true], m),
-        code: () => (top.findNode("pairingOverlay").getField("visible") ? text("pairingCode") : null),
+        requests,
+        top,
+        shown: top.written("shown").map(plain),
+        approval: plain(top.getField("approval")),
+        to: (part) => requests.filter(({ url }) => url.includes(part)),
     };
 }
 
-test("the first screen shows the code of the one server at home, and a new one when it runs out", () => {
-    const screen = open();
-    screen.found();
-    assert.equal(screen.code(), null, "nothing found yet");
-    screen.lookAgain();
-    screen.found(den);
-    assert.equal(screen.tasks.PairingTask.at(-1).getField("baseUrl"), "http://192.0.2.10:8546");
-    screen.pairing({ status: "waiting", code: "12345678" });
-    assert.equal(screen.code(), "1234  5678");
+const activation = { code: "12345678", activation_id: "a1", poll_token: "poll", access_token: "access" };
+const approved = { status: "approved", device_id: "d1", swarm: { id: "s1" } };
+const device = (metadata, more = {}) => ({ device_id: "srv", device_type: "server", name: "Den", cert_fingerprint: "den", online: true, metadata, ...more });
+// The service, whose code is entered after 10 seconds.
+const service = (devices) => (method, url, token, body, second) => {
+    if (url === `${SERVICE}/activations`) return [201, activation];
+    if (url === `${SERVICE}/activations/a1`) return token === "poll" ? [200, second < 10 ? { status: "pending" } : approved] : [401, null];
+    if (url === `${SERVICE}/swarms/s1/devices`) return token === "access" ? [200, { devices }] : [401, null];
+    return undefined;
+};
 
-    screen.pairing({ status: "expired" });
-    screen.pairing({ status: "waiting", code: "87654321" });
-    assert.equal(screen.code(), "8765  4321");
-
-    screen.press("back");
-    screen.found(den);
-    assert.equal(screen.code(), null, "Back leads to the list and stays there");
+test("a server that takes the service's code is found at home and let in with the TV's secret", () => {
+    const net = service([device({ peer_addr: "192.168.0.10:8543", http_media_port: "9000" })]);
+    const run = getCode({ net: (...request) => {
+        if (request[1].startsWith("http://192.168.0.10:9000/")) return [request[2] === "secret-1" && request[4] > 14 ? 200 : 401, {}];
+        return net(...request);
+    } });
+    assert.deepEqual(run.shown.map(({ code, approved: taken }) => code || taken), [undefined, "12345678", true]);
+    assert.equal(run.requests[0].body.device.cert_fingerprint, "hash of secret-1");
+    assert.equal(run.approval.token, "secret-1");
+    assert.equal(run.approval.reachable, true);
+    assert.equal(run.approval.connection.baseUrl, "http://192.168.0.10:9000");
+    assert.equal(run.approval.connection.accessToken, "access");
 });
 
-test("with two servers at home the viewer chooses whose code to show", () => {
-    const screen = open();
-    screen.found(attic, den);
-    assert.equal(screen.code(), null);
-    screen.press("down");
-    screen.press("OK");
-    screen.pairing({ status: "waiting", code: "12345678" });
-    assert.equal(screen.tasks.PairingTask.at(-1).getField("baseUrl"), "http://192.0.2.11:8546");
-    assert.equal(screen.code(), "1234  5678");
+test("an older server is asked for a code of its own", () => {
+    const net = service([device({ peer_addr: "192.168.0.10:8543" })]);
+    const run = getCode({ net: (...request) => {
+        const [method, url, , body] = request;
+        if (url === "http://192.168.0.10:8546/catalog/thumbprint") return [401, null];
+        if (url === "http://192.168.0.10:8546/pair/begin") return [200, { activation_id: "h", poll_token: "hp", code: "87654321" }];
+        if (url === "http://192.168.0.10:8546/pair/poll") return body.poll_token === "hp" ? [200, { status: "approved", token: "home-token" }] : [400, null];
+        return net(...request);
+    } });
+    const second = run.shown.find(({ code }) => code === "87654321");
+    assert.deepEqual([second.serverName, second.secondCode], ["Den", true]);
+    assert.equal(run.approval.token, "home-token");
+    assert.equal(run.approval.connection.serverFingerprint, "den");
+});
+
+test("an approved server that can't be reached is kept for later", () => {
+    const run = getCode({ net: service([device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })]) });
+    assert.equal(run.approval.reachable, false);
+    assert.equal(run.approval.connection.swarmId, "s1");
+});
+
+test("the secret never leaves the home network", () => {
+    const addresses = ["203.0.113.5:8543", "8.8.8.8:8543", "192.168.0.10.example.com:8543", "evil.example:8543", "172.32.0.1:8543", ""];
+    const run = getCode({ net: service(addresses.map((peer_addr) => device({ peer_addr, http_media_port: "8546" }))) });
+    assert.deepEqual(run.requests.filter(({ url }) => !url.startsWith("https://stun.swarm-media.tv/")), []);
+    assert.equal(run.approval, null);
+});
+
+test("without the service, a server at home gives the code, but not the one in use", () => {
+    const home = [
+        { name: "Den", host: "192.168.0.10", httpMediaPort: 8546, fingerprint: "den" },
+        { name: "Attic", host: "192.168.0.11", httpMediaPort: 8546, fingerprint: "attic" },
+    ];
+    const run = getCode({ home, known: "den", seconds: 20, net: (method, url) => {
+        if (url.endsWith("/pair/begin")) return [200, { activation_id: "h", poll_token: "hp", code: "87654321" }];
+        if (url.endsWith("/pair/poll")) return [200, { status: "pending" }];
+        return undefined;
+    } });
+    assert.deepEqual([run.shown.at(-1).code, run.shown.at(-1).serverName], ["87654321", "Attic"]);
+    assert.equal(run.to("192.168.0.10").length, 0);
+});
+
+test("with no code to be had, a typed address is asked", () => {
+    const answers = [];
+    const type = (address) => (top) => {
+        answers.push(plain(top.getField("addressResult")));
+        top.fields.set("enteredAddress", address);
+    };
+    const run = getCode({
+        at: { 10: type("my computer"), 30: type("192.168.0.50"), 60: type("http://192.168.0.9:9000/"), 90: type("") },
+        seconds: 100,
+        net: (method, url) => {
+            if (url === "http://192.168.0.9:9000/pair/begin") return [200, { activation_id: "h", poll_token: "hp", code: "87654321", server_name: "Loft", server_fingerprint: "loft" }];
+            if (url === "http://192.168.0.9:9000/pair/poll") return [200, { status: "approved", token: "t" }];
+            return undefined;
+        },
+    });
+    assert.ok(run.shown.some(({ unavailable }) => unavailable));
+    assert.deepEqual(run.top.written("addressResult").map((answer) => answer.get("ok")), [false, false, true]);
+    assert.equal(run.approval.connection.serverFingerprint, "loft");
+    assert.equal(run.approval.connection.baseUrl, "http://192.168.0.9:9000");
+});
+
+test("codes are replaced when they run out, without asking the service too often", () => {
+    const cases = [
+        ["works for 10 minutes", 600, 7],
+        ["never works", 0, 70],
+    ];
+    for (const [label, lasts, most] of cases) {
+        let givenAt = 0;
+        const run = getCode({ seconds: 3600, net: (method, url, token, body, second) => {
+            if (url === `${SERVICE}/activations`) {
+                givenAt = second;
+                return [201, activation];
+            }
+            return url.startsWith(`${SERVICE}/activations/`) ? [200, { status: second - givenAt < lasts ? "pending" : "expired" }] : undefined;
+        } });
+        const asked = run.requests.filter(({ url }) => url === `${SERVICE}/activations`).length;
+        assert.ok(asked > 1 && asked <= most, `${label}: asked ${asked} times in an hour`);
+    }
+});
+
+test("a code from before is followed, not asked for again", () => {
+    const run = getCode({ seconds: 8, issued: { code: "11112222", activationId: "a1", pollToken: "poll", accessToken: "access", secret: "kept" }, net: service([]) });
+    assert.equal(run.shown[0].code, "11112222");
+    assert.ok(run.requests.every(({ url }) => url === `${SERVICE}/activations/a1`));
 });

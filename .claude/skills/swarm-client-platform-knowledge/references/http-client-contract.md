@@ -46,6 +46,15 @@ reachability (QUIC `peer_addr`, or a Roku-relevant `http_media_port`/`relay_addr
 built) without a schema change. A client should read metadata defensively (missing keys are
 normal) and never assume every key a Fire TV expects is present for every device.
 
+**A home server over HTTP (Roku).** The same idea at home. The client starts an activation at
+the service with `cert_fingerprint = SHA-256(secret)`. Once somebody has entered the code, it
+reads the roster and sends `Authorization: Bearer <secret>` to the server's private home
+address, port `metadata.http_media_port`. It never sends the secret to any other address. A
+server accepts it while its hash is on the synced roster, so retry a `401` for up to 35 s. A
+server without `http_media_port` in its metadata is older than this and needs a second code
+from its own `/pair/begin`. The replies of `/pair/begin` carry `server_name` and
+`server_fingerprint`, which older servers leave out.
+
 **401 on any bearer call ⇒ drop the stored token and re-prompt for pairing.** Every client
 must treat this the same way — a stale/revoked token is not a retryable error.
 
@@ -55,7 +64,7 @@ must treat this the same way — a stale/revoked token is not a retryable error.
 (`hello`/`hello_ack`/`ping`/`pong`/`presence`/`signal`/`bye`/`error`). An HTTP-only client
 (Roku) has **no equivalent** — it never needs a live signaling session because it never
 hole-punches. Skip this section entirely for such a platform; it is not a gap to fill in,
-it's out of scope by construction. (Roku still reads the roster for the demo, see above.)
+it's out of scope by construction. (Roku still reads the roster, see above.)
 
 **Never signal for a server approved on the home network only.** The service never heard of the
 pair and answers `not_swarm_mates`, which reads as "this device was refused". `CatalogSession`

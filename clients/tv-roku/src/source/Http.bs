@@ -39,6 +39,17 @@ namespace Swarm.Http
         return responseFrom(awaitEvent(port, RequestTimeoutMs))
     end function
 
+    function Delete(url as string, authToken as string, timeoutMs as integer) as object
+        xfer = newTransfer(url, authToken)
+        xfer.SetRequest("DELETE")
+        port = newPort()
+        xfer.SetMessagePort(port)
+        if not xfer.AsyncGetToString()
+            return { status: 0, ok: false, body: invalid, json: invalid }
+        end if
+        return responseFrom(awaitEvent(port, timeoutMs))
+    end function
+
     ' keepErrorBody reads the JSON body of a 4xx/5xx answer too.
     function PostJson(url as string, payload as object, authToken = "" as string, timeoutMs = 15000 as integer, keepErrorBody = false as boolean) as object
         xfer = newTransfer(url, authToken)
@@ -52,25 +63,10 @@ namespace Swarm.Http
         return responseFrom(awaitEvent(port, timeoutMs))
     end function
 
-    ' Range-fetches bytes into a local file -- used by ArtworkTask, never
-    ' loads a full media file into memory (video/audio playback goes
-    ' straight through the Video node's own ContentNode url, not through
-    ' this wrapper).
-    function GetToFile(url as string, authToken as string, localPath as string) as boolean
-        xfer = newTransfer(url, authToken)
-        port = newPort()
-        xfer.SetMessagePort(port)
-        if not xfer.AsyncGetToFile(localPath)
-            return false
-        end if
-        result = awaitEvent(port, RequestTimeoutMs)
-        return result.status >= 200 and result.status < 300
-    end function
-
     ' Same as Get/PostJson but validates the server's certificate against a
     ' single pinned CA file instead of Roku's public trust store -- the
     ' path a device takes once it has learned httpCaPem at pairing time and
-    ' cached it locally (see StartupTask/PairingTask and
+    ' cached it locally (see StartupTask/ServerCodeTask and
     ' platform-notes/roku.md's TLS section). Implemented; verify against
     ' real hardware before relying on it as the default path.
     function GetPinned(url as string, authToken as string, caFilePath as string) as object
@@ -136,6 +132,21 @@ namespace Swarm.Http
         content.HttpCertificatesFile = PublicCertificates
         player.SetCertificatesFile(PublicCertificates)
         player.InitClientCertificates()
+    end sub
+
+    ' Shows a picture from a media server in a Poster. The server wants the
+    ' bearer token, which a Poster sends through an roHttpAgent. (Saving the
+    ' picture to cachefs first loses some: the download succeeds, but the file
+    ' is not there. Seen on a TV with Roku OS 16.0.4.)
+    sub ShowPicture(poster as object, url as string, authToken as string)
+        agent = CreateObject("roHttpAgent")
+        agent.AddHeader("Authorization", "Bearer " + authToken)
+        if isHttps(url)
+            agent.SetCertificatesFile(PublicCertificates)
+            agent.InitClientCertificates()
+        end if
+        poster.setHttpAgent(agent)
+        poster.uri = url
     end sub
 
     function newPort() as object

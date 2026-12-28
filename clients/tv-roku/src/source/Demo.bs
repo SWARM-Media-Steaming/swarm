@@ -1,6 +1,7 @@
-' The public demo server, the Roku counterpart of DemoOnboarding.kt. Roku has
-' no client certificate, so it registers the SHA-256 of a random secret as its
-' demo membership and sends that secret to the demo server as its bearer token.
+' The SWARM service and its public demo server, the Roku counterpart of
+' DemoOnboarding.kt. Roku has no client certificate, so it registers the SHA-256
+' of a random secret instead and sends that secret to the media server as its
+' bearer token.
 ' The SWARM service's own access token never goes to the media server.
 ' Callers run inside Task nodes.
 import "pkg:/source/Http.bs"
@@ -51,6 +52,24 @@ namespace Swarm.Demo
     function NewSecret() as string
         device = CreateObject("roDeviceInfo")
         return Sha256Hex(device.GetRandomUUID() + device.GetRandomUUID())
+    end function
+
+    ' This TV as the SWARM service knows it.
+    function Registration(deviceName as string, deviceId as string, secret as string) as object
+        name = deviceName.Trim()
+        nameBytes = CreateObject("roByteArray")
+        nameBytes.FromAsciiString(name)
+        ' The service allows 64 bytes.
+        if name = "" or nameBytes.Count() > 64 then name = "Roku"
+        return {
+            name: name
+            device_type: "client"
+            machine_id: deviceId
+            cert_fingerprint: Sha256Hex(secret)
+            platform: "roku"
+            app_version: CreateObject("roAppInfo").GetVersion()
+            metadata: {}
+        }
     end function
 
     function JoinError(status as integer, body as dynamic) as string

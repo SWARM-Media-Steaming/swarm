@@ -10,6 +10,8 @@
     <interface>
         <!-- Main closes the channel when this is set. -->
         <field id="exitRequested" type="boolean" alias="appState.exitRequested" />
+        <!-- { contentId, mediaType } from Main; see Swarm.DeepLinks. -->
+        <field id="deepLink" type="assocarray" alwaysNotify="true" onChange="onDeepLink" />
     </interface>
     <children>
         <AppState id="appState" />
@@ -18,6 +20,7 @@
         <Group id="screenContainer" />
         <BrowsePreview id="browsePreview" visible="false" />
         <MusicPlayerScreen id="musicPlayer" visible="false" />
-        <ToastHost id="toastHost" translation="[1500, 780]" />
+        <ToastHost id="toastHost" translation="[1227, 690]" />
+        <Timer id="settleTimer" duration="0.01" />
     </children>
 </component>

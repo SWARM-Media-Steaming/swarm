@@ -22,6 +22,10 @@ in `deploy/landing/site` and the signaling and reflector service lives in
 - The iPhone and Android apps are one app. Keep them as close as possible and
   change both together, as the [mobile parity rule](.claude/rules/mobile-parity.md)
   says.
+- Before changing the Fire TV app, its listing or its release file, read the
+  [Amazon Appstore rules](.claude/rules/amazon-appstore.md). For the Roku app,
+  read the [Roku store rules](.claude/rules/roku-store.md). When you find another
+  rule of either store, add it to that file in the same change.
 - For accounts, enrollment and telemetry, follow the
   [managed platform architecture](docs/reference/platform-architecture.md).
   Keep central service calls out of the media request path.

@@ -1,0 +1,39 @@
+sub init()
+    m.codeMessage = m.top.findNode("codeMessage")
+    m.codeInstructions = m.top.findNode("codeInstructions")
+    m.codeDigits = m.top.findNode("codeDigits")
+    m.codeStatus = m.top.findNode("codeStatus")
+    render()
+end sub
+
+sub render()
+    for each part in [m.codeMessage, m.codeInstructions, m.codeDigits, m.codeStatus]
+        part.width = m.top.textWidth
+    end for
+    shown = m.top.shown
+    if shown = invalid then shown = {}
+    hasCode = shown.code <> invalid
+    m.codeMessage.visible = not hasCode
+    m.codeInstructions.visible = hasCode
+    m.codeDigits.visible = hasCode
+    m.codeStatus.visible = hasCode
+    if hasCode
+        instructions = "On your computer, open SWARM Server, choose My Devices and enter this code."
+        if shown.serverName <> invalid then instructions = instructions + " It is for " + Chr(34) + shown.serverName + Chr(34) + "."
+        m.codeInstructions.text = instructions
+        ' The server's name can need a second line.
+        lower = 0
+        if shown.serverName <> invalid then lower = 16
+        m.codeDigits.translation = [0, 38 + lower]
+        m.codeStatus.translation = [0, 134 + lower]
+        m.codeDigits.text = Left(shown.code, 4) + "  " + Mid(shown.code, 5)
+        m.codeStatus.text = "Waiting for approval. When this code runs out, a new one appears here."
+        if shown.secondCode = true then m.codeStatus.text = "This SWARM Server is an older version, so it needs this second code too."
+    else if shown.approved = true
+        m.codeMessage.text = "Approved! Connecting to your server…"
+    else if shown.unavailable = true
+        m.codeMessage.text = "Can't get a code right now. Check your internet connection. SWARM keeps trying."
+    else
+        m.codeMessage.text = "Getting a code…"
+    end if
+end sub

@@ -13,6 +13,8 @@
     <interface>
         <field id="appState" type="node" onChange="onAppStateSet" />
         <field id="screenData" type="assocarray" onChange="onScreenDataSet" />
+        <!-- Ends playback and goes back, as the Back button does. -->
+        <function name="closePlayer" />
     </interface>
     <children>
         <Rectangle color="0x000000FF" width="1280" height="720" />
@@ -39,9 +41,9 @@
             <Label id="pauseTitle" translation="[59,47]" width="1112" color="0xECF6FFFF" font="font:LargeBoldSystemFont" />
             <Label id="pauseEpLabel" translation="[59,85]" width="1112" color="0xECF6FFFF" visible="false" />
             <Label id="pauseMeta" translation="[59,113]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" visible="false" />
-            <Label id="pauseGenres" translation="[59,138]" width="1112" color="0x00C2FFFF" font="font:SmallSystemFont" visible="false" />
-            <Label id="pauseCast" translation="[59,161]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" visible="false" />
-            <Label id="pauseOverview" translation="[59,190]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" maxLines="1" visible="false" />
+            <Label id="pauseGenres" translation="[59,140]" width="1112" color="0x00C2FFFF" font="font:SmallSystemFont" visible="false" />
+            <Label id="pauseCast" translation="[59,167]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" visible="false" />
+            <Label id="pauseOverview" translation="[59,194]" width="1112" color="0x9FB0C9FF" font="font:SmallSystemFont" maxLines="1" visible="false" />
             <Group id="pauseBar" translation="[59,268]">
                 <Group id="pauseButtons" />
                 <Label id="elapsedLabel" translation="[66,15]" width="90" color="0xECF6FFFF" font="font:SmallBoldSystemFont" />
@@ -49,7 +51,7 @@
                     <Rectangle id="timelineTrack" width="675" height="5" color="0x3A4A6BFF" />
                     <Rectangle id="timelineFill" height="5" color="0x00C2FFFF" />
                 </Group>
-                <Label id="remainingLabel" translation="[884,15]" width="103" horizAlign="right" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+                <Label id="remainingLabel" translation="[867,15]" width="90" horizAlign="right" color="0x9FB0C9FF" font="font:SmallSystemFont" />
             </Group>
             <Group id="pauseOptions" translation="[59,343]" />
             <Label id="pauseRecommendationHeading" translation="[59,412]" text="More like this" color="0xECF6FFFF" font="font:MediumBoldSystemFont" visible="false" />

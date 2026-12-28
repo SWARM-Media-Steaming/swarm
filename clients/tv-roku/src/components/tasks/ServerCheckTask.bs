@@ -1,0 +1,18 @@
+import "pkg:/source/Http.bs"
+import "pkg:/source/Connection.bs"
+
+sub init()
+    m.top.functionName = "doRun"
+end sub
+
+sub doRun()
+    connection = m.top.connection
+    if m.top.operation = "leave"
+        ' Best effort: the owner can also remove the TV in SWARM Server.
+        url = connection.serviceUrl + "/api/v1/swarms/" + connection.swarmId + "/devices/" + connection.deviceId
+        Swarm.Http.Delete(url, connection.accessToken, Swarm.Demo.RequestLimitMs)
+        return
+    end if
+    checked = Swarm.Connection.Check(connection, m.top.authToken)
+    m.top.checkResult = { state: checked.state, connection: checked.connection }
+end sub

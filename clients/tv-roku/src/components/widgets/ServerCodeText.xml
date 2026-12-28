@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  The code to enter in SWARM Server and what to do with it, as ServerCodeText.kt
+  shows it. Keeps its height, so nothing around it moves as the code changes.
+-->
+<component name="ServerCodeText" extends="Group">
+    <interface>
+        <!-- ServerCodeTask.shown -->
+        <field id="shown" type="assocarray" onChange="render" />
+        <field id="textWidth" type="float" value="760" onChange="render" />
+    </interface>
+    <children>
+        <Label id="codeMessage" translation="[0, 58]" height="60" horizAlign="center" vertAlign="center" wrap="true" color="0xECF6FFFF" text="Getting a code…">
+            <Font role="font" uri="font:SystemFontFile" size="24" />
+        </Label>
+        <Label id="codeInstructions" height="56" wrap="true" maxLines="2" horizAlign="center" color="0xECF6FFFF" visible="false">
+            <Font role="font" uri="font:SystemFontFile" size="21" />
+        </Label>
+        <Label id="codeDigits" translation="[0, 38]" height="84" horizAlign="center" vertAlign="center" color="0x00C2FFFF" visible="false">
+            <Font role="font" uri="font:BoldSystemFontFile" size="66" />
+        </Label>
+        <Label id="codeStatus" translation="[0, 134]" height="26" horizAlign="center" color="0x9FB0C9FF" visible="false">
+            <Font role="font" uri="font:SystemFontFile" size="18" />
+        </Label>
+    </children>
+</component>

@@ -23,6 +23,9 @@
 //!   `state_db.rs`), modeled on `apps/stun-server/src/authn.rs::require_device`'s
 //!   per-device hash-lookup shape, deliberately not `mcp.rs::has_valid_bearer`'s
 //!   single static-shared-secret comparison — a different, weaker model.
+//!   A device approved through the SWARM service has no such token. It made a
+//!   random secret and registered the secret's SHA-256 as its fingerprint, so
+//!   the secret is accepted while that hash is on the synced roster.
 //!
 //! `start()` optionally runs a **second** listener on its own port serving
 //! the exact same `Router` over TLS (`HttpMediaTlsConfig`), terminated with
@@ -355,6 +358,10 @@ struct AppState {
     /// `false` while the media server is stopped (signed out of SWARM); see
     /// [`require_serving`].
     serving: tokio::sync::watch::Receiver<bool>,
+    /// Devices approved through the SWARM service. `None` on the demo server,
+    /// whose members only get [`HttpMediaService::start_demo_backend`].
+    members: Option<AllowedPeers>,
+    server_fingerprint: String,
 }
 
 /// `name` is the device's display name (dashboard/log label); `owner` is its
@@ -379,6 +386,7 @@ struct AuthenticatedDevice {
 /// none of which have a graceful-shutdown mechanism either; see the
 /// implementation-plan comment on issue #54 for why that's a deliberate,
 /// not-yet-needed omission here too) and returns the owner-facing handle.
+#[allow(clippy::too_many_arguments)]
 pub async fn start(
     service: Arc<MediaService>,
     state_db: Arc<StateDb>,
@@ -386,6 +394,8 @@ pub async fn start(
     tls: Option<HttpMediaTlsConfig>,
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
     serving: tokio::sync::watch::Receiver<bool>,
+    members: Option<AllowedPeers>,
+    server_fingerprint: String,
 ) -> std::io::Result<HttpMediaService> {
     let pairing = Arc::new(Mutex::new(PairingState::default()));
     let pair_limiter = Arc::new(AllocationLimiter::new(20, Duration::from_secs(3600)));
@@ -398,6 +408,8 @@ pub async fn start(
         http_ca_pem,
         link_status,
         serving,
+        members,
+        server_fingerprint,
     };
 
     let pairing_routes = Router::new()
@@ -576,21 +588,22 @@ fn stop_with_server(
     })
 }
 
-/// Cuts off a response still streaming to a demo TV once its membership is
-/// removed or expires, as closing the QUIC connection does for a Fire TV.
+/// Cuts off a response still streaming to a TV on the roster once its
+/// membership is removed or expires, as closing the QUIC connection does for a
+/// Fire TV.
 fn stop_with_membership(
     body: axum::body::Body,
     roster: AllowedPeers,
     member: String,
 ) -> axum::body::Body {
-    stop_when(body, "demo membership ended", async move {
+    stop_when(body, "membership ended", async move {
         while roster.contains_remote(&member) {
             tokio::time::sleep(MEMBERSHIP_RECHECK).await;
         }
     })
 }
 
-/// How often an open demo response checks the synced roster. Reading the
+/// How often an open response checks the synced roster. Reading the
 /// roster itself also catches expiry, which nothing announces.
 const MEMBERSHIP_RECHECK: Duration = Duration::from_secs(1);
 
@@ -692,7 +705,11 @@ async fn require_bearer(
                 .insert(AuthenticatedDevice { name, owner: hash, remote: false });
             Ok(next.run(request).await)
         }
-        Ok(None) => Err(StatusCode::UNAUTHORIZED),
+        Ok(None) => {
+            let secret = member_secret(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+            let roster = state.members.clone().ok_or(StatusCode::UNAUTHORIZED)?;
+            run_for_member(&state, roster, secret, "SWARM device", false, request, next).await
+        }
         Err(err) => {
             tracing::error!(%err, "http media auth lookup failed");
             Err(StatusCode::INTERNAL_SERVER_ERROR)
@@ -700,37 +717,53 @@ async fn require_bearer(
     }
 }
 
-/// Authentication for the public demo listener. The TV made a random 256-bit
-/// secret and registered its SHA-256 as its demo membership's fingerprint, so
-/// the secret is accepted only while that hash is on the synced roster.
+/// Authentication for the public demo listener, which only takes members.
 async fn require_demo_member(
     State((state, roster)): State<(AppState, AllowedPeers)>,
     headers: HeaderMap,
-    mut request: axum::extract::Request,
+    request: axum::extract::Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let token = headers
+    let secret = member_secret(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    run_for_member(&state, roster, secret, "Demo device", true, request, next).await
+}
+
+/// The bearer token, if it has the shape of the random 256-bit secret whose
+/// SHA-256 a device registered as its fingerprint. Never a certificate, whose
+/// hash is also on the roster.
+fn member_secret(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        // Only the secret's own shape: never a certificate, whose hash is
-        // also on the roster.
         .filter(|token| {
             token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         })
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let hash = token_hash(token);
+}
+
+/// Runs a request for a device on the synced roster, and only for as long as it
+/// stays there.
+async fn run_for_member(
+    state: &AppState,
+    roster: AllowedPeers,
+    secret: &str,
+    unnamed: &str,
+    remote: bool,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let hash = token_hash(secret);
     if !roster.contains_remote(&hash) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let name = state
         .service
         .client_name(&hash)
-        .unwrap_or_else(|| "Demo device".into());
+        .unwrap_or_else(|| unnamed.into());
     request.extensions_mut().insert(AuthenticatedDevice {
         name,
         owner: hash.clone(),
-        remote: true,
+        remote,
     });
     let (parts, body) = next.run(request).await.into_parts();
     Ok(Response::from_parts(parts, stop_with_membership(body, roster, hash)))
@@ -796,6 +829,10 @@ struct PairBeginResponse {
     poll_token: String,
     code: String,
     expires_in_seconds: u64,
+    /// Who is asking to be entered, for a device that was given this server's
+    /// address by hand and so never saw its announcement on the network.
+    server_name: &'static str,
+    server_fingerprint: String,
 }
 
 async fn pair_begin(
@@ -820,6 +857,8 @@ async fn pair_begin(
         poll_token: started.poll_token,
         code: started.code,
         expires_in_seconds: started.expires_in_seconds,
+        server_name: crate::lan::LAN_SERVER_DISPLAY_NAME,
+        server_fingerprint: state.server_fingerprint.clone(),
     }))
 }
 

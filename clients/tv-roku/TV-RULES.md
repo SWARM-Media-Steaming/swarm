@@ -47,7 +47,7 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
    (`scripts/deploy_roku.sh`).
 10. **`roDatagramSocket` has no `SetPort`.** Bind via `roSocketAddress`
     + `SetAddress`, join with `JoinGroup`, address sends with an
-    `roSocketAddress` (`MdnsDiscoveryTask.bs`).
+    `roSocketAddress` (`source/Mdns.bs`).
 11. **`Send`/`Receive` take 3 args** — `(data, startIndex, length)`
     (`ifSocket`).
 12. **`roUrlTransfer` has no `GetResponseCode`.** That method lives on
@@ -57,7 +57,8 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     the Task (`source/Http.bs`).
 13. **`roByteArray.ToHexString()`** is the cheapest way to hex-encode a
     JSON payload for `?payload=` endpoints (`BuzzTask.bs`).
-14. **Native `KeyboardDialog`** is the submit-only search UI: `title`,
+14. **`StandardKeyboardDialog`** is the submit-only search UI (Roku's store
+    refuses the older `KeyboardDialog` and `PinDialog`): `title`,
     `buttons`, observe `buttonSelected`, show via
     `m.top.getScene().dialog` (`BrowseScreen.openSearch`). Reopen with the
     applied query so edits are easy. Keep the catalog tab suspended while
@@ -129,6 +130,17 @@ Roku OS 16.0.4. The code references show how the client applies the rules.
     decoder or display check is a claim, not proof. Any profile wider than
     the H.264 baseline needs a one-time retry with the baseline when playback
     fails (`PlayerScreen.retryWithH264`, #779).
+
+30. **Never pass `invalid` to a parameter typed `as string` or as a number.**
+    It ends the app, and `bsc` does not see it. Moving onto the "Browse All"
+    tile closed SWARM this way up to 0.4.59. On a sideloaded app such an error
+    looks like a frozen picture that ignores the remote.
+31. **`onChange` on an `appState` node field runs again whenever any field of
+    AppState changes.** Code there that observes AppState must do it once, or
+    every message is shown and every request is sent several times (`ToastHost`).
+32. **A gradient Effect needs `gradientStops`.** Without them the first color
+    covers everything. A Poster with a gradient picture is the safer way to
+    darken a photo (`MovieDetailScreen`).
 
 ## Long lists (#777)
 

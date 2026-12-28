@@ -1,21 +1,18 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <component name="LandscapeTile" extends="Group">
     <interface>
-        <field id="entryUrl" type="string" onChange="onEntryUrlChanged" />
-        <field id="authToken" type="string" />
+        <field id="entryUrl" type="string" alias="artwork.url" />
+        <field id="authToken" type="string" alias="artwork.authToken" />
         <field id="tileWidth" type="float" value="200" onChange="render" />
         <field id="tileHeight" type="float" value="112" onChange="render" />
         <field id="caption" type="string" onChange="render" />
         <field id="progress" type="float" onChange="render" />
-        <field id="placeholderTitle" type="string" value="" onChange="render" />
+        <field id="placeholderTitle" type="string" alias="artwork.placeholderTitle" />
         <field id="isFocused" type="boolean" value="false" onChange="render" />
     </interface>
     <children>
         <Rectangle id="focusBorder" visible="false" />
-        <Rectangle id="placeholder" color="0x1F2A44FF" />
-        <Poster id="episodeSymbol" uri="pkg:/images/episode_placeholder.png" loadDisplayMode="scaleToFit" />
-        <Label id="episodePlaceholderTitle" horizAlign="center" color="0x00C2FFFF" font="font:SmallBoldSystemFont" />
-        <Poster id="poster" visible="false" loadDisplayMode="scaleToZoom" />
+        <ArtworkImage id="artwork" placeholderType="Show" cornerRadius="6" />
         <Rectangle id="landscapeProgress" height="4" color="0x00C2FFFF" visible="false" />
         <Label id="landscapeCaption" font="font:SmallBoldSystemFont" color="0xECF6FFFF" />
     </children>

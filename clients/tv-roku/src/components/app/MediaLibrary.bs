@@ -7,6 +7,8 @@ import "pkg:/source/CatalogStore.bs"
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/CatalogCards.bs"
 import "pkg:/source/QuickAccess.bs"
+import "pkg:/source/DeepLinks.bs"
+import "pkg:/source/Registry.bs"
 
 const LibraryShelfItems = 20
 const LibraryContinueItems = 6
@@ -343,6 +345,83 @@ function libraryNextEpisode(params as object) as dynamic
     index = libraryEpisodeIndex()
     key = Swarm.CatalogGrouping.CanonicalGroupKey(current, index.canonical)
     return Swarm.CatalogGrouping.NextEpisode(current, index.byShow[key])
+end function
+
+' ---- deep links ----
+
+' What a link opens: { entry, positionSecs } to play, { show, focusFingerprint }
+' for a season, or nothing when it is not in this library.
+function libraryLink(link as object) as object
+    if m.bundle = invalid then return {}
+    wanted = Swarm.DeepLinks.Parse(link)
+    if wanted.kind = "movie"
+        for each entry in m.bundle.entries
+            if Swarm.DeepLinks.IsMovie(entry, wanted) then return libraryPlay(entry)
+        end for
+        return {}
+    end if
+
+    episodes = libraryLinkedEpisodes(wanted)
+    if episodes = invalid then return {}
+    if wanted.kind = "series" then return libraryPlay(libraryNextToWatch(episodes))
+    ' A fingerprint names one episode, whatever its number.
+    for each entry in episodes
+        if entry.fingerprint = wanted.id
+            if wanted.kind = "episode" then return libraryPlay(entry)
+            wanted.season = entry.season
+        end if
+    end for
+    for each entry in episodes
+        if entry.extra_type = invalid and entry.season = wanted.season
+            if wanted.kind = "season" then return { show: { title: entry.show_title, episodes: episodes }, focusFingerprint: entry.fingerprint }
+            if entry.episode = wanted.episode then return libraryPlay(entry)
+        end if
+    end for
+    return {}
+end function
+
+function libraryLinkedEpisodes(wanted as object) as dynamic
+    if wanted.kind = "" then return invalid
+    for each show in m.bundle.showGroups
+        if Swarm.DeepLinks.Slug(show.title) = wanted.name then return show.episodes
+    end for
+    for each entry in m.bundle.entries
+        if entry.kind = "episode" and entry.fingerprint = wanted.id and entry.show_title <> invalid
+            show = libraryShow(entry.show_title)
+            if show <> invalid then return show.episodes
+        end if
+    end for
+    return invalid
+end function
+
+' The episode the viewer is in, the one after the last they finished, or the
+' first.
+function libraryNextToWatch(episodes as object) as object
+    watch = Swarm.Registry.WatchLookup()
+    latest = invalid
+    latestState = invalid
+    for each entry in episodes
+        state = Swarm.Registry.FindWatchState(watch, entry.fingerprint, entry.show_title, entry.season, entry.episode)
+        if state <> invalid and entry.extra_type = invalid
+            if latestState = invalid or state.updatedAt > latestState.updatedAt
+                latest = entry
+                latestState = state
+            end if
+        end if
+    end for
+    if latest = invalid then return Swarm.CatalogGrouping.FirstEpisode(episodes)
+    if latestState.watched
+        following = libraryNextEpisode({ entry: latest })
+        if following <> invalid then return following
+    end if
+    return latest
+end function
+
+function libraryPlay(entry as object) as object
+    state = Swarm.Registry.GetWatchState(entry.fingerprint, entry.show_title, entry.season, entry.episode)
+    positionSecs = 0.0
+    if state <> invalid and not state.watched then positionSecs = state.positionSecs
+    return { entry: entry, positionSecs: positionSecs }
 end function
 
 ' ---- suggestions for the pause screen ----

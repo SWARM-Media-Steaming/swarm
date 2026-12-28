@@ -19,6 +19,8 @@ sub init()
 end sub
 
 sub bindPreviewRequests()
+    ' Runs again whenever a field of AppState changes; see ToastHost.
+    if m.previewState <> invalid or m.top.appState = invalid then return
     m.previewState = m.top.appState
     m.previewState.observeField("browsePreviewRequest", "onPreviewRequest")
 end sub
@@ -30,6 +32,8 @@ sub onPreviewRequest()
     end if
     finishFocusedPreview()
     if request = invalid then return
+    ' The viewer can switch previews off for the whole Roku.
+    if not CreateObject("roDeviceInfo").IsAutoplayEnabled() then return
     m.previewRequest = request
     m.previewArmed = false
     m.previewCanExpand = false

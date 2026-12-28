@@ -11,6 +11,9 @@ end sub
 
 sub render()
     m.label.text = m.top.message
+    rowHeight = m.label.boundingRect().height + 28
+    m.bg.height = rowHeight
+    m.stripe.height = rowHeight
     color = Swarm.Theme.AccentHot
     duration = Swarm.Theme.ToastDurationWarningMs
     if m.top.kind = "success"

@@ -1,24 +1,59 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  SWARM home / server connection screen -- Roku analogue of
-  SwarmDashboardScreen.kt, scoped LAN-first for v1 (see
-  platform-notes/roku.md): discovers servers via mDNS, shows a code by
-  itself when there is one to pair with, pairs over
-  /pair/begin + /pair/poll (matching Fire TV's LanPairingOverlay, folded
-  into this screen rather than a separate top-level state), and once
-  connected offers Browse Library / Settings / Forget this server.
+  The first screen, and My Servers once there is one: the Roku counterpart of
+  SwarmDashboardScreen.kt, with the same layout and words. With no server it
+  shows a code by itself (ServerCodeTask), so there is nothing to press. Roku
+  keeps one server, so "Use another server" replaces it.
+  Sizes are Fire TV's dp and sp times 4/3.
 -->
 <component name="DashboardScreen" extends="Group">
     <interface>
-        <field id="appState" type="node" onChange="onAppStateSet" />
-        <field id="screenData" type="assocarray" onChange="onDashboardScreenData" />
+        <field id="appState" type="node" onChange="onDashboardReady" />
+        <field id="screenData" type="assocarray" onChange="onDashboardReady" />
+        <!-- For a deep link to a title of the public demo. -->
+        <function name="openDemo" />
     </interface>
     <children>
         <Timer id="demoRetryTimer" duration="1" repeat="true" />
-        <Timer id="lookAgainTimer" duration="3" />
-        <Label id="heading" translation="[120, 90]" text="SWARM" color="0x00C2FFFF" />
-        <Label id="subheading" translation="[120, 150]" width="1040" wrap="true" color="0x9FB0C9FF" />
-        <Group id="buttonList" translation="[120, 230]" />
+        <Timer id="checkTimer" duration="15" repeat="true" />
+
+        <Label id="heading" translation="[53, 44]" text="SWARM" color="0x00C2FFFF">
+            <Font role="font" uri="font:BoldSystemFontFile" size="30" />
+        </Label>
+        <Label id="subheading" translation="[53, 82]" color="0xECF6FFFF">
+            <Font role="font" uri="font:SystemFontFile" size="21" />
+        </Label>
+        <SwarmButton id="browseButton" translation="[577, 53]" text="Browse library" buttonWidth="210" rounded="true" visible="false" />
+        <SwarmButton id="addButton" translation="[803, 53]" text="Use another server" buttonWidth="260" rounded="true" visible="false" />
+        <SwarmButton id="settingsButton" translation="[1079, 53]" text="Settings" buttonWidth="148" rounded="true" />
+
+        <Group id="codeCard" translation="[53, 144]">
+            <Rectangle id="codePanel" width="1174" height="262" color="0x151F32FF" />
+            <ServerCodeText id="firstCode" translation="[27, 30]" textWidth="1120" />
+            <Label translation="[27, 210]" width="1120" horizAlign="center" color="0x9FB0C9FF" text="No SWARM Server yet? Get it at swarm-media.tv.">
+                <Font role="font" uri="font:SystemFontFile" size="18" />
+            </Label>
+        </Group>
+
+        <Group id="myServers" translation="[53, 144]" visible="false">
+            <Label text="My Servers (1)" color="0x9FB0C9FF">
+                <Font role="font" uri="font:SystemFontFile" size="19" />
+            </Label>
+            <Rectangle id="serverRing" translation="[-4, 34]" width="1182" height="94" color="0x31405FFF" />
+            <Rectangle id="serverPanel" translation="[0, 38]" width="1174" height="86" color="0x151F32FF" />
+            <Label id="serverRowName" translation="[21, 54]" width="900" color="0xECF6FFFF">
+                <Font role="font" uri="font:BoldSystemFontFile" size="22" />
+            </Label>
+            <Label id="serverRowDetail" translation="[21, 87]" width="900" color="0x9FB0C9FF">
+                <Font role="font" uri="font:SystemFontFile" size="18" />
+            </Label>
+            <Label id="serverRowStatus" translation="[953, 70]" width="200" horizAlign="right" color="0x9FB0C9FF">
+                <Font role="font" uri="font:SystemFontFile" size="18" />
+            </Label>
+        </Group>
+
+        <SwarmButton id="addressButton" translation="[53, 617]" text="Enter IP address" buttonWidth="240" rounded="true" visible="false" />
+        <SwarmButton id="demoOfferButton" translation="[53, 617]" text="Try the demo server" buttonWidth="280" rounded="true" visible="false" />
 
         <!-- "Try the demo server": connecting, then a failure with a way back -->
         <Group id="demoOverlay" visible="false">
@@ -26,19 +61,23 @@
             <Label translation="[240, 200]" width="800" horizAlign="center" text="Connecting to SWARM Demo" color="0xECF6FFFF" />
             <BusySpinner id="demoSpinner" translation="[608, 270]" />
             <Label id="demoError" translation="[240, 280]" width="800" wrap="true" horizAlign="center" color="0x9FB0C9FF" />
-            <SwarmButton id="demoButton" translation="[510, 400]" text="Cancel" buttonWidth="260" />
+            <SwarmButton id="demoButton" translation="[510, 400]" text="Cancel" buttonWidth="260" rounded="true" />
         </Group>
 
-        <!-- Pairing overlay -->
-        <Group id="pairingOverlay" visible="false">
-            <Rectangle color="0x000000D8" width="1920" height="1080" />
-            <Group translation="[340, 160]">
-                <Rectangle id="pairingCard" width="600" height="400" color="0x151F32FF" />
-                <Label id="pairingTitle" translation="[30, 28]" width="540" horizAlign="center" color="0xECF6FFFF" />
-                <Label id="pairingBody" translation="[30, 78]" width="540" wrap="true" horizAlign="center" color="0x9FB0C9FF" text="On your computer, open SWARM Server, choose My Devices and enter this code." />
-                <Label id="pairingCode" translation="[30, 164]" width="540" horizAlign="center" font="font:LargeBoldSystemFont" color="0x00C2FFFF" />
-                <Label id="pairingStatus" translation="[30, 232]" width="540" wrap="true" horizAlign="center" color="0x9FB0C9FF" font="font:SmallSystemFont" />
-                <SwarmButton id="pairingCancelButton" translation="[174, 322]" text="Back" buttonWidth="252" />
+        <!-- One server, removing it, or a code for another one -->
+        <Group id="modal" visible="false">
+            <Rectangle color="0x000000C8" width="1280" height="720" />
+            <Group id="modalCard" translation="[230, 170]">
+                <Rectangle id="modalPanel" width="820" height="380" color="0x151F32FF" />
+                <Label id="modalTitle" translation="[30, 28]" width="760" horizAlign="center" color="0xECF6FFFF">
+                    <Font role="font" uri="font:BoldSystemFontFile" size="27" />
+                </Label>
+                <Label id="modalBody" translation="[30, 72]" width="760" wrap="true" horizAlign="center" color="0x9FB0C9FF">
+                    <Font role="font" uri="font:SystemFontFile" size="19" />
+                </Label>
+                <ServerCodeText id="modalCode" translation="[30, 120]" textWidth="760" />
+                <SwarmButton id="modalFirst" rounded="true" />
+                <SwarmButton id="modalSecond" rounded="true" />
             </Group>
         </Group>
     </children>

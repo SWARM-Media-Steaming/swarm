@@ -401,8 +401,6 @@ function buildEpisodeRow(entry as object, rowType as string, y as integer) as ob
     bg.color = "0x00000000"
     Swarm.Theme.RoundCorners(bg, 9)
     group.appendChild(bg)
-    ' LandscapeTile fetches bearer-authed art via ArtworkTask -- a bare
-    ' Poster.uri with the remote URL 401s (no Authorization header).
     thumbTile = CreateObject("roSGNode", "LandscapeTile")
     thumbTile.translation = [12, 12]
     thumbTile.tileWidth = 277
@@ -448,26 +446,24 @@ function buildEpisodeRow(entry as object, rowType as string, y as integer) as ob
     thumbTile.placeholderTitle = nameText
     labelNode = CreateObject("roSGNode", "Label")
     labelNode.font = "font:SmallSystemFont"
-    labelNode.translation = [310, 12]
+    labelNode.translation = [310, 10]
     labelNode.width = 344
-    labelNode.height = 22
     labelNode.color = "0x9FB0C9FF"
     labelNode.text = labelText
     group.appendChild(labelNode)
     titleNode = CreateObject("roSGNode", "Label")
-    titleNode.translation = [310, 32]
+    titleNode.translation = [310, 38]
     titleNode.font = "font:SmallBoldSystemFont"
     titleNode.width = 344
-    titleNode.height = 28
     titleNode.color = "0xECF6FFFF"
     titleNode.text = nameText
     group.appendChild(titleNode)
     if entry.overview <> invalid and entry.overview <> ""
         overviewNode = CreateObject("roSGNode", "Label")
-        overviewNode.translation = [310, 62]
+        overviewNode.translation = [310, 70]
         overviewNode.font = "font:SmallSystemFont"
         overviewNode.width = 344
-        overviewNode.height = 60
+        overviewNode.height = 90
         overviewNode.wrap = true
         overviewNode.maxLines = 3
         overviewNode.color = "0x9FB0C9FF"

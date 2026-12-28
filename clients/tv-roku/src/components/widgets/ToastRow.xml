@@ -13,7 +13,7 @@
     <children>
         <Rectangle id="bg" color="0x151F32FF" width="460" height="64" />
         <Rectangle id="stripe" width="5" height="64" />
-        <Label id="label" translation="[24, 12]" width="420" height="40" wrap="true" maxLines="4" color="0xECF6FFFF" />
+        <Label id="label" translation="[24, 14]" width="420" wrap="true" maxLines="4" color="0xECF6FFFF" font="font:SmallSystemFont" />
         <Timer id="dismissTimer" repeat="false" />
     </children>
 </component>

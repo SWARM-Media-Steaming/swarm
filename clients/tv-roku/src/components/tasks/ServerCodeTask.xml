@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Keeps a code on the first screen until a media server lets this TV in, the
+  Roku counterpart of ServerCodes.kt. The SWARM service gives a code that any
+  server takes. While the service can't, a server on this network gives one
+  that only it takes. Saves nothing itself.
+-->
+<component name="ServerCodeTask" extends="Task">
+    <interface>
+        <field id="deviceName" type="string" />
+        <field id="deviceId" type="string" />
+        <!-- The server this TV already uses, which is not asked for a code. -->
+        <field id="knownFingerprint" type="string" />
+        <!-- The code in use, to be handed to the next task: the service only
+             gives out so many an hour. Holds the TV's secret, so never log it. -->
+        <field id="issued" type="assocarray" />
+        <!-- { code, serverName, secondCode, unavailable, approved }. With
+             nothing set, a code is on its way. -->
+        <field id="shown" type="assocarray" alwaysNotify="true" />
+        <!-- { connection, token, reachable } once a server let this TV in. -->
+        <field id="approval" type="assocarray" />
+        <!-- Something to tell the viewer that is not about the code shown. -->
+        <field id="notice" type="string" alwaysNotify="true" />
+        <!-- An address typed by the viewer, and { ok, errorMessage } for it. -->
+        <field id="enteredAddress" type="string" alwaysNotify="true" />
+        <field id="addressResult" type="assocarray" alwaysNotify="true" />
+    </interface>
+</component>

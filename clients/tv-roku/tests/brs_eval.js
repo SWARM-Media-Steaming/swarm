@@ -107,9 +107,13 @@ const NODE_FIELDS = {
   SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
   DashboardScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
   BusySpinner: { ...GROUP_FIELDS, poster: 'node', control: 'string' },
-  MdnsDiscoveryTask: { control: 'string', listenSeconds: 'integer', discoveredServers: 'array' },
-  PairingTask: { control: 'string', baseUrl: 'string', deviceName: 'string', pairingState: 'assocarray', cancelRequested: 'boolean' },
-  DemoTask: { control: 'string', operation: 'string', deviceName: 'string', deviceId: 'string', demoResult: 'assocarray' },
+  ServerCodeText: { ...GROUP_FIELDS, shown: 'assocarray', textWidth: 'float' },
+  ServerCodeTask: { control: 'string', deviceName: 'string', deviceId: 'string', knownFingerprint: 'string', issued: 'assocarray', shown: 'assocarray', approval: 'assocarray', notice: 'string', enteredAddress: 'string', addressResult: 'assocarray' },
+  ServerCheckTask: { control: 'string', operation: 'string', connection: 'assocarray', authToken: 'string', checkResult: 'assocarray' },
+  DemoTask: { control: 'string', operation: 'string', deviceName: 'string', deviceId: 'string', demoResult: 'assocarray', cancelRequested: 'boolean' },
+  StandardKeyboardDialog: { title: 'string', message: 'array', buttons: 'array', text: 'string', buttonSelected: 'integer', close: 'boolean', wasClosed: 'any' },
+  Font: { role: 'string', uri: 'string', size: 'integer' },
+  Scene: { dialog: 'node' },
   PosterTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', scaleRotateCenter: 'array', isFocused: 'boolean', placeholderTitle: 'string', placeholderType: 'string', entryUrl: 'string', authToken: 'string' },
   LandscapeTile: { ...GROUP_FIELDS, tileWidth: 'float', tileHeight: 'float', placeholderTitle: 'string', entryUrl: 'string', authToken: 'string' },
   Rectangle: { ...GROUP_FIELDS, width: 'float', height: 'float', color: 'string' },
@@ -156,7 +160,7 @@ const NODE_FIELDS = {
     iconUri: 'string',
     quiet: 'boolean',
   },
-  Poster: { ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
+  Poster: { loadStatus: 'string', loadWidth: 'float', loadHeight: 'float', ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
   ContentNode: null, // ContentNode accepts arbitrary content meta-data.
   PlaybackTask: {
     id: 'string',
@@ -192,14 +196,25 @@ const NODE_FIELDS = {
     catalogLoading: 'boolean',
     catalogThumbprint: 'string',
     catalogUnreachable: 'array',
+    catalogUnverified: 'boolean',
+    catalogTask: 'node',
+    exitRequested: 'boolean',
+    stopMediaRequested: 'boolean',
+    libraryShown: 'boolean',
+    playbackShown: 'boolean',
     notification: 'assocarray',
     activeSessionId: 'string',
     activeServerBaseUrl: 'string',
     h264OnlyTitles: 'assocarray',
     browsePreviewRequest: 'assocarray',
+    musicRequest: 'assocarray',
   },
   MediaLibrary: {},
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  ToastHost: { ...GROUP_FIELDS, appState: 'node' },
+  ArtworkImage: { ...GROUP_FIELDS, url: 'string', authToken: 'string', imageWidth: 'float', imageHeight: 'float', cornerRadius: 'float', placeholderType: 'string', placeholderTitle: 'string', fetched: 'boolean', ready: 'boolean', failed: 'boolean', pictureUri: 'string' },
+  MusicPlayerScreen: { ...GROUP_FIELDS, appState: 'node' },
+  MainScene: { deepLink: 'assocarray', exitRequested: 'boolean' },
   BrowsePreview: { ...GROUP_FIELDS, appState: 'node', presentation: 'assocarray' },
 };
 
@@ -266,7 +281,8 @@ class Node {
   platformSet(name, value) {
     this.fields.set(name, value);
     const handlers = this.observers.get(String(name).toLowerCase()) || [];
-    for (const handler of handlers) this.runtime.invokeHandler(handler);
+    // A copy, because a handler can stop observing.
+    for (const handler of [...handlers]) this.runtime.invokeHandler(handler);
   }
   findNode(id) {
     for (const child of this.children) {
@@ -291,6 +307,16 @@ function numberText(token) {
 function stripQuotes(text) {
   if (text.startsWith('"') && text.endsWith('"')) return text.slice(1, -1).replace(/""/g, '"');
   return text;
+}
+
+function regex(pattern, flags) {
+  return {
+    brsMethods: {
+      ismatch: (text) => new RegExp(pattern, flags).test(text),
+      match: (text) => [...(new RegExp(pattern, flags).exec(text) || [])].filter((part) => part !== undefined),
+      replaceall: (text, by) => text.replace(new RegExp(pattern, `${flags}g`), by),
+    },
+  };
 }
 
 class Interpreter {
@@ -755,11 +781,20 @@ class Interpreter {
         return (s, n) => (n <= 0 ? '' : s.slice(-n));
       case 'left':
         return (s, n) => s.slice(0, n);
+      case 'mid':
+        return (s, start, n) => (n === undefined ? s.slice(start - 1) : s.slice(start - 1, start - 1 + n));
+      case 'rnd':
+        return (n) => (n === 0 ? Math.random() : 1 + Math.floor(Math.random() * n));
+      case 'chr':
+        return (code) => String.fromCharCode(code);
+      case 'val':
+        return (s, radix) => (radix === undefined ? parseFloat(s) : parseInt(s, radix)) || 0;
       case 'parsejson':
         return (text) => fromJson(JSON.parse(text));
       case 'createobject':
-        return (kind, nodeType) => {
+        return (kind, nodeType, ...args) => {
           if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
+          if (kind === 'roRegex') return regex(nodeType, args[0]);
           // Platform objects a test supplies, e.g. roDeviceInfo.
           if (this.objectFactory && kind !== 'roSGNode') return this.objectFactory(kind);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);
@@ -818,6 +853,7 @@ class Interpreter {
       if (lower === 'tostr') return target;
       if (lower === 'len') return target.length;
       if (lower === 'trim') return target.trim();
+      if (lower === 'split') return target.split(args[0]);
     } else if (Array.isArray(target)) {
       switch (lower) {
         case 'push':
@@ -830,6 +866,9 @@ class Interpreter {
           return target.length;
         case 'join':
           return target.join(args[0]);
+        case 'clear':
+          target.length = 0;
+          return null;
         case 'pop':
           return target.length ? target.pop() : null;
         case 'isempty':
@@ -865,15 +904,19 @@ class Interpreter {
           return target.findNode(args[0]);
         case 'appendchild':
           target.children.push(args[0]);
+          args[0].parent = target;
           return true;
         case 'removechild': {
           const index = target.children.indexOf(args[0]);
           if (index < 0) return false;
           target.children.splice(index, 1);
+          args[0].parent = null;
           return true;
         }
         case 'getparent':
           return target.parent || null;
+        case 'getscene':
+          return target.scene || null;
         case 'getchild':
           return target.children[args[0]] || null;
         case 'getchildcount':

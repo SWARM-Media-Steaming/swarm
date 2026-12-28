@@ -5,9 +5,11 @@ sub init()
 end sub
 
 sub onAppStateSet()
-    if m.top.appState <> invalid
-        m.top.appState.observeField("notification", "onNotification")
-    end if
+    ' This runs again whenever a field of AppState changes, and each observer
+    ' would show the message once more.
+    if m.observing = true or m.top.appState = invalid then return
+    m.observing = true
+    m.top.appState.observeField("notification", "onNotification")
 end sub
 
 sub onNotification()

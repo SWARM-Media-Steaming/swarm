@@ -1,0 +1,119 @@
+---
+paths:
+  - "clients/tv-roku/**"
+  - "assets/roku/**"
+  - "scripts/deploy_roku.sh"
+  - "docs/releasing/**"
+---
+
+# Roku Streaming Store rules for the Roku app
+
+[assets/roku/listing.md](../../assets/roku/listing.md) holds the store texts,
+pictures, sample deep links and answers.
+
+What Roku checks before it lists SWARM, and how this project meets it. When work
+turns up another Roku rule, add it here in the same change. Write down only what
+Roku's page or dashboard says, with its number. Read on 2026-12-27:
+[certification criteria](https://developer.roku.com/dev/docs/certification),
+[tests](https://developer.roku.com/dev/docs/cert-tests),
+[Static Analysis](https://developer.roku.com/dev/docs/static-analysis-tool-1),
+[App Behavior Analysis](https://developer.roku.com/dev/docs/channel-behavior-analysis-tool)
+and [manifest](https://developer.roku.com/dev/docs/channel-manifest). The pages
+open in a browser but refuse automatic downloads.
+
+Roku runs two automatic tests. Failing either one blocks the submission.
+
+## What blocks a submission
+
+- **Launch signal (3.2).** Call `signalBeacon("AppLaunchComplete")` once, when the
+  first usable screen is drawn or when a deep link starts to play. The limit is 15
+  seconds. A dialog the viewer must answer before the first screen needs
+  `AppDialogInitiate` and `AppDialogComplete` around it.
+- **Deep links (5.1, 5.2).** `Main(args)` and a running app (`roInput`) must both
+  accept `contentId` and `mediaType`. Keep `supports_input_launch=1`.
+  - `movie`, `episode` and `tvSpecial` play at once, from the saved position.
+  - `series` plays the next episode to watch, or the first one.
+  - Never show a "resume or start over" question or a details page in between.
+  - An unknown title or type opens the first screen. A TV that is not connected
+    yet connects first, then plays it.
+- **Voice keyboards (4.12).** Type a PIN, password or email only in a
+  `Standard...Dialog` or `Dynamic...` keyboard node, never in `PinDialog`,
+  `KeyboardDialog` or a keyboard of our own.
+- **Manifest (6.1, 6.4).** A version above `0.0.0` that rises with every upload,
+  `rsg_version=1.3` (required since October 2026), and pictures whose size and file
+  type are right:
+
+  | Entry | Size |
+  | --- | --- |
+  | `mm_icon_focus_fhd` | 540 x 405 |
+  | `mm_icon_focus_hd` | 290 x 218 |
+  | `splash_screen_fhd` | 1920 x 1080 |
+  | `splash_screen_hd` | 1280 x 720 |
+  | `splash_screen_sd` | 720 x 480 |
+
+- **Package of 4 MB at most (3.7).** Look at the size after adding a picture.
+- **Forbidden:** `roAppManager.LaunchApp`, `ShowChannelStoreSpringboard`,
+  `UpdateLastKeypressTime`, a screensaver of our own, opening another app, and
+  calling the Roku's own control address (port 8060) from inside the app.
+
+## How the app must behave
+
+- **Speed (3.3 to 3.6).** Answer a button within 250 ms, change screens within 3
+  seconds, start playing within 8. Show a spinner for anything over 3 seconds.
+  Roku measures this on a Streaming Stick+ (3810X) or Premiere+ (3921X), so a fast
+  TV proves little.
+- **Back (4.6)** returns to the previous screen. On the first screen it leaves the
+  app, after one question at most.
+- **The `*` button (4.4)** belongs to Roku while a video plays. Use it only while
+  our own controls cover the video.
+- **Instant replay (4.9)** goes back 10 to 25 seconds.
+- **Thumbnails while winding (4.7)** for anything over 15 minutes. They come from
+  the server, as a BIF file or as HLS or DASH thumbnails.
+- **Saved positions (4.10)** for anything over 15 minutes, kept for 30 days or more.
+- **Captions (4.8)** follow the Roku's own caption settings: on, off, on replay and
+  on mute.
+- **Autoplay (4.8).** When `roDeviceInfo.IsAutoplayEnabled()` is false, no preview
+  starts by itself. Playing what the viewer chose is fine.
+- **Updates (4.1)** keep the connection and all saved data. Never rename a registry
+  section without moving its values, and always sign with the same developer key.
+- **Screensaver (4.5).** Never hold it off.
+
+## Signing in (2.2)
+
+Roku forbids signing in or activating through a web page or another device, and
+says so most clearly for subscriptions. The SWARM app on Roku has no sign-in and
+sells nothing: the code pairs the TV with the viewer's own computer, as a remote
+is paired. SWARM Server on that computer does need a free SWARM account. Nobody at
+Roku has confirmed that reading, so:
+
+- Say "connect" and "code". Never "sign in", "log in", "activate", "account" or
+  "subscribe" on a Roku screen.
+- Show no link to a sign-up or payment page.
+- Keep *Try the demo server*, which needs no code at all.
+- Tell the tester about the account of SWARM Server in the testing note. The
+  person decides what to declare in the dashboard.
+
+## The listing and the review
+
+- A 540 x 405 store picture without transparency, a name and description without
+  the word "Roku", and a support address, email and phone number.
+- Sample deep links for each `mediaType`. They must point at titles in the public
+  demo library, because the reviewer has no media server.
+- Screenshots show only the demo library.
+- A server release updates the demo server by itself, so do not break it while a
+  version is in review.
+
+## Testing on a real Roku
+
+- The person types the developer password themselves, into the Roku's page or
+  `deploy_roku.sh`. Never ask for it in chat, and never write it down.
+- Button presses from a computer need **Settings, System, Advanced system settings,
+  Control by mobile apps, Network access** on Permissive. "Limited" answers 403.
+- A Roku holds one developer app. Installing replaces it but keeps its saved data.
+- Say which model and Roku OS version you used, and which rules you only reasoned
+  about.
+
+## Never
+
+- Never submit, accept an agreement or answer a legal question for the person.
+- Never say it is ready while something under "What blocks a submission" is open.

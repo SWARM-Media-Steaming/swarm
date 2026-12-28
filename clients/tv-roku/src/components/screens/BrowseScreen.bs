@@ -1,3 +1,4 @@
+import "pkg:/source/Theme.bs"
 import "pkg:/source/CatalogGrouping.bs"
 import "pkg:/source/CatalogCards.bs"
 import "pkg:/source/QuickAccess.bs"
@@ -30,6 +31,7 @@ sub init()
     m.buzzBtn = m.top.findNode("buzzBtn")
     m.settingsIcon = m.top.findNode("settingsIcon")
     m.settingsRing = m.top.findNode("settingsRing")
+    Swarm.Theme.RoundCorners(m.settingsRing, 33.5)
     m.loadingLabel = m.top.findNode("catalogLoadingArtwork")
     m.emptyLabel = m.top.findNode("emptyLabel")
     m.content = m.top.findNode("content")
@@ -226,6 +228,7 @@ sub showCatalogError(result as object)
     rebuildPage()
     applyFocus()
     m.emptyLabel.text = result.errorMessage
+    m.appState.libraryShown = true
 end sub
 
 ' Draws the library MediaLibrary holds.
@@ -233,6 +236,7 @@ sub useCatalog(keep = invalid as dynamic)
     m.entryCount = libraryState(currentFamilyKey()).count
     m.loadingLabel.visible = false
     rebuildPage(keep)
+    m.appState.libraryShown = true
 end sub
 
 ' Where the viewer is, by name, so an updated catalog can put them back.
@@ -618,7 +622,7 @@ end sub
 
 sub openSearch()
     m.appState.browsePreviewRequest = invalid
-    dialog = CreateObject("roSGNode", "KeyboardDialog")
+    dialog = CreateObject("roSGNode", "StandardKeyboardDialog")
     dialog.title = "Search"
     dialog.buttons = ["Search"]
     dialog.text = m.searchQuery
@@ -632,7 +636,7 @@ sub onSearchButton()
         return
     end if
     query = m.searchDialog.text.Trim()
-    m.top.getScene().dialog = invalid
+    m.searchDialog.close = true
     m.searchDialog = invalid
     if query = ""
         clearSearch()
@@ -891,7 +895,8 @@ sub requestShelfPreview()
     request = invalid
     if m.itemIndex >= 0 and m.itemIndex < actions.Count()
         action = actions[m.itemIndex]
-        if not action.DoesExist("previewEntry")
+        ' "Browse All" is not a title, so it has no preview.
+        if action.grid = invalid and not action.DoesExist("previewEntry")
             action.previewEntry = Swarm.CatalogCards.CardPreview(m.appState, action.item, action.kind)
         end if
         entry = action.previewEntry
@@ -1043,7 +1048,8 @@ sub activateFocused()
             m.appState.callFunc("pushScreen", { screen: "buzz", data: {} })
         else
             saveBrowsePosition()
-            m.appState.callFunc("pushScreen", { screen: "settings", data: {} })
+            ' My Servers, which leads to Settings, as on Fire TV.
+            m.appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
         end if
     else if m.focusZone = "genres"
         toggleGenre()

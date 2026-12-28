@@ -1,0 +1,125 @@
+' Where a media server is, and whether it still lets this TV in. The TV reaches
+' its owner's server only on the home network, over plain HTTP, so its secret
+' never goes to an address outside one.
+' Callers run inside Task nodes.
+import "pkg:/source/Http.bs"
+import "pkg:/source/Demo.bs"
+import "pkg:/source/Registry.bs"
+
+namespace Swarm.Connection
+    const HttpPort = 8546
+    const ProbeLimitMs = 5000
+
+    function IsHomeAddress(host as string) as boolean
+        octet = "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])"
+        home = "^(10\." + octet + "|192\.168|172\.(1[6-9]|2[0-9]|3[01])|169\.254)\." + octet + "\." + octet + "$"
+        return CreateObject("roRegex", home, "").IsMatch(host)
+    end function
+
+    ' The home address a server put on the device list of the SWARM service, or "".
+    function HomeUrl(server as object) as string
+        if server.metadata = invalid or server.metadata.peer_addr = invalid then return ""
+        host = server.metadata.peer_addr.Split(":")[0]
+        if not IsHomeAddress(host) then return ""
+        port = HttpPort
+        if server.metadata.http_media_port <> invalid then port = Val(server.metadata.http_media_port, 10)
+        if port < 1 or port > 65535 then return ""
+        return "http://" + host + ":" + port.ToStr()
+    end function
+
+    ' The servers of a device list that can be asked, those online first.
+    function ServersIn(body as dynamic) as object
+        online = []
+        others = []
+        if body = invalid or body.devices = invalid then return online
+        for each device in body.devices
+            if device.device_type = "server"
+                address = HomeUrl(device)
+                if address <> ""
+                    server = {
+                        baseUrl: address
+                        serverName: device.name
+                        serverFingerprint: device.cert_fingerprint
+                        ' An older server only takes a code of its own.
+                        takesServiceCodes: device.metadata.http_media_port <> invalid
+                    }
+                    if device.online = true
+                        online.Push(server)
+                    else
+                        others.Push(server)
+                    end if
+                end if
+            end if
+        end for
+        online.Append(others)
+        return online
+    end function
+
+    ' What somebody typed: "192.168.0.126", with a port or as a web address if
+    ' they like. "" when it can't be a server at home.
+    function TypedUrl(text as string) as string
+        address = LCase(text.Trim())
+        if Left(address, 7) = "http://" then address = Mid(address, 8)
+        address = address.Split("/")[0]
+        parts = address.Split(":")
+        if parts.Count() > 2 or not IsHomeAddress(parts[0]) then return ""
+        port = HttpPort
+        if parts.Count() = 2 then port = Val(parts[1], 10)
+        if port < 1 or port > 65535 then return ""
+        return "http://" + parts[0] + ":" + port.ToStr()
+    end function
+
+    function Probe(baseUrl as string, token as string) as object
+        return Swarm.Http.Get(baseUrl + "/catalog/thumbprint", token, ProbeLimitMs)
+    end function
+
+    ' Asks the saved server whether it is there. If it isn't, the SWARM service
+    ' may know its new address, or that it no longer lets this TV in.
+    ' { state: "connected" | "unreachable" | "removed", connection, reply }
+    function Check(connection as object, token as string) as object
+        if connection.demo = true then return checkDemo(connection, token)
+
+        reply = Probe(connection.baseUrl, token)
+        if reply.ok then return { state: "connected", connection: connection, reply: reply.json }
+        away = { state: "unreachable", connection: connection }
+        ' A server that gave this TV a code of its own is not on any list.
+        if connection.swarmId = invalid then return away
+
+        roster = Swarm.Demo.Roster(connection.serviceUrl, connection.swarmId, connection.accessToken, Swarm.Demo.RequestLimitMs)
+        if roster.status = 401 or roster.status = 403 then return { state: "removed", connection: connection }
+        if not roster.ok then return away
+        for each server in ServersIn(roster.json)
+            if server.baseUrl <> connection.baseUrl
+                reply = Probe(server.baseUrl, token)
+                if reply.ok
+                    connection.baseUrl = server.baseUrl
+                    connection.serverName = server.serverName
+                    connection.serverFingerprint = server.serverFingerprint
+                    Swarm.Registry.SaveConnection(connection)
+                    return { state: "connected", connection: connection, reply: reply.json }
+                end if
+            end if
+        end for
+        return away
+    end function
+
+    ' Asking for the roster keeps a demo membership alive (it expires a week
+    ' after the TV was last seen) and picks up a new server address.
+    function checkDemo(connection as object, token as string) as object
+        roster = Swarm.Demo.Roster(connection.serviceUrl, connection.swarmId, connection.accessToken, Swarm.Demo.RequestLimitMs)
+        if roster.status = 401 or roster.status = 403 then return { state: "removed", connection: connection }
+        if roster.ok
+            server = Swarm.Demo.SelectServer(roster.json, connection.deviceId)
+            address = Swarm.Demo.ServerUrl(server)
+            if address <> "" and address <> connection.baseUrl
+                connection.baseUrl = address
+                connection.serverFingerprint = server.cert_fingerprint
+                Swarm.Registry.SaveConnection(connection)
+            end if
+        end if
+        reply = Swarm.Http.Get(connection.baseUrl + "/catalog/thumbprint", token)
+        if reply.ok then return { state: "connected", connection: connection, reply: reply.json }
+        return { state: "unreachable", connection: connection }
+    end function
+
+end namespace

@@ -80,3 +80,10 @@ The iPhone and Android apps are one app and must stay as close as possible: the 
 wording, settings and behavior. Before changing `clients/mobile`, `clients/tv-android/core`,
 `clients/tv-android/android-shared` or `crates/swarm-mobile`, read and follow
 [the mobile parity rule](.claude/rules/mobile-parity.md).
+
+## App store rules
+
+Amazon and Roku review the TV apps before listing them. Before changing `clients/tv-android` or
+`assets/amazon`, read and follow [the Amazon Appstore rules](.claude/rules/amazon-appstore.md). Before
+changing `clients/tv-roku`, read and follow [the Roku store rules](.claude/rules/roku-store.md). When you
+find another rule of either store, add it to that file in the same change.

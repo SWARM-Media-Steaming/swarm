@@ -1,3 +1,5 @@
+import "pkg:/source/Registry.bs"
+
 ' Minimal DNS-SD/mDNS client for `_swarm-peer._udp.local.` -- Roku has no
 ' built-in mDNS browsing API (unlike Android's NsdManager), so this parses
 ' raw DNS wire format over a UDP multicast socket. See
@@ -267,4 +269,92 @@ namespace Swarm.Mdns
             end for
         end for
     end sub
+
+    ' Listens for listenSeconds and returns the servers that announced
+    ' themselves: { name, host, httpMediaPort, httpMediaTlsPort, fingerprint },
+    ' each once. Only inside a Task: sockets do not work on the render thread.
+    ' roDatagramSocket has no SetPort, and Send/Receive take 3 arguments
+    ' (verified on an onn. Roku TV, OS 16.0.4).
+    function Discover(listenSeconds as integer) as object
+        serversByFingerprint = {}
+
+        socket = CreateObject("roDatagramSocket")
+        if socket = invalid
+            return []
+        end if
+
+        messagePort = CreateObject("roMessagePort")
+        socket.SetMessagePort(messagePort)
+
+        ' roDatagramSocket has no SetPort: bind via an roSocketAddress, join
+        ' the multicast group, and address sends with an roSocketAddress
+        ' (developer.roku.com roDataGramSocket / ifSocket / ifSocketCastOption).
+        socket.SetReuseAddr(true)
+        localAddr = CreateObject("roSocketAddress")
+        localAddr.SetPort(MulticastPort)
+        if not socket.SetAddress(localAddr)
+            print "Swarm.Mdns: bind to port "; MulticastPort; " failed, status="; socket.Status()
+        end if
+        groupAddr = CreateObject("roSocketAddress")
+        groupAddr.SetHostName(MulticastAddress)
+        if not socket.JoinGroup(groupAddr)
+            print "Swarm.Mdns: JoinGroup "; MulticastAddress; " failed, status="; socket.Status()
+        end if
+        socket.NotifyReadable(true)
+
+        query = BuildQuery()
+        servicePort = MulticastPort
+        sendAddr = CreateObject("roSocketAddress")
+        sendAddr.SetAddress(MulticastAddress + ":" + servicePort.ToStr())
+        socket.SetSendToAddress(sendAddr)
+        sentBytes = socket.Send(query, 0, query.Count())
+        print "Swarm.Mdns: sent "; sentBytes; " of "; query.Count(); " query bytes, status="; socket.Status()
+
+        ' Accumulate records across the whole window (responders split the
+        ' PTR/SRV/TXT/A set across packets) and re-send the query twice --
+        ' a single multicast query that gets missed means zero responses.
+        discoveryState = CreateDiscoveryState()
+        queriesLeft = 2
+        nextQueryAt = Swarm.Registry.NowSeconds() + 2
+        deadline = Swarm.Registry.NowSeconds() + listenSeconds
+        while Swarm.Registry.NowSeconds() < deadline
+            if queriesLeft > 0 and Swarm.Registry.NowSeconds() >= nextQueryAt
+                socket.Send(query, 0, query.Count())
+                queriesLeft = queriesLeft - 1
+                nextQueryAt = nextQueryAt + 2
+            end if
+            remainingMs = (deadline - Swarm.Registry.NowSeconds()) * 1000
+            if remainingMs <= 0
+                exit while
+            end if
+            if remainingMs > 500
+                remainingMs = 500
+            end if
+            event = wait(remainingMs, messagePort)
+            if type(event) = "roSocketEvent" and socket.IsReadable()
+                buffer = CreateObject("roByteArray")
+                buffer[4096] = 0
+                received = socket.Receive(buffer, 0, 4096)
+                if received > 0
+                    trimmed = CreateObject("roByteArray")
+                    for i = 0 to received - 1
+                        trimmed.Push(buffer[i])
+                    end for
+                    AccumulateMessage(discoveryState, trimmed)
+                    servers = ServersFromState(discoveryState)
+                    print "Swarm.Mdns: received "; received; " bytes, resolved "; servers.Count(); " server(s) so far"
+                    for each server in servers
+                        serversByFingerprint[server.fingerprint] = server
+                    end for
+                end if
+            end if
+        end while
+
+        socket.Close()
+        results = []
+        for each fingerprint in serversByFingerprint
+            results.Push(serversByFingerprint[fingerprint])
+        end for
+        return results
+    end function
 end namespace

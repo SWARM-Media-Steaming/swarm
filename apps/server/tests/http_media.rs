@@ -32,6 +32,7 @@ async fn pair_and_get_token(client: &reqwest::Client, base_url: &str, core: &Ser
         .unwrap();
     let code = begin["code"].as_str().unwrap();
     assert_eq!(code.len(), 8);
+    assert_eq!(begin["server_fingerprint"], core.identity.fingerprint.as_str());
 
     let (approved_name, _token_returned_to_owner) =
         core.approve_http_media_pairing(code).await.unwrap();

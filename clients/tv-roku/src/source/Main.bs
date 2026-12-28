@@ -1,3 +1,5 @@
+import "pkg:/source/DeepLinks.bs"
+
 ' Entry point. Creates the single roSGScreen, shows MainScene, and runs the
 ' event loop -- the standard Roku SceneGraph channel shape. All real state
 ' and navigation logic lives in MainScene/AppState; this file stays thin.
@@ -9,6 +11,10 @@ sub Main(args as Dynamic)
     scene = screen.CreateScene("MainScene")
     screen.Show()
     scene.observeField("exitRequested", port)
+    ' Links while SWARM is already open arrive here instead of in args.
+    links = CreateObject("roInput")
+    links.SetMessagePort(port)
+    openLink(scene, args)
 
     while true
         msg = wait(0, port)
@@ -19,6 +25,13 @@ sub Main(args as Dynamic)
             end if
         else if msgType = "roSGNodeEvent"
             if msg.GetField() = "exitRequested" then screen.Close()
+        else if msgType = "roInputEvent"
+            openLink(scene, msg.GetInfo())
         end if
     end while
+end sub
+
+sub openLink(scene as object, args as dynamic)
+    link = Swarm.DeepLinks.FromArguments(args)
+    if link <> invalid then scene.deepLink = link
 end sub

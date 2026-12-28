@@ -691,6 +691,55 @@ async fn removing_a_tv_stops_it_on_that_server_alone() {
     assert!(tv.can_use(&a).await);
 }
 
+/// A Roku has no certificate. It registers the SHA-256 of a random secret as
+/// its fingerprint and sends the secret, which works while a server approves it.
+/// The roster tells it where at home that server answers.
+#[tokio::test]
+async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
+    use sha2::{Digest, Sha256};
+    let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
+    let stun_base = spawn_stun_server().await;
+    let server = start_media_server("roku-code", Some(stun_base.clone())).await;
+    let secret = "5".repeat(64);
+    let mut roku = Tv::new("roku-code-tv");
+    roku.identity.fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
+
+    let http = reqwest::Client::new();
+    let thumbprint = format!("http://{}/catalog/thumbprint", server.http_media_addr);
+    let status = |token: String| {
+        let request = http.get(&thumbprint).bearer_auth(token);
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(status(secret.clone()).await, 401, "not approved yet");
+
+    roku.get_approved_by(&stun_base, &server).await;
+    assert_eq!(status(secret.clone()).await, 200);
+    for wrong in ["6".repeat(64), "5".repeat(63), roku.identity.fingerprint.clone()] {
+        assert_eq!(status(wrong).await, 401);
+    }
+
+    let stun = StunClient::new(stun_base.clone());
+    let link = server.stun_link().await.unwrap();
+    let roster = stun
+        .swarm_devices(roku.token.as_deref().unwrap(), &link.swarms[0].id)
+        .await
+        .unwrap();
+    let listed = roster
+        .devices
+        .iter()
+        .find(|device| device.cert_fingerprint == server.identity.fingerprint)
+        .unwrap();
+    assert_eq!(
+        listed.metadata.get("http_media_port"),
+        Some(&server.http_media_addr.port().to_string())
+    );
+
+    let approved = server.my_devices().await.unwrap();
+    assert_eq!(approved.devices[0].name, "roku-code-tv");
+    server.remove_my_device(&approved.devices[0].id).await.unwrap();
+    assert_eq!(status(secret).await, 401, "removed");
+}
+
 /// A server self-reports where it can be dialed (`peer_addr` metadata) —
 /// otherwise a client's swarm roster tells it *that* a server exists but
 /// never *where*, which is the whole point of the roster for a client

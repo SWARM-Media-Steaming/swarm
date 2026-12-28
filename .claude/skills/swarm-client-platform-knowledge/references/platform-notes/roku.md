@@ -10,14 +10,14 @@ whole client speaks plain HTTPS to `apps/server/src/http_media.rs` (see
 | Portable concept | Roku primitive |
 |---|---|
 | Observable app state | One SceneGraph node (`AppState.xml`/`.bs`) with fields per piece of state; screens `observeField`/`observeFieldScoped` |
-| Async I/O | Task nodes (`HttpTask`, `CatalogTask`, `PlaybackTask`, `PairingTask`, `MdnsDiscoveryTask`, `ArtworkTask`, `ChangeFeedTask`) — the render thread must never block |
+| Async I/O | Task nodes (`HttpTask`, `CatalogTask`, `PlaybackTask`, `ServerCodeTask`, `ServerCheckTask`, `StartupTask`) — the render thread must never block |
 | Screen focus/D-pad | `setFocus(true)`, `focusable` fields, `onKeyEvent()` handlers |
 | Durable relational storage | **None available** — `roRegistrySection`, ~32KB for the whole app, flat string KV only. See "Storage" below. |
 | Durable flat KV storage | `roRegistrySection`, JSON-encoded blobs per key, LRU-capped where unbounded on Fire TV |
 | Secrets | Same registry (Roku's registry is not readable off-device by another app or a file browser the way a rooted Android's filesystem is) |
 | Device identity | No persistent hardware cert equivalent — see "Identity & pairing" below |
-| Catalog/artwork cache | `cachefs:/` (OS-evictable, do not rely on it surviving) |
-| Image loading | `Poster` node from a **local file path**, never a remote URL directly (no HTTP header support — see "Artwork" below) |
+| Catalog cache | `cachefs:/` (OS-evictable, do not rely on it surviving) |
+| Image loading | `Poster` node straight from the server, with the bearer token in an `roHttpAgent` (see "Artwork" below) |
 | Video/audio playback | `Video` node + `ContentNode` |
 | Transport (remote) | Plain HTTPS to a TLS-passthrough relay (server-side work, see the server-side skill/plan for issue #54) |
 | Transport (LAN) | Plain HTTP/HTTPS, address from hand-rolled mDNS over `roDatagramSocket` |
@@ -52,7 +52,7 @@ no query language, no migrations framework. Consequences for the port:
 - Measure a value with `FormatJson` before limiting it, keys included: Roku writes each
   non-ASCII character as six (`\u00e9`). The test interpreter does not, so tests stand in for it.
 - Name `SortBy` fields in lowercase. The test interpreter did not sort by a mixed-case name.
-- Catalog manifest and artwork stay in `cachefs:/`, not the registry — they're
+- The catalog manifest stays in `cachefs:/`, not the registry — it is
   reconstructable from the server, so OS eviction under memory pressure is an acceptable
   (if annoying) failure mode; a lost auth token or watch-state row is not.
 
@@ -112,21 +112,21 @@ places is copied once per place. Object sharing only survives inside one compone
 - Not yet measured on a Roku: memory at 13,000 entries, the time of one suggestion slice
   and of the first search, grid or next-episode question.
 
-### Artwork: `Poster` can't send an `Authorization` header
+### Artwork: straight from the server, never through a file
 
-`/art/*` requires a bearer token, but SceneGraph's `Poster` node takes a bare `uri` with no
-header support. A client can't point `Poster` at the server directly the way it can for a
-public/unauthenticated image host. The fix (mirrors, doesn't reinvent, `ArtworkCache.kt`'s
-semantics): a bounded pool of `ArtworkTask`s fetches via `roUrlTransfer` (which *does*
-support `AddHeader`), writes the bytes to `cachefs:/artwork/<cache-key>`, and only then
-hands `Poster` the local file path. Reuse the exact same cache-key shape and TTL/refresh
-rules as `http-client-contract.md`'s artwork section — this is protocol-shaped state, not
-Roku-specific.
+`/art/*` requires a bearer token. A `Poster` sends it when it has an `roHttpAgent` with that
+header: always load pictures with `Swarm.Http.ShowPicture(poster, url, token)`.
 
-If real-hardware measurement later shows this pool can't keep a 5-wide grid populated fast
-enough while scrolling, the documented fallback is a server-side, artwork-scoped
-short-lived query-string token (so `Poster` could fetch directly) — but that's a real API
-addition and only gets proposed with on-device evidence behind it, not preemptively.
+Until December 2026 an `ArtworkTask` saved each picture in `cachefs:/artwork` first, because
+these notes claimed that a `Poster` cannot send headers. That lost pictures: on a TV with Roku
+OS 16.0.4 `AsyncGetToFile` answered 200, yet the file was not in `cachefs` afterwards, although
+1 MB could still be written there. The same titles stayed blank at every launch. Why Roku loses
+those files is not known, so do not bring the file step back.
+
+`ArtworkImage` (`components/widgets`) is Fire TV's `ArtworkImage`: placeholder at once,
+picture over it when loaded, a failed one asked for again after 0.7, 1.4 and 2.1 seconds. Use
+it, or a tile built on it, for every new picture card. A retry gets a new address (`&try=1`), so
+Roku cannot answer it from memory.
 
 ### Discovery: no mDNS API
 

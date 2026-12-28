@@ -8,6 +8,6 @@
         <field id="appState" type="node" />
     </interface>
     <children>
-        <Poster id="startupHero" uri="pkg:/images/splash_hd.png" width="1280" height="720" loadDisplayMode="scaleToFill" />
+        <Poster id="startupHero" uri="pkg:/images/splash_hd.jpg" width="1280" height="720" loadDisplayMode="scaleToFill" />
     </children>
 </component>

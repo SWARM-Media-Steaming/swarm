@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.ui.UatTestTags
 import app.swarm.tv.app.ui.screens.SwarmDashboardScreen
 import org.junit.Assert.assertEquals
@@ -49,7 +50,7 @@ class HiddenDemoButtonTest {
                 pairedLanServers = emptyList(), pairedLanFingerprints = emptySet(),
                 disconnectedServerFingerprints = emptySet(), unreachableServerFingerprints = emptySet(),
                 lanPairingBusy = false, lanPairingActivation = null, lanError = null, manualLanServer = null,
-                deviceName = "TV", joinServerError = null, onBrowseCatalog = {}, onOpenSettings = {}, onAddServer = {},
+                deviceName = "TV", serverCode = ServerCode("12345678"), onBrowseCatalog = {}, onOpenSettings = {}, onShowServerCode = {},
                 onConnectLan = { _, _ -> }, onStartLanPairing = { _, _ -> }, onCancelLanPairing = {},
                 onFetchManualServer = {}, onClearManualServer = {}, onDisconnectServer = {}, onReconnectServer = {},
                 onRemoveServer = {}, onBackToBrowse = {},
@@ -57,7 +58,7 @@ class HiddenDemoButtonTest {
             )
         }
         compose.waitForIdle()
-        compose.onNodeWithTag(UatTestTags.DASHBOARD_ADD_SERVER_BUTTON).assertIsFocused()
+        compose.onNodeWithTag(UatTestTags.DASHBOARD_SETTINGS_BUTTON).assertIsFocused()
 
         // As far down as the remote goes while there is no demo.
         repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }

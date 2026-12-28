@@ -100,7 +100,7 @@ private final class TestPeer: Native {
         guard operation == "pair" else {
             return super.request(operation: operation, argument: argument, json: json, reply: reply)
         }
-        reply.finish(json: #"{"result":{"ok":true,"code":"12345678","activationId":"test","pollToken":"test","status":"approved"}}"#, body: "")
+        reply.finish(json: #"{"result":{"ok":true,"code":"12345678","activation_id":"test","poll_token":"test","status":"approved"}}"#, body: "")
         return FakeOperation()
     }
 

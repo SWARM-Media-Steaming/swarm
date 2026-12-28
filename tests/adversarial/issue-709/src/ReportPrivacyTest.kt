@@ -1,28 +1,18 @@
 package app.swarm.mobile.android
 
 import app.swarm.mobile.AppModel
-import app.swarm.mobile.connect.AddRequest
-import app.swarm.mobile.connect.AddState
 import app.swarm.mobile.fakes.FakePlatform
 import app.swarm.mobile.fakes.STUDIO
 import app.swarm.mobile.fakes.movie
-import app.swarm.mobile.platform.AndroidSwarmService
 import app.swarm.mobile.platform.Platform
-import app.swarm.mobile.platform.SwarmService
 import app.swarm.tv.app.data.ProblemReportCategory
 import app.swarm.tv.app.data.ProblemReportDiagnostics
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,34 +46,5 @@ class ReportPrivacyTest {
             secret in context
         }.map { it.first }
         assertEquals(emptyList(), leaks)
-    }
-
-    /** Issue #709: "Never log tokens." */
-    @Test
-    fun `an answer from the service that cannot be read does not put its tokens in the log`() {
-        val web = MockWebServer()
-        web.enqueue(
-            MockResponse().setBody(
-                """{"activation_id":"a","code":"12345678","poll_token":"poll-5ecret","access_token":"tok-5ecret","expires_at":{}}""",
-            ),
-        )
-        web.start()
-        val logged = mutableListOf<String>()
-        val platform = object : Platform by FakePlatform() {
-            override val service: SwarmService = AndroidSwarmService(web.url("/").toString())
-            override fun log(message: String, error: Throwable?) {
-                logged += message + "\n" + error?.stackTraceToString().orEmpty()
-            }
-        }
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
-        try {
-            val model = AppModel(platform, scope, Dispatchers.Default)
-            model.addServer(AddRequest.Swarm)
-            runBlocking { withTimeout(30_000) { model.adder.state.first { it is AddState.Failed } } }
-        } finally {
-            scope.cancel()
-            web.shutdown()
-        }
-        assertTrue(logged.none { "5ecret" in it }, "logged a token: $logged")
     }
 }

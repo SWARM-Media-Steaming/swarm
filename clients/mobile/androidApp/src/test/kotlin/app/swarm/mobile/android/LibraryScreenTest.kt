@@ -2,7 +2,6 @@ package app.swarm.mobile.android
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import app.swarm.mobile.fakes.STUDIO
 import app.swarm.mobile.fakes.movie
 import app.swarm.tv.core.catalog.FIRST_LIBRARY_LOAD
@@ -26,7 +25,7 @@ class LibraryScreenTest : ScreenTest() {
             assertEquals(times, screen.onAllNodesWithText(FIRST_LIBRARY_LOAD).fetchSemanticsNodes().size, label)
             gate.complete(Unit)
             screen.waitForIdle()
-            screen.onAllNodesWithText("Bees").onFirst().assertIsDisplayed()
+            artwork("Bees").assertIsDisplayed()
         }
     }
 
@@ -40,6 +39,8 @@ class LibraryScreenTest : ScreenTest() {
         model.refresh()
         screen.waitForIdle()
 
-        screen.onAllNodesWithText("Bees").onFirst().assertIsDisplayed()
+        val poster = artwork("Bees").assertIsDisplayed()
+        val size = poster.fetchSemanticsNode().size
+        assertEquals(2f / 3f, size.width.toFloat() / size.height, absoluteTolerance = 0.01f)
     }
 }

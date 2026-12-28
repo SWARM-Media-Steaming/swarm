@@ -144,7 +144,7 @@ Continue Watching keeps its progress bar and viewing details below the artwork.
 | Keep-awake during active playback only | Complete | Not implemented | Complete (video only: music plays on with the screen off) | Complete (video only: music plays on with the screen off) | No explicit keep-awake call yet (worth checking whether the `Video` node's own playing state already covers this on Roku before adding one) |
 | Pause when HDMI is disconnected, TV switches input or turns off, and stay paused (#692) | Complete (`OnHdmiOutputRemoved`; no HDMI output, e.g. a TV with Fire TV built in, is never affected) | Not implemented | N/A. Video ends and keeps its place when the app leaves the screen | N/A. Video ends and keeps its place when the app leaves the screen | Roku has no HDMI handling. Not confirmed on hardware whether Roku OS already stops playback, so it was left unchanged; if it does not, `roHdmiStatus` is the likely hook |
 | Two-tier catalog Back (scroll to top bar, then exit) | Complete | N/A | N/A | N/A | No top bar/search yet in this pass |
-| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Complete | Deviation for video (one Back closes it). Music minimizes | Deviation for video (one Back closes it). Music minimizes | Video opens the pause overlay before exiting. Music Back minimizes, and Close stops playback. |
+| Two-tier player Back (video pause-then-exit; music minimize) | Complete | Deviation for video (one Back closes it, Roku certification 4.6). Music minimizes | Deviation for video (one Back closes it). Music minimizes | Deviation for video (one Back closes it). Music minimizes | On Fire TV, video opens the pause overlay before exiting. Music Back minimizes, and Close stops playback. |
 
 ## Server/protocol surface consumed by the client
 
@@ -192,7 +192,7 @@ A dash marks a row that compares only the iPhone and Android apps.
 | Search | On submit | On submit | While typing | While typing | Submit-only protects D-pad focus in the text field. Touch has no focus to lose. |
 | Top-level navigation | Top bar | Top bar | Bottom navigation, side rail from 600 dp wide | Bottom navigation, side rail from 600 dp wide | Within reach of a thumb, and what Android users expect. |
 | Pause screen | Overlay with cast and recommendations | As Fire TV | Touch controls that hide after 4 s | Touch controls that hide after 4 s | A phone is too small for both, and details are one Back away. |
-| Back from video | Pauses first, then exits | As Fire TV | Closes it and keeps the place | Closes it and keeps the place | Pause is one tap on the picture. |
+| Back from video | Pauses first, then exits | Closes it and keeps the place: its store wants one Back (4.6) | Closes it and keeps the place | Closes it and keeps the place | Pause is one tap on the picture. |
 | Back on the home screen | Asks before closing | Closes | Closes | iOS handles leaving the app | Android closes the activity. iOS uses its own Home gesture. |
 | Continue Watching | Opens paused at the saved place | As Fire TV | Plays from the saved place | Plays from the saved place | A tap on a card is a deliberate choice, unlike a click while moving focus. |
 | Kid Mode, allowing more | After the next full catalog load | At the next load | At once | At once | The unfiltered library is kept in one private place (`Library`), and screens only ever see the filtered one. |

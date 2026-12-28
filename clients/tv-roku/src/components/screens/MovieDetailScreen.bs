@@ -92,7 +92,12 @@ sub populate()
     m.buttonActions = []
     m.focusedIndex = 0
     x = 0
-    x = addButton("Play", "play", x, 89)
+    ' Roku certification 4.10 looks for the word after a film was left halfway.
+    if resumePositionSecs() > 0
+        x = addButton("Resume", "play", x, 122)
+    else
+        x = addButton("Play", "play", x, 89)
+    end if
     x = addButton(likeLabel(), "like", x, 109)
     x = addButton(watchlistLabel(), "watchlist", x, 165)
     addButton("Report a problem", "report", x, 185)

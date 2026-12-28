@@ -81,15 +81,15 @@ sub buildAlbumRows()
         rowGroup.appendChild(fill)
         titleLabel = CreateObject("roSGNode", "Label")
         titleLabel.translation = [20, 0]
-        titleLabel.width = 288
+        titleLabel.width = 262
         titleLabel.height = 59
         titleLabel.vertAlign = "center"
         titleLabel.color = "0xECF6FFFF"
         titleLabel.text = album.album
         rowGroup.appendChild(titleLabel)
         countLabel = CreateObject("roSGNode", "Label")
-        countLabel.translation = [310, 0]
-        countLabel.width = 70
+        countLabel.translation = [286, 0]
+        countLabel.width = 94
         countLabel.height = 59
         countLabel.horizAlign = "right"
         countLabel.vertAlign = "center"

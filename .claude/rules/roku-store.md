@@ -72,8 +72,10 @@ Roku runs two automatic tests. Failing either one blocks the submission.
   seconds, start playing within 8. Show a spinner for anything over 3 seconds.
   Roku measures this on a Streaming Stick+ (3810X) or Premiere+ (3921X), so a fast
   TV proves little.
-- **Back (4.6)** returns to the previous screen. On the first screen it leaves the
-  app, after one question at most.
+- **Back (4.6)** returns "directly" to the previous screen. On the first screen it
+  leaves the app, after one question at most. Out of a video that is one press, and
+  the test for 4.10 says so too ("Press Back to exit playback"). Up to 0.4.60 the
+  first Back only paused, as on Fire TV.
 - **The `*` button (4.4)** belongs to Roku while a video plays. Use it only while
   our own controls cover the video.
 - **Instant replay (4.9)** goes back 10 to 25 seconds.
@@ -82,6 +84,8 @@ Roku runs two automatic tests. Failing either one blocks the submission.
 - **Thumbnails while winding (4.7)** for anything over 15 minutes. They come from
   the server, as a BIF file or as HLS or DASH thumbnails.
 - **Saved positions (4.10)** for anything over 15 minutes, kept for 30 days or more.
+  The tester leaves a video with Back and looks for a "resume option", so the button
+  on a film's page says *Resume* then, not *Play*.
 - **Captions (4.8)** follow the Roku's own caption settings: on, off, on replay and
   on mute.
 - **Autoplay (4.8).** When `roDeviceInfo.IsAutoplayEnabled()` is false, no preview

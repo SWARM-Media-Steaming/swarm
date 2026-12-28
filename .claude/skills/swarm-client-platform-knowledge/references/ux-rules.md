@@ -115,7 +115,9 @@ Two navigation surfaces get **more than one Back tier**, and both must be reprod
   left the top bar reachable but impossible to leave downward.
 - The video/music player: on Fire TV, Back dismisses a visible scrub bar while playback
   continues. From the bare video surface Back pauses, and Back from the pause overlay
-  exits. Music's Back **minimizes** the player instead of stopping it —
+  exits. On Roku one Back leaves the video at once, keeping its place, because its store
+  requires that (certification 4.6); OK and Play open the pause screen there.
+  Music's Back **minimizes** the player instead of stopping it —
   the visible on-screen Close/Stop control is the only way to actually end music playback.
   These are two intentionally different semantics for two intentionally different media
   types, not an inconsistency to "fix."

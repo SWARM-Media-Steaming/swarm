@@ -520,7 +520,7 @@ sub addQuickShelf(shelfId as string, title as string, items as object, isContinu
         if isContinue and candidate.saved.durationSecs > 0
             fraction = candidate.saved.positionSecs / candidate.saved.durationSecs
             card.progress = fraction
-            detail = detail + "  •  " + Int(fraction * 100).ToStr() + "% watched"
+            detail = detail + "  •  " + Int(fraction * 100).ToStr() + "%"
         end if
         card.captionDetail = detail
         row.appendChild(card)

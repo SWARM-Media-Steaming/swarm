@@ -606,12 +606,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     if m.pauseOpen then return onPausedKey(key)
     if key = "back"
-        if m.video.state = "playing"
-            m.video.control = "pause"
-            showPauseOverlay()
-        else
-            teardown()
-        end if
+        ' Straight out, unlike Fire TV: Roku certification 4.6 wants one Back to
+        ' return to the previous screen. OK and Play open the pause screen.
+        teardown()
         return true
     else if key = "OK" or key = "play"
         togglePlayPause()

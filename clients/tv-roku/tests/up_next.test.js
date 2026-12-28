@@ -350,3 +350,20 @@ test('Roku works out pause suggestions once per title, and pausing asks the libr
   assert.equal(asked(), once);
   assertNoPlatformWarnings(h);
 });
+
+// Roku certification 4.6 and 4.10: one Back leaves playback.
+test('Roku: one Back leaves a video and keeps its place, playing or paused', () => {
+  const { e1, catalog } = lokiCatalog();
+  for (const [label, before] of [
+    ['playing', () => {}],
+    ['on the pause screen', (h) => h.key('OK')],
+  ]) {
+    const h = playing(new PlayerHarness({ entry: e1, catalog }));
+    h.position(300);
+    before(h);
+    h.key('back');
+    assert.equal(h.popScreenCalls(), 1, label);
+    assert.equal(h.savedPositions.at(-1).positionSecs, 300, label);
+    assertNoPlatformWarnings(h);
+  }
+});

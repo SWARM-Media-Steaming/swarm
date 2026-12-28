@@ -16,7 +16,7 @@ const rootDir = path.join(roku, "src");
 const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs",
     "source/Http.bs", "source/Demo.bs", "source/Artwork.bs", "source/CatalogCards.bs",
-    "source/QuickAccess.bs", "source/Theme.bs", "source/Connection.bs", "components/tasks/CatalogTask.bs", "components/tasks/StartupTask.bs",
+    "source/QuickAccess.bs", "components/tasks/CatalogTask.bs", "components/tasks/StartupTask.bs",
     "components/app/AppState.bs", "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 
@@ -129,9 +129,6 @@ function NodeFor(kind)
         setField: sub(name, value)
             m[name] = value
         end sub
-        hasField: function(name)
-            return false
-        end function
         setFocus: sub(value)
         end sub
         isInFocusChain: function()
@@ -240,7 +237,7 @@ test("forgetting a server or losing demo membership deletes the saved file", () 
     m.top = NodeFor("AppState")
     m.top.mediaLibrary = FakeLibrary()
     init_AppState()
-    forgetServer({ message: "Forgotten" })
+    forgetServer()
     result.forgotten = ReadIfPresent(file)
     m.connection = { baseUrl: "http://fixture", serverFingerprint: "home", demo: true, serviceUrl: "http://service", swarmId: "demo", accessToken: "fixture", deviceId: "device" }
     loadLibrary("")

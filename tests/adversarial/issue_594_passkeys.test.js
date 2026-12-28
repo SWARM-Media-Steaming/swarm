@@ -56,7 +56,18 @@ async function until(what, check, ms) {
   }
 }
 
+// Built before a port is chosen: a build can take minutes, and another process
+// can take the port meanwhile.
+function buildService() {
+  const built = execFileSync('cargo', ['build', '--quiet', '--locked', '-p', 'stun-server', '--bin', 'swarm-stun-server',
+    '--message-format=json-render-diagnostics'],
+  { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'inherit'] });
+  return built.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    .find((message) => message.executable && message.target.name === 'swarm-stun-server').executable;
+}
+
 async function startService(t, env = {}) {
+  const binary = buildService();
   const id = docker('run', '-d', '--rm', '-e', 'POSTGRES_PASSWORD=postgres',
     '-p', '127.0.0.1::5432', 'postgres:16-alpine');
   t.after(() => docker('rm', '-f', id));
@@ -70,7 +81,7 @@ async function startService(t, env = {}) {
     });
   });
   const base = `http://localhost:${port}`;
-  const service = spawn('cargo', ['run', '--quiet', '--locked', '-p', 'stun-server', '--bin', 'swarm-stun-server'], {
+  const service = spawn(binary, [], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'inherit'],
     env: {
@@ -88,7 +99,8 @@ async function startService(t, env = {}) {
   let log = '';
   service.stdout.on('data', (chunk) => { log += chunk; });
   t.after(() => service.kill('SIGKILL'));
-  await until('the service', async () => (await fetch(`${base}/health`)).ok, 900000);
+  await until('the service', async () => service.exitCode !== null || (await fetch(`${base}/health`)).ok, 60000);
+  assert.equal(service.exitCode, null, `the service stopped while starting:\n${log}`);
   return {
     base,
     log: () => log,

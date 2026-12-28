@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -247,7 +248,8 @@ fun MediaCard(
     Column(
         modifier
             .clickable(touches, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = title },
+            // iPhone reads this in place of the card's text, so it holds the details line too.
+            .semantics { this[SemanticsProperties.ContentDescription] = listOfNotNull(title, subtitle) },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box {

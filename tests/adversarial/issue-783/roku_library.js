@@ -24,7 +24,7 @@ const brs = path.join(path.dirname(local.resolve("@rokucommunity/brs/package.jso
 const rootDir = path.join(roku, "src");
 const files = [
     "source/CatalogGrouping.bs", "source/FamilyMode.bs", "source/CatalogStore.bs", "source/Artwork.bs",
-    "source/CatalogCards.bs", "source/QuickAccess.bs", "components/tasks/SearchTask.bs",
+    "source/CatalogCards.bs", "source/QuickAccess.bs", "source/Theme.bs", "components/tasks/SearchTask.bs",
     "components/app/MediaLibrary.bs", "components/screens/BrowseScreen.bs",
 ];
 
@@ -69,6 +69,9 @@ function NodeFor(kind)
         unobserveField: sub(name)
             m.observers.Delete(name)
         end sub
+        hasField: function(name)
+            return false
+        end function
         setFocus: sub(on)
         end sub
         isInFocusChain: function()

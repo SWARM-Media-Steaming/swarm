@@ -98,7 +98,6 @@ namespace Swarm.Http
         ' The demo server and the SWARM service use publicly trusted HTTPS.
         if isHttps(url)
             xfer.SetCertificatesFile(PublicCertificates)
-            xfer.InitClientCertificates()
         end if
         if authToken <> invalid and authToken <> ""
             xfer.AddHeader("Authorization", "Bearer " + authToken)
@@ -131,7 +130,6 @@ namespace Swarm.Http
         if not isHttps(content.url) then return
         content.HttpCertificatesFile = PublicCertificates
         player.SetCertificatesFile(PublicCertificates)
-        player.InitClientCertificates()
     end sub
 
     ' Shows a picture from a media server in a Poster. The server wants the
@@ -143,7 +141,6 @@ namespace Swarm.Http
         agent.AddHeader("Authorization", "Bearer " + authToken)
         if isHttps(url)
             agent.SetCertificatesFile(PublicCertificates)
-            agent.InitClientCertificates()
         end if
         poster.setHttpAgent(agent)
         poster.uri = url
@@ -157,7 +154,6 @@ namespace Swarm.Http
         xfer.SetCertificatesFile(caFilePath)
         xfer.EnableHostVerification(true)
         xfer.EnablePeerVerification(true)
-        xfer.InitClientCertificates()
     end sub
 
     function responseFrom(result as object) as object

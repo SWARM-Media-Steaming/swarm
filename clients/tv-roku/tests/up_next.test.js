@@ -367,3 +367,72 @@ test('Roku: one Back leaves a video and keeps its place, playing or paused', () 
     assertNoPlatformWarnings(h);
   }
 });
+
+// Roku certification 4.9: instant replay goes back 10 to 25 seconds. The same
+// presses work while the video plays and on the pause screen.
+test('Roku: rewind, fast forward and instant replay move the video without pausing it', () => {
+  const { e1, catalog } = lokiCatalog();
+  const tap = (h, key) => {
+    h.key(key);
+    h.release(key);
+  };
+  for (const paused of [false, true]) {
+    for (const [keys, target] of [
+      [['replay'], 288],
+      [['rewind'], 285],
+      [['fastforward'], 315],
+      [['fastforward', 'fastforward', 'rewind', 'fastforward'], 330],
+      ...(paused ? [] : [[['left'], 285], [['right', 'right'], 330]]),
+    ]) {
+      const label = `${keys} ${paused ? 'paused' : 'playing'}`;
+      const h = playing(new PlayerHarness({ entry: e1, catalog }));
+      h.position(300);
+      if (paused) {
+        h.key('OK');
+        h.state('paused');
+      }
+      const controls = h.video.written('control').length;
+      keys.forEach((key) => tap(h, key));
+      assert.deepEqual(h.video.written('seek'), [], `${label}: one seek for the burst`);
+      assert.equal(h.field('windBar', 'visible'), !paused, label);
+      h.fireTimer('pauseSeekTimer');
+      assert.deepEqual(h.video.written('seek'), [target], label);
+      assert.equal(h.field('pauseOverlay', 'visible'), paused, label);
+      assert.ok(!h.video.written('control').slice(controls).includes('pause'), label);
+      h.fireTimer('windBarTimer');
+      assert.equal(h.field('windBar', 'visible'), false, label);
+      assertNoPlatformWarnings(h);
+    }
+  }
+});
+
+test('Roku: a held button keeps winding until it is let go, and stops at the ends', () => {
+  const { e1, catalog } = lokiCatalog();
+  for (const [key, ticks, expected] of [
+    ['fastforward', 2, 315],
+    ['fastforward', 8, 390],
+    ['rewind', 200, 0],
+    ['fastforward', 2000, e1.duration_secs - 1],
+  ]) {
+    const h = playing(new PlayerHarness({ entry: e1, catalog }));
+    h.position(300);
+    h.key(key);
+    for (let i = 0; i < ticks; i += 1) h.fireTimer('windTimer');
+    h.release(key);
+    assert.equal(h.fireTimer('windTimer'), false, 'letting go stops it');
+    h.fireTimer('pauseSeekTimer');
+    assert.deepEqual(h.video.written('seek'), [expected], `${key} for ${ticks} ticks`);
+  }
+});
+
+test('Roku: a press while the last seek still loads counts from where that seek went', () => {
+  const { e1, catalog } = lokiCatalog();
+  const h = playing(new PlayerHarness({ entry: e1, catalog }));
+  h.position(300);
+  h.key('fastforward');
+  h.fireTimer('pauseSeekTimer');
+  h.state('buffering');
+  h.key('fastforward');
+  h.fireTimer('pauseSeekTimer');
+  assert.deepEqual(h.video.written('seek'), [315, 330]);
+});

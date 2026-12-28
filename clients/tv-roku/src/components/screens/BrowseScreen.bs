@@ -469,7 +469,7 @@ sub buildPortraitShelf(shelfId as string, title as string, content as object, ki
         if shelfId <> "recent" and shelfId <> "top" then gridTitle = "Top Rated"
         actions.Push({ grid: { kind: kind, recent: shelfId = "recent", title: gridTitle } })
     end if
-    m.shelves[shelfId].Append({ tiles: tiles, actions: actions, first: 0, placed: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride, rowHeight: shelfRowHeight(kind) })
+    m.shelves[shelfId].Append({ tiles: tiles, actions: actions, first: 0, placed: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride })
 end sub
 
 function makeShelfNodes(shelfId as string, title as string) as object
@@ -496,38 +496,20 @@ sub addQuickShelf(shelfId as string, title as string, items as object, isContinu
         card = CreateObject("roSGNode", "PosterTile")
         card.tileWidth = PortraitWidth
         card.tileHeight = PortraitHeight
-        card.caption = candidate.title
         card.translation = [tiles.Count() * PortraitStride, 0]
         card.authToken = m.appState.authToken
         artUrl = Swarm.Artwork.Poster(m.appState.serverBaseUrl, candidate.representative, 320)
         card.placeholderTitle = candidate.title
-        detail = "Movie"
         card.placeholderType = "Movie"
-        if m.topKind = "show"
-            card.placeholderType = "Show"
-            detail = "Show"
-            if isContinue
-                representative = candidate.representative
-                if representative.season <> invalid and representative.episode <> invalid
-                    detail = "S" + representative.season.ToStr() + " E" + representative.episode.ToStr()
-                end if
-            else
-                count = candidate.item.seasons
-                detail = count.ToStr() + " seasons"
-                if count = 1 then detail = "1 season"
-            end if
-        end if
+        if m.topKind = "show" then card.placeholderType = "Show"
         if isContinue and candidate.saved.durationSecs > 0
-            fraction = candidate.saved.positionSecs / candidate.saved.durationSecs
-            card.progress = fraction
-            detail = detail + "  •  " + Int(fraction * 100).ToStr() + "%"
+            card.progress = candidate.saved.positionSecs / candidate.saved.durationSecs
         end if
-        card.captionDetail = detail
         row.appendChild(card)
         tiles.Push(card)
         actions.Push({ kind: m.topKind, item: candidate.item, artUrl: artUrl, resume: candidate.saved })
     end for
-    m.shelves[shelfId].Append({ tiles: tiles, actions: actions, first: 0, placed: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride, rowHeight: PortraitHeight + 88 })
+    m.shelves[shelfId].Append({ tiles: tiles, actions: actions, first: 0, placed: 0, width: PortraitWidth, height: PortraitHeight, stride: PortraitStride })
 end sub
 
 ' CatalogTask already worked these out (bundle.*GenreShelves).
@@ -670,11 +652,6 @@ end function
 
 ' ---- layout + focus ----
 
-function shelfRowHeight(kind as string) as integer
-    if kind = "artist" then return PortraitHeight + 88
-    return PortraitHeight
-end function
-
 sub layoutContent()
     hasGenres = m.searchQuery = "" and m.genreChips.Count() > 0
     if m.genreRow <> invalid then m.genreRow.visible = hasGenres
@@ -684,7 +661,7 @@ sub layoutContent()
         shelf = m.shelves[id]
         shelf.header.translation = [ShelfLabelX, y]
         shelf.row.translation = [ShelfContentX, y + 49]
-        y = y + 49 + shelf.rowHeight + 39
+        y = y + 49 + shelf.height + 39
     end for
     applyScroll()
 end sub
@@ -705,7 +682,7 @@ sub applyScroll()
     offset = 0
     shelf = m.shelves[m.focusZone]
     if shelf <> invalid
-        bottom = shelf.row.translation[1] + shelf.rowHeight
+        bottom = shelf.row.translation[1] + shelf.height
         if bottom > 677 then offset = 677 - bottom
     end if
     m.content.translation = [0, offset]
@@ -984,6 +961,12 @@ function onKeyEvent(key as string, press as boolean) as boolean
             m.topIndex = catalogTabIndex()
             if m.searchQuery <> "" then m.topIndex = 0
             applyFocus()
+            return true
+        end if
+        ' Results are not the first page, so Back must not leave SWARM from
+        ' them (Roku certification 4.6).
+        if m.searchQuery <> ""
+            clearSearch()
             return true
         end if
         m.appState.callFunc("popScreen", invalid)

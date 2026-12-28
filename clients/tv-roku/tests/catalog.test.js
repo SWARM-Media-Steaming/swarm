@@ -639,7 +639,7 @@ test("the focused genre button is on screen along the row and after coming back 
     changes.forEach(({ label, genre = "Genre 08" }, i) => assert.deepStrictEqual(seen[i], [[genre, true]], label));
 });
 
-test("Back from a search result goes up to Search, also before the results are redrawn", () => {
+test("Back from a search result goes up to Search, then to the library, and only then out", () => {
     const result = run(SCREEN, `
     ${prepared}
     mount(bundle, {})
@@ -663,8 +663,77 @@ test("Back from a search result goes up to Search, also before the results are r
         press(["back"])
         if m.searchTask <> invalid then answerSearch(m.searchTask)
         result.seen.Push([change, m.top.appState.left, m.focusZone, m.topIndex])
+        press(["back"])
+        result.seen.Push([m.top.appState.left, m.searchQuery, m.topIndex])
+        press(["back"])
+        result.seen.Push(m.top.appState.left)
     end for`, MOUNT);
-    assert.deepStrictEqual(result.seen, ["shown", "returned", "updated"].map((change) => [change, false, "topbar", 0]));
+    assert.deepStrictEqual(result.seen, ["shown", "returned", "updated"].flatMap((change) => [
+        [change, false, "topbar", 0],
+        [false, "", 1],
+        true,
+    ]));
+});
+
+test("Ask Buzz: every answer can be reached, and the pick can be played", () => {
+    const interp = new Interpreter();
+    const tasks = [];
+    const calls = [];
+    interp.nodeFactory = (type) => {
+        const node = new Node(interp, type);
+        if (type === "BuzzTask") tasks.push(node);
+        return node;
+    };
+    interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
+    interp.onCallFunc = (node, name, args) => {
+        if (name === "libraryEntry") return fromJson({ entry_key: args[0].get("key") });
+        calls.push([name, args[0] && args[0].get("screen")]);
+        return null;
+    };
+    interp.loadFile("components/screens/BuzzScreen.bs");
+    const top = new Node(interp, "BuzzScreen");
+    buildChildren(interp, top, "BuzzScreen");
+    const m = new AA();
+    m.set("top", top);
+    interp.callByName("init", [], m);
+    const appState = new Node(interp, "AppState");
+    appState.fields.set("serverBaseUrl", "http://den");
+    appState.fields.set("authToken", "token");
+    appState.fields.set("mediaLibrary", new Node(interp, "MediaLibrary"));
+    top.fields.set("appState", appState);
+    interp.callByName("onAppStateSet", [], m);
+
+    const press = (...keys) => keys.forEach((key) => interp.callByName("onKeyEvent", [key, true], m));
+    const lit = () => m.get("buttons").filter((button) => button.getField("isFocused")).map((button) => button.getField("text"));
+    const answer = (response) => {
+        m.set("buzzTask", tasks.at(-1));
+        tasks.at(-1).fields.set("buzzResult", fromJson({ ok: true, response: { sessionId: "s", choices: [], actions: [], reasons: [], ...response } }));
+        interp.callByName("onBuzzResult", [], m);
+    };
+    const asked = () => ["action", "value", "mediaId"].map((name) => tasks.at(-1).getField(name) || "");
+
+    assert.deepEqual(lit(), ["Find Me Something"]);
+    press("OK");
+    assert.deepEqual(asked(), ["start", "find_me_something", ""]);
+    answer({ buzzText: "What kind of night is this?", choices: ["Funny", "Weird", "Action", "Scary", "You decide"].map((label) => ({ id: label.toLowerCase(), label })) });
+    // Three on the first line and two on the second.
+    for (const [keys, label] of [
+        [["right", "right", "right"], "Action"], [["down"], "You decide"], [["right"], "You decide"], [["down"], "You decide"],
+        [["left"], "Scary"], [["left"], "Scary"], [["up"], "Funny"], [["up"], "Funny"], [["right", "down"], "You decide"],
+    ]) {
+        press(...keys);
+        assert.deepEqual(lit(), [label], keys.join(" "));
+    }
+    press("OK");
+    assert.deepEqual(asked(), ["answer", "you decide", ""]);
+    answer({ buzzText: "I think I've got one.", title: "Spring", mediaId: "spring", reasons: ["Short"], actions: ["play", "try_again", "not_interested"] });
+    press("right", "right");
+    assert.deepEqual(lit(), ["NOT INTERESTED"]);
+    press("left", "OK");
+    assert.deepEqual(asked(), ["try_again", "", "spring"]);
+    press("left", "OK");
+    assert.deepEqual(asked(), ["play", "", "spring"]);
+    assert.deepEqual(calls, [["pushScreen", "player"]]);
 });
 
 test("watching something updates Continue Watching on the way back", () => {
@@ -913,31 +982,33 @@ test("no preview starts while autoplay is off on the Roku", () => {
     assert.strictEqual(preview.running("previewWarmup"), false);
 });
 
-test("a picture that fails is asked for again, three times, and then given up", () => {
+test("a picture that fails is asked for again, three times, and one of another shape is cropped", () => {
     const cases = [
-        { label: "there at once", answers: ["ready"], shown: true, delays: [] },
-        { label: "server busy, then there", answers: ["failed", "failed", "ready"], shown: true, delays: [0.7, 1.4] },
-        { label: "never there", answers: ["failed", "failed", "failed", "failed"], shown: false, delays: [0.7, 1.4, 2.1] },
+        { label: "there at once", answers: ["ready"], shown: true, delays: [], size: [320, 480] },
+        { label: "server busy, then there", answers: ["failed", "failed", "ready"], shown: true, delays: [0.7, 1.4], size: [320, 320], cropped: true },
+        { label: "never there", answers: ["failed", "failed", "failed", "failed"], shown: false, delays: [0.7, 1.4, 2.1], size: [0, 0] },
     ];
-    for (const { label, answers, shown, delays } of cases) {
+    for (const { label, answers, shown, delays, size, cropped = false } of cases) {
         const interp = new Interpreter();
         const m = new AA();
         const asked = [];
         interp.invokeHandler = (handler) => interp.callByName(handler, [], m);
         interp.nodeFactory = (type) => new Node(interp, type);
-        interp.defineNative("Swarm.Theme.ShapeEffect", () => null);
+        interp.defineNative("Swarm.Theme.ShapeEffect", () => new AA());
         interp.defineNative("Swarm.Http.ShowPicture", (poster, address, token) => {
             asked.push([address, token]);
             poster.setField("uri", address);
         });
         interp.loadFile("components/widgets/ArtworkImage.bs");
         const top = new Node(interp, "ArtworkImage");
-        for (const [name, value] of Object.entries({ imageWidth: 173, imageHeight: 260, cornerRadius: 8, placeholderType: "Movie", placeholderTitle: "Spring", authToken: "t", url: "http://tv/art?v=1" })) top.fields.set(name, value);
+        for (const [name, value] of Object.entries({ imageWidth: 173, imageHeight: 260, cornerRadius: 8, cornerColor: "0x101828FF", placeholderType: "Movie", placeholderTitle: "Spring", authToken: "t", url: "http://tv/art?v=1" })) top.fields.set(name, value);
         buildChildren(interp, top, "ArtworkImage", "widgets");
         m.set("top", top);
         interp.callByName("init", [], m);
         interp.callByName("onUrlChanged", [], m);
         const picture = top.findNode("picture");
+        picture.fields.set("bitmapWidth", size[0]);
+        picture.fields.set("bitmapHeight", size[1]);
         const timer = top.findNode("retryTimer");
         const waited = [];
         answers.forEach((status, attempt) => {
@@ -950,6 +1021,8 @@ test("a picture that fails is asked for again, three times, and then given up", 
         });
         assert.deepStrictEqual(waited, delays, label);
         assert.deepStrictEqual([top.getField("ready"), top.getField("failed"), picture.getField("visible")], [shown, !shown, shown], label);
+        // With an Effect, Roku squeezes a picture into its box instead of cropping it.
+        if (shown) assert.deepStrictEqual([picture.getField("effect") === null, top.findNode("cutCorners").getField("visible")], [cropped, cropped], label);
         assert.strictEqual(new Set(asked.map(([address]) => address)).size, answers.length, `${label}: Roku never answers a retry from memory`);
         assert.ok(asked.every(([address, token]) => address.startsWith("http://tv/art?v=1") && token === "t"), label);
         assert.deepStrictEqual(interp.warnings, [], label);

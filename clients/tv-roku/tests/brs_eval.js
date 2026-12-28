@@ -106,6 +106,8 @@ const NODE_FIELDS = {
   Group: { ...GROUP_FIELDS, clippingRect: 'array' },
   SeasonsScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
   DashboardScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  BuzzScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
+  BuzzTask: { control: 'string', baseUrl: 'string', authToken: 'string', action: 'string', sessionId: 'string', value: 'string', mediaId: 'string', buzzResult: 'assocarray' },
   BusySpinner: { ...GROUP_FIELDS, poster: 'node', control: 'string' },
   ServerCodeText: { ...GROUP_FIELDS, shown: 'assocarray', textWidth: 'float' },
   ServerCodeTask: { control: 'string', deviceName: 'string', deviceId: 'string', knownFingerprint: 'string', issued: 'assocarray', shown: 'assocarray', approval: 'assocarray', notice: 'string', enteredAddress: 'string', addressResult: 'assocarray' },
@@ -160,7 +162,7 @@ const NODE_FIELDS = {
     iconUri: 'string',
     quiet: 'boolean',
   },
-  Poster: { loadStatus: 'string', loadWidth: 'float', loadHeight: 'float', ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
+  Poster: { blendColor: 'string', bitmapWidth: 'float', bitmapHeight: 'float', effect: 'any', loadStatus: 'string', loadWidth: 'float', loadHeight: 'float', ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
   ContentNode: null, // ContentNode accepts arbitrary content meta-data.
   PlaybackTask: {
     id: 'string',
@@ -212,7 +214,7 @@ const NODE_FIELDS = {
   MediaLibrary: {},
   PlayerScreen: { ...GROUP_FIELDS, appState: 'node', screenData: 'assocarray' },
   ToastHost: { ...GROUP_FIELDS, appState: 'node' },
-  ArtworkImage: { ...GROUP_FIELDS, url: 'string', authToken: 'string', imageWidth: 'float', imageHeight: 'float', cornerRadius: 'float', placeholderType: 'string', placeholderTitle: 'string', fetched: 'boolean', ready: 'boolean', failed: 'boolean', pictureUri: 'string' },
+  ArtworkImage: { ...GROUP_FIELDS, url: 'string', authToken: 'string', imageWidth: 'float', imageHeight: 'float', cornerRadius: 'float', cornerColor: 'string', placeholderType: 'string', placeholderTitle: 'string', fetched: 'boolean', ready: 'boolean', failed: 'boolean', pictureUri: 'string' },
   MusicPlayerScreen: { ...GROUP_FIELDS, appState: 'node' },
   MainScene: { deepLink: 'assocarray', exitRequested: 'boolean' },
   BrowsePreview: { ...GROUP_FIELDS, appState: 'node', presentation: 'assocarray' },
@@ -854,6 +856,7 @@ class Interpreter {
       if (lower === 'len') return target.length;
       if (lower === 'trim') return target.trim();
       if (lower === 'split') return target.split(args[0]);
+      if (lower === 'replace') return target.split(args[0]).join(args[1]);
     } else if (Array.isArray(target)) {
       switch (lower) {
         case 'push':
@@ -941,6 +944,8 @@ class Interpreter {
           return null;
         case 'hasfield':
           return target.fieldType(args[0]) !== undefined;
+        case 'boundingrect': // Nothing is drawn here, so every node measures the same.
+          return new AA({ x: 0, y: 0, width: 100, height: 30 });
         case 'callfunc':
           if (!this.onCallFunc) throw new BrsRuntimeError('callFunc not stubbed');
           return this.onCallFunc(target, args[0], args.slice(1));

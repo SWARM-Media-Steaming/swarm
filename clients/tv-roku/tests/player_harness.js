@@ -119,6 +119,7 @@ class PlayerHarness {
     });
     // Rounded corners are a cosmetic platform effect.
     interp.defineNative('Swarm.Theme.ShapeEffect', () => null);
+    interp.defineNative('Swarm.Theme.RoundCorners', () => null);
     for (const file of PLAYER_FILES) interp.loadFile(file);
 
     this.appState = interp.nodeFactory('AppState');
@@ -197,6 +198,10 @@ class PlayerHarness {
 
   key(name) {
     return this.interp.callByName('onKeyEvent', [name, true], this.m);
+  }
+
+  release(name) {
+    return this.interp.callByName('onKeyEvent', [name, false], this.m);
   }
 
   timerRunning(id) {

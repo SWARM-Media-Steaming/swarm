@@ -10,6 +10,8 @@
         <field id="imageWidth" type="float" onChange="render" />
         <field id="imageHeight" type="float" onChange="render" />
         <field id="cornerRadius" type="float" value="8" onChange="render" />
+        <!-- What is behind the corners, for a picture that is cropped to its box. -->
+        <field id="cornerColor" type="string" value="0x101828FF" onChange="render" />
         <!-- "Movie", "Show", "Artist", "Album" or "Browse All". -->
         <field id="placeholderType" type="string" value="" onChange="render" />
         <field id="placeholderTitle" type="string" value="" onChange="render" />
@@ -26,6 +28,7 @@
         <Poster id="symbol" loadDisplayMode="scaleToFit" />
         <Label id="placeholderLabel" horizAlign="center" wrap="true" maxLines="2" font="font:SmallBoldSystemFont" color="0x00C2FFFF" />
         <Poster id="picture" visible="false" loadDisplayMode="scaleToZoom" />
+        <Poster id="cutCorners" visible="false" />
         <Timer id="retryTimer" />
     </children>
 </component>

@@ -1,3 +1,6 @@
+' Answers wrap onto a second line, as on Fire TV, so that all of them are visible.
+const ButtonsPerRow = 3
+
 sub init()
     m.mascot = m.top.findNode("mascot")
     m.buzzLabel = m.top.findNode("buzzLabel")
@@ -94,32 +97,31 @@ sub renderResponse(response as object)
     m.buttons = []
     m.buttonKinds = []
     m.focusedIndex = 0
-    x = 0
     for each choice in m.choices
-        x = addButton(choice.label, { kind: "choice", id: choice.id }, x)
+        addButton(choice.label, { kind: "choice", id: choice.id })
     end for
     for each action in m.actionsList
-        x = addButton(actionLabel(action), { kind: "action", id: action }, x)
+        addButton(actionLabel(action), { kind: "action", id: action })
     end for
     layout()
     applyFocus()
 end sub
 
 function actionLabel(action as string) as string
-    return action.Replace("_", " ").ToUpper()
+    return UCase(action.Replace("_", " "))
 end function
 
-function addButton(text as string, action as object, x as integer) as integer
+sub addButton(text as string, action as object)
+    i = m.buttons.Count()
     btn = CreateObject("roSGNode", "SwarmButton")
     btn.text = text
     btn.buttonWidth = 218
     btn.rounded = true
-    btn.translation = [x, 0]
+    btn.translation = [(i mod ButtonsPerRow) * 232, (i \ ButtonsPerRow) * 64]
     m.buttonsGroup.appendChild(btn)
     m.buttons.Push(btn)
     m.buttonKinds.Push(action)
-    return x + 232
-end function
+end sub
 
 sub layout()
     textBounds = m.buzzText.boundingRect()
@@ -147,26 +149,28 @@ sub applyFocus()
     for i = 0 to m.buttons.Count() - 1
         m.buttons[i].isFocused = (i = m.focusedIndex)
     end for
-    firstVisibleButton = m.focusedIndex - 2
-    if firstVisibleButton < 0 then firstVisibleButton = 0
-    m.buttonsGroup.translation = [464 - firstVisibleButton * 232, m.buttonsGroup.translation[1]]
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
     if not press
         return false
     end if
+    column = m.focusedIndex mod ButtonsPerRow
     if key = "left"
-        if m.focusedIndex > 0
-            m.focusedIndex = m.focusedIndex - 1
-            applyFocus()
-        end if
+        if column > 0 then moveFocus(m.focusedIndex - 1)
         return true
     else if key = "right"
-        if m.focusedIndex < m.buttons.Count() - 1
-            m.focusedIndex = m.focusedIndex + 1
-            applyFocus()
-        end if
+        if column < ButtonsPerRow - 1 then moveFocus(m.focusedIndex + 1)
+        return true
+    else if key = "up"
+        moveFocus(m.focusedIndex - ButtonsPerRow)
+        return true
+    else if key = "down"
+        ' A shorter last line is reached from any column.
+        last = m.buttons.Count() - 1
+        target = m.focusedIndex + ButtonsPerRow
+        if target > last and m.focusedIndex - column + ButtonsPerRow <= last then target = last
+        moveFocus(target)
         return true
     else if key = "OK"
         activateFocused()
@@ -177,6 +181,12 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     return false
 end function
+
+sub moveFocus(index as integer)
+    if index < 0 or index >= m.buttons.Count() then return
+    m.focusedIndex = index
+    applyFocus()
+end sub
 
 sub activateFocused()
     if m.focusedIndex >= m.buttonKinds.Count()

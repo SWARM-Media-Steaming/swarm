@@ -93,6 +93,12 @@ sub requestSettingsNotifications(notificationId = "" as string)
         m.notificationSummary.text = "Connect a media server to see notifications."
         return
     end if
+    saved = Swarm.Registry.LoadConnection()
+    if saved <> invalid and saved.demo = true
+        ' It takes no problem reports, so it has no answers to them either.
+        m.notificationSummary.text = "No notifications."
+        return
+    end if
     m.notificationSummary.text = "Checking for notifications..."
     m.notificationTask = CreateObject("roSGNode", "SettingsRequestTask")
     m.notificationTask.requestKind = "inbox"

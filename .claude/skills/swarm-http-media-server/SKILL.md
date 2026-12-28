@@ -233,7 +233,8 @@ Every path `resolve_for_network`'s QUIC-side dispatch recognizes
 `/play`, `/stream/{id}/media`, `/media/{entry_key}`, `/hls/{id}/{*rest}`,
 `/catalog/thumbprint`, `/catalog/manifest[.gz]`, `/art/{entry_key}/{kind}`,
 `/stop/{id}`, `/subtitles/{entry_key}/{filename}`, `/errors/report`,
-`/likes/toggle`. A paired HTTP-only client can pair, browse, play,
+`/likes/toggle`, `/buzz` (missing until 0.4.60, so Ask Buzz failed on every
+Roku). A paired HTTP-only client can pair, browse, play,
 caption, release a session early, report an error, and like/unlike —
 the same feature set a QUIC peer has, not a subset. `/pair/*` itself has
 no QUIC equivalent at all (a QUIC-capable peer authenticates by

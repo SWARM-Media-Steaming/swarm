@@ -33,6 +33,17 @@
         <Timer id="upNextTimer" repeat="true" duration="1" />
         <Timer id="skipTimer" repeat="false" duration="10" />
         <Timer id="suggestTimer" duration="0.02" repeat="true" />
+        <Timer id="pauseSeekTimer" duration="0.35" />
+        <Timer id="windTimer" repeat="true" duration="0.15" />
+        <Timer id="windBarTimer" duration="1.5" />
+        <!-- Where a rewind or fast forward goes, above the captions. -->
+        <Group id="windBar" translation="[59,536]" visible="false">
+            <Rectangle id="windCard" width="1162" height="64" color="0x101828E0" />
+            <Label id="windElapsed" translation="[24,20]" width="100" color="0xECF6FFFF" font="font:SmallBoldSystemFont" />
+            <Rectangle id="windTrack" translation="[136,30]" width="890" height="5" color="0x3A4A6BFF" />
+            <Rectangle id="windFill" translation="[136,30]" height="5" color="0x00C2FFFF" />
+            <Label id="windRemaining" translation="[1038,20]" width="100" horizAlign="right" color="0x9FB0C9FF" font="font:SmallSystemFont" />
+        </Group>
         <Group id="pauseOverlay" visible="false">
             <Rectangle width="1280" height="720" color="0x0000007A" />
             <Rectangle id="pauseLeftScrim" width="1280" height="720" color="0x00000046" />
@@ -58,7 +69,6 @@
             <Group id="pauseRecommendationViewport" clippingRect="[59,455,1163,232]">
                 <Group id="pauseRecommendations" translation="[72,467]" />
             </Group>
-            <Timer id="pauseSeekTimer" duration="0.35" />
             <Group id="pausePicker" visible="false">
                 <Rectangle translation="[0,0]" width="1280" height="720" color="0x000000D8" />
                 <Rectangle translation="[440,130]" width="400" height="460" color="0x151F32FF" />

@@ -105,6 +105,7 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 | POST | `/errors/report` | Body = `ClientErrorReport` → 204. Queue locally on failure, cap the queue, flush on next successful catalog connect. |
 | GET | `/notifications/{device_id}` | Resolved problem-report notifications for this device |
 | POST | `/notifications/{device_id}/{id}/dismiss` | Best-effort, fire-and-forget |
+| GET | `/buzz?payload={hex}` | Ask Buzz. `payload` is the hex of a `BuzzRequest` JSON; answers `BuzzResponse`, or 204 after `play`. Over HTTP only in servers after 0.4.60 (404 before) |
 | POST | `/likes/toggle` | Body = `LikeToggle{device_id, device_name, entry_key, liked}` — idempotent, desired end-state not a toggle-in-place |
 
 **Compressed manifest.** There are two forms, for two kinds of client:

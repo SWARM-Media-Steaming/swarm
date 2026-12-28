@@ -12,7 +12,7 @@
             <Rectangle width="1280" height="720" color="0x000000FF" />
             <Poster id="musicBackdrop" width="1280" height="720" loadDisplayMode="scaleToZoom" visible="false" />
             <Rectangle id="musicScrim" width="1280" height="720" color="0x000000BB" />
-            <Poster id="musicMascot" uri="pkg:/images/mascot.png" translation="[475,70]" width="330" height="330" loadDisplayMode="scaleToFit" />
+            <Poster id="musicMascot" uri="pkg:/images/music_placeholder.png" translation="[475,70]" width="330" height="330" loadDisplayMode="scaleToFit" />
             <PosterTile id="musicCover" translation="[430,44]" tileWidth="420" tileHeight="420" visible="false" />
             <MusicLyrics id="musicLyrics" translation="[646,49]" visible="false" />
             <Label id="musicTitle" translation="[64,490]" width="1152" height="47" horizAlign="center" font="font:LargeBoldSystemFont" color="0xECF6FFFF" />

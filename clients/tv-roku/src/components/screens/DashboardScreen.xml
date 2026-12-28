@@ -39,8 +39,8 @@
             <Label text="My Servers (1)" color="0x9FB0C9FF">
                 <Font role="font" uri="font:SystemFontFile" size="19" />
             </Label>
-            <Rectangle id="serverRing" translation="[-4, 34]" width="1182" height="94" color="0x31405FFF" />
-            <Rectangle id="serverPanel" translation="[0, 38]" width="1174" height="86" color="0x151F32FF" />
+            <Poster id="serverRing" translation="[-4, 34]" width="1182" height="94" uri="pkg:/images/shapes/corner_16.9.png" blendColor="0x31405FFF" />
+            <Poster id="serverPanel" translation="[0, 38]" width="1174" height="86" uri="pkg:/images/shapes/corner_13.9.png" blendColor="0x151F32FF" />
             <Label id="serverRowName" translation="[21, 54]" width="900" color="0xECF6FFFF">
                 <Font role="font" uri="font:BoldSystemFontFile" size="22" />
             </Label>

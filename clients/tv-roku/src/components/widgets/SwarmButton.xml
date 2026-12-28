@@ -21,7 +21,8 @@
         <field id="isEnabled" type="boolean" value="true" onChange="render" />
     </interface>
     <children>
-        <Rectangle id="bg" />
+        <Rectangle id="square" />
+        <Poster id="round" visible="false" />
         <Label id="label" horizAlign="center" vertAlign="center" />
         <Poster id="buttonIcon" visible="false" />
     </children>

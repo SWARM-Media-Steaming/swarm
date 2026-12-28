@@ -9,6 +9,7 @@ sub init()
     m.symbol = m.top.findNode("symbol")
     m.placeholderLabel = m.top.findNode("placeholderLabel")
     m.picture = m.top.findNode("picture")
+    m.cutCorners = m.top.findNode("cutCorners")
     m.retryTimer = m.top.findNode("retryTimer")
     m.backgroundShape = Swarm.Theme.ShapeEffect(m.background)
     if m.backgroundShape <> invalid
@@ -27,7 +28,7 @@ end sub
 sub render()
     w = m.top.imageWidth
     h = m.top.imageHeight
-    for each node in [m.background, m.picture]
+    for each node in [m.background, m.picture, m.cutCorners]
         node.width = w
         node.height = h
     end for
@@ -35,13 +36,16 @@ sub render()
     m.picture.loadHeight = h
     if m.backgroundShape <> invalid then m.backgroundShape.borderRadius = [m.top.cornerRadius]
     if m.pictureShape <> invalid then m.pictureShape.borderRadius = [m.top.cornerRadius]
+    cutUri = "pkg:/images/shapes/cut_" + m.top.cornerRadius.toStr() + ".9.png"
+    if m.cutCorners.uri <> cutUri then m.cutCorners.uri = cutUri
+    m.cutCorners.blendColor = m.top.cornerColor
 
     kind = m.top.placeholderType
     isVideo = kind = "Movie" or kind = "Show"
     isLink = kind = "Browse All"
     m.symbol.visible = kind <> "" and not isLink
     ' Assigned once per kind: the same picture is not loaded again.
-    symbolUri = "pkg:/images/mascot.png"
+    symbolUri = "pkg:/images/music_placeholder.png"
     if isVideo then symbolUri = "pkg:/images/movie_placeholder.png"
     if m.symbol.visible and m.symbol.uri <> symbolUri then m.symbol.uri = symbolUri
     symbolSize = w * 0.48
@@ -50,8 +54,8 @@ sub render()
     m.symbol.height = symbolSize
     m.symbol.translation = [(w - symbolSize) / 2, (h - symbolSize) / 2]
 
-    text = kind
-    if isVideo then text = m.top.placeholderTitle
+    text = m.top.placeholderTitle
+    if text = "" and not isVideo then text = kind
     if isLink then text = "Browse" + Chr(10) + "All  →"
     m.placeholderLabel.text = text
     ' Smaller pictures have their title right beside them.
@@ -74,7 +78,21 @@ sub onUrlChanged()
     if m.top.url <> "" then fetchPicture()
 end sub
 
+' Roku OS 16 does not crop a picture that has an Effect: it squeezes it into the
+' box. One with another shape than its box goes without, under cut corners.
+sub fitPicture()
+    boxed = m.picture.bitmapWidth * m.top.imageHeight
+    fits = Abs(boxed - m.picture.bitmapHeight * m.top.imageWidth) <= boxed * 0.02
+    if m.pictureShape <> invalid
+        shape = m.pictureShape
+        if not fits then shape = invalid
+        m.picture.effect = shape
+    end if
+    m.cutCorners.visible = not fits
+end sub
+
 sub clearPicture()
+    m.cutCorners.visible = false
     m.picture.visible = false
     m.picture.uri = ""
 end sub
@@ -91,6 +109,7 @@ sub onPictureStatus()
     status = m.picture.loadStatus
     if status <> "ready" and status <> "failed" then return
     if status = "ready"
+        fitPicture()
         m.top.pictureUri = m.picture.uri
         m.top.ready = true
     else

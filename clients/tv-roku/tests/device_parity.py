@@ -364,7 +364,7 @@ class DeviceParity(unittest.TestCase):
         roku.wait("the episode player", lambda: roku.node("PlayerScreen"))
         first = roku.wait("episode playback", lambda: self.playback_position("statusLabel"), timeout=30)
         roku.wait("episode playback to advance", lambda: advanced_position(lambda: self.playback_position("statusLabel"), first))
-        roku.keys("Back")
+        roku.keys("Select")
         roku.wait("the episode pause overlay", lambda: roku.node("pauseOverlay"))
         self.assertTrue(roku.node("pauseEpLabel").get("text"))
         self.assertIsNotNone(roku.node("pauseOption_seasons"))

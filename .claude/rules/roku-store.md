@@ -75,10 +75,14 @@ Roku runs two automatic tests. Failing either one blocks the submission.
 - **Back (4.6)** returns "directly" to the previous screen. On the first screen it
   leaves the app, after one question at most. Out of a video that is one press, and
   the test for 4.10 says so too ("Press Back to exit playback"). Up to 0.4.60 the
-  first Back only paused, as on Fire TV.
+  first Back only paused, as on Fire TV. Search results are not the first screen, so
+  Back goes from them to the library.
 - **The `*` button (4.4)** belongs to Roku while a video plays. Use it only while
   our own controls cover the video.
-- **Instant replay (4.9)** goes back 10 to 25 seconds.
+- **Instant replay (4.9)** goes back 10 to 25 seconds. Ours seeks 12, because a seek
+  lands on the picture before the place asked for. Rewind, fast forward and replay
+  must work while the video plays: up to 0.4.60 they did nothing until it was paused,
+  and only pressing the real buttons showed it.
 - **Not for us yet:** Continue Watching (4.13) and Instant Resume (4.14) start to
   count above 5 million streaming hours a month.
 - **Thumbnails while winding (4.7)** for anything over 15 minutes. They come from
@@ -87,12 +91,24 @@ Roku runs two automatic tests. Failing either one blocks the submission.
   The tester leaves a video with Back and looks for a "resume option", so the button
   on a film's page says *Resume* then, not *Play*.
 - **Captions (4.8)** follow the Roku's own caption settings: on, off, on replay and
-  on mute.
+  on mute. Roku OS shows the captions after a replay by itself, also when the app
+  does the seek.
 - **Autoplay (4.8).** When `roDeviceInfo.IsAutoplayEnabled()` is false, no preview
   starts by itself. Playing what the viewer chose is fine.
 - **Updates (4.1)** keep the connection and all saved data. Never rename a registry
   section without moving its values, and always sign with the same developer key.
 - **Screensaver (4.5).** Never hold it off.
+
+## Drawing on Roku OS 16
+
+Seen on an onn Roku TV (OS 16.0.4) on 2026-12-28. Other models were not tried.
+
+- An `Effect` node (rounded corners) on boxes that change colour is unreliable: with
+  the last button on a page highlighted, all of them turn blue. Use `RoundedBox` in
+  `Theme.bs` or a `SwarmButton`, which stretch a small picture from `images/shapes`.
+- A picture with an `Effect` is squeezed into its box and not cropped. `ArtworkImage`
+  handles that, so show artwork through it.
+- `text.ToUpper()` passes the build and then stops the page on the TV. Use `UCase()`.
 
 ## Signing in (2.2)
 
@@ -140,6 +156,12 @@ Roku has confirmed that reading, so:
 - Button presses from a computer need **Settings, System, Advanced system settings,
   Control by mobile apps, Network access** on Permissive. "Limited" answers 403.
 - A Roku holds one developer app. Installing replaces it but keeps its saved data.
+- Press every button on every page with the public demo, the last one in each row
+  too, and look at a picture of the screen. Ask Buzz failed on every Roku up to 0.4.60
+  while all tests passed.
+- `tests/device_parity.py` is written for a full library. With the demo, 8 of its 14
+  tests fail: the demo has no genres, converts no video (so no previews), and lacks
+  the titles searched for. On OS 16.0.4 the *Enter* key does not close the keyboard.
 - Say which model and Roku OS version you used, and which rules you only reasoned
   about.
 

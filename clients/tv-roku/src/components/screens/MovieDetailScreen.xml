@@ -30,7 +30,7 @@
         </Group>
         <Group id="pickerOverlay" visible="false">
             <Rectangle translation="[0,0]" width="1280" height="720" color="0x000000D8" />
-            <Rectangle translation="[440,150]" width="400" height="420" color="0x151F32FF" />
+            <Rectangle translation="[440,150]" width="400" height="460" color="0x151F32FF" />
             <Label translation="[468,170]" width="344" text="Report a problem" color="0xECF6FFFF" horizAlign="center" />
             <Label translation="[468,202]" width="344" text="What needs attention?" color="0x9FB0C9FF" horizAlign="center" />
             <Group id="pickerButtons" translation="[480,250]" />

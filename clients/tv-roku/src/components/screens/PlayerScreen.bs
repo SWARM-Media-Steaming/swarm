@@ -8,6 +8,12 @@ import "pkg:/source/CatalogCards.bs"
 
 const PositionSaveIntervalSecs = 15
 const UpNextCountdownSecs = 8
+const SeekStepSecs = 15
+' Instant replay must go back 10 to 25 seconds (Roku certification 4.9). A seek
+' lands on the key frame before its target, often up to 10 seconds earlier.
+const InstantReplaySecs = 12
+' Ticks of windTimer a button must be held before it starts to repeat.
+const WindHoldTicks = 3
 
 sub init()
     m.video = m.top.findNode("video")
@@ -38,7 +44,13 @@ sub init()
     m.pauseShelf = m.top.findNode("pauseRecommendations")
     m.pauseShelfHeading = m.top.findNode("pauseRecommendationHeading")
     m.pauseSeekTimer = m.top.findNode("pauseSeekTimer")
-    m.pauseSeekTimer.observeField("fire", "applyPausedSeek")
+    m.pauseSeekTimer.observeField("fire", "onSeekSettled")
+    m.windTimer = m.top.findNode("windTimer")
+    m.windTimer.observeField("fire", "onWindTick")
+    m.windBar = m.top.findNode("windBar")
+    m.windBarTimer = m.top.findNode("windBarTimer")
+    m.windBarTimer.observeField("fire", "hideWindBar")
+    Swarm.Theme.RoundCorners(m.top.findNode("windCard"), 12)
     m.pausePickerTitle = m.top.findNode("pausePickerTitle")
     m.pausePickerPrompt = m.top.findNode("pausePickerPrompt")
     m.originalCaptionMode = m.video.globalCaptionMode
@@ -404,6 +416,7 @@ sub showUpNext(mode as string)
         return
     end if
     hideSkipOffer(false)
+    hideWindBar()
     m.upNextMode = mode
     m.upNextSeconds = UpNextCountdownSecs
     m.upNextFocus = "play"
@@ -545,8 +558,13 @@ sub savePosition(playerPositionSecs as float)
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
-    if not press or m.torndown
-        return false
+    if m.torndown then return false
+    ' Letting go, or any other press, ends a held rewind or fast forward.
+    m.windTimer.control = "stop"
+    if not press then return false
+    if m.upNextGroup.visible and m.upNextMode = "credits" and windStep(key) <> 0
+        ' Winding out of the credits says they should keep playing.
+        hideUpNext(true)
     end if
     if m.upNextGroup.visible
         if key = "back"
@@ -613,6 +631,15 @@ function onKeyEvent(key as string, press as boolean) as boolean
     else if key = "OK" or key = "play"
         togglePlayPause()
         return true
+    else if key = "left"
+        startWind("rewind")
+        return true
+    else if key = "right"
+        startWind("fastforward")
+        return true
+    else if windStep(key) <> 0
+        startWind(key)
+        return true
     end if
     return false
 end function
@@ -639,10 +666,8 @@ function onPausedKey(key as string) as boolean
             m.pauseIndex = 0
         end if
         applyPauseFocus()
-    else if key = "rev" or key = "rewind" or key = "replay"
-        seekBy(-15.0)
-    else if key = "fwd" or key = "fastforward"
-        seekBy(15.0)
+    else if windStep(key) <> 0
+        startWind(key)
     else if key = "OK"
         if m.pauseZone = 0
             activatePauseButton(m.pauseBarActions[m.pauseIndex])
@@ -667,9 +692,9 @@ sub activatePauseButton(action as string)
             m.video.control = "resume"
         end if
     else if action = "rewind"
-        seekBy(-15.0)
+        seekBy(-SeekStepSecs)
     else if action = "forward"
-        seekBy(15.0)
+        seekBy(SeekStepSecs)
     else if action = "next"
         playNextEpisode()
     else if action = "report"
@@ -679,6 +704,7 @@ sub activatePauseButton(action as string)
     else if action = "seasons"
         m.torndown = true
         m.pauseSeekTimer.control = "stop"
+        m.windTimer.control = "stop"
         m.upNextTimer.control = "stop"
         m.skipTimer.control = "stop"
         m.suggestTimer.control = "stop"
@@ -911,6 +937,7 @@ end sub
 ' Pause overlay for the existing video session.
 
 sub showPauseOverlay()
+    hideWindBar()
     populatePauseMetadata()
     buildPauseButtons()
     buildPauseShelf()
@@ -1160,26 +1187,27 @@ sub updatePauseClock()
     if m.video.position <> invalid and m.video.position > 0.0
         positionSecs = m.video.position + m.positionOffsetSecs
     end if
-    durationSecs = 0.0
-    if mediaDurationMs() > 0
-        durationSecs = mediaDurationMs() / 1000.0
-    end if
     if m.pauseSeekTarget <> invalid then positionSecs = m.pauseSeekTarget
-    m.elapsedLabel.text = formatClock(positionSecs)
+    drawClock(positionSecs, m.elapsedLabel, m.remainingLabel, m.timelineFill, m.pauseTimeline.width)
+end sub
+
+sub drawClock(positionSecs as float, elapsedLabel as object, remainingLabel as object, fill as object, trackWidth as float)
+    durationSecs = mediaDurationMs() / 1000.0
+    elapsedLabel.text = formatClock(positionSecs)
     if durationSecs > 0.0
         remaining = durationSecs - positionSecs
         if remaining < 0.0
             remaining = 0.0
         end if
-        m.remainingLabel.text = "-" + formatClock(remaining)
+        remainingLabel.text = "-" + formatClock(remaining)
         fraction = positionSecs / durationSecs
         if fraction > 1.0
             fraction = 1.0
         end if
-        m.timelineFill.width = fraction * m.pauseTimeline.width
+        fill.width = fraction * trackWidth
     else
-        m.remainingLabel.text = ""
-        m.timelineFill.width = 0
+        remainingLabel.text = ""
+        fill.width = 0
     end if
 end sub
 
@@ -1205,18 +1233,67 @@ function formatClock(totalSecs as float) as string
     return minuteText + ":" + secondText
 end function
 
+' Seconds a remote button moves the video, or 0.
+function windStep(key as string) as integer
+    if key = "replay" then return -InstantReplaySecs
+    if key = "rewind" or key = "rev" then return -SeekStepSecs
+    if key = "fastforward" or key = "fwd" then return SeekStepSecs
+    return 0
+end function
+
+' One step at once, then more for as long as the button is held.
+sub startWind(key as string)
+    m.windSecs = windStep(key)
+    seekBy(m.windSecs)
+    if key = "replay" then return
+    m.windTicks = 0
+    m.windTimer.control = "start"
+end sub
+
+sub onWindTick()
+    m.windTicks = m.windTicks + 1
+    if m.windTicks > WindHoldTicks
+        seekBy(m.windSecs)
+    else if m.pauseSeekTarget <> invalid
+        ' Still held: wait for the whole burst before seeking.
+        m.pauseSeekTimer.control = "stop"
+        m.pauseSeekTimer.control = "start"
+    end if
+end sub
+
 sub seekBy(deltaSecs as float)
-    if m.video.position = invalid or m.pausedSeekLoading then return
+    if m.video.position = invalid or m.pausedSeekLoading or not m.hasPlayed or m.playbackFailed then return
     target = m.pauseSeekTarget
-    if target = invalid then target = m.video.position + m.positionOffsetSecs
+    if target = invalid
+        target = m.video.position + m.positionOffsetSecs
+        ' Until a seek has loaded, the video still reports the place it left.
+        if m.video.state = "buffering" and m.playedToSecs <> invalid then target = m.playedToSecs
+    end if
     target = target + deltaSecs
-    if target < 0 then target = 0
+    ' Short of the very end, where there is nothing left to load.
     durationSecs = mediaDurationMs() / 1000
-    if durationSecs > 0 and target > durationSecs then target = durationSecs
+    if durationSecs > 0 and target > durationSecs - 1 then target = durationSecs - 1
+    if target < 0 then target = 0
     m.pauseSeekTarget = target
     m.pauseSeekTimer.control = "stop"
     m.pauseSeekTimer.control = "start"
-    updatePauseClock()
+    if m.pauseOpen
+        updatePauseClock()
+    else
+        drawClock(target, m.top.findNode("windElapsed"), m.top.findNode("windRemaining"), m.top.findNode("windFill"), m.top.findNode("windTrack").width)
+        m.windBar.visible = true
+        m.windBarTimer.control = "stop"
+        m.windBarTimer.control = "start"
+    end if
+end sub
+
+sub hideWindBar()
+    m.windBarTimer.control = "stop"
+    m.windBar.visible = false
+end sub
+
+sub onSeekSettled()
+    applyPausedSeek(not m.pauseOpen)
 end sub
 
 sub applyPausedSeek(resumeAfter = false as boolean)
@@ -1231,6 +1308,7 @@ sub applyPausedSeek(resumeAfter = false as boolean)
         m.startPaused = not resumeAfter
         m.resumePositionSecs = target
         m.video.control = "stop"
+        if resumeAfter then m.statusLabel.text = "Getting your stream ready..."
         releaseSession()
         negotiate()
         return
@@ -1251,6 +1329,7 @@ sub teardown()
     end if
     m.torndown = true
     m.pauseSeekTimer.control = "stop"
+    m.windTimer.control = "stop"
     m.suggestTimer.control = "stop"
     restorePauseCaptions()
     if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true

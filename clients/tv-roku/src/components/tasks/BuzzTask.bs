@@ -24,6 +24,9 @@ sub doRun()
         errorMessage = "Buzz is unavailable."
         if response.status = 204
             errorMessage = "Buzz has nothing more to say."
+        else if response.status = 404 and m.top.action = "start"
+            ' Servers up to 0.4.60 offered Buzz to Fire TV only.
+            errorMessage = "Update SWARM Server on your computer to ask Buzz."
         end if
         m.top.buzzResult = { ok: false, errorMessage: errorMessage }
         return

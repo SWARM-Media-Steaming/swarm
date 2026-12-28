@@ -1,7 +1,8 @@
 import "pkg:/source/Theme.bs"
 
 sub init()
-    m.bg = m.top.findNode("bg")
+    m.square = m.top.findNode("square")
+    m.round = m.top.findNode("round")
     m.label = m.top.findNode("label")
     m.buttonIcon = m.top.findNode("buttonIcon")
     render()
@@ -10,34 +11,46 @@ end sub
 sub render()
     w = m.top.buttonWidth
     h = m.top.buttonHeight
-    m.bg.width = w
-    m.bg.height = h
     m.label.width = w
     m.label.height = h
     m.label.text = m.top.text
-    radius = m.top.cornerRadius
-    if m.top.rounded then radius = h / 2
-    if radius > 0 and m.buttonShape = invalid
-        m.buttonShape = Swarm.Theme.ShapeEffect(m.bg)
+    ' The Effect node is not used here: Roku OS 16 paints every rounded button in
+    ' the highlight colour while the last one on the page has the highlight. A new
+    ' height or corner needs its own picture in images/shapes.
+    shape = ""
+    if m.top.rounded
+        shape = "pkg:/images/shapes/pill_" + h.toStr() + ".9.png"
+    else if m.top.cornerRadius > 0
+        shape = "pkg:/images/shapes/corner_" + m.top.cornerRadius.toStr() + ".9.png"
     end if
-    if m.buttonShape <> invalid then m.buttonShape.borderRadius = [radius]
+    m.square.visible = (shape = "")
+    m.round.visible = (shape <> "")
+    m.square.width = w
+    m.square.height = h
+    if shape <> ""
+        m.round.width = w
+        m.round.height = h
+        m.round.uri = shape
+    end if
 
     if not m.top.isEnabled
-        m.bg.color = Swarm.Theme.MutedColor
+        fill = Swarm.Theme.MutedColor
         m.label.color = Swarm.Theme.Background
     else if m.top.isPressed
-        m.bg.color = Swarm.Theme.AccentHot
+        fill = Swarm.Theme.AccentHot
         m.label.color = Swarm.Theme.OnPressed
     else if m.top.isFocused
-        m.bg.color = Swarm.Theme.Accent
+        fill = Swarm.Theme.Accent
         m.label.color = Swarm.Theme.OnAccent
     else if m.top.quiet
-        m.bg.color = "0xECF6FF33"
+        fill = "0xECF6FF33"
         m.label.color = Swarm.Theme.TextColor
     else
-        m.bg.color = "0xFFFFFFFF"
+        fill = "0xFFFFFFFF"
         m.label.color = Swarm.Theme.OnAccent
     end if
+    m.square.color = fill
+    m.round.blendColor = fill
     hasIcon = m.top.iconUri <> ""
     m.label.visible = not hasIcon
     m.buttonIcon.visible = hasIcon

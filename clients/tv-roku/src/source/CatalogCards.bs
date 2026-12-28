@@ -15,9 +15,8 @@ namespace Swarm.CatalogCards
             firstEp = item.representative
             if firstEp <> invalid then artUrl = Swarm.Artwork.Poster(appState.serverBaseUrl, firstEp, 320)
         else if kind = "artist"
-            tile.caption = item.artist
-            tile.captionDetail = item.albums
             tile.placeholderType = "Artist"
+            tile.placeholderTitle = item.artist
             firstSong = item.representative
             if firstSong <> invalid then artUrl = Swarm.Artwork.Artist(appState.serverBaseUrl, firstSong, 320)
         else

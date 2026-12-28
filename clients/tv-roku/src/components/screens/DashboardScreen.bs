@@ -7,8 +7,6 @@ sub init()
     m.firstCode = m.top.findNode("firstCode")
     m.serverRing = m.top.findNode("serverRing")
     Swarm.Theme.RoundCorners(m.top.findNode("codePanel"), 21)
-    Swarm.Theme.RoundCorners(m.serverRing, 16)
-    Swarm.Theme.RoundCorners(m.top.findNode("serverPanel"), 13)
     Swarm.Theme.RoundCorners(m.top.findNode("modalPanel"), 21)
     m.nodes = {
         browse: m.top.findNode("browseButton")
@@ -111,8 +109,8 @@ sub render()
 end sub
 
 sub renderServer(focused as boolean)
-    m.serverRing.color = Swarm.Theme.Border
-    if focused then m.serverRing.color = Swarm.Theme.Accent
+    m.serverRing.blendColor = Swarm.Theme.Border
+    if focused then m.serverRing.blendColor = Swarm.Theme.Accent
     m.top.findNode("serverRowName").text = m.appState.serverName
     m.top.findNode("serverRowDetail").text = serverDetail()
     status = m.top.findNode("serverRowStatus")

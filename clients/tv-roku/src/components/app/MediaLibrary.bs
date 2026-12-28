@@ -85,7 +85,7 @@ function libraryCard(item as object, kind as string, filter = invalid as dynamic
     ref = { kind: kind, name: name }
     if filter <> invalid then ref.Append(filter)
     if kind = "artist"
-        return { artist: name, representative: Swarm.CatalogGrouping.FirstTrack(item.tracks), albums: Swarm.CatalogGrouping.AlbumCountLabel(item.tracks), ref: ref }
+        return { artist: name, representative: Swarm.CatalogGrouping.FirstTrack(item.tracks), ref: ref }
     end if
     return { title: name, representative: Swarm.CatalogGrouping.FirstEpisode(item.episodes), ref: ref }
 end function
@@ -207,7 +207,6 @@ function libraryQuickCards(rows as object, limit as integer) as object
         item = row.item
         if item.episodes <> invalid
             item = libraryCard(item, "show")
-            item.seasons = Swarm.CatalogGrouping.PreviewSeasons(row.item.episodes).Count()
         end if
         cards.Push({ item: item, representative: row.representative, saved: row.saved, title: row.title })
     end for

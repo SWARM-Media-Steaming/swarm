@@ -1178,6 +1178,25 @@ async fn demo_mode_is_browse_and_play_only_on_http_and_peer_surfaces() {
     assert_eq!(media.status(), 206);
     assert_eq!(client.get(format!("{base_url}/catalog/thumbprint")).bearer_auth(&token).send().await.unwrap().status(), 200);
 
+    // Ask Buzz helps choose what to play, so it answers here too.
+    for (mode, screen) in [("find_me_something", "question"), ("surprise_me", "recommendation")] {
+        let payload: String = json!({ "action": "start", "value": mode })
+            .to_string()
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let response = client
+            .get(format!("{base_url}/buzz?payload={payload}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{mode}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["screen"], screen, "{mode}");
+        assert!(body["session_id"].is_string(), "{mode}");
+    }
+
     // Writes are refused over HTTP with the reason spelled out.
     let like = json!({
         "device_id": "tv-a", "device_name": "TV A", "entry_key": entry.entry_key, "liked": true,

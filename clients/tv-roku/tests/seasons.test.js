@@ -29,7 +29,7 @@ function load(history, files) {
       },
     },
   });
-  interp.defineNative('Swarm.Theme.RoundCorners', () => null);
+  interp.defineNative('Swarm.Theme.RoundedBox', () => interp.nodeFactory('Poster'));
   for (const file of files) interp.loadFile(file);
   return { interp, reads };
 }

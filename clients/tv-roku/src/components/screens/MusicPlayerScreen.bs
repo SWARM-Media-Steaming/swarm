@@ -179,7 +179,7 @@ sub showMusicTrack()
     titleText = musicTrackTitle(track)
     m.top.findNode("musicTitle").text = titleText
     m.musicMiniArt.audioGuideText = "Reopen " + titleText
-    m.musicMiniArt.uri = "pkg:/images/mascot.png"
+    m.musicMiniArt.uri = "pkg:/images/music_placeholder.png"
     subtitle = ""
     if track.artist <> invalid then subtitle = track.artist
     if track.album <> invalid

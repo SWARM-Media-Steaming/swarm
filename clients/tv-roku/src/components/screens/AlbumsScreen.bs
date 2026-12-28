@@ -65,19 +65,13 @@ sub buildAlbumRows()
         album = m.albums[i]
         rowGroup = CreateObject("roSGNode", "Group")
         rowGroup.translation = [0, i * AlbumRowH]
-        ring = CreateObject("roSGNode", "Rectangle")
-        ring.width = 400
-        ring.height = 59
-        ring.color = "0x00C2FFFF"
+        ring = Swarm.Theme.RoundedBox(400, 59, 12)
+        ring.blendColor = "0x00C2FFFF"
         ring.visible = false
-        Swarm.Theme.RoundCorners(ring, 12)
         rowGroup.appendChild(ring)
-        fill = CreateObject("roSGNode", "Rectangle")
+        fill = Swarm.Theme.RoundedBox(396, 55, 10)
         fill.translation = [2, 2]
-        fill.width = 396
-        fill.height = 55
-        fill.color = "0x10182800"
-        Swarm.Theme.RoundCorners(fill, 10)
+        fill.blendColor = "0x10182800"
         rowGroup.appendChild(fill)
         titleLabel = CreateObject("roSGNode", "Label")
         titleLabel.translation = [20, 0]
@@ -122,18 +116,12 @@ sub buildTrackRows()
         t = album.tracks[i]
         rowGroup = CreateObject("roSGNode", "Group")
         rowGroup.translation = [0, y]
-        ring = CreateObject("roSGNode", "Rectangle")
-        ring.width = 672
-        ring.height = 60
-        ring.color = Swarm.Theme.Border
-        Swarm.Theme.RoundCorners(ring, 12)
+        ring = Swarm.Theme.RoundedBox(672, 60, 12)
+        ring.blendColor = Swarm.Theme.Border
         rowGroup.appendChild(ring)
-        fill = CreateObject("roSGNode", "Rectangle")
-        fill.width = 668
-        fill.height = 56
+        fill = Swarm.Theme.RoundedBox(668, 56, 10)
         fill.translation = [2, 2]
-        fill.color = Swarm.Theme.Surface
-        Swarm.Theme.RoundCorners(fill, 10)
+        fill.blendColor = Swarm.Theme.Surface
         rowGroup.appendChild(fill)
         numLabel = CreateObject("roSGNode", "Label")
         numLabel.translation = [20, 0]
@@ -225,20 +213,20 @@ sub applyFocus()
     for i = 0 to m.albumRowNodes.Count() - 1
         nodes = m.albumRowNodes[i]
         nodes.ring.visible = i = m.displayAlbum
-        nodes.fill.color = "0x10182800"
+        nodes.fill.blendColor = "0x10182800"
         if i = m.displayAlbum
-            nodes.fill.color = Swarm.Theme.SurfaceMuted
-            nodes.ring.color = Swarm.Theme.MutedColor
-            if m.pane = "albums" then nodes.ring.color = Swarm.Theme.Accent
+            nodes.fill.blendColor = Swarm.Theme.SurfaceMuted
+            nodes.ring.blendColor = Swarm.Theme.MutedColor
+            if m.pane = "albums" then nodes.ring.blendColor = Swarm.Theme.Accent
         end if
     end for
     for i = 0 to m.trackRowNodes.Count() - 1
         nodes = m.trackRowNodes[i]
-        nodes.ring.color = Swarm.Theme.Border
-        nodes.fill.color = Swarm.Theme.Surface
+        nodes.ring.blendColor = Swarm.Theme.Border
+        nodes.fill.blendColor = Swarm.Theme.Surface
         if m.pane = "tracks" and i = m.trackIndex
-            nodes.ring.color = Swarm.Theme.Accent
-            nodes.fill.color = Swarm.Theme.SurfaceMuted
+            nodes.ring.blendColor = Swarm.Theme.Accent
+            nodes.fill.blendColor = Swarm.Theme.SurfaceMuted
         end if
     end for
     ensureTrackVisible()
@@ -326,7 +314,11 @@ sub moveVertical(dir as integer)
         end if
     else
         m.trackIndex = m.trackIndex + dir
-        if m.trackIndex >= m.trackRowNodes.Count() then m.appState.musicDockRequested = true
+        if m.trackIndex < 0 then m.trackIndex = 0
+        if m.trackIndex >= m.trackRowNodes.Count()
+            m.trackIndex = m.trackRowNodes.Count() - 1
+            m.appState.musicDockRequested = true
+        end if
     end if
     applyFocus()
 end sub

@@ -3,10 +3,8 @@ import "pkg:/source/Theme.bs"
 sub init()
     m.artwork = m.top.findNode("artwork")
     m.focusBorder = m.top.findNode("focusBorder")
-    m.label = m.top.findNode("label")
     m.posterProgress = m.top.findNode("posterProgress")
-    m.captionFill = m.top.findNode("captionFill")
-    m.captionDetail = m.top.findNode("captionDetailLabel")
+    m.posterProgressTrack = m.top.findNode("posterProgressTrack")
     Swarm.Theme.RoundCorners(m.focusBorder, 11)
     render()
 end sub
@@ -19,24 +17,15 @@ sub render()
     m.posterProgress.translation = [0, h - 5]
     m.posterProgress.width = w * m.top.progress
     m.posterProgress.visible = m.top.progress > 0
-
-    hasDetail = m.top.captionDetail <> ""
-    m.captionFill.translation = [0, h]
-    m.captionFill.width = w
-    m.captionFill.height = 88
-    m.captionFill.visible = hasDetail
+    m.posterProgressTrack.translation = [0, h - 5]
+    m.posterProgressTrack.width = w
+    m.posterProgressTrack.visible = m.top.progress > 0
 
     m.focusBorder.translation = [-4, -4]
     m.focusBorder.width = w + 8
     m.focusBorder.height = h + 8
-    if hasDetail then m.focusBorder.height = h + 96
     m.focusBorder.visible = m.top.isFocused
     m.focusBorder.color = Swarm.Theme.Accent
-
-    m.label.translation = [12, h + 12]
-    m.label.width = w - 24
-    m.label.text = m.top.caption
-    m.captionDetail.translation = [12, h + 55]
-    m.captionDetail.width = w - 24
-    m.captionDetail.text = m.top.captionDetail
+    m.artwork.cornerColor = Swarm.Theme.Background
+    if m.top.isFocused then m.artwork.cornerColor = Swarm.Theme.Accent
 end sub

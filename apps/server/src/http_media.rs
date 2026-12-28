@@ -515,6 +515,8 @@ fn playback_routes() -> Router<AppState> {
         // verb-specific logic.
         .route("/stop/{session_id}", post(media_get))
         .route("/subtitles/{entry_key}/{filename}", get(media_get))
+        // Ask Buzz. `media_get` passes the query on, which holds the request.
+        .route("/buzz", get(media_get))
 }
 
 /// Issues a fresh leaf from `config.ca` and starts the second, TLS-wrapped

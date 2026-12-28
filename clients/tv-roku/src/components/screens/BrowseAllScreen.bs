@@ -39,7 +39,6 @@ sub renderBrowseGrid()
         end if
     end if
     rowStride = GridCardHeight + 27
-    if m.gridKind = "artist" then rowStride = rowStride + 88
     if focusedRow <> m.gridFirstRow
         m.gridFirstRow = focusedRow
         m.gridTiles.removeChildrenIndex(m.gridTiles.getChildCount(), 0)

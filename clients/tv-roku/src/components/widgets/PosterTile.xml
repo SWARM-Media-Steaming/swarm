@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<!-- A single shelf or grid card: a picture (ArtworkImage), and for music two
-     lines of text below it. -->
+<!-- A single shelf or grid card: only its picture, never a title below it. A
+     card without a picture has its title inside the box (ArtworkImage). -->
 <component name="PosterTile" extends="Group">
     <interface>
         <field id="entryUrl" type="string" alias="artwork.url" />
@@ -8,8 +8,6 @@
         <field id="tileWidth" type="float" value="130" onChange="render" />
         <field id="tileHeight" type="float" value="195" onChange="render" />
         <field id="progress" type="float" value="0" onChange="render" />
-        <field id="caption" type="string" value="" onChange="render" />
-        <field id="captionDetail" type="string" value="" onChange="render" />
         <field id="placeholderTitle" type="string" alias="artwork.placeholderTitle" />
         <field id="placeholderType" type="string" alias="artwork.placeholderType" />
         <field id="artworkFetched" type="boolean" alias="artwork.fetched" />
@@ -24,9 +22,7 @@
              draw primitive in base SceneGraph. -->
         <Rectangle id="focusBorder" visible="false" />
         <ArtworkImage id="artwork" />
+        <Rectangle id="posterProgressTrack" height="5" color="0x000000A6" visible="false" />
         <Rectangle id="posterProgress" height="5" color="0x00C2FFFF" visible="false" />
-        <Rectangle id="captionFill" color="0x151F32FF" visible="false" />
-        <Label id="label" maxLines="1" font="font:SmallBoldSystemFont" color="0xECF6FFFF" />
-        <Label id="captionDetailLabel" maxLines="1" font="font:SmallSystemFont" color="0x9FB0C9FF" />
     </children>
 </component>

@@ -42,8 +42,21 @@ namespace Swarm.Theme
         return effectNode
     end function
 
+    ' Only for shapes that keep their colour. For one that changes colour, such as
+    ' a row with a highlight, use RoundedBox: Roku OS 16 can paint a node that has
+    ' an Effect in the colour of another one.
     sub RoundCorners(node as object, radius as float)
         effectNode = ShapeEffect(node)
         if effectNode <> invalid then effectNode.borderRadius = [radius]
     end sub
+
+    ' A box with rounded corners, coloured through `blendColor`. Each corner size
+    ' has its own picture in images/shapes.
+    function RoundedBox(width as float, height as float, corner as integer) as object
+        shape = CreateObject("roSGNode", "Poster")
+        shape.uri = "pkg:/images/shapes/corner_" + corner.toStr() + ".9.png"
+        shape.width = width
+        shape.height = height
+        return shape
+    end function
 end namespace

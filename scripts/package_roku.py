@@ -6,10 +6,13 @@
 The second argument is the Roku file of a release. It is installed on the Roku,
 signed there and saved to clients/tv-roku/out/. Developer Mode must be on.
 
-Asks for the Developer Mode password and the signing password, and keeps
-neither. A Roku without a signing key gets one. SWARM must always be signed with
-that same key, or an update loses every viewer's connection, so the script goes
-on only once its password has been saved.
+Asks for the Developer Mode password. A Roku without a signing key gets one, and
+its password is saved in the Mac's Keychain as "SWARM Roku signing key" and used
+from there next time. SWARM must always be signed with that same key, or an update
+loses every viewer's connection.
+
+--new-key at the end replaces a key whose password is lost. That is harmless only
+while SWARM has never been published with it.
 """
 import getpass
 import html
@@ -22,6 +25,8 @@ import time
 import urllib.request
 import zipfile
 
+KEYCHAIN_ITEM = "SWARM Roku signing key"
+KEYCHAIN = []  # The one to use instead of the default.
 OUT = pathlib.Path(__file__).resolve().parent.parent / "clients/tv-roku/out"
 WEB, INFO, CONSOLE = 80, 8060, 8080
 
@@ -85,21 +90,48 @@ def make_key(ip):
     stop("The Roku did not make a signing key. Restart it and try again.")
 
 
+def saved_password(developer):
+    """None when it isn't there, or this computer has no Keychain."""
+    try:
+        done = subprocess.run(
+            ["security", "find-generic-password", "-s", KEYCHAIN_ITEM, "-a", developer, "-w", *KEYCHAIN],
+            capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def save_password(developer, password):
+    """False when it could not be saved. Sent as input, where no other program can read it."""
+    words = ["add-generic-password", "-U", "-s", KEYCHAIN_ITEM, "-a", developer, "-w", password, *KEYCHAIN]
+    try:
+        subprocess.run(["security", "-i"], input=" ".join(f'"{w}"' for w in words) + "\n", capture_output=True, text=True)
+    except FileNotFoundError:
+        return False
+    return saved_password(developer) == password
+
+
 def new_signing_password(ip):
-    print("\nThis Roku has no signing key yet. Making one can take a minute...")
+    print("Making a signing key. This can take a minute...")
     password, developer = make_key(ip)
+    developer = device_info(ip).get("keyed-developer-id") or developer
+    if save_password(developer, password):
+        print(f'Saved its password in your Keychain as "{KEYCHAIN_ITEM}".')
+        return password
     print(f"\n  Signing password:  {password}\n  Developer ID:      {developer}\n")
     print("Save both in your password manager now. Every update of SWARM needs them,")
     print("and nobody can get them back for you.\n")
-    while getpass.getpass("Paste the signing password from where you saved it: ").strip() != password:
+    while getpass.getpass("To check that you saved it, paste that signing password here: ").strip() != password:
         print("That is not the same password. Try again.")
     return password
 
 
 def main():
-    if len(sys.argv) != 3:
+    words = [word for word in sys.argv[1:] if word != "--new-key"]
+    if len(words) != 2:
         stop(__doc__.strip())
-    ip, archive = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+    ip, archive = words[0], pathlib.Path(words[1]).resolve()
     try:
         with zipfile.ZipFile(archive) as file:
             manifest = file.read("manifest").decode()
@@ -110,7 +142,11 @@ def main():
 
     info = device_info(ip)
     print(f"SWARM {version} on {info.get('user-device-name', ip)}")
-    password = getpass.getpass("Developer Mode password (user rokudev): ")
+    developer = info.get("keyed-developer-id")
+    signing = saved_password(developer) if developer else None
+    if signing and "--new-key" in sys.argv:
+        stop("This Roku's signing key and its password are both here, so there is no need for a new one.")
+    password = getpass.getpass("Developer Mode password, the one you chose for this Roku: ")
     ask(ip, password, "plugin_install")
 
     print("Installing...")
@@ -118,11 +154,10 @@ def main():
     if not re.search(r"Install Success|Identical to previous version", page, re.I):
         stop("The Roku did not accept the file. Open its developer page to see why.")
 
-    developer = info.get("keyed-developer-id")
-    if developer:
-        signing = getpass.getpass(f"Signing password for developer ID {developer}: ").strip()
-    else:
+    if not developer or "--new-key" in sys.argv:
         signing = new_signing_password(ip)
+    elif not signing:
+        signing = getpass.getpass(f"Signing password for developer ID {developer}: ").strip()
 
     print("Signing...")
     page = ask(

@@ -95,7 +95,8 @@ python3 scripts/package_roku.py <Roku address> <the release's _roku.zip>
 ```
 
 It installs that file, signs it and saves the `.pkg` in `clients/tv-roku/out/`.
-On a Roku without a signing key it makes one first and shows its password once.
+On a Roku without a signing key it makes one first and saves its password in the
+Mac's Keychain as "SWARM Roku signing key".
 
 **Always use the same signing key.** With another key an update loses the
 viewer's connection and history. Keep the signing password and one signed

@@ -1,0 +1,46 @@
+' Tells Roku OS that SWARM watches its own memory. Roku's Static Analysis looks
+' for these five calls by name (certification 3.9 and 3.10).
+namespace Swarm.MemoryMonitor
+
+    ' Both kinds of warning arrive on port. Keep the result for as long as the
+    ' app runs: without it the warnings stop.
+    function Start(port as object) as object
+        return {
+            app: watchApp(port)
+            device: watchDevice(port)
+        }
+    end function
+
+    ' The memory this app may use. Some models may lack the monitor or part of
+    ' it, and that must never keep SWARM from opening.
+    function watchApp(port as object) as dynamic
+        monitor = invalid
+        try
+            monitor = CreateObject("roAppMemoryMonitor") as dynamic
+            if monitor = invalid then return invalid
+            monitor.SetMessagePort(port)
+            enabled = monitor.EnableMemoryWarningEvent(true)
+            print "Swarm.MemoryMonitor: warnings on "; enabled
+            print "Swarm.MemoryMonitor: limit "; monitor.GetChannelMemoryLimit()
+            print "Swarm.MemoryMonitor: limit percent "; monitor.GetMemoryLimitPercent()
+            print "Swarm.MemoryMonitor: available "; monitor.GetChannelAvailableMemory()
+        catch problem
+            print "Swarm.MemoryMonitor: app monitor not available: "; problem.message
+        end try
+        return monitor
+    end function
+
+    ' The memory of the whole Roku.
+    function watchDevice(port as object) as dynamic
+        device = invalid
+        try
+            device = CreateObject("roDeviceInfo")
+            device.SetMessagePort(port)
+            device.EnableLowGeneralMemoryEvent(true)
+        catch problem
+            print "Swarm.MemoryMonitor: device monitor not available: "; problem.message
+        end try
+        return device
+    end function
+
+end namespace

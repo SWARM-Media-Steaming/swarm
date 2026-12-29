@@ -1,4 +1,5 @@
 import "pkg:/source/DeepLinks.bs"
+import "pkg:/source/MemoryMonitor.bs"
 
 ' Entry point. Creates the single roSGScreen, shows MainScene, and runs the
 ' event loop -- the standard Roku SceneGraph channel shape. All real state
@@ -15,6 +16,7 @@ sub Main(args as Dynamic)
     links = CreateObject("roInput")
     links.SetMessagePort(port)
     openLink(scene, args)
+    memory = Swarm.MemoryMonitor.Start(port)
 
     while true
         msg = wait(0, port)
@@ -27,6 +29,8 @@ sub Main(args as Dynamic)
             if msg.GetField() = "exitRequested" then screen.Close()
         else if msgType = "roInputEvent"
             openLink(scene, msg.GetInfo())
+        else if msgType = "roAppMemoryNotificationEvent" or msgType = "roDeviceInfoEvent"
+            print "Swarm.MemoryMonitor: memory warning "; msg.GetInfo()
         end if
     end while
 end sub

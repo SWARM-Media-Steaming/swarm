@@ -25,8 +25,13 @@ Roku runs two automatic tests. Failing either one blocks the submission.
 
 - **Static Analysis** starts when a package is saved. Only errors block. 0.4.60 had
   none, and 10 warnings: four for `InitClientCertificates()`, which Roku will remove,
-  five for memory monitoring calls we do not make, and one for the dialog signals
-  below.
+  five for memory monitoring calls we did not make, and one for the dialog signals
+  below. Never call `InitClientCertificates()` again.
+- **Memory monitoring (3.9, 3.10).** Keep all five calls in `MemoryMonitor.bs`:
+  `EnableMemoryWarningEvent`, `GetChannelMemoryLimit`, `GetMemoryLimitPercent`,
+  `GetChannelAvailableMemory` and `EnableLowGeneralMemoryEvent`. Static Analysis
+  looks for each name. Other developers quote Roku as making a missing one an error
+  from 2026-10-01, though 0.4.60 still got warnings in December.
 - **App Behavior Analysis** is started by hand, after the deep links are saved. It
   took about 25 minutes. It checks launch and playback speed, three deep links and
   the screensaver on a Roku of theirs, through the public demo, so the demo must be

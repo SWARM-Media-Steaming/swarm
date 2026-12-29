@@ -151,10 +151,8 @@ locally and check the simulator results on the pull request.
    (`bsc --project bsconfig.json`). This is the fast local check; run it after
    any `.bs`/`.xml` edit.
 2. If you changed `src/source/CatalogGrouping.bs` (show grouping, 0-season
-   filter, first-episode/track): `python3 tests/roku_catalog_grouping.py` from
-   the repo root. There is no on-device BrightScript runner in this environment;
-   that script source-checks the filter against Fire TV's `previewSeasons`
-   contract and exercises an equivalent grouping.
+   filter, first-episode/track): `npm test` in `clients/tv-roku`. It runs the
+   real BrightScript in an interpreter, so no Roku is needed.
 
 ## Before every commit, regardless of language
 

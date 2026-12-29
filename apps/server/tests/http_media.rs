@@ -1178,6 +1178,30 @@ async fn demo_mode_is_browse_and_play_only_on_http_and_peer_surfaces() {
     assert_eq!(media.status(), 206);
     assert_eq!(client.get(format!("{base_url}/catalog/thumbprint")).bearer_auth(&token).send().await.unwrap().status(), 200);
 
+    // A film this TV cannot play as it is gets refused, never converted:
+    // encoding would compete with streaming on the small demo machine.
+    let unplayable_path = "movies/unplayable.mp4";
+    std::fs::write(media_root.join(unplayable_path), &media_bytes).unwrap();
+    let mut unplayable = direct_play_entry("dddd11112222333344445555", unplayable_path, media_bytes.len() as u64);
+    unplayable.video.as_mut().unwrap().codec = "hevc".into();
+    core.library.upsert(&unplayable).await.unwrap();
+    let refused: Value = client
+        .post(format!("{base_url}/play/{}", unplayable.entry_key))
+        .bearer_auth(&token)
+        .json(&json!({
+            "capabilities": CapabilityProfile::fire_tv_baseline(),
+            "start_position_secs": 0,
+            "prefer_direct": true,
+            "preview": false,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(refused["error"].as_str().unwrap().contains("transcoding is disabled"), "{refused}");
+
     // Ask Buzz helps choose what to play, so it answers here too.
     for (mode, screen) in [("find_me_something", "question"), ("surprise_me", "recommendation")] {
         let payload: String = json!({ "action": "start", "value": mode })

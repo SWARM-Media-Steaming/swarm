@@ -442,6 +442,16 @@ class ServerSetupTests(unittest.TestCase):
         cargo = (REPO / "apps/server/Cargo.toml").read_text()
         self.assertRegex(cargo, r'name = "swarm-server-app"\npath = "src/gui.rs"')
 
+    def test_the_servers_own_account_cannot_reach_the_update_lock(self):
+        # Holding it would stop every later update, so a compromised server
+        # could keep itself out of date.
+        script = (HERE.parent / "droplet/install_server.sh").read_text()
+        locking = re.search(r"^install -d .+?^exec 9>.+?$", script, flags=re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run(["bash", "-euc", f'state_dir="$1/state"\n{locking}', "lock", temp], check=True)
+            locks = [path for path in Path(temp).rglob("*") if path.is_file()]
+            self.assertEqual([path.parent.stat().st_mode & 0o777 for path in locks], [0o700])
+
     def test_demo_music_is_scanned(self):
         seed = json.loads((HERE.parent / "droplet/settings.seed.json").read_text())
         self.assertIs(seed["scan_music_tracks"], True)

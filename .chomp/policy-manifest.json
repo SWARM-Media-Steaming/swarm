@@ -3,7 +3,7 @@
     "claude",
     "codex"
   ],
-  "config_hash": "9987a707a8196561",
+  "config_hash": "e4bfaafd108fbf74",
   "files": [
     {
       "agents": [
@@ -48,7 +48,7 @@
         "no-desktop-apps",
         "serialized-validation"
       ],
-      "sha256": "601c211b73d05fff5e1224812727c21dbb6329134decd0df3ca650485dd9dd70"
+      "sha256": "002a38d31b5dabf9995a28dd9d53ee730b8bae0ddc840c6221f1a23a1cfdd9b1"
     },
     {
       "agents": [
@@ -67,7 +67,7 @@
         "serialized-validation"
       ],
       "section": "chomp:policy",
-      "sha256": "a6649e7a15bcdcf99c1452b679961b595dc9bc1f0543e40b3855c3d24d3dd7c1"
+      "sha256": "e0a14f36f18f5acc710df3a27f9f27a740adf46da47247012cc03d9342557100"
     }
   ],
   "generator": "chomp-policy-engine",
@@ -131,7 +131,7 @@
       "delivery": "always",
       "id": "lean-tests",
       "rule": "testing",
-      "version": "f7ee2bd48adeb6e7"
+      "version": "1fe02fc5f3e18d9c"
     },
     {
       "agents": [
@@ -161,9 +161,9 @@
       "delivery": "always",
       "id": "serialized-validation",
       "rule": "testing",
-      "version": "d97f5d3754589bdc"
+      "version": "10d780031a0d7859"
     }
   ],
-  "rules_revision": 1,
+  "rules_revision": 2,
   "schema_version": 1
 }

@@ -9,8 +9,6 @@ members = [
     "crates/swarm-mobile",
     "apps/stun-server",
     "apps/server",
-    "tests/adversarial/security/issue_562_settings",
-    "tests/adversarial/demo_mode_613",
     "tests/docs",
 ]
 

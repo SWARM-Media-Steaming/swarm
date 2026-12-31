@@ -464,6 +464,34 @@
         "servers": []
       },
       "timeoutSeconds": 7200
+    },
+    {
+      "command": [
+        "bash",
+        "tests/adversarial/issue_888/run.sh"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-888-slow-share",
+      "name": "Adversarial: issue 888 slow share",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "bash",
+          "cargo",
+          "git",
+          "tar"
+        ],
+        "files": [
+          "tests/adversarial/issue_888/run.sh",
+          "tests/adversarial/issue_888/slow_share.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

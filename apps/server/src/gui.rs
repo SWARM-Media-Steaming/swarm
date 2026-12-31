@@ -723,7 +723,8 @@ impl SlowShares {
 /// One notification group: every newly-affected root on the same share, so
 /// three roots on `/Volumes/share` produce one notification, not three
 /// (#565). Use the share itself even when roots have different usernames or
-/// subfolders. Without a saved URL, use the OS mount point when known.
+/// subfolders. Without a saved URL, use the OS mount point or the share behind
+/// a Windows mapped drive when known.
 fn share_group_key(root: &MediaRootSetting) -> String {
     if let Some(url) = root.reconnect_url.as_deref() {
         if let Some(identity) = settings::smb_share_identity(url) {
@@ -740,6 +741,12 @@ fn share_group_key(root: &MediaRootSetting) -> String {
         if let Some(mount) = settings::linux_smb_mount(root.path.as_ref(), &mounts) {
             return format!("mount:{mount}");
         }
+    }
+    #[cfg(windows)]
+    if let Some(group) =
+        settings::mapped_drive_group(&root.path, settings::network_drive_remote_name)
+    {
+        return group;
     }
     format!("path:{}", root.path)
 }
@@ -1386,6 +1393,33 @@ mod slow_share_debounce_tests {
             assert_eq!(
                 settings::linux_smb_mount(path.as_ref(), mounts).as_deref(),
                 expected
+            );
+        }
+
+        // Windows mapped drives: Z: and Y: are one share, W: is disconnected
+        // with no known share, V: is WebDAV and C: is a local disk.
+        let remote_name = |drive: &str| match drive {
+            "Z:" => Some(r"\\NAS\Shared Media".to_string()),
+            "Y:" => Some(r"\\nas\shared media\TV".to_string()),
+            "W:" => Some(String::new()),
+            "V:" => Some(r"\\cloud@SSL\DavWWWRoot".to_string()),
+            _ => None,
+        };
+        let saved = share_group_key(&root("tv", r"\\nas\x", Some("smb://nas/Shared%20Media")));
+        for (path, expected) in [
+            (r"Z:\Movies", Some(saved.as_str())),
+            (r"\\?\z:\TV", Some(saved.as_str())),
+            ("Y:/", Some(saved.as_str())),
+            (r"W:\Movies", Some("mount:W:")),
+            (r"V:\Movies", Some("mount:V:")),
+            (r"C:\Movies", None),
+            (r"\\nas\Shared Media\Movies", None),
+            ("/media/Z:/Movies", None),
+        ] {
+            assert_eq!(
+                settings::mapped_drive_group(path, remote_name).as_deref(),
+                expected,
+                "{path}"
             );
         }
     }

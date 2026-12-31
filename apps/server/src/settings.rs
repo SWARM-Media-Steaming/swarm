@@ -656,6 +656,66 @@ pub fn linux_smb_mount(path: &Path, mountinfo: &str) -> Option<String> {
         .and_then(|(mount, smb)| smb.then_some(mount))
 }
 
+/// The group shared by every root on one Windows mapped drive. `remote_name`
+/// looks a drive such as `Z:` up (see [`network_drive_remote_name`]). A known
+/// share uses the same key as its saved URL, so two letters and a
+/// `\\server\share` path for one share all match. Otherwise the letter itself
+/// is the group.
+#[cfg(any(windows, test))]
+pub fn mapped_drive_group(
+    path: &str,
+    remote_name: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let (letter, rest) = path.split_once(':')?;
+    if letter.len() != 1
+        || !letter.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !(rest.is_empty() || rest.starts_with(['\\', '/']))
+    {
+        return None;
+    }
+    let drive = format!("{}:", letter.to_ascii_uppercase());
+    let remote = remote_name(&drive)?;
+    let mut parts = remote.strip_prefix(r"\\").unwrap_or_default().split('\\');
+    match (parts.next(), parts.next()) {
+        // `server@SSL` is a WebDAV address, not an SMB user and server.
+        (Some(server), Some(share))
+            if !server.is_empty() && !share.is_empty() && !server.contains('@') =>
+        {
+            smb_share_identity(&smb_url(server, share, None))
+        }
+        _ => Some(format!("mount:{drive}")),
+    }
+}
+
+/// The network path behind a mapped drive such as `Z:`, or `None` for a local
+/// drive. Empty when Windows cannot name the share, which can happen while the
+/// network is down. Reads the local connection list, not the share.
+#[cfg(windows)]
+pub fn network_drive_remote_name(drive: &str) -> Option<String> {
+    use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+    const NO_ERROR: u32 = 0;
+    const ERROR_BAD_DEVICE: u32 = 1200;
+    // A remembered drive that is disconnected. Windows still names its share.
+    const ERROR_CONNECTION_UNAVAIL: u32 = 1201;
+    const ERROR_NOT_CONNECTED: u32 = 2250;
+
+    let local: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut remote = [0u16; 1024];
+    let mut length = remote.len() as u32;
+    // `local` is NUL-terminated, and `length` is the size of `remote` in
+    // characters. Both buffers live through the call.
+    let status = unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut length) };
+    match status {
+        NO_ERROR | ERROR_CONNECTION_UNAVAIL => {
+            let end = remote.iter().position(|&unit| unit == 0).unwrap_or(0);
+            Some(String::from_utf16_lossy(&remote[..end]))
+        }
+        ERROR_BAD_DEVICE | ERROR_NOT_CONNECTED => None,
+        _ => Some(String::new()),
+    }
+}
+
 /// `path` with its leading `old_mount` folder replaced by `new_mount`.
 fn rebase_path(path: &str, old_mount: &str, new_mount: &str) -> Option<String> {
     let rest = path.strip_prefix(old_mount)?;
@@ -1077,6 +1137,7 @@ fn windows_smb_location_recognizes_unc_roots() {
         assert_eq!(windows_smb_location(Path::new(path)), expected);
     }
     assert_eq!(windows_smb_location(Path::new(r"C:\Shared Media")), None);
+    assert_eq!(network_drive_remote_name("C:"), None);
 }
 
 #[cfg(windows)]

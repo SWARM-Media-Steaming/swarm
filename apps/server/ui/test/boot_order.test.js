@@ -499,6 +499,14 @@ async function main() {
   if (!document.getElementById("mediaRootWarning").classList.contains("d-none")) {
     failures.push("Expected the media-root warning to stay hidden while every root is readable.");
   }
+  testMediaRoots = [{ label: "nas", path: "/Volumes/share/movies", reconnect_url: "smb://nas/share" }];
+  testRootHealth = [{ ...testMediaRoots[0], available: false, slow: true, network_protocol: "SMB" }];
+  await dom.window.refreshMediaRootHealth();
+  await dom.window.refreshMediaRoots();
+  if (!document.getElementById("mediaRootWarning").classList.contains("d-none") ||
+      document.querySelector('[data-repair-smb="nas"]')) {
+    failures.push("A pending SMB read must not show an outage banner or offer a remount.");
+  }
   testRootHealth = [{ label: "nas", path: "/Volumes/missing-share/movies", available: false, error: "not found" }];
   await dom.window.refreshMediaRootHealth();
   if (document.getElementById("mediaRootWarning").classList.contains("d-none")) {
@@ -602,6 +610,18 @@ async function main() {
     }
   }
 
+  dom.window.showTab("notifications");
+  testServerNotifications.push({ id: 8, level: "warning", title: "Storage", message: "Slow", created_at_ms: Date.now() });
+  await dom.window.pollNotifications();
+  if (!document.querySelector('[data-open-notification="server-8"]')) {
+    failures.push("Expected the open Notifications tab to show a new storage warning.");
+  }
+  testServerNotifications.pop();
+  await dom.window.pollNotifications();
+  if (document.querySelector('[data-open-notification="server-8"]') ||
+      !document.querySelector('[data-open-notification="server-7"]')) {
+    failures.push("Expected only the cleared storage warning to disappear from the open tab.");
+  }
   testClientErrors = [{
     id: 11,
     device_id: "client-1",

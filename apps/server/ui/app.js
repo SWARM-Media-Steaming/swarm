@@ -396,7 +396,7 @@ async function refreshMediaRootHealth() {
   const grantBtn = document.getElementById("mediaRootWarningGrantBtn");
   try {
     const roots = await invoke("get_media_root_health");
-    const unavailable = roots.filter(root => !root.available);
+    const unavailable = roots.filter(root => !root.available && !root.slow);
     warning.classList.toggle("d-none", unavailable.length === 0);
     const denied = unavailable.filter(root => root.permission_denied);
     const isMac = desktopPlatform === "macos";
@@ -565,13 +565,21 @@ async function refreshNotificationBadge() {
   }
 }
 
+async function pollNotifications() {
+  await refreshNotificationBadge();
+  // Storage warnings can clear while the Notifications tab is open.
+  if (!document.getElementById("tabPanel-notifications").classList.contains("d-none")) {
+    await loadServerNotifications();
+  }
+}
+
 async function enterDashboard() {
   show("dashView");
   showTab("media");
   refreshNotificationBadge();
   refreshMediaRootHealth();
   refreshSwarmLinkStatus();
-  setInterval(refreshNotificationBadge, 30000);
+  setInterval(pollNotifications, 30000);
   // Faster than the notification badge: an unreachable SWARM service is the
   // kind of thing you want to hear about while you can still act on it.
   setInterval(refreshSwarmLinkStatus, 10000);

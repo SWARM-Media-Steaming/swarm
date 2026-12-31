@@ -1080,16 +1080,19 @@ async function refreshMediaRoots() {
       const permissionDenied = Boolean(status && !status.available && status.permission_denied);
       const needsMacGrant = permissionDenied && desktopPlatform === "macos";
       let reconnectButton = "";
-      if (status && !status.available && protocol === "SMB" && !needsMacGrant &&
+      if (status && !status.available && !status.slow && protocol === "SMB" && !needsMacGrant &&
           ["macos", "windows"].includes(desktopPlatform)) {
         reconnectButton = `<button class="secondary-button" data-repair-smb="${esc(r.label)}"><i class="bi bi-tools"></i>Repair SMB</button>`;
       }
       if (needsMacGrant) {
         reconnectButton = `<button class="secondary-button" data-grant-file-access><i class="bi bi-shield-lock"></i>Open macOS Settings</button>`;
       }
-      const statusLabel = status
-        ? (status.available ? "Connected" : (permissionDenied ? "Permission needed" : "Unavailable"))
-        : "";
+      let statusLabel = "";
+      if (status?.available) statusLabel = "Connected";
+      else if (status?.slow) statusLabel = "Checking…";
+      else if (permissionDenied) statusLabel = "Permission needed";
+      else if (status) statusLabel = "Unavailable";
+      const statusClass = status?.slow ? "muted" : status?.available ? "" : "media-root-status-unavailable";
       const permissionHint = needsMacGrant
         ? `<div class="muted compact-help">macOS is blocking reads here. Grant "SWARM Server" access under Privacy &amp; Security &rarr; Files and Folders (or Full Disk Access), then Rescan — macOS remembers it.</div>`
         : permissionDenied ? `<div class="muted compact-help">Check the folder or share permissions for your signed-in account.</div>` : "";
@@ -1098,7 +1101,7 @@ async function refreshMediaRoots() {
       return `
       <div class="media-root-row">
         <div class="media-root-info">
-          <div class="media-root-label">${esc(r.label)}<span class="media-root-asset">${esc(assetType)}</span>${protocol ? `<span class="media-root-protocol">${esc(protocol)}</span>` : ""}${status ? `<span class="media-root-status ${status.available ? "" : "media-root-status-unavailable"}">${statusLabel}</span>` : ""}</div>
+          <div class="media-root-label">${esc(r.label)}<span class="media-root-asset">${esc(assetType)}</span>${protocol ? `<span class="media-root-protocol">${esc(protocol)}</span>` : ""}${status ? `<span class="media-root-status ${esc(statusClass)}">${esc(statusLabel)}</span>` : ""}</div>
           <div class="mono muted media-root-path">${esc(r.path)}</div>
           ${permissionHint}
         </div>

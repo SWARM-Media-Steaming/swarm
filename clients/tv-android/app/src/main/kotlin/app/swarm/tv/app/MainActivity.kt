@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
         val initialTestingToken = intent
             .takeIf { BuildConfig.TESTING_HOOKS && it.getBooleanExtra(EXTRA_ENABLE_TESTING_MODE, false) }
             ?.getStringExtra(EXTRA_TESTING_TOKEN)
+        val resumeAfterRestart = ResumeAfterRestart.readFrom(intent).takeIf { savedInstanceState == null }
 
         setContent {
             SwarmTvTheme {
@@ -268,6 +269,7 @@ class MainActivity : ComponentActivity() {
                                     initialTestingToken = initialTestingToken,
                                     testingIdentityProvider = AndroidDeviceIdentity::testingIdentity,
                                     clearTestingIdentity = AndroidDeviceIdentity::clearTestingIdentity,
+                                    resumeAfterRestart = resumeAfterRestart,
                                 ) as T
                         }
                     }
@@ -401,6 +403,11 @@ class MainActivity : ComponentActivity() {
                         onRecoverExpiredPlaybackSession = viewModel::recoverExpiredPlaybackSession,
                         onServerOffline = viewModel::reportServerOffline,
                         onPlaybackRuntimeError = viewModel::reportPlaybackRuntimeError,
+                        onPlaybackFrozen = { entry, positionSecs, startPaused ->
+                            viewModel.restartFrozenPlayback(entry, positionSecs, startPaused)
+                                ?.let { RestartActivity.restart(this@MainActivity, it) }
+                        },
+                        sceneFrameUrl = viewModel::sceneFrameUrl,
                         onPlaybackBuffering = viewModel::reportPlaybackBuffering,
                         onPlaybackQualityReduced = viewModel::reportPlaybackQualityReduced,
                         onOpenSettings = viewModel::openSettings,
@@ -570,6 +577,8 @@ private fun SwarmApp(
     onRecoverExpiredPlaybackSession: (sessionId: String, positionSecs: Double, context: String?) -> Unit,
     onServerOffline: (sessionId: String, context: String?) -> Unit,
     onPlaybackRuntimeError: (message: String, context: String?) -> Unit,
+    onPlaybackFrozen: (entry: MergedEntry, positionSecs: Double, startPaused: Boolean) -> Unit,
+    sceneFrameUrl: (player: UiState.Player, secs: Long) -> String,
     onPlaybackBuffering: () -> Unit,
     onPlaybackQualityReduced: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -625,7 +634,6 @@ private fun SwarmApp(
     // track, unlike sessionId — so a song ending promotes the next track
     // into the same player instance, keeping the item that
     // preloadNextTrack already appended and buffered instead of tearing the
-    // player down and re-buffering from scratch. Falls back to sessionId
     // for safety when there is no queue id. This is also *why* track
     // playback survives minimizing away from MusicPlayerScreen's own
     // composition, unlike PlayerScreen's video player, which is
@@ -1283,6 +1291,10 @@ private fun SwarmApp(
                         },
                         onServerOffline = { context -> onServerOffline(state.sessionId, context) },
                         onPlaybackRuntimeError = onPlaybackRuntimeError,
+                        onPlaybackFrozen = { positionSecs, startPaused ->
+                            onPlaybackFrozen(state.entry, positionSecs, startPaused)
+                        },
+                        sceneFrameUrl = { secs -> sceneFrameUrl(state, secs) },
                         onPlaybackBuffering = onPlaybackBuffering,
                         onPlaybackQualityReduced = onPlaybackQualityReduced,
                         onReportProblem = onReportProblem,

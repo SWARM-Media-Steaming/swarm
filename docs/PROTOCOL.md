@@ -95,6 +95,7 @@ Routes:
 | `/catalog/changes?since=<tp>` | `CatalogManifest` (delta, or full with `reset=true`) | long-poll: blocks up to ~20s for the library to change, then returns entries added/changed since `<tp>` plus `removed` keys; `204` if still quiet; `reset=true` full listing when `<tp>` predates the server's bounded snapshot history. Backs the TV live-update feed. |
 | `/catalog/changes.gz?since=<tp>` | gzip-compressed | as above |
 | `/art/{entry_key}/{poster\|season\|backdrop\|cover\|artist}` | image bytes | etag/`if_none_match` honored |
+| `/frame/{entry_key}/{secs}` | JPEG, 320 px wide | the scene at that second (nearest earlier keyframe, 5-second steps), shown while skipping. 404 past the end, for music, on the demo server and on servers older than this path |
 | `/play/{entry_key}` | `PlaybackPlan` | request carries `PlaybackPreferences`; reserves upload and chooses direct/HLS |
 | `/stream/{session_id}/media` | file bytes | budgeted direct play; Range → 206 + `content_range` |
 | `/media/{entry_key}` | file bytes | legacy/unnegotiated direct play; globally upload-paced |

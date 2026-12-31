@@ -21,10 +21,13 @@ private var musicOnHold: MusicPreviewHandoff? = null
  * Two things Media3 leaves to the app are added here. It keeps focus while
  * paused, so a pause gives it up; the next play asks again. A stream with no
  * sound never holds it, so a silent preview does not interrupt other apps.
+ *
+ * It is also where [FrozenPlayers] learns of every player.
  */
 internal fun ExoPlayer.Builder.buildWithAudioFocus(contentType: Int): ExoPlayer {
     val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(contentType).build()
     val player = build()
+    FrozenPlayers.watch(player)
     player.setAudioAttributes(attributes, true)
     player.addListener(object : Player.Listener {
         private var silent = false

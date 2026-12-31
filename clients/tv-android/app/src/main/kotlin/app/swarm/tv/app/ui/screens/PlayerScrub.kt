@@ -7,16 +7,12 @@
  * those same 15-second increments, throttled by [SCRUB_REPEAT_INTERVAL_MS] so
  * Android's fast key-repeat cannot fly through a whole movie in a few
  * seconds. While the target moves, [SeekScrubOverlay] shows a timeline bar of
- * where the target sits in the movie/episode and, for direct-play streams, a
- * small preview frame of the scene at that target ([ScrubPreviewFrames]).
- * The real Player.seekTo still commits only once presses go quiet (#443).
+ * where the target sits in the movie/episode and a small picture of the scene
+ * at that target ([ScenePictures]). The real Player.seekTo commits only once
+ * presses go quiet (#443) and the player is done with the seek before it.
  */
 package app.swarm.tv.app.ui.screens
 
-import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
-import android.os.Build
-import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +46,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.swarm.tv.app.ui.UatTestTags
@@ -58,14 +55,8 @@ import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmMuted
 import app.swarm.tv.app.ui.theme.SwarmSurface
 import app.swarm.tv.app.ui.theme.SwarmText
-import app.swarm.tv.core.peer.PlaybackMode
-import java.io.Closeable
-import java.net.URI
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Minimum gap between two applied steps while a rewind/fast-forward button
  * is held. Android redelivers ACTION_DOWN every ~50 ms during a hold; at one
@@ -94,8 +85,12 @@ internal class ScrubSeekState {
         displayedTarget = target
     }
 
-    suspend fun takeTargetAfterQuiet(target: Target): Long? {
+    /** Null when a newer press has replaced [target]. [playerReady] returns
+     * once the player can take the next seek; while it waits, presses keep
+     * moving the target. */
+    suspend fun takeTargetAfterQuiet(target: Target, playerReady: suspend () -> Unit = {}): Long? {
         delay(SEEK_COALESCE_QUIET_MS)
+        playerReady()
         if (pendingTarget !== target) return null
         pendingTarget = null
         return target.positionMs
@@ -111,13 +106,29 @@ internal class ScrubSeekState {
     }
 }
 
-/** Preview frames are cached per bucket of this size, so stepping back and
- * forth over the same spot does not decode the same frame twice. */
-internal const val SCRUB_PREVIEW_BUCKET_MS = 5_000L
+/** Longest wait for the player before a seek goes ahead anyway. */
+internal const val SEEK_READY_TIMEOUT_MS = 3_000L
 
-private const val SCRUB_PREVIEW_WIDTH_PX = 320
-private const val SCRUB_PREVIEW_HEIGHT_PX = 180
-private const val SCRUB_PREVIEW_CACHE_FRAMES = 16
+/** How long the player gets to play after a seek before the next one. */
+internal const val SEEK_REST_MS = 400L
+
+/** One seek at a time. A seek empties the TV's video decoder and restarts its
+ * sound output; asking again while it is still doing that is what made a Fire
+ * TV's decoder hang for good (see FrozenPlayback.kt). */
+internal class SeekPacing(private val isBuffering: () -> Boolean, private val now: () -> Long) {
+    private var readyAtMs: Long? = null
+
+    fun onReady() {
+        readyAtMs = now()
+    }
+
+    suspend fun awaitReady() {
+        withTimeoutOrNull(SEEK_READY_TIMEOUT_MS) {
+            while (isBuffering()) delay(50L)
+            readyAtMs?.let { delay(it + SEEK_REST_MS - now()) }
+        }
+    }
+}
 
 /** True when a rewind/fast-forward key event should move the scrub target.
  * A fresh press ([repeatCount] 0) always applies; a key-repeat while held
@@ -132,181 +143,31 @@ internal fun shouldApplySeekStep(
         lastAppliedEventTimeMs == null ||
         eventTimeMs - lastAppliedEventTimeMs >= SCRUB_REPEAT_INTERVAL_MS
 
-internal fun scrubPreviewBucketMs(positionMs: Long): Long {
-    val position = positionMs.coerceAtLeast(0L)
-    return position - position % SCRUB_PREVIEW_BUCKET_MS
-}
+private val SCENE_PICTURE_WIDTH = 240.dp
 
-/** Scene previews are decoded straight from the stream, which only works for
- * a single progressive file (direct play). An HLS URL is a growing playlist
- * that MediaMetadataRetriever cannot open, so HLS scrubbing shows the
- * timeline bar without a picture.
- *
- * The retriever opens its own HTTP connection outside Media3, so it is only
- * ever pointed at the app's own peer loopback proxy (see
- * [isLoopbackProxyStreamUrl]); any other URL — a remote host, https, a
- * file/content URI, or a crafted authority — gets the bar without a picture
- * rather than a second, unsupervised fetch (#508). */
-internal fun supportsScrubPreview(playbackMode: PlaybackMode, url: String): Boolean =
-    playbackMode == PlaybackMode.DIRECT && isLoopbackProxyStreamUrl(url)
-
-/** True only for the exact shape PeerLoopbackProxy.urlFor hands out:
- * `http://127.0.0.1:<port>/<serverId>/<path>` with no user-info, no fragment,
- * a real port, and a path that names a server and an asset. */
-internal fun isLoopbackProxyStreamUrl(url: String): Boolean {
-    val uri = runCatching { URI(url) }.getOrNull() ?: return false
-    if (!uri.isAbsolute || uri.isOpaque) return false
-    if (uri.scheme != "http") return false
-    if (uri.rawUserInfo != null || uri.rawFragment != null) return false
-    // URI.host is null for a registry-based authority it could not parse as
-    // host[:port]; compare the raw authority too so nothing but the literal
-    // loopback address and its port can slip through.
-    if (uri.host != SCRUB_PREVIEW_LOOPBACK_HOST) return false
-    if (uri.port !in 1..65_535) return false
-    if (uri.rawAuthority != "$SCRUB_PREVIEW_LOOPBACK_HOST:${uri.port}") return false
-    val path = uri.rawPath ?: return false
-    val segments = path.removePrefix("/").split('/')
-    return path.startsWith("/") && segments.size >= 2 && segments.all { it.isNotEmpty() && it != "." && it != ".." }
-}
-
-private const val SCRUB_PREVIEW_LOOPBACK_HOST = "127.0.0.1"
-
-/** Largest source frame (in pixels) the pre-Android-8.1 fallback will decode
- * at full size before scaling. Below API 27 there is no scaled decode, so a
- * 4K or crafted-dimension stream would allocate a full-size bitmap per
- * preview (~33 MB for 3840x2160) on a memory-limited TV; above 1080p the
- * preview is skipped instead (#508). */
-internal const val SCRUB_PREVIEW_MAX_FULL_FRAME_PIXELS = 1920L * 1088L
-
-/** Whether a full-size frame of the reported video dimensions is small enough
- * to decode for a preview. Unknown, malformed, or non-positive dimensions are
- * refused — the retriever's metadata comes straight from the stream. */
-internal fun scrubPreviewFullFrameAllowed(width: String?, height: String?): Boolean {
-    val w = width?.trim()?.toLongOrNull() ?: return false
-    val h = height?.trim()?.toLongOrNull() ?: return false
-    if (w <= 0L || h <= 0L || w > 16_384L || h > 16_384L) return false
-    return w * h <= SCRUB_PREVIEW_MAX_FULL_FRAME_PIXELS
-}
-
-/** Microseconds for a preview request, clamped so a runaway target (unknown
- * duration, held fast-forward) can never overflow the retriever's time. */
-internal fun scrubPreviewTimeUs(positionMs: Long): Long =
-    positionMs.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
-
-/**
- * Decodes small preview frames from a direct-play stream for the scrub
- * overlay. All retriever work runs on one private background thread, so a
- * frame request never blocks the UI and two decodes never overlap; a request
- * whose caller has already moved on is skipped before it starts. Any failure
- * (unsupported container, network error) simply yields no preview — the
- * timeline bar works the same either way — and a failed open is not retried
- * for the rest of this session.
- */
-internal class ScrubPreviewFrames(private val url: String) : Closeable {
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "swarm-scrub-preview").apply { isDaemon = true }
-    }
-    private val dispatcher = executor.asCoroutineDispatcher()
-    private val cache = LruCache<Long, Bitmap>(SCRUB_PREVIEW_CACHE_FRAMES)
-
-    // Touched only on [executor]'s thread.
-    private var retriever: MediaMetadataRetriever? = null
-    private var unavailable = false
-
-    @Volatile
-    private var closed = false
-
-    suspend fun frameAt(positionMs: Long): Bitmap? {
-        if (closed) return null
-        val bucket = scrubPreviewBucketMs(positionMs)
-        cache.get(bucket)?.let { return it }
-        return runCatching {
-            withContext(dispatcher) {
-                if (closed) return@withContext null
-                cache.get(bucket) ?: decode(bucket)?.also { cache.put(bucket, it) }
-            }
-        }.getOrElse { error ->
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            null
-        }
-    }
-
-    private fun decode(positionMs: Long): Bitmap? {
-        val source = openRetriever() ?: return null
-        val timeUs = scrubPreviewTimeUs(positionMs)
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                source.getScaledFrameAtTime(
-                    timeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    SCRUB_PREVIEW_WIDTH_PX,
-                    SCRUB_PREVIEW_HEIGHT_PX,
-                )
-            } else if (
-                scrubPreviewFullFrameAllowed(
-                    source.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
-                    source.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
-                )
-            ) {
-                source.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
-                    val scaled = Bitmap.createScaledBitmap(
-                        full,
-                        SCRUB_PREVIEW_WIDTH_PX,
-                        SCRUB_PREVIEW_HEIGHT_PX,
-                        true,
-                    )
-                    if (scaled !== full) full.recycle()
-                    scaled
-                }
-            } else {
-                null
-            }
-        }.getOrNull()
-    }
-
-    private fun openRetriever(): MediaMetadataRetriever? {
-        retriever?.let { return it }
-        if (unavailable) return null
-        // Defence in depth: the constructor-time gate in PlayerScreen already
-        // requires this, but the retriever must never open anything else.
-        if (!isLoopbackProxyStreamUrl(url)) {
-            unavailable = true
-            return null
-        }
-        val opened = MediaMetadataRetriever()
-        return runCatching {
-            opened.setDataSource(url, emptyMap())
-            opened
-        }.onSuccess { retriever = it }
-            .onFailure {
-                unavailable = true
-                runCatching { opened.release() }
-            }
-            .getOrNull()
-    }
-
-    /** Releases the retriever after any in-flight decode finishes, then stops
-     * the worker thread. Safe to call more than once. */
-    override fun close() {
-        if (closed) return
-        closed = true
-        runCatching {
-            executor.execute {
-                runCatching { retriever?.release() }
-                retriever = null
-                cache.evictAll()
-            }
-        }
-        executor.shutdown()
-    }
+/** The framed picture of where a skip is heading. */
+@Composable
+internal fun ScenePicture(picture: ImageBitmap, clock: String, width: Dp, modifier: Modifier = Modifier) {
+    Image(
+        bitmap = picture,
+        contentDescription = "Preview at $clock",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .width(width)
+            .height(width * 9f / 16f)
+            .clip(RoundedCornerShape(6.dp))
+            .border(BorderStroke(2.dp, SwarmAccent), RoundedCornerShape(6.dp))
+            .background(SwarmSurface)
+            .testTag(UatTestTags.PLAYER_SCRUB_PREVIEW),
+    )
 }
 
 /**
  * Bottom-of-screen scrub feedback: a timeline bar showing where
  * [positionMs] sits within [durationMs], the elapsed and remaining time, and
- * a small preview card riding above the playhead. [preview] is the decoded
- * scene frame when one is available; without it the card collapses to just
- * the time bubble so HLS scrubbing still reads clearly.
+ * a small preview card riding above the playhead. [preview] is the picture of
+ * the scene there, when there is one; without it the card collapses to just
+ * the time bubble.
  */
 @Composable
 internal fun SeekScrubOverlay(
@@ -327,7 +188,7 @@ internal fun SeekScrubOverlay(
             .padding(start = 42.dp, end = 42.dp, top = 48.dp, bottom = 30.dp),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val cardWidth = if (preview != null) 240.dp else 96.dp
+            val cardWidth = if (preview != null) SCENE_PICTURE_WIDTH else 96.dp
             val trackWidth = maxWidth
             val cardStart = ((trackWidth * (fraction ?: 0f)) - cardWidth / 2)
                 .coerceIn(0.dp, (trackWidth - cardWidth).coerceAtLeast(0.dp))
@@ -339,18 +200,7 @@ internal fun SeekScrubOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (preview != null) {
-                        Image(
-                            bitmap = preview,
-                            contentDescription = "Preview at $clock",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(cardWidth)
-                                .height(cardWidth * 9f / 16f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(BorderStroke(2.dp, SwarmAccent), RoundedCornerShape(6.dp))
-                                .background(SwarmSurface)
-                                .testTag(UatTestTags.PLAYER_SCRUB_PREVIEW),
-                        )
+                        ScenePicture(preview, clock, SCENE_PICTURE_WIDTH)
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                     Text(

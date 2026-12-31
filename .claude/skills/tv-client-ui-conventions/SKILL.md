@@ -348,22 +348,16 @@ step starts a timeout covering the seek quiet window and
 `SCRUB_BAR_LINGER_MS`. Keep this timeout independent of the seek effect
 so a failed seek or a replaced controller cannot strand the bar (#577).
 Physical Back dismisses a visible scrub bar and leaves the queued seek
-and playback state alone. For direct-play streams,
-`ScrubPreviewFrames` decodes a small scene thumbnail at the target on one
-background thread (`MediaMetadataRetriever`, closest keyframe); HLS has no
-single file to decode from, so it shows the bar and time bubble without a
-picture. Preview failures must stay silent — the bar works either way.
+and playback state alone.
 
-The retriever opens its own HTTP connection outside Media3, so it may only
-ever be pointed at the app's own peer loopback proxy (#508):
-`isLoopbackProxyStreamUrl` accepts nothing but
-`http://127.0.0.1:<port>/<serverId>/<path>` (no user-info, fragment,
-`localhost`/IPv6/alternate-loopback spellings, or `.`/`..` segments), and
-`ScrubPreviewFrames` re-checks it before opening. Don't widen that to other
-hosts or https. Below API 27 there is no scaled decode, so the fallback
-decodes full frames only when the stream reports dimensions at or under
-1080p (`scrubPreviewFullFrameAllowed`); larger or unknown sizes get no
-picture rather than a ~33 MB bitmap per preview on a low-memory Fire TV.
+Above the bar, and above the pause screen's bar, `ScenePictures` shows the scene
+at the target. The server makes the pictures (`/frame/{entry_key}/{secs}`).
+Never decode them on the TV: a second decoder next to the playing one overloads
+it. The pictures for the next few steps are fetched ahead, and the nearest one
+stands in while the exact one loads. Failures stay silent; the bar works either way.
+
+Seeks go one at a time: `SeekPacing` holds the next one until the player has
+buffered and played for a moment. Presses meanwhile only move the target.
 
 ## Keep the TV awake only during active playback
 

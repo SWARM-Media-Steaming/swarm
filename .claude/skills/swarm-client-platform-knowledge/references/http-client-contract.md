@@ -100,6 +100,7 @@ Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {to
 | GET | `/media/{entry_key}` | Direct bytes without a live session (previews, etc.) |
 | GET | `/hls/{session_id}/{*rest}` | HLS master + variant playlists + segments — must be a catch-all, nested paths are real (`v0/index.m3u8`, `v0/init.mp4`, `v0/segment_000123.m4s`) |
 | GET | `/art/{entry_key}/{kind}?w={px}` | `kind` ∈ poster/cover/season/backdrop/artist. `If-None-Match` → 304. No width param = full-res. |
+| GET | `/frame/{entry_key}/{secs}` | A 320 px JPEG of the scene at that second, in 5-second steps, for the preview shown while skipping. Works for direct play and HLS. 404 = no picture (past the end, music, demo server, older server): skip without one. |
 | POST | `/stop/{session_id}` | **Must be called on every playback teardown path** — see state-model.md's session discipline |
 | GET | `/subtitles/{entry_key}/{filename}` | WebVTT |
 | POST | `/errors/report` | Body = `ClientErrorReport` → 204. Queue locally on failure, cap the queue, flush on next successful catalog connect. |

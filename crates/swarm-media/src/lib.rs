@@ -37,6 +37,7 @@ pub mod range;
 pub mod recommend;
 pub mod roots;
 pub mod scan;
+pub mod scene_frames;
 pub mod scrape;
 pub mod serve;
 pub mod store;

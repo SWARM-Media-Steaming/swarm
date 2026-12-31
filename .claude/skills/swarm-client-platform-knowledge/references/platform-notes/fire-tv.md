@@ -72,6 +72,18 @@ duplicate.
 - **Video buffering over the loopback proxy** starts (and resumes after a seek) with
   500 ms buffered, but waits for 5 s after a rebuffer: the proxy is local, the network
   path behind it is not, and resuming on a sliver stutters (#641).
+- **A player can freeze for good after many quick skips.** On a 4-Series TV the
+  playback thread stopped in the middle of a seek, most likely inside the video
+  decoder's flush. `ExoPlayer.release()` gives up on such a thread after 500 ms, so its
+  decoder and sound output stay taken. These TVs have one offload output for
+  compressed Dolby sound, so every later title failed with `AudioTrack init failed`
+  (error -38) until the process ended. `FrozenPlayers` pings every player's thread, and
+  `RestartActivity` replaces the process. The report sent to the server holds the hung
+  thread's stack. Check for it with `dumpsys media.audio_policy`: `curOpenCount: 1` on the
+  offload output while nothing plays.
+- **Never open a second video decoder for a picture.** The old skip preview used
+  `MediaMetadataRetriever` on the TV: black for AV1, impossible for HLS, and more load on
+  the decoder at the worst moment. The server makes these pictures now.
 
 ## Notification/discovery specifics
 

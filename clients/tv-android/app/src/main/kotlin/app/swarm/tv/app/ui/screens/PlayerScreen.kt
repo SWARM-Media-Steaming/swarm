@@ -40,75 +40,91 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.border
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
@@ -118,12 +134,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
-import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -131,48 +147,38 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.Button
-import androidx.tv.material3.Card
 import androidx.tv.material3.Border
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.LocalContentColor
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.tv.material3.ButtonDefaults
-import app.swarm.tv.app.OnHdmiOutputRemoved
+import app.swarm.tv.app.FrozenPlayers
 import app.swarm.tv.app.NowPlaying
+import app.swarm.tv.app.OnHdmiOutputRemoved
 import app.swarm.tv.app.PausePlayerWhenAppBackgrounded
 import app.swarm.tv.app.PlaybackControls
 import app.swarm.tv.app.PublishPlaybackSession
 import app.swarm.tv.app.buildWithAudioFocus
-import app.swarm.tv.app.mayBeHeard
-import app.swarm.tv.app.reopenIfExpired
-import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.AndroidAudioBoostStore
-import app.swarm.tv.app.data.episodeNumberLabel
-import app.swarm.tv.app.data.pauseRecommendationTitle
+import app.swarm.tv.app.data.AndroidAudioLanguagePreferenceStore
 import app.swarm.tv.app.data.PreparedEpisodePlayback
 import app.swarm.tv.app.data.ProblemReportCategory
+import app.swarm.tv.app.data.episodeNumberLabel
+import app.swarm.tv.app.data.pauseRecommendationTitle
+import app.swarm.tv.app.mayBeHeard
+import app.swarm.tv.app.reopenIfExpired
 import app.swarm.tv.app.resumePositionMs
 import app.swarm.tv.app.ui.UatTestTags
-import app.swarm.tv.app.ui.components.SelectableChip
 import app.swarm.tv.app.ui.components.ProblemReportPicker
+import app.swarm.tv.app.ui.components.SelectableChip
 import app.swarm.tv.app.ui.components.swarmActionButtonColors
 import app.swarm.tv.app.ui.components.swarmQuietButtonBorder
 import app.swarm.tv.app.ui.components.swarmQuietButtonColors
 import app.swarm.tv.app.ui.theme.SwarmAccent
-import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmAccentHot
+import app.swarm.tv.app.ui.theme.SwarmBorder
 import app.swarm.tv.app.ui.theme.SwarmMuted
 import app.swarm.tv.app.ui.theme.SwarmSurface
 import app.swarm.tv.app.ui.theme.SwarmText
@@ -187,7 +193,7 @@ import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 internal const val BUFFERING_QUALITY_RECOVERY_MS = 30_000L
 internal const val STARTUP_BUFFERING_QUALITY_RECOVERY_MS = 4_000L
@@ -201,7 +207,7 @@ internal const val BUFFERING_NOTIFICATION_DELAY_MS = 3_000L
 /** How long a burst of skip presses must go quiet before it commits a real
  * Player.seekTo (see [coalescedSeekTargetMs]). Short enough that a single,
  * isolated press still feels instant. */
-internal const val SEEK_COALESCE_QUIET_MS = 250L
+internal const val SEEK_COALESCE_QUIET_MS = 400L
 
 private const val AUDIO_BOOST_MAX_MILLIBELS = 10_000
 
@@ -648,6 +654,11 @@ fun PlayerScreen(
     onPlaybackSessionExpired: (positionSecs: Double, context: String?) -> Unit,
     onServerOffline: (context: String?) -> Unit,
     onPlaybackRuntimeError: (message: String, context: String?) -> Unit,
+    /** A player froze for good, this one or an earlier one that still holds
+     * what this one needs. The caller restarts SWARM and carries on here. */
+    onPlaybackFrozen: (positionSecs: Double, startPaused: Boolean) -> Unit = { _, _ -> },
+    /** The address of a small picture of this title at a position, for skipping. */
+    sceneFrameUrl: ((secs: Long) -> String)? = null,
     onPlaybackBuffering: () -> Unit,
     onPlaybackQualityReduced: () -> Unit,
     onReportProblem: (MergedEntry, ProblemReportCategory) -> Unit,
@@ -713,13 +724,15 @@ fun PlayerScreen(
     val pendingScrub = scrubSeek.pendingTarget
     val displayedScrub = scrubSeek.displayedTarget
     var lastSeekStepEventTimeMs by remember(sessionId) { mutableStateOf<Long?>(null) }
-    var scrubPreview by remember(sessionId) { mutableStateOf<ImageBitmap?>(null) }
-    val scrubPreviewFrames = remember(sessionId, url, playbackMode) {
-        if (supportsScrubPreview(playbackMode, url)) ScrubPreviewFrames(url) else null
+    val latestSceneFrameUrl = rememberUpdatedState(sceneFrameUrl)
+    val scenePictures = remember(entry.fingerprint) {
+        ScenePictures { positionMs -> latestSceneFrameUrl.value?.let { loadScenePicture(it(positionMs / 1000L)) } }
     }
-    DisposableEffect(scrubPreviewFrames) {
-        onDispose { scrubPreviewFrames?.close() }
+    val seekPacing = remember(player) {
+        SeekPacing(isBuffering = { player.playbackState == Player.STATE_BUFFERING }, now = SystemClock::elapsedRealtime)
     }
+    // The picture stays until the video itself shows the new scene.
+    var seekLanding by remember(sessionId) { mutableStateOf(false) }
     var showPauseOverlay by remember(sessionId) { mutableStateOf(!player.playWhenReady) }
     // Up next must not count down while the episode is paused or another app
     // has the sound: starting the next one would take the sound back (#691).
@@ -871,8 +884,9 @@ fun PlayerScreen(
     // Each new target restarts the quiet window so a burst commits one seek.
     LaunchedEffect(controllerPlayer, scrubSeek, pendingScrub) {
         val target = pendingScrub ?: return@LaunchedEffect
-        val positionMs = scrubSeek.takeTargetAfterQuiet(target) ?: return@LaunchedEffect
+        val positionMs = scrubSeek.takeTargetAfterQuiet(target, seekPacing::awaitReady) ?: return@LaunchedEffect
         try {
+            seekLanding = true
             controllerPlayer.seekTo(positionMs)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -940,17 +954,21 @@ fun PlayerScreen(
     var playbackPositionMs by remember(sessionId) {
         mutableStateOf(controllerPlayer.currentPosition.coerceAtLeast(0L))
     }
-    // Decodes a scene preview for the latest scrub target. collectLatest
-    // drops targets the viewer has already scrubbed past, so a held button
-    // shows the most recent frame the decoder could keep up with.
-    LaunchedEffect(scrubPreviewFrames) {
-        val frames = scrubPreviewFrames ?: return@LaunchedEffect
-        snapshotFlow { scrubSeek.pendingTarget?.positionMs }.collectLatest { target ->
-            if (target == null) {
-                scrubPreview = null
-                return@collectLatest
-            }
-            frames.frameAt(target)?.let { scrubPreview = it.asImageBitmap() }
+    LaunchedEffect(scenePictures, scrubSeek) {
+        scenePictures.follow(
+            snapshotFlow {
+                scrubSeek.displayedTarget?.takeIf { scrubSeek.pendingTarget != null || seekLanding }?.positionMs
+            },
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val playerFroze by FrozenPlayers.frozen.collectAsState()
+    LaunchedEffect(player, playerFroze) {
+        if (!playerFroze) return@LaunchedEffect
+        // Restarting brings SWARM to the front, so not over another app.
+        lifecycleOwner.lifecycle.withResumed {
+            val positionMs = scrubSeek.pendingTarget?.positionMs ?: controllerPlayer.currentPosition
+            onPlaybackFrozen(positionMs.coerceAtLeast(0L) / 1000.0, !player.playWhenReady)
         }
     }
     // Media3 has no continuous playhead callback, so sample the lightweight
@@ -1254,6 +1272,7 @@ fun PlayerScreen(
         }
     }
 
+    val errorScope = rememberCoroutineScope()
     DisposableEffect(player) {
         val analyticsListener = object : AnalyticsListener {
             override fun onLoadError(
@@ -1291,6 +1310,8 @@ fun PlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     isLoading = false
                     hasStartedPlayback = true
+                    seekLanding = false
+                    seekPacing.onReady()
                 }
                 playbackOutage.onPlaybackStateChanged(playbackState)?.let(onServerOffline)
                 if (playbackState == Player.STATE_BUFFERING && playbackOutage.isPending) {
@@ -1391,10 +1412,13 @@ fun PlayerScreen(
                 }
                 if (expired) return
 
-                onPlaybackRuntimeError(
-                    "${error.message ?: "Playback failed"} (${error.errorCodeName})",
-                    playbackErrorContext(error, player),
-                )
+                val message = "${error.message ?: "Playback failed"} (${error.errorCodeName})"
+                val failureContext = playbackErrorContext(error, player)
+                errorScope.launch {
+                    // A frozen player still holds the TV's decoder or sound
+                    // output. SWARM is about to restart and play this again.
+                    if (!FrozenPlayers.explainsError()) onPlaybackRuntimeError(message, failureContext)
+                }
             }
         }
         player.addAnalyticsListener(analyticsListener)
@@ -1572,6 +1596,7 @@ fun PlayerScreen(
                     scrubbing = pauseScrub != null,
                 ),
                 durationMs = knownDurationMs(),
+                scenePicture = scenePictures.shown,
                 onSeekBy = ::seekFromPause,
                 onResume = player::play,
                 onNextEpisode = onContinue,
@@ -1593,9 +1618,7 @@ fun PlayerScreen(
             SeekScrubOverlay(
                 positionMs = displayedScrub.positionMs,
                 durationMs = knownDurationMs(),
-                // The frame is only meaningful before the jump commits; after
-                // it, the real video is already showing that scene.
-                preview = scrubPreview?.takeIf { pendingScrub != null },
+                preview = scenePictures.shown,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -1799,6 +1822,7 @@ private fun PauseOverlay(
     hasNextEpisode: Boolean,
     positionMs: Long,
     durationMs: Long?,
+    scenePicture: ImageBitmap?,
     onSeekBy: (Long, KeyEvent?) -> Unit,
     onResume: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -1937,6 +1961,7 @@ private fun PauseOverlay(
                 PausePlaybackBar(
                     positionMs = positionMs,
                     durationMs = durationMs,
+                    scenePicture = scenePicture,
                     hasNextEpisode = hasNextEpisode,
                     resumeFocusRequester = resumeFocusRequester,
                     onResume = onResume,
@@ -2061,6 +2086,7 @@ private fun PauseOverlay(
 private fun PausePlaybackBar(
     positionMs: Long,
     durationMs: Long?,
+    scenePicture: ImageBitmap?,
     hasNextEpisode: Boolean,
     resumeFocusRequester: FocusRequester,
     onResume: () -> Unit,
@@ -2094,7 +2120,7 @@ private fun PausePlaybackBar(
             maxLines = 1,
             modifier = Modifier.width(78.dp),
         )
-        PauseTimeline(fraction = fraction, modifier = Modifier.weight(1f))
+        PauseTimeline(fraction, elapsed, scenePicture, modifier = Modifier.weight(1f))
         if (remaining != null) {
             Text(
                 remaining,
@@ -2130,8 +2156,10 @@ private fun PausePlaybackBar(
     }
 }
 
+private val PAUSE_SCENE_PICTURE_WIDTH = 192.dp
+
 @Composable
-private fun PauseTimeline(fraction: Float?, modifier: Modifier = Modifier) {
+private fun PauseTimeline(fraction: Float?, clock: String, scenePicture: ImageBitmap?, modifier: Modifier = Modifier) {
     BoxWithConstraints(
         modifier = modifier.height(14.dp).testTag(UatTestTags.PAUSE_PLAYBACK_BAR),
         contentAlignment = Alignment.CenterStart,
@@ -2157,6 +2185,22 @@ private fun PauseTimeline(fraction: Float?, modifier: Modifier = Modifier) {
                     .size(12.dp)
                     .clip(CircleShape)
                     .background(SwarmText),
+            )
+        }
+        if (scenePicture != null) {
+            // Floats above the bar without moving the controls.
+            ScenePicture(
+                picture = scenePicture,
+                clock = clock,
+                width = PAUSE_SCENE_PICTURE_WIDTH,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .wrapContentHeight(Alignment.Bottom, unbounded = true)
+                    .offset(
+                        x = (maxWidth * (fraction ?: 0f) - PAUSE_SCENE_PICTURE_WIDTH / 2)
+                            .coerceIn(0.dp, (maxWidth - PAUSE_SCENE_PICTURE_WIDTH).coerceAtLeast(0.dp)),
+                        y = (-24).dp,
+                    ),
             )
         }
     }

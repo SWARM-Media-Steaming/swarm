@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.runtime.getValue
@@ -73,6 +74,29 @@ class PlayerAudioFocusTest {
     private val pool = VideoPlayerPool(context)
     private val players = mutableListOf<ExoPlayer>()
     private val servers = CopyOnWriteArrayList<Closeable>()
+
+    @Test
+    fun `a player that hangs is noticed, and a working one is not`() {
+        val main = shadowOf(Looper.getMainLooper())
+        fun letTimePass() = repeat(16) { main.idleFor(Duration.ofSeconds(1)); Thread.sleep(20) }
+        val player = video()
+        letTimePass()
+        assertFalse(FrozenPlayers.frozen.value)
+
+        val hang = CountDownLatch(1)
+        Handler(player.playbackLooper).post { hang.await() }
+        // Releasing the player afterwards would wait for it, so let go either way.
+        val noticed = try {
+            letTimePass()
+            FrozenPlayers.frozen.value
+        } finally {
+            hang.countDown()
+        }
+        assertTrue(noticed)
+
+        letTimePass()
+        assertFalse(FrozenPlayers.frozen.value)
+    }
 
     @After
     fun releasePlayers() {

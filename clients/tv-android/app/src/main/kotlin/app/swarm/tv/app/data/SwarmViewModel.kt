@@ -4,6 +4,8 @@ import android.util.Log
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.swarm.tv.app.FrozenPlayers
+import app.swarm.tv.app.ResumeAfterRestart
 import app.swarm.tv.app.ui.screens.CatalogPageCache
 import app.swarm.tv.app.ui.screens.prepareCatalogPage
 import app.swarm.tv.core.catalog.ArtistGroup
@@ -60,6 +62,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.collect
@@ -368,6 +372,11 @@ sealed class UiState {
     ) : UiState()
 }
 
+/** Technical detail goes to the server's client errors, not on the TV. */
+private const val PLAYBACK_FAILED_MESSAGE = "This couldn't be played."
+private const val RESUME_AFTER_RESTART_TIMEOUT_MS = 60_000L
+/** Freezing again within this time of a restart is not resumed by itself. */
+private const val FROZEN_AGAIN_WINDOW_MS = 120_000L
 private const val KID_MODE_BLOCKED_MESSAGE = "Family mode does not allow that title."
 
 private fun ShowGroup.episodes(): List<MergedEntry> = seasons.flatMap { it.episodes }
@@ -506,6 +515,7 @@ class SwarmViewModel(
     private val initialTestingToken: String? = null,
     private val testingIdentityProvider: (() -> ClientIdentity)? = null,
     private val clearTestingIdentity: () -> Unit = {},
+    private val resumeAfterRestart: ResumeAfterRestart? = null,
 ) : ViewModel() {
     private val primaryIdentity = ClientIdentity(
         primaryCertFingerprint,
@@ -640,6 +650,8 @@ class SwarmViewModel(
      * cover before negotiation has finished: the still-buffering session then
      * starts playing the instant it is ready instead of opening paused. */
     private var preparingResumeRequested = false
+    private val openedAtMs = SystemClock.elapsedRealtime()
+    private var restartingForFrozenPlayer = false
     /** Set by [holdPendingPlayback] for the negotiation in flight. */
     private var holdPlaybackRequested = false
     private val _playbackPending = MutableStateFlow(false)
@@ -718,6 +730,7 @@ class SwarmViewModel(
 
     init {
         lanDiscovery.start()
+        resumeAfterRestart?.let { viewModelScope.launch { resumeWhenLibraryOpens(it) } }
         val watchHistory = viewModelScope.launch {
             val loaded = watchStateStore.all()
             lastWatchStateUpdatedAt = maxOf(
@@ -2564,6 +2577,10 @@ class SwarmViewModel(
     /** Movie/episode backdrop art for detail screens — best-effort, same gate as [artworkUrl]; a 404 (backdrop never scraped) just fails the image load silently, same as this app's existing artwork handling. */
     fun backdropUrl(entry: MergedEntry): String? = artUrl(entry, "backdrop")
 
+    /** A small picture of what [player] is showing at [secs]. A server from before it could make them answers 404. */
+    fun sceneFrameUrl(player: UiState.Player, secs: Long): String =
+        catalogSession.urlFor(player.serverId, "/frame/${player.entry.copyOn(player.serverId).entryKey}/$secs")
+
     /** Track-only fallback visual for the music player when no cover art was scraped — an artist photo reads better as "something to look at" than a blank/placeholder square. Same best-effort gate as [artworkUrl]; a 404 just fails the image load silently. */
     fun artistPhotoUrl(entry: MergedEntry): String? = artUrl(entry, "artist")
 
@@ -3515,13 +3532,13 @@ class SwarmViewModel(
                     pendingPlaybackReplacement = null
                 }
                 Log.e(logTag, "playback negotiation failed", error)
-                val message = error.message ?: "Could not prepare playback."
+                val message = (error as? IllegalStateException)?.message ?: PLAYBACK_FAILED_MESSAGE
                 _state.value = latest.copy(playbackError = message)
                 notify(message, ClientNotificationKind.ERROR)
                 sourcesFor(entry, catalog).firstOrNull()?.let { device ->
                     reportClientError(
                         device = device,
-                        message = message,
+                        message = error.message ?: message,
                         entry = entry,
                     )
                 }
@@ -3671,18 +3688,61 @@ class SwarmViewModel(
      * calls this from its `Player.Listener.onPlayerError`; a no-op if the
      * current screen isn't actually a [UiState.Player] by the time it fires
      * (can race a fast Back-press) or its originating server can no longer
-     * be resolved.
+     * be resolved. The viewer gets a plain sentence; [message] and [context]
+     * are for whoever looks at the server's client errors.
      */
     fun reportPlaybackRuntimeError(message: String, context: String? = null) {
         val current = _state.value
         if (current !is UiState.Player) return
-        notify(message, ClientNotificationKind.ERROR)
+        notify(PLAYBACK_FAILED_MESSAGE, ClientNotificationKind.ERROR)
         val device = current.previous.embeddedCatalog()?.devices?.find { it.deviceId == current.serverId } ?: return
         reportClientError(
             device = device,
             message = message,
             entry = current.entry,
             context = context,
+        )
+    }
+
+    /**
+     * What to play again after SWARM's process is restarted to get rid of a
+     * player that froze. If it froze again soon after the last restart, the
+     * title opens paused, so SWARM cannot keep restarting by itself.
+     */
+    internal fun restartFrozenPlayback(entry: MergedEntry, positionSecs: Double, startPaused: Boolean): ResumeAfterRestart? {
+        if (restartingForFrozenPlayer) return null
+        restartingForFrozenPlayer = true
+        val again = resumeAfterRestart != null &&
+            SystemClock.elapsedRealtime() - openedAtMs < FROZEN_AGAIN_WINDOW_MS
+        return ResumeAfterRestart(
+            fingerprint = entry.fingerprint,
+            positionSecs = positionSecs,
+            startPaused = startPaused || again,
+            frozenAt = FrozenPlayers.frozenAt,
+        )
+    }
+
+    /** Carries on with what was playing before SWARM restarted, once its library is on screen. */
+    private suspend fun resumeWhenLibraryOpens(resume: ResumeAfterRestart) {
+        val catalog = withTimeoutOrNull(RESUME_AFTER_RESTART_TIMEOUT_MS) {
+            state.filterIsInstance<UiState.Catalog>().first { it.entries.isNotEmpty() }
+        } ?: return
+        val entry = catalog.entries.find { it.fingerprint == resume.fingerprint } ?: return
+        sourcesFor(entry, catalog).firstOrNull()?.let { device ->
+            reportClientError(
+                device = device,
+                message = "The player froze, so SWARM restarted",
+                entry = entry,
+                context = "position_secs=${resume.positionSecs}; frozen_at=${resume.frozenAt}",
+            )
+        }
+        notify("Playback got stuck, so SWARM restarted it.", ClientNotificationKind.WARNING)
+        playEntry(
+            entry,
+            catalog,
+            previousScreen = catalog,
+            startPositionSecsOverride = resume.positionSecs,
+            startPaused = resume.startPaused,
         )
     }
 

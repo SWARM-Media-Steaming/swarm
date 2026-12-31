@@ -1057,6 +1057,7 @@ SWARM_TRANSCODING_DISABLED   disable HLS, keep compatible direct play</code></pr
       <tr><td><code>/catalog/manifest[?since=&lt;tp&gt;]</code></td><td><code>CatalogManifest</code></td><td>full or delta listing</td></tr>
       <tr><td><code>/catalog/manifest.gz</code></td><td>gzip <code>CatalogManifest</code></td><td>bandwidth-efficient full listing</td></tr>
       <tr><td><code>/art/{entry_key}/{poster|season|backdrop|cover|artist}</code></td><td>image bytes</td><td>etag / <code>if_none_match</code> honored</td></tr>
+      <tr><td><code>/frame/{entry_key}/{secs}</code></td><td>JPEG</td><td>the scene at that second, shown while skipping</td></tr>
       <tr><td><code>/play/{entry_key}</code></td><td><code>PlaybackPlan</code></td><td>request carries <code>PlaybackPreferences</code>; reserves upload, chooses direct/HLS</td></tr>
       <tr><td><code>/stream/{session_id}/media</code></td><td>file bytes</td><td>budgeted direct play; Range → 206 + <code>content_range</code></td></tr>
       <tr><td><code>/media/{entry_key}</code></td><td>file bytes</td><td>legacy/unnegotiated direct play; globally upload-paced</td></tr>

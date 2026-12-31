@@ -208,9 +208,10 @@ class PlaybackSessionTest {
             assertEquals(listOf(false, true), playing)
             send { controller.seekTo(200_000L) }
             assertEquals(200_000L, player.currentPosition)
-            // As the remote's fast forward: one 15-second step, after its pause for more presses.
+            // As the remote's fast forward: one 15-second step, after its pause for more
+            // presses and its wait for the seek before it, which never loads here.
             send { controller.seekForward() }
-            idle(2_000)
+            idle(4_000)
             assertEquals(215_000L, player.currentPosition)
 
             compose.runOnUiThread { controller.release(); kind = next }

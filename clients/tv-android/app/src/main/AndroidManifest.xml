@@ -66,5 +66,16 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Ends a process whose player froze and opens SWARM again. It must
+             outlive that process, so it has its own. See FrozenPlayback.kt. -->
+        <activity
+            android:name="app.swarm.tv.app.RestartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":restart"
+            android:screenOrientation="landscape"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SwarmTv" />
     </application>
 </manifest>

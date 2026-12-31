@@ -14,6 +14,7 @@ use crate::recommend::{
     recommend, DiscoveryMode, EraPreference, KindPreference, LibraryItem, Mood, ScoringWeights,
 };
 use crate::roots::{RootResolver, SharedRootResolver};
+use crate::scene_frames::SceneFrames;
 use crate::scrape::ScrapeConfig;
 use crate::store::{ArtworkKind, ArtworkRefreshEnqueue, Library};
 use crate::transcode::{
@@ -35,7 +36,7 @@ use tokio::sync::Semaphore;
 use swarm_core::entry_key::is_valid_entry_key;
 use swarm_core::peer::{
     BuzzChoice, BuzzRequest, BuzzResponse, CatalogEntry, CatalogManifest, CatalogThumbprint,
-    PeerRequest, PeerResponseHeader, PlaybackPlan, SubtitleTrack,
+    MediaKind, PeerRequest, PeerResponseHeader, PlaybackPlan, SubtitleTrack,
 };
 use swarm_p2p::endpoint::{read_request, write_response_header, P2pError};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -57,6 +58,7 @@ pub struct MediaService {
     roots: SharedRootResolver,
     transcodes: Arc<TranscodeManager>,
     thumbnail_generation: tokio::sync::Mutex<()>,
+    scene_frames: SceneFrames,
     artwork_cache_dir: Option<PathBuf>,
     artwork_cache_enabled: AtomicBool,
     artwork_cache_fills: [tokio::sync::Mutex<()>; 32],
@@ -599,6 +601,7 @@ impl MediaService {
             roots,
             transcodes: TranscodeManager::new(config),
             thumbnail_generation: tokio::sync::Mutex::new(()),
+            scene_frames: SceneFrames::default(),
             artwork_cache_dir,
             artwork_cache_enabled: AtomicBool::new(false),
             artwork_cache_fills: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
@@ -861,6 +864,8 @@ impl MediaService {
                     let entry_key = segments.next().unwrap_or("");
                     let kind = segments.next().unwrap_or("");
                     self.art(entry_key, kind, request, client).await
+                } else if let Some(rest) = path.strip_prefix("/frame/") {
+                    self.scene_frame(rest).await
                 } else {
                     status(404)
                 }
@@ -1547,6 +1552,48 @@ impl MediaService {
                     etag: None,
                 },
                 body: Body::Bytes(bytes),
+                playback: None,
+            },
+            None => status(404),
+        }
+    }
+
+    /// `GET /frame/{entry_key}/{secs}`: a small JPEG of a movie or episode at
+    /// that moment, for the picture shown while rewinding or fast-forwarding.
+    /// The demo server never works on video for its visitors, so it has none.
+    async fn scene_frame(&self, rest: &str) -> Resolved {
+        if self.is_demo_mode() {
+            return status(404);
+        }
+        let Some((entry_key, secs)) = rest.split_once('/') else {
+            return status(404);
+        };
+        let Ok(secs) = secs.parse::<u64>() else {
+            return status(404);
+        };
+        if !is_valid_entry_key(entry_key) {
+            return status(404);
+        }
+        let Some(entry) = self.get_entry_for_playback(entry_key).await else {
+            return status(404);
+        };
+        if entry.kind == MediaKind::Track
+            || entry.duration_secs.is_some_and(|duration| secs as f64 > duration)
+        {
+            return status(404);
+        }
+        let path = self.roots.resolve_existing(&entry.relative_path);
+        let ffmpeg = self.transcodes.ffmpeg_path();
+        match self.scene_frames.get(ffmpeg, &path, &entry.fingerprint, secs).await {
+            Some(jpeg) => Resolved {
+                header: PeerResponseHeader {
+                    status: 200,
+                    len: jpeg.len() as u64,
+                    content_type: Some("image/jpeg".into()),
+                    content_range: None,
+                    etag: None,
+                },
+                body: Body::Bytes(jpeg.to_vec()),
                 playback: None,
             },
             None => status(404),

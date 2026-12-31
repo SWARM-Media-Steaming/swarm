@@ -65,7 +65,7 @@ class PauseShelfFocusHighlightTest {
                 currentComposer, null,
                 movie("paused"), listOf(movie("a"), movie("b"), movie("c")), noArtwork,
                 emptyList<TrackChoice>(), emptyList<TrackChoice>(), 0, "", ignore,
-                false, 60_000L, 600_000L, ignoreTwo,
+                false, 60_000L, 600_000L, null, ignoreTwo,
                 none, none, ignore, ignore, ignore, ignoreTwo, null,
             )
         }

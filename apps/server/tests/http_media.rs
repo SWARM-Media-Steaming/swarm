@@ -920,6 +920,20 @@ async fn hls_master_and_nested_rendition_playlist_serve_over_real_http() {
         "the catch-all /hls route must forward a nested rendition-playlist path, not 404 it"
     );
 
+    // Skipping through a converted stream shows pictures of where it is going.
+    for (secs, expected) in [("1", 200), ("9999", 404), ("soon", 404)] {
+        let frame = client
+            .get(format!("{base_url}/frame/{}/{secs}", entry.entry_key))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(frame.status(), expected, "/frame/{secs}");
+        if expected == 200 {
+            assert!(frame.bytes().await.unwrap().starts_with(&[0xff, 0xd8]), "a picture is a JPEG");
+        }
+    }
+
     drop(core);
     let _ = std::fs::remove_dir_all(&base);
 }

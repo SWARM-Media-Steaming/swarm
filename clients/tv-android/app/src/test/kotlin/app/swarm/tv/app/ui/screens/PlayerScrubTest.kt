@@ -1,11 +1,16 @@
 package app.swarm.tv.app.ui.screens
 
-import app.swarm.tv.core.peer.PlaybackMode
+import androidx.compose.ui.graphics.ImageBitmap
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -237,86 +242,75 @@ class PlayerScrubTest {
     }
 
     @Test
-    fun `preview cache buckets nearby targets together`() {
-        assertEquals(60_000L, scrubPreviewBucketMs(64_999L))
-        assertEquals(65_000L, scrubPreviewBucketMs(65_000L))
-        assertEquals(0L, scrubPreviewBucketMs(-10L))
-    }
-
-    @Test
-    fun `scene previews are only decoded from direct-play loopback proxy streams`() {
-        assertTrue(supportsScrubPreview(PlaybackMode.DIRECT, "http://127.0.0.1:43210/dev-1/media/abc"))
-        assertTrue(supportsScrubPreview(PlaybackMode.DIRECT, "http://127.0.0.1:43210/dev-1/media/abc?session=s1"))
-        assertFalse(supportsScrubPreview(PlaybackMode.HLS, "http://127.0.0.1:43210/dev-1/hls/index.m3u8"))
-        assertFalse(supportsScrubPreview(PlaybackMode.DIRECT, "file:///sdcard/movie.mkv"))
-        assertFalse(supportsScrubPreview(PlaybackMode.DIRECT, "content://media/external/video/1"))
-        assertFalse(supportsScrubPreview(PlaybackMode.DIRECT, "not a url"))
-        assertFalse(supportsScrubPreview(PlaybackMode.DIRECT, ""))
-    }
-
-    @Test
-    fun `scene previews never fetch from a host other than the loopback proxy (#508)`() {
-        val rejected = listOf(
-            // Remote hosts, in either scheme.
-            "http://example.test/dev-1/media/abc",
-            "https://example.test/dev-1/media/abc",
-            "HTTPS://example.test/media",
-            "http://192.168.0.10:8080/dev-1/media/abc",
-            // Loopback, but not the proxy's exact shape.
-            "https://127.0.0.1:43210/dev-1/media/abc",
-            "http://localhost:43210/dev-1/media/abc",
-            "http://[::1]:43210/dev-1/media/abc",
-            "http://127.0.0.2:43210/dev-1/media/abc",
-            "http://127.0.0.1/dev-1/media/abc",
-            "http://127.0.0.1:0/dev-1/media/abc",
-            // Authority tricks that put a different real host behind the
-            // literal "127.0.0.1" text.
-            "http://127.0.0.1:43210@example.test/dev-1/media/abc",
-            "http://127.0.0.1@example.test:43210/dev-1/media/abc",
-            "http://user:pw@127.0.0.1:43210/dev-1/media/abc",
-            "http://127.0.0.1.example.test:43210/dev-1/media/abc",
-            "http://0x7f000001:43210/dev-1/media/abc",
-            "http://2130706433:43210/dev-1/media/abc",
-            // Malformed or traversal paths, fragments, opaque/relative forms.
-            "http://127.0.0.1:43210/",
-            "http://127.0.0.1:43210/dev-1",
-            "http://127.0.0.1:43210//media/abc",
-            "http://127.0.0.1:43210/dev-1/../other/media",
-            "http://127.0.0.1:43210/dev-1/./media",
-            "http://127.0.0.1:43210/dev-1/media/abc#frag",
-            "http:127.0.0.1:43210/dev-1/media/abc",
-            "//127.0.0.1:43210/dev-1/media/abc",
-            "/dev-1/media/abc",
-        )
-        rejected.forEach { url ->
-            assertFalse(isLoopbackProxyStreamUrl(url), "must not open a preview retriever for $url")
-            assertFalse(supportsScrubPreview(PlaybackMode.DIRECT, url), "must not preview $url")
+    fun `scene pictures run ahead of the skip and the nearest one stands in`() = runTest {
+        val asked = mutableListOf<Long>()
+        val slow = 300_000L
+        val pictures = ScenePictures { position ->
+            asked += position
+            delay(if (position == slow) 10_000L else 100L)
+            picture().also { made[position] = it }
         }
+        val targets = MutableStateFlow<Long?>(60_000L)
+        val following = launch { pictures.follow(targets) }
+        advanceTimeBy(1_000L)
+        assertSame(made[60_000L], pictures.shown)
+
+        targets.value = 77_000L
+        advanceTimeBy(1_000L)
+        assertSame(made[75_000L], pictures.shown)
+        // The next presses find theirs ready, and nothing is fetched twice.
+        assertTrue(asked.containsAll(listOf(90_000L, 105_000L, 120_000L, 135_000L)), "$asked")
+        assertEquals(asked.distinct(), asked)
+
+        // Its own picture is still loading, so a neighbor's is shown.
+        targets.value = slow
+        advanceTimeBy(1_000L)
+        assertSame(made[315_000L], pictures.shown)
+        targets.value = null
+        runCurrent()
+        assertNull(pictures.shown)
+        following.cancelAndJoin()
     }
 
     @Test
-    fun `pre-8_1 full-size preview decode refuses oversized or crafted dimensions (#508)`() {
-        assertTrue(scrubPreviewFullFrameAllowed("1920", "1080"))
-        assertTrue(scrubPreviewFullFrameAllowed("1280", "720"))
-        assertTrue(scrubPreviewFullFrameAllowed(" 1920 ", "1088"))
-        assertFalse(scrubPreviewFullFrameAllowed("3840", "2160"))
-        assertFalse(scrubPreviewFullFrameAllowed("2560", "1440"))
-        assertFalse(scrubPreviewFullFrameAllowed("16385", "1"))
-        assertFalse(scrubPreviewFullFrameAllowed("100000", "10"))
-        assertFalse(scrubPreviewFullFrameAllowed("9223372036854775807", "9223372036854775807"))
-        assertFalse(scrubPreviewFullFrameAllowed("-1920", "-1080"))
-        assertFalse(scrubPreviewFullFrameAllowed("0", "1080"))
-        assertFalse(scrubPreviewFullFrameAllowed(null, "1080"))
-        assertFalse(scrubPreviewFullFrameAllowed("1920", null))
-        assertFalse(scrubPreviewFullFrameAllowed("wide", "1080"))
-        assertFalse(scrubPreviewFullFrameAllowed("", ""))
+    fun `a server that cannot make scene pictures is soon left alone`() = runTest {
+        var asked = 0
+        val pictures = ScenePictures { asked++; null }
+        val targets = MutableStateFlow<Long?>(null)
+        val following = launch { pictures.follow(targets) }
+        repeat(20) { targets.value = it * 60_000L; runCurrent() }
+        assertNull(pictures.shown)
+        assertTrue(asked <= 5, "asked $asked times")
+        following.cancelAndJoin()
     }
 
     @Test
-    fun `preview time never overflows for runaway targets (#508)`() {
-        assertEquals(0L, scrubPreviewTimeUs(-5_000L))
-        assertEquals(65_000_000L, scrubPreviewTimeUs(65_000L))
-        val huge = scrubPreviewTimeUs(Long.MAX_VALUE)
-        assertTrue(huge > 0L, "clamped time must stay positive, was $huge")
+    fun `the next seek waits for the one before it, but not forever`() = runTest {
+        var buffering = true
+        val pacing = SeekPacing(isBuffering = { buffering }, now = { currentTime })
+        val scrub = ScrubSeekState()
+        scrub.queue(68_000L)
+        val seek = async { scrub.takeTargetAfterQuiet(checkNotNull(scrub.pendingTarget), pacing::awaitReady) }
+        advanceTimeBy(SEEK_COALESCE_QUIET_MS + 500L)
+        assertFalse(seek.isCompleted)
+        buffering = false
+        pacing.onReady()
+        advanceTimeBy(SEEK_REST_MS - 100L)
+        assertFalse(seek.isCompleted)
+        advanceTimeBy(200L)
+        assertEquals(68_000L, seek.await())
+
+        buffering = true
+        val startedAt = currentTime
+        pacing.awaitReady()
+        assertEquals(SEEK_READY_TIMEOUT_MS, currentTime - startedAt)
     }
+
+    /** A real one needs Android. */
+    private fun picture() = Proxy.newProxyInstance(
+        ImageBitmap::class.java.classLoader,
+        arrayOf(ImageBitmap::class.java),
+    ) { self, method, args -> if (method.name == "equals") self === args[0] else self.javaClass.hashCode() } as ImageBitmap
+
+    private val made = mutableMapOf<Long, ImageBitmap>()
 }

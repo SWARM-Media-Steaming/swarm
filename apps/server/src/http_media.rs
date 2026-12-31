@@ -509,6 +509,7 @@ fn playback_routes() -> Router<AppState> {
         .route("/catalog/changes", get(media_get))
         .route("/catalog/changes.gz", get(media_get))
         .route("/art/{entry_key}/{kind}", get(media_get))
+        .route("/frame/{entry_key}/{secs}", get(media_get))
         // Same resolve_for_network dispatch as everything else above, so no
         // new handler — /stop is a mutation (releases a session early), POST
         // to match /play's convention, but media_get itself has no

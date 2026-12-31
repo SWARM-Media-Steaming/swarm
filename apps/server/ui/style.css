@@ -223,7 +223,6 @@ td.mono {
 .about-title { margin-bottom: 2px; }
 .about-summary { margin: 0; }
 .service-card { background: color-mix(in srgb, var(--panel-2) 72%, var(--panel)); border: 1px solid var(--line-soft); border-radius: 10px; padding: 16px; }
-.notification-copy { flex: 1; min-width: 0; }
 .notification-icon-error { color: var(--red); }
 .notification-icon-warning { color: var(--amber); }
 .notification-icon-success { color: var(--green); }
@@ -350,8 +349,7 @@ td.mono {
 .sidebar-collapsed .sidebar-foot .text-button { font-size: 0; }
 .sidebar-collapsed .sidebar-foot .text-button i { margin: 0; font-size: .95rem; }
 
-/* Media roots list (Settings tab) — each root its own bordered row, same
-   shape as .client-error-row below, so a list of two or more roots reads as
+/* Media roots list (Settings tab) — each root has its own row, so a list of two or more roots reads as
    distinct delineated entries instead of bare text lines stacked directly
    against each other with nothing marking where one ends and the next
    starts. Label/path stack vertically (rather than sitting side by side in
@@ -639,34 +637,52 @@ td.mono {
    hidden state to win regardless of source order. */
 .badge-count.d-none { display: none; }
 
-/* Client errors list (Notifications tab) */
-.client-error-row {
-  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
-  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface-muted); margin-bottom: 8px;
+/* Notifications */
+.client-error-row, .notification-occurrence {
+  display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  border-top: 1px solid var(--line-soft);
 }
-.client-error-row[data-open-notification] { cursor: pointer; }
-.client-error-row[data-open-notification]:hover { border-color: var(--accent); }
-.client-error-row:last-child { margin-bottom: 0; }
-.client-error-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: .75rem; color: var(--muted); margin-top: 4px; }
-.client-error-message { color: var(--text); font-size: .85rem; }
-.client-error-context, .notification-preview {
-  font-size: .75rem; color: var(--muted); margin-top: 4px; white-space: pre-line; word-break: break-word;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+.client-error-row:first-child, .notification-occurrence:first-child { border-top: 0; }
+.notification-copy {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  padding: 4px 0; border: 0; background: transparent; cursor: pointer; text-align: left;
 }
-.notification-level-error { border-left: 4px solid var(--red); }
-.notification-level-warning { border-left: 4px solid var(--amber); }
-.notification-level-success { border-left: 4px solid var(--green); }
+.notification-copy::before {
+  content: ""; width: 4px; height: 18px; flex: none; background: var(--level-color); border-radius: 2px;
+}
+.notification-level-error { --level-color: var(--red); }
+.notification-level-warning { --level-color: var(--amber); }
+.notification-level-success { --level-color: var(--green); }
+.client-error-message, .notification-preview, .notification-copy time {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.client-error-message { font-size: .82rem; font-weight: 700; max-width: 45%; }
+.notification-copy:hover .client-error-message { color: var(--accent); }
+.notification-count { flex: none; color: var(--level-color); font-size: .78rem; font-weight: 700; }
+.notification-preview, .notification-copy time, .notification-occurrence time, #notificationModalMeta {
+  color: var(--muted); font-size: .75rem;
+}
+.notification-preview { flex: 1; }
+.notification-copy time { max-width: 38%; }
+.notification-delete {
+  display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0;
+  border-radius: 6px; line-height: 1;
+}
+.notification-delete i.bi { margin: 0; display: flex; }
+.notification-delete:hover { border-color: var(--red); }
+.notification-modal-box { max-height: 90vh; overflow: auto; overflow-wrap: anywhere; }
 .notification-modal-body {
-  margin-top: 16px; max-height: 58vh; overflow: auto; padding: 14px;
+  margin-top: 12px; max-height: 50vh; overflow: auto; padding: 4px 14px;
   border-radius: 8px; background: var(--surface-muted); color: var(--text);
-  white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; line-height: 1.5;
+  font-size: .82rem; line-height: 1.5;
 }
-.notification-modal-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
-.notification-modal-actions { gap: 8px; }
+.notification-occurrence { align-items: flex-start; justify-content: space-between; padding: 10px 0; }
+.notification-occurrence > div { min-width: 0; }
+.notification-occurrence > div > div { white-space: pre-wrap; }
+.notification-occurrence time { display: block; margin-bottom: 4px; }
+.notification-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 #notificationResolutionFields { margin-top: 16px; }
 #notificationResolutionFields textarea { width: 100%; margin-top: 6px; resize: vertical; }
-.client-error-status { font-weight: 700; }
 
 /* Passcode display (Swarm tab) */
 .passcode {
@@ -1042,7 +1058,11 @@ li.info-trigger:hover { background: var(--surface-muted); }
   .media-root-warning-copy { flex-basis: calc(100% - 42px); }
   .library-scan-banner { align-items: flex-start; flex-wrap: wrap; }
   .library-scan-banner-copy { flex-basis: calc(100% - 42px); }
-  .media-root-row, .client-error-row { flex-direction: column; }
+  .media-root-row { flex-direction: column; }
+  .notification-copy { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 3px; }
+  .client-error-message { max-width: none; }
+  .notification-preview { grid-column: 2; grid-row: 2; }
+  .notification-copy time { grid-column: 3; grid-row: 2; max-width: 32vw; }
   .media-root-actions { width: 100%; flex-wrap: wrap; }
   .detail-body { align-items: flex-start; }
   .detail-poster { width: 104px; }

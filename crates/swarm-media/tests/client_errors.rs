@@ -86,6 +86,35 @@ async fn reported_error_is_persisted_and_listed_newest_first() {
     assert_eq!(errors[1].asset_title.as_deref(), Some("Outcry"));
 
     assert_eq!(library.client_error_count().await.unwrap(), 2);
+    let mut repeat = sample_report();
+    repeat.context = Some("Retry".into());
+    repeat.occurred_at_ms += 2000;
+    library.record_client_error(&repeat).await.unwrap();
+    for variation in [
+        ClientErrorReport {
+            device_id: "device-2".into(),
+            ..sample_report()
+        },
+        ClientErrorReport {
+            asset_title: None,
+            ..sample_report()
+        },
+        ClientErrorReport {
+            kind: None,
+            ..sample_report()
+        },
+        ClientErrorReport {
+            message: "different failure".into(),
+            ..sample_report()
+        },
+    ] {
+        library.record_client_error(&variation).await.unwrap();
+    }
+    let groups = library.client_error_groups().await.unwrap();
+    assert_eq!(groups.len(), 6);
+    assert_eq!(groups[0].len(), 2);
+    assert_eq!(groups[0][0].context.as_deref(), Some("Retry"));
+    assert_eq!(library.notification_count().await.unwrap(), 6);
 }
 
 #[tokio::test]
@@ -141,6 +170,41 @@ async fn delete_and_clear_remove_from_the_store() {
 
     library.clear_client_errors().await.unwrap();
     assert_eq!(library.client_error_count().await.unwrap(), 0);
+
+    let title = "Media storage unavailable";
+    for folder in 1..=12 {
+        library
+            .record_server_notification("error", title, &format!("Folder {folder}"))
+            .await
+            .unwrap();
+    }
+    library
+        .record_server_notification("warning", title, "Slow")
+        .await
+        .unwrap();
+    library
+        .record_server_notification("error", "Other", "Failed")
+        .await
+        .unwrap();
+    let groups = library.server_notification_groups().await.unwrap();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(library.notification_count().await.unwrap(), 3);
+    assert_eq!(groups[0][0].title, "Other");
+    assert_eq!(groups[1][0].level, "warning");
+    let repeats = &groups[2];
+    assert_eq!(repeats.len(), 12);
+    assert_eq!(repeats[0].message, "Folder 12");
+    assert_eq!(repeats[11].message, "Folder 1");
+
+    library
+        .record_server_notification("error", title, "New arrival")
+        .await
+        .unwrap();
+    let ids: Vec<_> = repeats.iter().map(|report| report.id).collect();
+    library.delete_server_notifications(&ids).await.unwrap();
+    let remaining = library.list_server_notifications().await.unwrap();
+    assert_eq!(remaining.len(), 3);
+    assert_eq!(remaining[0].message, "New arrival");
 }
 
 #[tokio::test]
@@ -149,17 +213,25 @@ async fn resolving_notifies_only_the_reporting_device_until_dismissed() {
     service
         .resolve(&report_request(Some(sample_report())))
         .await;
-    let error = library.list_client_errors().await.unwrap().remove(0);
+    library.record_client_error(&sample_report()).await.unwrap();
+    let reports = library.client_error_groups().await.unwrap().remove(0);
+    let ids: Vec<_> = reports.iter().map(|report| report.id).collect();
+    assert_eq!(ids.len(), 2);
+    library.record_client_error(&sample_report()).await.unwrap();
 
     assert!(library
-        .resolve_client_error(error.id, Some("Replaced the damaged media file."))
+        .resolve_client_errors(&ids, Some("Replaced the damaged media file."))
         .await
         .unwrap());
     assert!(!library
-        .resolve_client_error(error.id, Some("A second resolution must not re-notify."))
+        .resolve_client_error(ids[0], Some("A second resolution must not re-notify."))
         .await
         .unwrap());
-    assert_eq!(library.client_error_count().await.unwrap(), 0);
+    let groups = library.client_error_groups().await.unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].len(), 1);
+    assert!(groups[0][0].resolved_at_ms.is_none());
+    assert_eq!(library.notification_count().await.unwrap(), 1);
 
     let other_device = service
         .resolve(&PeerRequest {
@@ -189,21 +261,23 @@ async fn resolving_notifies_only_the_reporting_device_until_dismissed() {
         panic!("notification response must be in-memory JSON");
     };
     let notifications: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(notifications.as_array().unwrap().len(), 1);
-    assert_eq!(notifications[0]["id"], error.id);
-    assert_eq!(notifications[0]["comments"], "Replaced the damaged media file.");
-
-    let dismissed = service
-        .resolve(&PeerRequest {
-            path: format!("/notifications/device-1/{}/dismiss", error.id),
-            range: None,
-            if_none_match: None,
-            playback: None,
-            error_report: None,
-            like: None,
-        })
-        .await;
-    assert_eq!(dismissed.header.status, 204);
+    assert_eq!(notifications.as_array().unwrap().len(), 2);
+    for id in ids {
+        assert!(notifications.as_array().unwrap().iter().any(|entry| {
+            entry["id"] == id && entry["comments"] == "Replaced the damaged media file."
+        }));
+        let dismissed = service
+            .resolve(&PeerRequest {
+                path: format!("/notifications/device-1/{id}/dismiss"),
+                range: None,
+                if_none_match: None,
+                playback: None,
+                error_report: None,
+                like: None,
+            })
+            .await;
+        assert_eq!(dismissed.header.status, 204);
+    }
     assert!(library
         .list_client_resolution_notifications("device-1")
         .await

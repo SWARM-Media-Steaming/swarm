@@ -1,44 +1,87 @@
-// Persistent media-server notifications and client-reported errors. Rows
-// show a three-line preview; selecting one opens its complete report.
-
+// Each group is a snapshot of the occurrences displayed when the list loaded.
 const notificationModalBackdrop = document.getElementById("notificationModalBackdrop");
+const notificationBody = document.getElementById("notificationModalBody");
+const notificationClose = document.getElementById("notificationModalClose");
+const notificationResolve = document.getElementById("notificationModalResolve");
+let notificationOpener;
+let activeNotificationGroup;
 
 function closeNotificationModal() {
   notificationModalBackdrop.classList.add("d-none");
+  activeNotificationGroup = null;
+  notificationOpener?.focus();
 }
 
-function openNotificationModal({ title, body, meta, level = "error", icon = "bi-bell-fill", onResolve = null }) {
-  document.getElementById("notificationModalTitle").textContent = title;
-  document.getElementById("notificationModalBody").textContent = body || "No additional details.";
-  document.getElementById("notificationModalMeta").textContent = meta || "";
-  const iconEl = document.getElementById("notificationModalIcon");
-  iconEl.className = `bi ${icon}`;
-  iconEl.parentElement.classList.remove("notification-icon-error", "notification-icon-warning", "notification-icon-success");
-  iconEl.parentElement.classList.add(`notification-icon-${level === "error" ? "error" : level === "warning" ? "warning" : "success"}`);
-  const resolutionFields = document.getElementById("notificationResolutionFields");
-  const resolutionComments = document.getElementById("notificationResolutionComments");
-  const resolveButton = document.getElementById("notificationModalResolve");
-  resolutionComments.value = "";
-  resolutionFields.classList.toggle("d-none", !onResolve);
-  resolveButton.classList.toggle("d-none", !onResolve);
-  resolveButton.onclick = onResolve ? async () => {
-    resolveButton.disabled = true;
-    try {
-      await onResolve(resolutionComments.value.trim() || null);
+function notificationTime(report) {
+  return new Date(report.created_at_ms ?? report.occurred_at_ms).toLocaleString();
+}
+
+function reportDetails(report) {
+  if (report.created_at_ms != null) return report.message || "No additional details.";
+  const resolved = report.resolved_at_ms != null;
+  return [
+    report.device_name,
+    report.kind,
+    resolved && `Resolved ${new Date(report.resolved_at_ms).toLocaleString()}`,
+    resolved && `Resolution: ${report.resolution_comments || "No comments were provided."}`,
+    resolved ? `Original report: ${report.message}` : report.message,
+    report.context,
+  ].filter(Boolean).join("\n");
+}
+
+function openNotificationModal(group, opener) {
+  activeNotificationGroup = group;
+  notificationOpener = opener;
+  const { reports, title, level, client } = group;
+  const canResolve = client && level === "error";
+  const comments = document.getElementById("notificationResolutionComments");
+  comments.value = "";
+  document.getElementById("notificationResolutionFields").classList.toggle("d-none", !canResolve);
+  notificationResolve.classList.toggle("d-none", !canResolve);
+  const icon = document.getElementById("notificationModalIcon");
+  icon.className = `bi ${level === "warning" ? "bi-exclamation-triangle-fill" : level === "success" ? "bi-check-circle-fill" : client ? "bi-tv" : "bi-x-circle-fill"}`;
+  icon.parentElement.className = `modal-icon notification-icon-${level}`;
+
+  function renderDetails() {
+    const count = reports.length;
+    document.getElementById("notificationModalTitle").textContent = title;
+    document.getElementById("notificationModalMeta").textContent = count > 1 ? `${count} occurrences` : "";
+    notificationBody.replaceChildren();
+    reports.forEach((report, index) => {
+      const time = notificationTime(report);
+      const entry = document.createElement("div");
+      entry.className = "notification-occurrence";
+      entry.innerHTML = `<div><time>${esc(time)}</time>\n<div>${esc(reportDetails(report))}</div></div>` +
+        `<button class="danger-button notification-delete" aria-label="Delete occurrence ${index + 1} of ${count}, ${esc(time)}" title="Delete this occurrence"><i class="bi bi-x-lg" aria-hidden="true"></i></button>`;
+      entry.querySelector("button").onclick = async () => {
+        if (!await changeNotifications(group, [report.id]) || activeNotificationGroup !== group) return;
+        reports.splice(index, 1);
+        if (!reports.length) return closeNotificationModal();
+        renderDetails();
+        notificationBody.querySelectorAll("button")[Math.min(index, reports.length - 1)].focus();
+      };
+      notificationBody.append(entry);
+    });
+    notificationResolve.textContent = count > 1 ? `Mark all ${count} resolved` : "Mark resolved";
+  }
+
+  renderDetails();
+  notificationResolve.onclick = async () => {
+    if (await changeNotifications(group, reports.map(report => report.id), comments.value.trim() || null)
+        && activeNotificationGroup === group) {
       closeNotificationModal();
-    } finally {
-      resolveButton.disabled = false;
     }
-  } : null;
+  };
   notificationModalBackdrop.classList.remove("d-none");
+  (canResolve ? comments : notificationClose).focus();
 }
 
-document.getElementById("notificationModalClose").addEventListener("click", closeNotificationModal);
+notificationClose.addEventListener("click", closeNotificationModal);
 document.getElementById("notificationModalCopy").addEventListener("click", async () => {
   const notificationText = [
     document.getElementById("notificationModalTitle").textContent,
     document.getElementById("notificationModalMeta").textContent,
-    document.getElementById("notificationModalBody").textContent,
+    Array.from(notificationBody.querySelectorAll(".notification-occurrence"), entry => entry.textContent).join("\n\n"),
   ].filter(Boolean).join("\n\n");
   try {
     await navigator.clipboard.writeText(notificationText);
@@ -50,138 +93,116 @@ document.getElementById("notificationModalCopy").addEventListener("click", async
 notificationModalBackdrop.addEventListener("click", event => {
   if (event.target === notificationModalBackdrop) closeNotificationModal();
 });
+
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !notificationModalBackdrop.classList.contains("d-none")) closeNotificationModal();
+  if (notificationModalBackdrop.classList.contains("d-none")) return;
+  if (event.key === "Escape") closeNotificationModal();
+  if (event.key !== "Tab") return;
+  const controls = notificationModalBackdrop.querySelectorAll("button:not(.d-none), #notificationResolutionFields:not(.d-none) textarea");
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
 });
+
+async function changeNotifications(group, ids, comments) {
+  if (group.busy) return false;
+  group.busy = true;
+  const { list, index } = group;
+  const resolving = comments !== undefined;
+  try {
+    if (resolving) {
+      await invoke("resolve_client_errors", { ids, comments });
+      showToast("The client will be notified when it next connects.", "success");
+    } else {
+      await invoke(group.client ? "delete_client_errors" : "delete_server_notifications", { ids });
+    }
+    return true;
+  } catch (error) {
+    showToast(String(error), "error");
+    return false;
+  } finally {
+    await refreshNotifications();
+    const next = list.children[Math.min(index, list.children.length - 1)]?.querySelector(".notification-copy")
+      || document.getElementById("tabBtn-notifications");
+    if (activeNotificationGroup === group) notificationOpener = next;
+    else if (document.activeElement === document.body) next.focus();
+    group.busy = false;
+  }
+}
 
 async function refreshNotifications() {
   await Promise.all([loadServerNotifications(), loadClientErrors()]);
   await refreshNotificationBadge();
 }
 
+function renderNotificationRows(list, groups, client) {
+  list.replaceChildren();
+  if (!groups.length) {
+    list.innerHTML = client ? '<p class="muted">No client errors reported.</p>' : '<p class="muted">No server notifications.</p>';
+    return;
+  }
+  for (const reports of groups) {
+    const latest = reports[0];
+    const count = reports.length;
+    const resolved = latest.resolved_at_ms != null;
+    const level = client ? (resolved ? "success" : "error") : latest.level;
+    const title = client ? latest.asset_title || latest.device_name || "Client error" : latest.title;
+    const preview = client
+      ? [latest.device_name, latest.kind, resolved ? latest.resolution_comments || "Resolved" : latest.message, latest.context].filter(Boolean).join(" • ")
+      : latest.message;
+    const time = notificationTime(latest);
+    const label = [title, client && latest.device_name, client && latest.kind, client && (resolved ? "Resolved" : "Open"),
+      client && latest.message, count > 1 && `${count} occurrences`, time].filter(Boolean).join(", ");
+    const group = { reports, client, level, title, list, index: list.children.length };
+    const row = document.createElement("div");
+    row.className = `client-error-row notification-level-${level}`;
+    row.innerHTML = `
+      <button class="notification-copy" data-open-notification="${client ? "client" : "server"}-${esc(latest.id)}"
+        aria-label="${esc(level)}, ${esc(label)}" aria-haspopup="dialog">
+        <span class="client-error-message">${esc(title)}</span>
+        ${count > 1 ? `<span class="notification-count">×${esc(count)}</span>` : ""}
+        <span class="notification-preview">${esc(preview)}</span>
+        <time>${esc(time)}</time>
+      </button>
+      ${client && !resolved ? `<button class="secondary-button compact" data-resolve-error="${esc(latest.id)}" aria-label="Resolve ${esc(label)}">Resolve</button>` : ""}
+      <button class="danger-button notification-delete" title="Delete" aria-label="Delete ${esc(label)}"><i class="bi bi-x-lg" aria-hidden="true"></i></button>`;
+    const open = row.querySelector(".notification-copy");
+    open.onclick = () => openNotificationModal(group, open);
+    const resolve = row.querySelector("[data-resolve-error]");
+    if (resolve) resolve.onclick = () => openNotificationModal(group, resolve);
+    row.querySelector(".notification-delete").onclick = () => changeNotifications(group, reports.map(report => report.id));
+    list.append(row);
+  }
+}
+
 async function loadServerNotifications() {
   const list = document.getElementById("serverNotificationsList");
-  const countEl = document.getElementById("serverNotificationsCount");
-  const clearBtn = document.getElementById("clearServerNotificationsBtn");
   try {
-    const notifications = await invoke("list_server_notifications");
-    countEl.textContent = notifications.length ? `${notifications.length} notification${notifications.length === 1 ? "" : "s"}` : "";
-    clearBtn.classList.toggle("d-none", notifications.length === 0);
-    list.innerHTML = notifications.length ? notifications.map(notification => `
-      <div class="client-error-row notification-level-${esc(notification.level)}" data-open-notification="server-${notification.id}" tabindex="0" role="button">
-        <div class="notification-copy">
-          <div class="client-error-message">${esc(notification.title)}</div>
-          <div class="client-error-meta"><span><i class="bi bi-clock"></i> ${esc(new Date(notification.created_at_ms).toLocaleString())}</span></div>
-          <div class="notification-preview">${esc(notification.message)}</div>
-        </div>
-        <button class="danger-button compact" data-delete-server-notification="${notification.id}" title="Delete" aria-label="Delete notification"><i class="bi bi-x-lg"></i></button>
-      </div>`).join("") : `<p class="muted">No server notifications.</p>`;
-
-    notifications.forEach(notification => {
-      const row = list.querySelector(`[data-open-notification="server-${notification.id}"]`);
-      const open = () => openNotificationModal({
-        title: notification.title,
-        body: notification.message,
-        meta: new Date(notification.created_at_ms).toLocaleString(),
-        level: notification.level,
-        icon: notification.level === "error" ? "bi-x-circle-fill" : notification.level === "warning" ? "bi-exclamation-triangle-fill" : "bi-check-circle-fill",
-      });
-      row.addEventListener("click", open);
-      row.addEventListener("keydown", event => {
-        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
-      });
-    });
-    list.querySelectorAll("[data-delete-server-notification]").forEach(button => {
-      button.addEventListener("click", async event => {
-        event.stopPropagation();
-        try {
-          await invoke("delete_server_notification", { id: Number(button.dataset.deleteServerNotification) });
-          await loadServerNotifications();
-          await refreshNotificationBadge();
-        } catch (error) {
-          showToast(String(error), "error");
-        }
-      });
-    });
+    const groups = await invoke("list_server_notification_groups");
+    const count = groups.length;
+    document.getElementById("serverNotificationsCount").textContent = count ? `${count} notification${count === 1 ? "" : "s"}` : "";
+    document.getElementById("clearServerNotificationsBtn").classList.toggle("d-none", !count);
+    renderNotificationRows(list, groups, false);
   } catch (error) {
-    list.innerHTML = `<p class="muted">Unable to load server notifications.</p>`;
+    list.innerHTML = '<p class="muted">Unable to load server notifications.</p>';
     showToast(String(error), "error");
   }
 }
 
 async function loadClientErrors() {
   const list = document.getElementById("clientErrorsList");
-  const countEl = document.getElementById("clientErrorsCount");
-  const clearBtn = document.getElementById("clearClientErrorsBtn");
   try {
-    const errors = await invoke("list_client_errors");
-    const openCount = errors.filter(error => !error.resolved_at_ms).length;
-    const resolvedCount = errors.length - openCount;
-    countEl.textContent = errors.length ? `${openCount} open${resolvedCount ? ` • ${resolvedCount} resolved` : ""}` : "";
-    clearBtn.classList.toggle("d-none", errors.length === 0);
-    list.innerHTML = errors.length ? errors.map(error => `
-      <div class="client-error-row notification-level-${error.resolved_at_ms ? "success" : "error"}" data-open-notification="client-${error.id}" tabindex="0" role="button">
-        <div class="notification-copy">
-          <div class="client-error-message">${esc(error.asset_title || error.device_name || "Client error")}</div>
-          <div class="client-error-meta">
-            <span><i class="bi bi-clock"></i> ${esc(new Date(error.occurred_at_ms).toLocaleString())}</span>
-            <span><i class="bi bi-tv"></i> ${esc(error.device_name)}</span>
-            ${error.kind ? `<span>${esc(error.kind)}</span>` : ""}
-            ${error.resolved_at_ms ? `<span class="client-error-status"><i class="bi bi-check-circle-fill"></i> Resolved ${esc(new Date(error.resolved_at_ms).toLocaleString())}</span>` : ""}
-          </div>
-          <div class="notification-preview">${esc(error.resolved_at_ms ? (error.resolution_comments || "Resolved without comments.") : [error.message, error.context].filter(Boolean).join("\n"))}</div>
-        </div>
-        ${error.resolved_at_ms ? "" : `<button class="secondary-button compact" data-resolve-error="${error.id}" title="Resolve"><i class="bi bi-check-circle"></i>Resolve</button>`}
-        <button class="danger-button compact" data-delete-error="${error.id}" title="Delete" aria-label="Delete client error"><i class="bi bi-x-lg"></i></button>
-      </div>`).join("") : `<p class="muted">No client errors reported.</p>`;
-
-    errors.forEach(error => {
-      const row = list.querySelector(`[data-open-notification="client-${error.id}"]`);
-      const open = () => openNotificationModal({
-        title: error.asset_title || "Client error",
-        body: error.resolved_at_ms
-          ? [`Resolution: ${error.resolution_comments || "No comments were provided."}`, `Original report: ${error.message}`, error.context].filter(Boolean).join("\n\n")
-          : [error.message, error.context].filter(Boolean).join("\n\n"),
-        meta: `${new Date(error.occurred_at_ms).toLocaleString()} • ${error.device_name}${error.kind ? ` • ${error.kind}` : ""}${error.resolved_at_ms ? ` • Resolved ${new Date(error.resolved_at_ms).toLocaleString()}` : ""}`,
-        level: error.resolved_at_ms ? "success" : "error",
-        icon: error.resolved_at_ms ? "bi-check-circle-fill" : "bi-tv",
-        onResolve: error.resolved_at_ms ? null : async comments => {
-          try {
-            await invoke("resolve_client_error", { id: error.id, comments });
-            showToast("Problem marked resolved. The client will be notified when it next connects.", "success");
-            await loadClientErrors();
-            await refreshNotificationBadge();
-          } catch (resolveError) {
-            showToast(String(resolveError), "error");
-            throw resolveError;
-          }
-        },
-      });
-      row.addEventListener("click", open);
-      row.addEventListener("keydown", event => {
-        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
-      });
-    });
-    list.querySelectorAll("[data-resolve-error]").forEach(button => {
-      button.addEventListener("click", event => {
-        event.stopPropagation();
-        list.querySelector(`[data-open-notification="client-${button.dataset.resolveError}"]`).click();
-      });
-    });
-    list.querySelectorAll("[data-delete-error]").forEach(button => {
-      button.addEventListener("click", async event => {
-        event.stopPropagation();
-        try {
-          await invoke("delete_client_error", { id: Number(button.dataset.deleteError) });
-          await loadClientErrors();
-          await refreshNotificationBadge();
-        } catch (error) {
-          showToast(String(error), "error");
-        }
-      });
-    });
+    const groups = await invoke("list_client_error_groups");
+    const openCount = groups.filter(group => group[0].resolved_at_ms == null).length;
+    const resolvedCount = groups.length - openCount;
+    document.getElementById("clientErrorsCount").textContent = groups.length ? `${openCount} open${resolvedCount ? ` • ${resolvedCount} resolved` : ""}` : "";
+    document.getElementById("clearClientErrorsBtn").classList.toggle("d-none", !groups.length);
+    renderNotificationRows(list, groups, true);
   } catch (error) {
-    list.innerHTML = `<p class="muted">Unable to load client errors.</p>`;
+    list.innerHTML = '<p class="muted">Unable to load client errors.</p>';
     showToast(String(error), "error");
   }
 }

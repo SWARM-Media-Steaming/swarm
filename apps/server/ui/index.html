@@ -654,22 +654,20 @@
       <div class="card-head">
         <h2>Server notifications</h2>
         <div class="card-head-actions">
-          <span id="serverNotificationsCount" class="muted count-label"></span>
+          <span id="serverNotificationsCount" class="muted count-label" aria-live="polite"></span>
           <button id="clearServerNotificationsBtn" class="secondary-button compact d-none"><i class="bi bi-check2-all"></i>Clear all</button>
         </div>
       </div>
-      <p class="muted panel-description">Important background-task results and errors from this media server. Select a notification to view its full details.</p>
       <div id="serverNotificationsList" class="notification-list">Loading…</div>
     </div>
     <div class="section">
       <div class="card-head">
         <h2>Client errors</h2>
         <div class="card-head-actions">
-          <span id="clientErrorsCount" class="muted count-label"></span>
+          <span id="clientErrorsCount" class="muted count-label" aria-live="polite"></span>
           <button id="clearClientErrorsBtn" class="secondary-button compact d-none"><i class="bi bi-check2-all"></i>Clear all</button>
         </div>
       </div>
-      <p class="muted panel-description">Problems reported by client devices. Mark one resolved to notify that device the next time it connects.</p>
       <div id="clientErrorsList" class="notification-list">Loading…</div>
     </div>
   </section>
@@ -978,7 +976,7 @@
     <button id="notificationModalClose" class="icon-button modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
     <div class="modal-icon"><i id="notificationModalIcon" class="bi bi-bell-fill"></i></div>
     <h2 id="notificationModalTitle"></h2>
-    <div id="notificationModalMeta" class="client-error-meta"></div>
+    <div id="notificationModalMeta"></div>
     <div id="notificationModalBody" class="notification-modal-body"></div>
     <div id="notificationResolutionFields" class="d-none">
       <label for="notificationResolutionComments">Note for the device (optional)</label>

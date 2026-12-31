@@ -656,10 +656,13 @@ impl SlowShares {
                 }
             }
             if episode.confirmation.is_none() {
-                // Refusing a start while a previous episode's worker is
-                // running supplies no evidence about this episode.
                 match confirm(&share, &roots[first]) {
-                    Ok(probe) => episode.confirmation = probe,
+                    Ok(Some(probe)) => episode.confirmation = Some(probe),
+                    Ok(None) => {
+                        // A refusal alone proves nothing. The earlier independent
+                        // read must itself still be pending past its timeout.
+                        episode.confirmed_slow |= settings::stalled_confirmation(&share, now);
+                    }
                     Err(error) => tracing::warn!(%error, "could not start storage confirmation"),
                 }
             }
@@ -1275,13 +1278,36 @@ mod slow_share_debounce_tests {
         let start = Instant::now();
         let (release, blocked) = std::sync::mpsc::channel();
         let mut blocked = Some(blocked);
-        for seconds in [0, 180, 299, 300, 310, 320, 600] {
+        // The sibling recovers at 610s. Both folders stall again at 620s
+        // while the first confirmation is still blocked.
+        for (seconds, expect_warning) in [
+            (0, false),
+            (180, false),
+            (299, false),
+            (300, false),
+            (310, true),
+            (320, true),
+            (600, true),
+            (610, false),
+            (620, false),
+            (919, false),
+            (920, true),
+            (930, true),
+            (1520, true),
+        ] {
+            health[1].available = seconds == 610;
+            health[1].slow = !health[1].available;
             let warnings = shares.observe(
                 &roots,
                 &mut health,
                 start + Duration::from_secs(seconds),
                 |share, root| {
-                    assert_eq!(seconds, 300);
+                    assert!(seconds == 300 || seconds >= 920);
+                    if seconds >= 920 {
+                        return settings::start_confirmation(share, root.path.clone().into(), |_| {
+                            panic!("the earlier confirmation is still blocked")
+                        });
+                    }
                     let blocked = blocked.take().expect("only one confirmation per share");
                     settings::start_confirmation(share, root.path.clone().into(), move |_| {
                         blocked.recv().unwrap();
@@ -1291,8 +1317,9 @@ mod slow_share_debounce_tests {
             );
             shares.sync_warnings(&library, &warnings).await.unwrap();
             let rows = library.list_server_notifications().await.unwrap();
-            assert_eq!(rows.len(), if seconds < 310 { 1 } else { 2 });
-            if seconds >= 310 {
+            assert_eq!(rows.len(), if expect_warning { 2 } else { 1 }, "at {seconds}s");
+            assert!(rows.iter().any(|row| row.level == "error"));
+            if expect_warning {
                 assert_eq!(rows[0].level, "warning");
                 assert!(rows[0].message.contains("movies") && rows[0].message.contains("shows"));
                 assert!(settings::start_confirmation(
@@ -1304,18 +1331,6 @@ mod slow_share_debounce_tests {
                 .is_none());
             }
         }
-        health[1].slow = false;
-        health[1].available = true;
-        let warnings = shares.observe(
-            &roots,
-            &mut health,
-            start + Duration::from_secs(610),
-            |_, _| panic!("a sibling has recovered"),
-        );
-        shares.sync_warnings(&library, &warnings).await.unwrap();
-        let rows = library.list_server_notifications().await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].level, "error");
         release.send(()).unwrap();
     }
 

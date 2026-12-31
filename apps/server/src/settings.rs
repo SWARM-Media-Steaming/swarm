@@ -4,7 +4,7 @@
 //! deliberately has no environment-only media-root configuration path.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -187,7 +187,8 @@ enum ProbeKey {
     Confirmation(String),
 }
 
-static PROBES_IN_FLIGHT: LazyLock<Mutex<HashSet<ProbeKey>>> = LazyLock::new(Default::default);
+static PROBES_IN_FLIGHT: LazyLock<Mutex<HashMap<ProbeKey, Progress>>> =
+    LazyLock::new(Default::default);
 
 /// The worker owns its slot until the filesystem call returns, even if the
 /// caller times out, a root is removed, or a later episode starts.
@@ -243,6 +244,15 @@ impl ReadProgress {
         }
     }
 
+    fn stalled(progress: &Progress, now: Instant) -> bool {
+        let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_duration_since(progress.started) < PROBE_TIMEOUT {
+            return false;
+        }
+        progress.mark_stalled();
+        true
+    }
+
     fn mark_stalled(&mut self) {
         if !self.stalled {
             self.stalled = true;
@@ -272,25 +282,36 @@ impl Probe {
     }
 
     pub fn stalled(&self, now: Instant) -> bool {
-        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
-        if now.saturating_duration_since(progress.started) < PROBE_TIMEOUT {
-            return false;
-        }
-        progress.mark_stalled();
-        true
+        ReadProgress::stalled(&self.progress, now)
     }
+}
+
+/// A readable sibling can end an episode while its independent read is still
+/// blocked. Check the live worker, even after the episode dropped its receiver.
+pub fn stalled_confirmation(share: &str, now: Instant) -> bool {
+    let progress = PROBES_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&ProbeKey::Confirmation(share.to_owned()))
+        .cloned();
+    progress.is_some_and(|progress| ReadProgress::stalled(&progress, now))
 }
 
 fn start_probe<F>(key: ProbeKey, path: PathBuf, probe: F) -> std::io::Result<Option<Probe>>
 where
     F: FnOnce(&Progress) -> std::io::Result<()> + Send + 'static,
 {
-    if !PROBES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
-        return Ok(None);
-    }
+    let progress = {
+        let mut in_flight = PROBES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let std::collections::hash_map::Entry::Vacant(entry) = in_flight.entry(key.clone()) else {
+            return Ok(None);
+        };
+        let progress = Arc::new(Mutex::new(ReadProgress::new(path)));
+        entry.insert(Arc::clone(&progress));
+        progress
+    };
     let slot = ProbeSlot(key);
     let (sender, result) = mpsc::channel();
-    let progress = Arc::new(Mutex::new(ReadProgress::new(path)));
     let worker_progress = Arc::clone(&progress);
     std::thread::Builder::new().spawn(move || {
         let result = probe(&worker_progress);

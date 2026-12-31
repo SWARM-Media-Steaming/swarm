@@ -5,7 +5,9 @@
 //! here never touches what another server approved.
 
 use crate::{ServerCore, ServerError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use swarm_core::rest::DeviceType;
 use swarm_p2p::pin::AllowedPeers;
 use swarm_stun_client::StunClientError;
@@ -13,6 +15,50 @@ use tokio::sync::watch;
 
 /// Marks an id that names an HTTP-only player instead of a certificate.
 const HTTP_ID_PREFIX: &str = "http:";
+
+const RECENT_WINDOW: Duration = Duration::from_secs(60);
+
+/// Track exact activity in memory between the throttled writes for the
+/// admin report. Only the monotonic clock determines whether a request
+/// is recent, even if the system clock changes.
+#[derive(Default)]
+pub(crate) struct RecentActivity(Mutex<HashMap<String, Seen>>);
+
+#[derive(Clone, Copy)]
+struct Seen {
+    timestamp: i64,
+    activity: Instant,
+    last_write: Instant,
+}
+
+impl RecentActivity {
+    /// Returns whether a database write is due.
+    pub(crate) fn record(&self, id: &str) -> bool {
+        let mut entries = self.0.lock().unwrap();
+        let now = Instant::now();
+        let timestamp = crate::unix_now() as i64;
+        if let Some(seen) = entries.get_mut(id) {
+            seen.timestamp = timestamp;
+            seen.activity = now;
+            if seen.last_write.elapsed() < RECENT_WINDOW {
+                return false;
+            }
+        }
+        entries.insert(
+            id.to_owned(),
+            Seen {
+                timestamp,
+                activity: now,
+                last_write: now,
+            },
+        );
+        true
+    }
+
+    fn seen(&self, id: &str) -> Option<Seen> {
+        self.0.lock().unwrap().get(id).copied()
+    }
+}
 
 /// How a device was approved. One TV can hold more than one approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -32,11 +78,14 @@ pub struct MyDevice {
     pub id: String,
     pub name: String,
     pub approvals: Vec<Approval>,
-    /// Whether the SWARM service sees the device online right now.
+    /// Connected here, recently active over HTTP, or online in SWARM.
     pub online: bool,
+    /// A claimed, active foreground playback session on this server.
+    pub streaming: bool,
+    pub streaming_title: Option<String>,
     /// When the SWARM service last heard from it (RFC 3339).
     pub last_seen_at: Option<String>,
-    /// When it last connected on the local network (Unix seconds).
+    /// Latest activity on this server (Unix seconds).
     pub last_connected_at: Option<i64>,
 }
 
@@ -92,6 +141,8 @@ impl ServerCore {
                     name: peer.name,
                     approvals: vec![Approval::Network],
                     online: false,
+                    streaming: false,
+                    streaming_title: None,
                     last_seen_at: None,
                     last_connected_at: peer.last_seen_at,
                 },
@@ -101,28 +152,37 @@ impl ServerCore {
         let remembered = self.state_db.swarm_dependents().await?;
         let mut service_reachable = true;
         let mut through_swarm: BTreeMap<String, (String, bool, Option<String>)> = BTreeMap::new();
-        match self.stun.lock().await.as_ref() {
-            Some(ctx) => {
-                for swarm in &ctx.link.swarms {
-                    match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await {
-                        Ok(roster) => {
-                            for device in roster.devices {
-                                if device.device_type != DeviceType::Server {
-                                    through_swarm.insert(
-                                        device.cert_fingerprint,
-                                        (device.name, device.online, device.last_seen_at),
-                                    );
+        // A stalled lookup or roster sync must not hold up local presence.
+        let lookup = async {
+            match self.stun.lock().await.as_ref() {
+                Some(ctx) => {
+                    for swarm in &ctx.link.swarms {
+                        match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await {
+                            Ok(roster) => {
+                                for device in roster.devices {
+                                    if device.device_type != DeviceType::Server {
+                                        through_swarm.insert(
+                                            device.cert_fingerprint,
+                                            (device.name, device.online, device.last_seen_at),
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        Err(err) => {
-                            tracing::debug!(%err, "could not load approved devices from the SWARM service");
-                            service_reachable = false;
+                            Err(err) => {
+                                tracing::debug!(%err, "could not load approved devices from the SWARM service");
+                                service_reachable = false;
+                            }
                         }
                     }
                 }
+                None => service_reachable = remembered.is_empty(),
             }
-            None => service_reachable = remembered.is_empty(),
+        };
+        if tokio::time::timeout(Duration::from_secs(3), lookup)
+            .await
+            .is_err()
+        {
+            service_reachable = false;
         }
         if !service_reachable {
             for (fingerprint, name) in remembered {
@@ -139,6 +199,8 @@ impl ServerCore {
                     name: String::new(),
                     approvals: Vec::new(),
                     online: false,
+                    streaming: false,
+                    streaming_title: None,
                     last_seen_at: None,
                     last_connected_at: None,
                 });
@@ -155,13 +217,47 @@ impl ServerCore {
                 name: player.name,
                 approvals: vec![Approval::Http],
                 online: false,
+                streaming: false,
+                streaming_title: None,
                 last_seen_at: None,
                 last_connected_at: player.last_seen_at,
             });
         }
-        devices.sort_by(|a, b| {
-            (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id))
-        });
+        let playing = self.service.transcode_manager().streaming_entries();
+        let now = crate::unix_now() as i64;
+        for device in &mut devices {
+            let http_id = device.id.strip_prefix(HTTP_ID_PREFIX);
+            let owner = http_id.unwrap_or(&device.id);
+            let connected = http_id.is_none() && self.service.peer_connected(owner);
+            let request = self.http_media.requests().seen(owner);
+            let http_active = request.is_some_and(|seen| seen.activity.elapsed() < RECENT_WINDOW);
+            let entry_key = playing.get(owner);
+            // A single progressive HTTP response can outlast the request
+            // window. A disconnected QUIC peer may still have a retained plan.
+            let http_streaming = request.is_some() && entry_key.is_some();
+            let local = connected || http_active || http_streaming;
+            device.online |= local;
+            device.last_connected_at = if connected || http_streaming {
+                Some(now)
+            } else {
+                device
+                    .last_connected_at
+                    .max(self.recent_peers.seen(owner).map(|seen| seen.timestamp))
+                    .max(request.map(|seen| seen.timestamp))
+            };
+            if let Some(key) = entry_key.filter(|_| local) {
+                device.streaming = true;
+                if let Ok(Some(entry)) = self.library.get(key).await {
+                    device.streaming_title = Some(
+                        entry
+                            .episode_title
+                            .or(entry.scraped_title)
+                            .unwrap_or(entry.title),
+                    );
+                }
+            }
+        }
+        devices.sort_by(|a, b| (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id)));
         Ok(MyDevices {
             devices,
             service_reachable,
@@ -284,11 +380,32 @@ mod tests {
         };
         let removed_connection = connect(&tv).await.unwrap();
         let kept_connection = connect(&other).await.unwrap();
+        let second_connection = connect(&other).await.unwrap();
+
+        // The client handshake may finish before the server accepts it.
+        let wait_for_connections = async |count| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while core.media_service().active_quic_connections() != count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait_for_connections(3).await;
 
         let listed = core.my_devices().await.unwrap();
         assert!(listed.service_reachable, "nothing depends on the service");
         let names: Vec<_> = listed.devices.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["Attic TV", "Basement Roku", "Den TV"]);
+        assert!(listed.devices[0].online);
+        assert!(!listed.devices[1].online);
+        assert!(listed.devices[2].online);
+        let last_seen = listed.devices[0].last_connected_at.unwrap();
+
+        second_connection.close(0u32.into(), b"done");
+        wait_for_connections(2).await;
+        assert!(core.my_devices().await.unwrap().devices[0].online);
 
         core.remove_my_device(&listed.devices[2].id).await.unwrap();
         core.remove_my_device(&listed.devices[1].id).await.unwrap();
@@ -304,6 +421,11 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].name, "Attic TV");
         assert_eq!(left[0].approvals, [Approval::Network]);
+        kept_connection.close(0u32.into(), b"done");
+        wait_for_connections(0).await;
+        let offline = core.my_devices().await.unwrap();
+        assert!(!offline.devices[0].online);
+        assert!(offline.devices[0].last_connected_at.unwrap() >= last_seen);
     }
 
     #[tokio::test]
@@ -335,8 +457,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_swarm_tv_is_not_reported_removed_until_the_service_knows() {
+        use sha2::{Digest, Sha256};
+
         let (core, _base) = offline_core("swarm").await;
-        let fingerprint = "ab".repeat(32);
+        let token = "ab".repeat(32);
+        let fingerprint = hex::encode(Sha256::digest(token.as_bytes()));
         core.state_db
             .replace_swarm_dependents(&[(fingerprint.clone(), "Den TV".into())])
             .await
@@ -345,6 +470,41 @@ mod tests {
         assert!(!listed.service_reachable);
         assert_eq!(listed.devices[0].name, "Den TV");
         assert_eq!(listed.devices[0].approvals, [Approval::Swarm]);
+        assert!(!listed.devices[0].online);
+
+        // A previously synced SWARM player can still use the home HTTP port
+        // during an outage, with no separate HTTP pairing.
+        core.allowed.replace_remote([(
+            fingerprint.clone(),
+            Instant::now() + Duration::from_secs(300),
+        )]);
+        let response = reqwest::Client::new()
+            .get(format!(
+                "http://{}/catalog/thumbprint",
+                core.http_media_addr
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let listed = core.my_devices().await.unwrap();
+        assert!(!listed.service_reachable);
+        assert!(listed.devices[0].online);
+        let last_seen = listed.devices[0].last_connected_at.unwrap();
+
+        // Age the request without sleeping for a minute.
+        core.http_media
+            .requests()
+            .0
+            .lock()
+            .unwrap()
+            .get_mut(&fingerprint)
+            .unwrap()
+            .activity -= RECENT_WINDOW;
+        let listed = core.my_devices().await.unwrap();
+        assert!(!listed.devices[0].online);
+        assert_eq!(listed.devices[0].last_connected_at, Some(last_seen));
 
         assert!(core.remove_my_device(&fingerprint).await.is_err());
         assert_eq!(core.my_devices().await.unwrap().devices.len(), 1);

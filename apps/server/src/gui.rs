@@ -5853,9 +5853,7 @@ async fn list_client_errors<R: tauri::Runtime>(
     Ok(errors.into_iter().map(ClientErrorView::from).collect())
 }
 
-/// Backs the swarm page's notification bubble — polled separately from
-/// [`list_client_errors`] so the badge can refresh cheaply without pulling
-/// every error's full body down each time.
+/// The standalone count is the number of open reports.
 #[tauri::command]
 async fn client_error_count<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -5866,6 +5864,36 @@ async fn client_error_count<R: tauri::Runtime>(
         .client_error_count()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_client_error_groups<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Vec<ClientErrorView>>, String> {
+    let core = state.core(&app).await?;
+    let groups = core
+        .library
+        .client_error_groups()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(groups
+        .into_iter()
+        .map(|group| group.into_iter().map(ClientErrorView::from).collect())
+        .collect())
+}
+
+#[tauri::command]
+async fn delete_client_errors<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    ids: Vec<i64>,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    core.library
+        .delete_client_errors(&ids)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -5888,10 +5916,20 @@ async fn resolve_client_error<R: tauri::Runtime>(
     id: i64,
     comments: Option<String>,
 ) -> Result<(), String> {
+    resolve_client_errors(app, state, vec![id], comments).await
+}
+
+#[tauri::command]
+async fn resolve_client_errors<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    ids: Vec<i64>,
+    comments: Option<String>,
+) -> Result<(), String> {
     let core = state.core(&app).await?;
     let resolved = core
         .library
-        .resolve_client_error(id, comments.as_deref())
+        .resolve_client_errors(&ids, comments.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     if resolved {
@@ -5958,17 +5996,45 @@ async fn notification_count<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
 ) -> Result<u64, String> {
     let core = state.core(&app).await?;
-    let server = core
+    core.library
+        .notification_count()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn list_server_notification_groups<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Vec<ServerNotificationView>>, String> {
+    let core = state.core(&app).await?;
+    let groups = core
         .library
-        .server_notification_count()
+        .server_notification_groups()
         .await
         .map_err(|error| error.to_string())?;
-    let client = core
-        .library
-        .client_error_count()
+    Ok(groups
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .map(ServerNotificationView::from)
+                .collect()
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn delete_server_notifications<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    ids: Vec<i64>,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    core.library
+        .delete_server_notifications(&ids)
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(server + client)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -6332,11 +6398,16 @@ fn main() {
             resync_swarm,
             list_client_errors,
             client_error_count,
+            list_client_error_groups,
+            delete_client_errors,
             delete_client_error,
             resolve_client_error,
+            resolve_client_errors,
             clear_client_errors,
             list_server_notifications,
             notification_count,
+            list_server_notification_groups,
+            delete_server_notifications,
             delete_server_notification,
             clear_server_notifications,
             set_ai_provider_enabled,

@@ -579,52 +579,174 @@ async fn adopt_repaired_mount(
     Ok(Some(persisted.media_roots))
 }
 
-/// A slow probe (timeout / still-pending) only counts as an outage after it
-/// persists: this many consecutive slow polls, or this long since the first
-/// slow poll, whichever comes first. A share that is merely busy with
-/// streaming, transcoding, or a scan trips one or two slow polls and stays
-/// silent; a share that actually went away keeps failing and still notifies
-/// (#565).
-const SLOW_OUTAGE_CONSECUTIVE_POLLS: u32 = 6;
-const SLOW_OUTAGE_GRACE: Duration = Duration::from_secs(60);
+const SLOW_SHARE_GRACE: Duration = Duration::from_secs(5 * 60);
+const SLOW_STORAGE_WARNING: &str = "Media storage is responding slowly";
 
-/// Per-root slow streak behind the debounce above.
-#[derive(Debug, Default)]
-struct SlowStreak {
-    consecutive: u32,
-    since: Option<Instant>,
+struct SlowShare {
+    since: Instant,
+    path: String,
+    confirmation: Option<settings::Probe>,
+    confirmed_slow: bool,
 }
 
-impl SlowStreak {
-    /// Record one poll. Returns true when the streak has lasted long enough
-    /// to treat the root as unavailable. A readable poll, or a hard-error
-    /// poll, clears the streak (the hard error is handled immediately by the
-    /// caller, not through this streak).
-    fn observe_slow(&mut self, now: Instant) -> bool {
-        self.consecutive = self.consecutive.saturating_add(1);
-        let since = *self.since.get_or_insert(now);
-        self.consecutive >= SLOW_OUTAGE_CONSECUTIVE_POLLS || now.duration_since(since) >= SLOW_OUTAGE_GRACE
+/// A timeout and every subsequent "still pending" report can describe one
+/// read. Time only the period when *all* roots on the share are slow. A
+/// readable sibling, a hard failure or a changed configuration ends it.
+#[derive(Default)]
+struct SlowShares {
+    episodes: HashMap<String, SlowShare>,
+    warnings: HashMap<String, i64>,
+    initialized: bool,
+}
+
+impl SlowShares {
+    fn observe(
+        &mut self,
+        roots: &[MediaRootSetting],
+        health: &mut [MediaRootHealth],
+        now: Instant,
+        mut confirm: impl FnMut(&str, &MediaRootSetting) -> std::io::Result<Option<settings::Probe>>,
+    ) -> HashMap<String, String> {
+        let mut groups = HashMap::<String, Vec<usize>>::new();
+        for (index, root) in roots.iter().enumerate() {
+            groups.entry(share_group_key(root)).or_default().push(index);
+        }
+        let mut warnings = HashMap::new();
+        self.episodes.retain(|share, episode| {
+            groups.get(share).is_some_and(|indices| {
+                roots[indices[0]].path == episode.path && indices.iter().all(|&i| health[i].slow)
+            })
+        });
+        for (share, indices) in groups {
+            if !indices.iter().all(|&i| health[i].slow) {
+                continue;
+            }
+            let first = indices[0];
+            let episode = self.episodes.entry(share.clone()).or_insert(SlowShare {
+                since: now,
+                path: roots[first].path.clone(),
+                confirmation: None,
+                confirmed_slow: false,
+            });
+            if now.duration_since(episode.since) < SLOW_SHARE_GRACE {
+                continue;
+            }
+            if let Some(probe) = &episode.confirmation {
+                match probe.poll() {
+                    Some(Ok(())) => {
+                        self.episodes.remove(&share);
+                        continue;
+                    }
+                    Some(Err(error)) if !settings::is_slow_probe_error(&error) => {
+                        // A definitive result takes the ordinary permission,
+                        // outage and reconnect paths below.
+                        let status = &mut health[first];
+                        status.slow = false;
+                        status.permission_denied =
+                            error.kind() == std::io::ErrorKind::PermissionDenied;
+                        status.error = Some(error.to_string());
+                        self.episodes.remove(&share);
+                        continue;
+                    }
+                    Some(Err(_)) => {
+                        episode.confirmed_slow = true;
+                        episode.confirmation = None;
+                    }
+                    None => episode.confirmed_slow |= probe.stalled(now),
+                }
+            }
+            if episode.confirmation.is_none() {
+                match confirm(&share, &roots[first]) {
+                    Ok(Some(probe)) => episode.confirmation = Some(probe),
+                    Ok(None) => {
+                        // A refusal alone proves nothing. The earlier independent
+                        // read must itself still be pending past its timeout.
+                        episode.confirmed_slow |= settings::stalled_confirmation(&share, now);
+                    }
+                    Err(error) => tracing::warn!(%error, "could not start storage confirmation"),
+                }
+            }
+            if !episode.confirmed_slow {
+                continue;
+            }
+            let labels = indices
+                .iter()
+                .map(|&i| roots[i].label.as_str())
+                .collect::<Vec<_>>();
+            warnings.insert(share, format!(
+                "Reads from {} have been slow for over five minutes. SWARM will keep checking and clear this warning when storage responds.",
+                labels.join(", ")
+            ));
+        }
+        warnings
     }
 
-    /// A readable poll, permission denial, or hard error ends the slow
-    /// episode: the next slow poll starts a fresh streak. Called only when
-    /// an entry already exists, so settled roots never grow the map.
-    fn observe_settled(&mut self) {
-        self.consecutive = 0;
-        self.since = None;
+    async fn sync_warnings(
+        &mut self,
+        library: &swarm_media::store::Library,
+        active: &HashMap<String, String>,
+    ) -> sqlx::Result<()> {
+        // A restart can interrupt a live episode. Recheck from scratch and
+        // remove only the transient warnings left by that previous process.
+        if !self.initialized {
+            for row in library.list_server_notifications().await? {
+                if row.level == "warning" && row.title == SLOW_STORAGE_WARNING {
+                    library.delete_server_notification(row.id).await?;
+                }
+            }
+            self.initialized = true;
+        }
+        for share in self
+            .warnings
+            .keys()
+            .filter(|key| !active.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            library
+                .delete_server_notification(self.warnings[&share])
+                .await?;
+            self.warnings.remove(&share);
+        }
+        for (share, message) in active {
+            if !self.warnings.contains_key(share) {
+                let id = library
+                    .insert_server_notification("warning", SLOW_STORAGE_WARNING, message)
+                    .await?;
+                self.warnings.insert(share.clone(), id);
+            }
+        }
+        Ok(())
     }
 }
 
 /// One notification group: every newly-affected root on the same share, so
 /// three roots on `/Volumes/share` produce one notification, not three
-/// (#565). Roots without a saved SMB URL group by their `/Volumes/<name>`
-/// mount point; anything else groups by its own path.
+/// (#565). Use the share itself even when roots have different usernames or
+/// subfolders. Without a saved URL, use the OS mount point or the share behind
+/// a Windows mapped drive when known.
 fn share_group_key(root: &MediaRootSetting) -> String {
     if let Some(url) = root.reconnect_url.as_deref() {
+        if let Some(identity) = settings::smb_share_identity(url) {
+            return identity.split('/').take(2).collect::<Vec<_>>().join("/");
+        }
         return url.to_string();
     }
     if let Some(mount) = settings::volume_mount_point(&root.path) {
         return format!("mount:{mount}");
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(bytes) = std::fs::read("/proc/self/mountinfo") {
+        let mounts = swarm_core::text::decode(&bytes);
+        if let Some(mount) = settings::linux_smb_mount(root.path.as_ref(), &mounts) {
+            return format!("mount:{mount}");
+        }
+    }
+    #[cfg(windows)]
+    if let Some(group) =
+        settings::mapped_drive_group(&root.path, settings::network_drive_remote_name)
+    {
+        return group;
     }
     format!("path:{}", root.path)
 }
@@ -663,19 +785,12 @@ fn group_labels_by_share(
 /// after repeated failures). Every root that was unreadable is rescanned once
 /// it reads again, so changes made while it was away are picked up.
 ///
-/// A merely slow share (probe timeouts while the NAS is busy) is neither
-/// notified nor rescanned: slow polls are debounced, and a root that was
-/// only ever slow recovers silently with just its reachable entries
-/// restored (#565).
+/// Slow checks can raise a temporary warning but never trigger a remount or
+/// recovery rescan. Only hard failures enter the unavailable set.
 fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
     tokio::spawn(async move {
         let mut unavailable = HashSet::<String>::new();
-        // Roots whose outage involved a real (non-slow) read error. A root
-        // that was only ever slow recovers silently: reachable entries are
-        // restored but no rescan runs and no notification posts (#565).
-        let mut hard_outage = HashSet::<String>::new();
-        // Consecutive slow polls per root behind the debounce (#565).
-        let mut slow_streaks = HashMap::<String, SlowStreak>::new();
+        let mut slow_shares = SlowShares::default();
         let mut reconnect = SmbReconnectPolicy::default();
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         // Default `Burst` replays every tick missed while a slow health check
@@ -700,15 +815,21 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 let roots = roots.clone();
                 move || settings::media_root_health(&roots)
             })
-            .await
-            .unwrap_or_default();
+            .await;
+            let Ok(mut health) = health else {
+                tracing::warn!("media root health check stopped unexpectedly");
+                continue;
+            };
             let configured_labels = roots
                 .iter()
                 .map(|root| root.label.as_str())
                 .collect::<HashSet<_>>();
             unavailable.retain(|label| configured_labels.contains(label.as_str()));
-            hard_outage.retain(|label| configured_labels.contains(label.as_str()));
-            slow_streaks.retain(|label, _| configured_labels.contains(label.as_str()));
+            let now = Instant::now();
+            let warnings = slow_shares.observe(&roots, &mut health, now, settings::start_share_probe);
+            if let Err(error) = slow_shares.sync_warnings(&core.library, &warnings).await {
+                tracing::warn!(%error, "could not update slow storage warnings");
+            }
 
             // A share is readable only when every configured root on it is.
             // A merely slow root still counts as readable here: the share is
@@ -716,7 +837,6 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
             // (#565). A macOS permission denial is excluded: remounting
             // cannot clear a TCC grant, so those shares are left for the
             // user to fix.
-            let now = Instant::now();
             let mut share_readable = HashMap::<String, bool>::new();
             let mut share_denied = HashSet::<String>::new();
             for (root, status) in roots.iter().zip(&health) {
@@ -784,8 +904,6 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                                 // separate recovery rescan redundant.
                                 for moved in &updated {
                                     unavailable.remove(&moved.label);
-                                    hard_outage.remove(&moved.label);
-                                    slow_streaks.remove(&moved.label);
                                 }
                                 if let Err(error) =
                                     core.update_media_roots(to_media_roots(&updated)).await
@@ -866,9 +984,6 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
             let mut newly_hard: Vec<String> = Vec::new();
             for (root, status) in roots.iter().zip(&health) {
                 if status.available {
-                    if let Some(streak) = slow_streaks.get_mut(&root.label) {
-                        streak.observe_settled();
-                    }
                     if unavailable.remove(&root.label) {
                         tracing::info!(root = %root.label, path = %root.path, "media root recovered");
                         recovered.push(root.label.clone());
@@ -880,10 +995,6 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     // waiting never clears it, so point the user straight at
                     // the one-time System Settings grant instead (#196).
                     // This path is immediate and per-root, unchanged.
-                    if let Some(streak) = slow_streaks.get_mut(&root.label) {
-                        streak.observe_settled();
-                    }
-                    hard_outage.insert(root.label.clone());
                     if unavailable.insert(root.label.clone()) {
                         let message = if cfg!(target_os = "macos") {
                             format!(
@@ -911,32 +1022,9 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     continue;
                 }
                 if status.slow {
-                    if unavailable.contains(&root.label) {
-                        // A slow poll during an existing outage changes
-                        // nothing; a hard outage stays hard.
-                        continue;
-                    }
-                    let due = slow_streaks
-                        .entry(root.label.clone())
-                        .or_default()
-                        .observe_slow(now);
-                    if !due {
-                        // Under the threshold: noise, not an outage — no
-                        // notification and no rescan later (#565).
-                        continue;
-                    }
-                    slow_streaks.remove(&root.label);
-                    if unavailable.insert(root.label.clone()) {
-                        newly_hard.push(root.label.clone());
-                    }
                     continue;
                 }
-                // A real I/O error means the root is actually gone: notify
-                // right away, no debounce.
-                if let Some(streak) = slow_streaks.get_mut(&root.label) {
-                    streak.observe_settled();
-                }
-                hard_outage.insert(root.label.clone());
+                // Real read failures are reported immediately.
                 if unavailable.insert(root.label.clone()) {
                     newly_hard.push(root.label.clone());
                 }
@@ -976,17 +1064,6 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                 }
             }
             if !recovered.is_empty() {
-                // Roots that were only ever slow never hid titles behind an
-                // outage: restore their reachable entries and stay silent —
-                // no rescan, no notification (#565).
-                let mut hard_recovered = Vec::<String>::new();
-                for label in recovered {
-                    if hard_outage.remove(&label) {
-                        hard_recovered.push(label);
-                    } else {
-                        tracing::info!(root = %label, "slow-only media root readable again; skipping recovery rescan");
-                    }
-                }
                 // Bring back titles hidden by the outage right away, so
                 // playback and the catalog recover while the full rescan
                 // below (which can take minutes on a large share) runs.
@@ -998,10 +1075,7 @@ fn start_media_root_recovery(core: Arc<ServerCore>, settings_dir: PathBuf) {
                     ),
                     Err(error) => tracing::warn!(%error, "could not restore entries after SMB recovery"),
                 }
-                if hard_recovered.is_empty() {
-                    continue;
-                }
-                for (_, labels) in group_labels_by_share(&hard_recovered, &roots) {
+                for (_, labels) in group_labels_by_share(&recovered, &roots) {
                     match core.rescan_roots_by_label(&labels, false, None).await {
                         Ok(report) => {
                             let message = format!(
@@ -1080,11 +1154,10 @@ fn auto_library_watch_backoff_ticks(consecutive_incomplete: u32) -> u32 {
 
 #[cfg(test)]
 mod slow_share_debounce_tests {
-    use super::settings::{MediaRootSetting, RootAssetType};
-    use super::{
-        group_labels_by_share, share_group_key, SlowStreak, SLOW_OUTAGE_CONSECUTIVE_POLLS,
-    };
+    use super::settings::{self, MediaRootHealth, MediaRootSetting, RootAssetType};
+    use super::{group_labels_by_share, share_group_key, SlowShares};
     use std::time::{Duration, Instant};
+    use swarm_media::store::Library;
 
     fn root(label: &str, path: &str, url: Option<&str>) -> MediaRootSetting {
         MediaRootSetting {
@@ -1095,37 +1168,177 @@ mod slow_share_debounce_tests {
         }
     }
 
-    #[test]
-    fn brief_slowness_never_reaches_the_outage_threshold() {
-        let mut streak = SlowStreak::default();
-        let now = Instant::now();
-        // One or two slow polls on a busy share stay silent (#565).
-        for _ in 0..SLOW_OUTAGE_CONSECUTIVE_POLLS - 1 {
-            assert!(!streak.observe_slow(now));
+    fn slow(root: &MediaRootSetting) -> MediaRootHealth {
+        MediaRootHealth {
+            label: root.label.clone(),
+            path: root.path.clone(),
+            available: false,
+            slow: true,
+            error: Some("read pending".into()),
+            permission_denied: false,
+            network_protocol: Some("SMB".into()),
         }
-        // The Nth consecutive slow poll trips the outage.
-        assert!(streak.observe_slow(now));
     }
 
     #[test]
-    fn a_good_poll_resets_the_slow_streak() {
-        let mut streak = SlowStreak::default();
-        let now = Instant::now();
-        for _ in 0..SLOW_OUTAGE_CONSECUTIVE_POLLS - 1 {
-            assert!(!streak.observe_slow(now));
+    fn pending_reads_stay_silent_while_a_sibling_is_readable() {
+        let roots = [
+            root("movies", "/Volumes/share/movies", Some("smb://nas/share")),
+            root(
+                "shows",
+                "/Volumes/share/shows",
+                Some("smb://guest@NAS/share/shows"),
+            ),
+        ];
+        let mut health = [slow(&roots[0]), slow(&roots[1])];
+        let mut shares = SlowShares::default();
+        let start = Instant::now();
+        for seconds in (0..=600).step_by(10) {
+            health[1].available = seconds >= 180;
+            health[1].slow = !health[1].available;
+            let warnings = shares.observe(
+                &roots,
+                &mut health,
+                start + Duration::from_secs(seconds),
+                |_, _| panic!("a brief stall or a readable sibling must not launch a confirmation"),
+            );
+            assert!(warnings.is_empty());
         }
-        streak.observe_settled();
-        assert!(!streak.observe_slow(now));
     }
 
     #[test]
-    fn a_sustained_slow_share_trips_on_elapsed_time() {
-        let mut streak = SlowStreak::default();
-        let first = Instant::now() - Duration::from_secs(61);
-        assert!(!streak.observe_slow(first));
-        // Only two slow polls, but the streak is older than the grace
-        // period, so the second one counts as an outage.
-        assert!(streak.observe_slow(first + Duration::from_secs(61)));
+    fn a_good_poll_resets_the_share_timer_and_a_refused_read_cannot_confirm_it() {
+        let roots = [root(
+            "movies",
+            "/Volumes/single/movies",
+            Some("smb://nas/single"),
+        )];
+        let mut health = [slow(&roots[0])];
+        let mut shares = SlowShares::default();
+        let start = Instant::now();
+        for seconds in [0, 290, 300, 310, 600, 610, 620] {
+            health[0].slow = seconds != 300;
+            health[0].available = !health[0].slow;
+            let warnings = shares.observe(
+                &roots,
+                &mut health,
+                start + Duration::from_secs(seconds),
+                |_, _| {
+                    assert!(seconds >= 610);
+                    Ok(None)
+                },
+            );
+            assert!(warnings.is_empty());
+        }
+
+        // A completed confirmation can prove the share is readable or return
+        // a hard error, even while the original worker is still pending.
+        for kind in [
+            None,
+            Some(std::io::ErrorKind::PermissionDenied),
+            Some(std::io::ErrorKind::NotFound),
+        ] {
+            let mut shares = SlowShares::default();
+            let mut health = [slow(&roots[0])];
+            // Advance the share timer without aging the newly started worker.
+            let due = Instant::now();
+            shares.observe(&roots, &mut health, due - Duration::from_secs(300), |_, _| {
+                panic!("too early")
+            });
+            shares.observe(&roots, &mut health, due, |share, root| {
+                settings::start_confirmation(share, root.path.clone().into(), move |_| {
+                    kind.map_or(Ok(()), |kind| Err(kind.into()))
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let warnings =
+                    shares.observe(&roots, &mut health, due, |_, _| panic!("duplicate read"));
+                assert!(warnings.is_empty());
+                if !health[0].slow || shares.episodes.is_empty() {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(health[0].slow, kind.is_none());
+            assert_eq!(
+                health[0].permission_denied,
+                kind == Some(std::io::ErrorKind::PermissionDenied)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_confirmation_warns_once_and_recovery_withdraws_only_that_warning() {
+        let roots = [
+            root("movies", "/Volumes/share/movies", Some("smb://nas/share")),
+            root("shows", "/Volumes/share/shows", Some("smb://nas/share")),
+        ];
+        let mut health = [slow(&roots[0]), slow(&roots[1])];
+        let mut shares = SlowShares::default();
+        let library = Library::open(":memory:").await.unwrap();
+        library
+            .record_server_notification("error", "Other problem", "Other share")
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut blocked = Some(blocked);
+        // The sibling recovers at 610s. Both folders stall again at 620s
+        // while the first confirmation is still blocked.
+        for (seconds, expect_warning) in [
+            (0, false),
+            (180, false),
+            (299, false),
+            (300, false),
+            (310, true),
+            (320, true),
+            (600, true),
+            (610, false),
+            (620, false),
+            (919, false),
+            (920, true),
+            (930, true),
+            (1520, true),
+        ] {
+            health[1].available = seconds == 610;
+            health[1].slow = !health[1].available;
+            let warnings = shares.observe(
+                &roots,
+                &mut health,
+                start + Duration::from_secs(seconds),
+                |share, root| {
+                    assert!(seconds == 300 || seconds >= 920);
+                    if seconds >= 920 {
+                        return settings::start_confirmation(share, root.path.clone().into(), |_| {
+                            panic!("the earlier confirmation is still blocked")
+                        });
+                    }
+                    let blocked = blocked.take().expect("only one confirmation per share");
+                    settings::start_confirmation(share, root.path.clone().into(), move |_| {
+                        blocked.recv().unwrap();
+                        Ok(())
+                    })
+                },
+            );
+            shares.sync_warnings(&library, &warnings).await.unwrap();
+            let rows = library.list_server_notifications().await.unwrap();
+            assert_eq!(rows.len(), if expect_warning { 2 } else { 1 }, "at {seconds}s");
+            assert!(rows.iter().any(|row| row.level == "error"));
+            if expect_warning {
+                assert_eq!(rows[0].level, "warning");
+                assert!(rows[0].message.contains("movies") && rows[0].message.contains("shows"));
+                assert!(settings::start_confirmation(
+                    &share_group_key(&roots[1]),
+                    roots[1].path.clone().into(),
+                    |_| panic!("a second worker must not start")
+                )
+                .unwrap()
+                .is_none());
+            }
+        }
+        release.send(()).unwrap();
     }
 
     #[test]
@@ -1166,6 +1379,49 @@ mod slow_share_debounce_tests {
         assert_eq!(share_group_key(&roots[0]), share_group_key(&roots[1]));
         let groups = group_labels_by_share(&["shows".to_string(), "music".to_string()], &roots);
         assert_eq!(groups.len(), 1);
+
+        let mounts = concat!(
+            "21 1 0:1 / /mnt/Shared\\040Media rw - cifs //nas/media rw\n",
+            "22 21 0:2 / /mnt/Shared\\040Media/local rw - ext4 /dev/disk rw\n",
+        );
+        for (path, expected) in [
+            ("/mnt/Shared Media/movies", Some("/mnt/Shared Media")),
+            ("/mnt/Shared Media/shows", Some("/mnt/Shared Media")),
+            ("/mnt/Shared Media/local/music", None),
+            ("/mnt/Shared Media2/music", None),
+        ] {
+            assert_eq!(
+                settings::linux_smb_mount(path.as_ref(), mounts).as_deref(),
+                expected
+            );
+        }
+
+        // Windows mapped drives: Z: and Y: are one share, W: is disconnected
+        // with no known share, V: is WebDAV and C: is a local disk.
+        let remote_name = |drive: &str| match drive {
+            "Z:" => Some(r"\\NAS\Shared Media".to_string()),
+            "Y:" => Some(r"\\nas\shared media\TV".to_string()),
+            "W:" => Some(String::new()),
+            "V:" => Some(r"\\cloud@SSL\DavWWWRoot".to_string()),
+            _ => None,
+        };
+        let saved = share_group_key(&root("tv", r"\\nas\x", Some("smb://nas/Shared%20Media")));
+        for (path, expected) in [
+            (r"Z:\Movies", Some(saved.as_str())),
+            (r"\\?\z:\TV", Some(saved.as_str())),
+            ("Y:/", Some(saved.as_str())),
+            (r"W:\Movies", Some("mount:W:")),
+            (r"V:\Movies", Some("mount:V:")),
+            (r"C:\Movies", None),
+            (r"\\nas\Shared Media\Movies", None),
+            ("/media/Z:/Movies", None),
+        ] {
+            assert_eq!(
+                settings::mapped_drive_group(path, remote_name).as_deref(),
+                expected,
+                "{path}"
+            );
+        }
     }
 }
 

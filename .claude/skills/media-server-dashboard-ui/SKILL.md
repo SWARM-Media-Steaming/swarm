@@ -238,6 +238,13 @@ Kotlin side too rather than letting one app silently drift off-palette.
 
 ## Long-running progress belongs outside re-rendered content
 
+For media storage, `get_media_root_health` can report `slow: true` while a
+read is pending. Show a check in progress in Settings → Library and reserve
+the outage banner and Repair SMB action for confirmed failures. The recovery
+loop posts a temporary warning in Notifications after five minutes of
+share-wide slowness and a separate slow read. Refresh the visible list on
+the badge poll so users see the warning disappear when storage responds.
+
 App-wide notices such as `libraryScanBanner` and `softwareUpdateBanner`
 are static siblings before the tab panels in `.view-stack`. The update
 banner and the Software update card share the same notice in `details.js`.
@@ -311,6 +318,21 @@ adjacent `.row` divs with nothing marking where one entry ends and the
 next begins. Real feedback this fixed: a plain stack of `.row` divs (no
 border, no background, no margin) read as "too close together, no
 delineation" once there was more than one entry. Use thin dividers on flat pages.
+
+## My Devices status
+
+`swarm.js` calls `list_my_devices` every ten seconds while My Devices is visible.
+Keep polling separate from the Refresh button's `resync_swarm` action. Update
+the status and last-seen cells in place when the device list is stable so
+keyboard focus stays on the same button. Use `.status-pill.running` for Online
+and Streaming, and escape `streaming_title` like the device name.
+
+`my_devices.rs` combines the roster with live QUIC connections and recent
+authenticated HTTP activity. The latest local timestamp is in
+`last_connected_at` in Unix seconds. `last_seen_at` is the SWARM timestamp.
+Streaming requires a claimed foreground session with a transfer in progress
+or a clean read within the last minute. A preview or an unused plan does
+not count.
 
 ## One code box, several pairing paths tried in sequence
 

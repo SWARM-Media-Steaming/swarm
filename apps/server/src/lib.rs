@@ -219,6 +219,7 @@ pub struct ServerCore {
     pub http_media_tls_addr: Option<SocketAddr>,
     http_ca: Option<Arc<swarm_p2p::http_tls::HttpCa>>,
     service: Arc<MediaService>,
+    recent_peers: Arc<my_devices::RecentActivity>,
     transcription: Arc<TranscriptionManager>,
     credits_detection: Arc<CreditsDetectionManager>,
     transcode_activity: Arc<TranscodeActivityMeter>,
@@ -817,6 +818,7 @@ impl ServerCore {
             http_media_tls_addr: http_media.tls_local_addr,
             http_ca,
             service,
+            recent_peers: Default::default(),
             transcription,
             credits_detection,
             transcode_activity,
@@ -860,20 +862,13 @@ impl ServerCore {
             serving_hold: std::sync::Mutex::new(None),
         });
         {
-            // Remember when each app-paired TV last connected (throttled to
-            // one write a minute per TV) for the SWARM admin view.
+            // Record the first connection and final disconnect. Keep the
+            // dashboard current even while a throttled write is pending.
             let db = Arc::clone(&core.state_db);
-            let last: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>> = Arc::default();
+            let recent = Arc::clone(&core.recent_peers);
             core.service.set_peer_seen_hook(Arc::new(move |fingerprint: String| {
-                {
-                    let mut last = last.lock().unwrap();
-                    if last
-                        .get(&fingerprint)
-                        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60))
-                    {
-                        return;
-                    }
-                    last.insert(fingerprint.clone(), std::time::Instant::now());
+                if !recent.record(&fingerprint) {
+                    return;
                 }
                 let db = Arc::clone(&db);
                 tokio::spawn(async move {

@@ -66,8 +66,9 @@ pub struct MediaService {
     client_names: std::sync::RwLock<HashMap<String, String>>,
     /// See [`MediaService::set_router_address`].
     router_address: std::sync::RwLock<Option<IpAddr>>,
-    /// Called with the certificate fingerprint of every authenticated peer
-    /// connection, so the app can record when each TV last connected.
+    /// Count authenticated connections independently of the aggregate metric.
+    live_peers: std::sync::Mutex<HashMap<String, usize>>,
+    /// Called when a peer's first connection opens or its last one closes.
     peer_seen_hook: std::sync::RwLock<Option<PeerSeenHook>>,
     catalog_snapshots: std::sync::Mutex<VecDeque<CatalogSnapshot>>,
     bandwidth: Arc<BandwidthMeter>,
@@ -608,6 +609,7 @@ impl MediaService {
             artwork_cache_monitor,
             client_names: std::sync::RwLock::new(HashMap::new()),
             router_address: std::sync::RwLock::new(None),
+            live_peers: Default::default(),
             peer_seen_hook: std::sync::RwLock::new(None),
             catalog_snapshots: std::sync::Mutex::new(VecDeque::new()),
             bandwidth: BandwidthMeter::new(),
@@ -739,6 +741,10 @@ impl MediaService {
 
     pub fn set_peer_seen_hook(&self, hook: PeerSeenHook) {
         *self.peer_seen_hook.write().unwrap() = Some(hook);
+    }
+
+    pub fn peer_connected(&self, fingerprint: &str) -> bool {
+        self.live_peers.lock().unwrap().contains_key(fingerprint)
     }
 
     fn note_peer_seen(&self, fingerprint: &str) {
@@ -2083,8 +2089,7 @@ fn image_content_type(relative_path: &str) -> &'static str {
     }
 }
 
-/// Releases exactly once — via [`Self::release_clean`] or, failing that, on
-/// drop — whether the request's body ran to natural end-of-stream (the final
+/// Releases exactly once on drop, whether the request's body ran to its end (the final
 /// yielded [`BodyState`] is dropped) or was abandoned early (a caller
 /// seeking or disconnecting mid-range-request, say). Both are routine and
 /// must not leak the session, but they are no longer reported identically:
@@ -2097,6 +2102,7 @@ fn image_content_type(relative_path: &str) -> &'static str {
 struct SessionGuard {
     manager: Arc<TranscodeManager>,
     session_id: Option<String>,
+    complete: bool,
     _transfer: PlaybackTransfer,
 }
 
@@ -2109,24 +2115,20 @@ impl SessionGuard {
         Self {
             manager: Arc::clone(manager),
             session_id,
+            complete: false,
             _transfer: transfer,
-        }
-    }
-
-
-    /// Called only when this request's own declared body has been read to
-    /// its natural end — never on early abandonment or error.
-    fn release_clean(mut self) {
-        if let Some(session_id) = self.session_id.take() {
-            self.manager.finish_use_clean(&session_id);
         }
     }
 }
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        if let Some(session_id) = self.session_id.take() {
-            self.manager.finish_use(&session_id);
+        if let Some(session_id) = &self.session_id {
+            if self.complete {
+                self.manager.finish_use_clean(session_id);
+            } else {
+                self.manager.finish_use(session_id);
+            }
         }
     }
 }
@@ -2195,11 +2197,18 @@ async fn read_next(
     remaining: u64,
     rate_limiters: Vec<Arc<SessionRateLimiter>>,
     bandwidth: Arc<BandwidthMeter>,
-    guard: Option<SessionGuard>,
+    mut guard: Option<SessionGuard>,
 ) -> Option<(std::io::Result<Bytes>, BodyState)> {
     match read_file_chunk(&mut file, remaining, &rate_limiters, &bandwidth).await {
         Ok(Some(bytes)) => {
             let got = bytes.len() as u64;
+            // HTTP may drop the stream as soon as Content-Length is satisfied,
+            // without polling for None. Keep the transfer guard until drop.
+            if got == remaining {
+                if let Some(guard) = &mut guard {
+                    guard.complete = true;
+                }
+            }
             Some((
                 Ok(bytes),
                 BodyState::FileOpen {
@@ -2211,15 +2220,10 @@ async fn read_next(
                 },
             ))
         }
-        // remaining == 0: body exhausted. Returning None here — rather than
-        // yielding one last empty chunk — releases `guard` (owned by this
-        // match arm's consumed state) right now, which is what actually
-        // releases the transcode session. This is the one path that ran the
-        // request's own declared byte range all the way to its natural end,
-        // so it reports a clean release rather than an abandonment.
+        // Also covers an initially empty file.
         Ok(None) => {
-            if let Some(guard) = guard {
-                guard.release_clean();
+            if let Some(guard) = &mut guard {
+                guard.complete = true;
             }
             None
         }
@@ -2426,38 +2430,76 @@ impl MediaService {
     }
 }
 
-struct ActiveQuicConnection<'a>(&'a AtomicU64);
+struct ActiveQuicConnection<'a> {
+    service: &'a MediaService,
+    fingerprint: Option<&'a str>,
+}
+
+impl<'a> ActiveQuicConnection<'a> {
+    fn new(service: &'a MediaService, fingerprint: Option<&'a str>) -> Self {
+        service
+            .active_quic_connections
+            .fetch_add(1, Ordering::Relaxed);
+        if let Some(peer) = fingerprint {
+            let first = {
+                let mut peers = service.live_peers.lock().unwrap();
+                let count = peers.entry(peer.to_owned()).or_default();
+                *count += 1;
+                *count == 1
+            };
+            if first {
+                service.note_peer_seen(peer);
+            }
+        }
+        Self {
+            service,
+            fingerprint,
+        }
+    }
+}
 
 impl Drop for ActiveQuicConnection<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        if let Some(peer) = self.fingerprint {
+            let last = {
+                let mut peers = self.service.live_peers.lock().unwrap();
+                let count = peers.get_mut(peer).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    peers.remove(peer);
+                    true
+                } else {
+                    false
+                }
+            };
+            if last {
+                self.service.note_peer_seen(peer);
+            }
+        }
+        self.service
+            .active_quic_connections
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
+
+pub type PeerSeenHook = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
 /// Serve every request stream an already-established connection sends,
 /// spawning a task per stream, until the peer closes it. Split out from
 /// [`accept_loop`] so a connection that arrived some other way — a punched
 /// connection from `swarm-connect`, say, rather than
 /// `endpoint.accept()` — gets exactly the same per-stream serving behavior.
-pub type PeerSeenHook = std::sync::Arc<dyn Fn(String) + Send + Sync>;
-
 pub async fn serve_connection(connection: quinn::Connection, service: Arc<MediaService>) {
-    service
-        .active_quic_connections
-        .fetch_add(1, Ordering::Relaxed);
-    let _active = ActiveQuicConnection(&service.active_quic_connections);
     let started = std::time::Instant::now();
     let remote = connection.remote_address();
     let is_lan = service.is_lan_peer(remote.ip());
     let fingerprint = swarm_p2p::endpoint::peer_fingerprint(&connection);
-    if let Some(fingerprint) = fingerprint.as_deref() {
-        service.note_peer_seen(fingerprint);
-    }
+    let _active = ActiveQuicConnection::new(&service, fingerprint.as_deref());
     let client = fingerprint
         .as_deref()
         .and_then(|fingerprint| service.client_name(fingerprint))
         .unwrap_or_else(|| remote.ip().to_string());
-    let playback_owner = fingerprint.unwrap_or_else(|| remote.to_string());
+    let playback_owner = fingerprint.clone().unwrap_or_else(|| remote.to_string());
     tracing::debug!(is_lan, "peer connected");
     // Loop ends when accept_bi errors, i.e. the connection closed.
     while let Ok((send, recv)) = connection.accept_bi().await {

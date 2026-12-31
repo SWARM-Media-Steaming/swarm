@@ -464,6 +464,61 @@
         "servers": []
       },
       "timeoutSeconds": 7200
+    },
+    {
+      "command": [
+        "bash",
+        "tests/adversarial/issue_888/run.sh"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-888-slow-share",
+      "name": "Adversarial: issue 888 slow share",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "bash",
+          "cargo",
+          "git",
+          "tar"
+        ],
+        "files": [
+          "tests/adversarial/issue_888/run.sh",
+          "tests/adversarial/issue_888/slow_share.rs"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "bash",
+        "tests/adversarial/issue_888/repair_smb.sh"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-issue-888-repair-smb",
+      "name": "Adversarial: issue 888 repair a hung SMB share",
+      "origin": "adversarial",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "bash",
+          "node",
+          "npm"
+        ],
+        "files": [
+          "tests/adversarial/issue_888/repair_smb.sh",
+          "tests/adversarial/issue_888/repair_smb.test.js"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
     }
   ]
 }

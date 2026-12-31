@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// One configured AI provider (issue #235's "AI" tab) — Claude, Codex, or
@@ -161,7 +161,7 @@ pub fn is_slow_probe_error(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::TimedOut
 }
 
-fn media_root_readable(root: &MediaRootSetting) -> std::io::Result<()> {
+fn media_root_readable(root: &MediaRootSetting, progress: &Progress) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     if root
         .reconnect_url
@@ -174,60 +174,205 @@ fn media_root_readable(root: &MediaRootSetting) -> std::io::Result<()> {
             "SMB share is not mounted",
         ));
     }
-    probe_media_root(Path::new(&root.path))
+    probe_media_root(Path::new(&root.path), progress)
 }
 
-/// How long one real read of a media root may take before it counts as
-/// unavailable. A stale SMB session can block a read indefinitely.
+/// The UI and recovery loop give up waiting after five seconds. The worker
+/// may still be inside an uncancellable filesystem call.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Paths whose read is still running after its timeout. A blocked read cannot
-/// be cancelled, so a new probe of the same path is refused until the old one
-/// returns, rather than stacking one stuck thread per health poll.
-static PROBES_IN_FLIGHT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+#[derive(Clone, Eq, Hash, PartialEq)]
+enum ProbeKey {
+    Root(PathBuf),
+    Confirmation(String),
+}
+
+static PROBES_IN_FLIGHT: LazyLock<Mutex<HashMap<ProbeKey, Progress>>> =
+    LazyLock::new(Default::default);
+
+/// The worker owns its slot until the filesystem call returns, even if the
+/// caller times out, a root is removed, or a later episode starts.
+struct ProbeSlot(ProbeKey);
+
+impl Drop for ProbeSlot {
+    fn drop(&mut self) {
+        PROBES_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// The waiting thread identifies the blocked operation at timeout. The worker
+/// records its actual duration even if the caller has already gone away.
+pub struct ReadProgress {
+    path: PathBuf,
+    started: Instant,
+    step: &'static str,
+    step_started: Instant,
+    stalled: bool,
+}
+
+type Progress = Arc<Mutex<ReadProgress>>;
+
+impl ReadProgress {
+    fn new(path: PathBuf) -> Self {
+        let started = Instant::now();
+        Self {
+            path,
+            started,
+            step: "mount check",
+            step_started: started,
+            stalled: false,
+        }
+    }
+
+    fn step(progress: &Progress, step: &'static str) {
+        let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress.finish_step();
+        progress.step = step;
+        progress.step_started = Instant::now();
+    }
+
+    fn finish_step(&mut self) {
+        // A confirmation may finish between two polls.
+        if self.stalled || self.step_started.elapsed() >= PROBE_TIMEOUT {
+            tracing::info!(path = ?self.path, step = self.step,
+                elapsed_ms = self.step_started.elapsed().as_millis() as u64,
+                "stalled media storage operation finished");
+            self.stalled = false;
+        }
+    }
+
+    fn stalled(progress: &Progress, now: Instant) -> bool {
+        let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_duration_since(progress.started) < PROBE_TIMEOUT {
+            return false;
+        }
+        progress.mark_stalled();
+        true
+    }
+
+    fn mark_stalled(&mut self) {
+        if !self.stalled {
+            self.stalled = true;
+            tracing::info!(path = ?self.path, step = self.step,
+                elapsed_ms = self.step_started.elapsed().as_millis() as u64,
+                "media storage operation stalled");
+        }
+    }
+}
+
+pub struct Probe {
+    result: mpsc::Receiver<std::io::Result<()>>,
+    progress: Progress,
+}
+
+impl Probe {
+    /// Confirmation reads run alongside regular health checks. Pending polls
+    /// observe this same worker and never launch another read.
+    pub fn poll(&self) -> Option<std::io::Result<()>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(std::io::Error::other(
+                "storage read stopped unexpectedly",
+            ))),
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
+    pub fn stalled(&self, now: Instant) -> bool {
+        ReadProgress::stalled(&self.progress, now)
+    }
+}
+
+/// A readable sibling can end an episode while its independent read is still
+/// blocked. Check the live worker, even after the episode dropped its receiver.
+pub fn stalled_confirmation(share: &str, now: Instant) -> bool {
+    let progress = PROBES_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&ProbeKey::Confirmation(share.to_owned()))
+        .cloned();
+    progress.is_some_and(|progress| ReadProgress::stalled(&progress, now))
+}
+
+fn start_probe<F>(key: ProbeKey, path: PathBuf, probe: F) -> std::io::Result<Option<Probe>>
+where
+    F: FnOnce(&Progress) -> std::io::Result<()> + Send + 'static,
+{
+    let progress = {
+        let mut in_flight = PROBES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let std::collections::hash_map::Entry::Vacant(entry) = in_flight.entry(key.clone()) else {
+            return Ok(None);
+        };
+        let progress = Arc::new(Mutex::new(ReadProgress::new(path)));
+        entry.insert(Arc::clone(&progress));
+        progress
+    };
+    let slot = ProbeSlot(key);
+    let (sender, result) = mpsc::channel();
+    let worker_progress = Arc::clone(&progress);
+    std::thread::Builder::new().spawn(move || {
+        let result = probe(&worker_progress);
+        drop(slot);
+        let mut progress = worker_progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress.finish_step();
+        let _ = sender.send(result);
+    })?;
+    Ok(Some(Probe { result, progress }))
+}
+
+pub fn start_share_probe(share: &str, root: &MediaRootSetting) -> std::io::Result<Option<Probe>> {
+    let root = root.clone();
+    start_confirmation(share, PathBuf::from(&root.path), move |progress| {
+        media_root_readable(&root, progress)
+    })
+}
+
+pub fn start_confirmation(
+    share: &str,
+    path: PathBuf,
+    read: impl FnOnce(&Progress) -> std::io::Result<()> + Send + 'static,
+) -> std::io::Result<Option<Probe>> {
+    start_probe(ProbeKey::Confirmation(share.to_owned()), path, read)
+}
 
 fn probe_root(root: &MediaRootSetting) -> std::io::Result<()> {
     let root = root.clone();
     let key = PathBuf::from(&root.path);
-    bounded_probe(key, PROBE_TIMEOUT, move || media_root_readable(&root))
+    bounded_probe(key, PROBE_TIMEOUT, move |progress| {
+        media_root_readable(&root, progress)
+    })
 }
 
 fn bounded_probe<F>(key: PathBuf, timeout: Duration, probe: F) -> std::io::Result<()>
 where
-    F: FnOnce() -> std::io::Result<()> + Send + 'static,
+    F: FnOnce(&Progress) -> std::io::Result<()> + Send + 'static,
 {
-    {
-        let mut in_flight = PROBES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if in_flight.contains(&key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("an earlier read of {} is still pending", key.display()),
-            ));
-        }
-        in_flight.push(key.clone());
-    }
-
-    let (sender, receiver) = mpsc::channel();
-    let worker_key = key.clone();
-    std::thread::spawn(move || {
-        let result = probe();
-        PROBES_IN_FLIGHT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|path| path != &worker_key);
-        let _ = sender.send(result);
-    });
-
-    match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+    let Some(worker) = start_probe(ProbeKey::Root(key.clone()), key.clone(), probe)? else {
+        return Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            format!(
-                "reading {} took longer than {} seconds",
-                key.display(),
-                timeout.as_secs()
-            ),
-        )),
+            format!("an earlier read of {} is still pending", key.display()),
+        ));
+    };
+    match worker.result.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            worker
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .mark_stalled();
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "reading {} took longer than {} seconds",
+                    key.display(),
+                    timeout.as_secs()
+                ),
+            ))
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other(format!(
             "the read of {} stopped unexpectedly",
             key.display()
@@ -235,18 +380,21 @@ where
     }
 }
 
-fn probe_media_root(path: &Path) -> std::io::Result<()> {
+fn probe_media_root(path: &Path, progress: &Progress) -> std::io::Result<()> {
     const MAX_ENTRIES: usize = 32;
     const MAX_DEPTH: usize = 2;
 
     let mut directories = vec![(path.to_path_buf(), 0usize)];
     let mut inspected = 0usize;
     while let Some((directory, depth)) = directories.pop() {
+        ReadProgress::step(progress, "listing");
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
+            ReadProgress::step(progress, "metadata");
             let metadata = entry.metadata()?;
             inspected += 1;
             if metadata.is_file() {
+                ReadProgress::step(progress, "file read");
                 let mut file = std::fs::File::open(entry.path())?;
                 let mut byte = [0u8; 1];
                 let _ = file.read(&mut byte)?;
@@ -255,6 +403,7 @@ fn probe_media_root(path: &Path) -> std::io::Result<()> {
             if metadata.is_dir() && depth < MAX_DEPTH {
                 directories.push((entry.path(), depth + 1));
             }
+            ReadProgress::step(progress, "listing");
             if inspected >= MAX_ENTRIES {
                 return Ok(());
             }
@@ -437,7 +586,8 @@ fn is_live_mount(mount_point: &str) -> bool {
     bounded_probe(
         PathBuf::from(format!("{mount_point}#device")),
         PROBE_TIMEOUT,
-        move || {
+        move |progress| {
+            ReadProgress::step(progress, "metadata");
             if differs_from_parent_device(&path, Path::new("/Volumes"))? {
                 Ok(())
             } else {
@@ -481,6 +631,89 @@ pub fn volume_mount_point(path: &str) -> Option<String> {
         .next()
         .filter(|name| !name.is_empty())?;
     Some(format!("/Volumes/{name}"))
+}
+
+/// Linux users mount SMB through the OS, so there is normally no saved URL.
+/// Inspect the local mount table without touching the share. A nested local
+/// mount takes precedence over its enclosing network mount.
+#[cfg(any(target_os = "linux", test))]
+pub fn linux_smb_mount(path: &Path, mountinfo: &str) -> Option<String> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (fields, filesystem) = line.split_once(" - ")?;
+            let mount = fields
+                .split_whitespace()
+                .nth(4)?
+                .replace(r"\040", " ")
+                .replace(r"\011", "\t")
+                .replace(r"\012", "\n")
+                .replace(r"\134", "\\");
+            let smb = matches!(filesystem.split_whitespace().next(), Some("cifs" | "smb3"));
+            path.starts_with(&mount).then_some((mount, smb))
+        })
+        .max_by_key(|(mount, _)| mount.len())
+        .and_then(|(mount, smb)| smb.then_some(mount))
+}
+
+/// The group shared by every root on one Windows mapped drive. `remote_name`
+/// looks a drive such as `Z:` up (see [`network_drive_remote_name`]). A known
+/// share uses the same key as its saved URL, so two letters and a
+/// `\\server\share` path for one share all match. Otherwise the letter itself
+/// is the group.
+#[cfg(any(windows, test))]
+pub fn mapped_drive_group(
+    path: &str,
+    remote_name: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let (letter, rest) = path.split_once(':')?;
+    if letter.len() != 1
+        || !letter.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !(rest.is_empty() || rest.starts_with(['\\', '/']))
+    {
+        return None;
+    }
+    let drive = format!("{}:", letter.to_ascii_uppercase());
+    let remote = remote_name(&drive)?;
+    let mut parts = remote.strip_prefix(r"\\").unwrap_or_default().split('\\');
+    match (parts.next(), parts.next()) {
+        // `server@SSL` is a WebDAV address, not an SMB user and server.
+        (Some(server), Some(share))
+            if !server.is_empty() && !share.is_empty() && !server.contains('@') =>
+        {
+            smb_share_identity(&smb_url(server, share, None))
+        }
+        _ => Some(format!("mount:{drive}")),
+    }
+}
+
+/// The network path behind a mapped drive such as `Z:`, or `None` for a local
+/// drive. Empty when Windows cannot name the share, which can happen while the
+/// network is down. Reads the local connection list, not the share.
+#[cfg(windows)]
+pub fn network_drive_remote_name(drive: &str) -> Option<String> {
+    use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+    const NO_ERROR: u32 = 0;
+    const ERROR_BAD_DEVICE: u32 = 1200;
+    // A remembered drive that is disconnected. Windows still names its share.
+    const ERROR_CONNECTION_UNAVAIL: u32 = 1201;
+    const ERROR_NOT_CONNECTED: u32 = 2250;
+
+    let local: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut remote = [0u16; 1024];
+    let mut length = remote.len() as u32;
+    // `local` is NUL-terminated, and `length` is the size of `remote` in
+    // characters. Both buffers live through the call.
+    let status = unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut length) };
+    match status {
+        NO_ERROR | ERROR_CONNECTION_UNAVAIL => {
+            let end = remote.iter().position(|&unit| unit == 0).unwrap_or(0);
+            Some(String::from_utf16_lossy(&remote[..end]))
+        }
+        ERROR_BAD_DEVICE | ERROR_NOT_CONNECTED => None,
+        _ => Some(String::new()),
+    }
 }
 
 /// `path` with its leading `old_mount` folder replaced by `new_mount`.
@@ -542,8 +775,7 @@ fn run_bounded(program: &str, args: &[&str], timeout: Duration) -> Result<bool, 
 /// Canonical `host/share` for an SMB URL (`smb://user@host/share`) or a mount
 /// source (`//user:pass@host/share`). The user is dropped and the result is
 /// lowercased, so both spellings of one share compare equal.
-#[cfg(any(target_os = "macos", test))]
-fn smb_share_identity(value: &str) -> Option<String> {
+pub fn smb_share_identity(value: &str) -> Option<String> {
     let rest = value
         .strip_prefix("smb://")
         .or_else(|| value.strip_prefix("//"))?;
@@ -766,8 +998,8 @@ pub fn connect_smb_share(
         let path = format!(r"\\{server}\{share}");
         let probe_path = PathBuf::from(&path);
         if username.is_some()
-            || bounded_probe(probe_path.clone(), PROBE_TIMEOUT, move || {
-                probe_media_root(&probe_path)
+            || bounded_probe(probe_path.clone(), PROBE_TIMEOUT, move |progress| {
+                probe_media_root(&probe_path, progress)
             })
             .is_err()
         {
@@ -839,7 +1071,9 @@ pub fn folder_on_share(mounted: &str, original: &str) -> String {
     match folder {
         Some(folder) => {
             let probe = folder.clone();
-            match bounded_probe(folder.clone(), PROBE_TIMEOUT, move || probe_media_root(&probe)) {
+            match bounded_probe(folder.clone(), PROBE_TIMEOUT, move |progress| {
+                probe_media_root(&probe, progress)
+            }) {
                 Ok(()) => folder.to_string_lossy().into_owned(),
                 Err(_) => mounted.to_string(),
             }
@@ -903,6 +1137,7 @@ fn windows_smb_location_recognizes_unc_roots() {
         assert_eq!(windows_smb_location(Path::new(path)), expected);
     }
     assert_eq!(windows_smb_location(Path::new(r"C:\Shared Media")), None);
+    assert_eq!(network_drive_remote_name("C:"), None);
 }
 
 #[cfg(windows)]
@@ -1564,7 +1799,10 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("movie.mkv"), b"media").unwrap();
 
-        assert!(probe_media_root(&dir).is_ok());
+        let path = dir.clone();
+        assert!(bounded_probe(dir.clone(), PROBE_TIMEOUT, move |progress| {
+            probe_media_root(&path, progress)
+        }).is_ok());
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1811,13 +2049,13 @@ mod tests {
     fn bounded_probe_times_out_and_refuses_a_second_read_of_the_same_path() {
         let key = PathBuf::from("/bounded-probe-test/stalled-share");
         let (release, stalled) = mpsc::channel::<()>();
-        let result = bounded_probe(key.clone(), Duration::from_millis(50), move || {
+        let result = bounded_probe(key.clone(), Duration::from_millis(50), move |_| {
             let _ = stalled.recv();
             Ok(())
         });
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 
-        let refused = bounded_probe(key.clone(), Duration::from_millis(50), || -> std::io::Result<()> {
+        let refused = bounded_probe(key.clone(), Duration::from_millis(50), |_| -> std::io::Result<()> {
             panic!("a second read must not start while the first is stalled")
         });
         assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
@@ -1825,7 +2063,7 @@ mod tests {
         release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match bounded_probe(key.clone(), Duration::from_secs(1), || Ok(())) {
+            match bounded_probe(key.clone(), Duration::from_secs(1), |_| Ok(())) {
                 Ok(()) => break,
                 Err(error) if Instant::now() < deadline => {
                     let _ = error;

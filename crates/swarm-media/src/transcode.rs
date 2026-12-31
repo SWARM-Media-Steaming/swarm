@@ -800,6 +800,37 @@ impl TranscodeManager {
             .count()
     }
 
+    /// Most recently used foreground entry per owner. A clean range or HLS
+    /// segment can be followed by a buffering gap. Do not use the longer
+    /// reservation timeout as a sign that the player is still watching.
+    pub fn streaming_entries(&self) -> HashMap<String, String> {
+        let state = self.state.lock().unwrap();
+        let mut latest = HashMap::new();
+        for id in &state.claimed {
+            let (Some(owner), Some(session)) = (state.owners.get(id), state.sessions.get(id))
+            else {
+                continue;
+            };
+            if session.preview || session.cancelled.load(Ordering::Relaxed) {
+                continue;
+            }
+            if session.in_use == 0
+                && (!session.last_release_clean
+                    || session.last_access.elapsed() >= Duration::from_secs(60))
+            {
+                continue;
+            }
+            let current = latest.entry(owner).or_insert(session);
+            if session.last_access > current.last_access {
+                *current = session;
+            }
+        }
+        latest
+            .into_iter()
+            .map(|(owner, session)| (owner.clone(), session.entry_key.clone()))
+            .collect()
+    }
+
     pub(crate) fn begin_playback_transfer(self: &Arc<Self>) -> Option<PlaybackTransfer> {
         let mut state = self.state.lock().unwrap();
         if state.installing_update || state.stopped {
@@ -3059,6 +3090,13 @@ mod tests {
             );
         }
 
+        {
+            let mut state = manager.state.lock().unwrap();
+            state.owners.insert("preview".into(), "browser".into());
+        }
+        let preview = manager.open_hls("preview", "master.m3u8").unwrap();
+        assert!(manager.streaming_entries().is_empty());
+        manager.finish_use_clean(&preview.session_id);
         manager.cancel_previews();
 
         assert!(preview_cancelled.load(Ordering::Relaxed));
@@ -3097,8 +3135,19 @@ mod tests {
                 .insert("abandoned".into(), "living-room".into());
             state.owners.insert("playing".into(), "living-room".into());
             state.owners.insert("other-tv".into(), "bedroom".into());
-            state.claimed.insert("playing".into());
         }
+
+        assert!(manager.streaming_entries().is_empty());
+        manager.open_direct("playing").unwrap();
+        assert_eq!(
+            manager.streaming_entries().get("living-room").unwrap(),
+            "movie"
+        );
+        manager.finish_use_clean("playing");
+        assert_eq!(manager.streaming_entries().len(), 1);
+        manager.open_direct("playing").unwrap();
+        manager.finish_use("playing");
+        assert!(manager.streaming_entries().is_empty());
 
         manager.cancel_unclaimed_for_owner("living-room");
         manager.remove_unclaimed_session_for_owner("playing", "living-room");
@@ -3109,6 +3158,9 @@ mod tests {
         assert!(state.sessions.contains_key("playing"));
         assert!(state.sessions.contains_key("other-tv"));
         assert!(!state.owners.contains_key("abandoned"));
+        drop(state);
+        manager.release("playing");
+        assert!(manager.streaming_entries().is_empty());
     }
 
     /// #358: a client that hard-crashes right after claiming its next-episode

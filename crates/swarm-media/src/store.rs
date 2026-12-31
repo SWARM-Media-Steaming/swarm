@@ -4149,11 +4149,22 @@ impl Library {
         title: &str,
         message: &str,
     ) -> sqlx::Result<()> {
+        self.insert_server_notification(level, title, message).await?;
+        Ok(())
+    }
+
+    /// Return the inserted row's ID so a live warning can be withdrawn on recovery.
+    pub async fn insert_server_notification(
+        &self,
+        level: &str,
+        title: &str,
+        message: &str,
+    ) -> sqlx::Result<i64> {
         let created_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(0);
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO server_notifications (level, title, message, created_at_ms) VALUES (?, ?, ?, ?)",
         )
         .bind(level)
@@ -4162,7 +4173,7 @@ impl Library {
         .bind(created_at_ms)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.last_insert_rowid())
     }
 
     pub async fn list_server_notifications(&self) -> sqlx::Result<Vec<ServerNotificationRecord>> {

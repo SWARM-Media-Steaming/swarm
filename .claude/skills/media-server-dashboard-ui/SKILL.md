@@ -238,6 +238,13 @@ Kotlin side too rather than letting one app silently drift off-palette.
 
 ## Long-running progress belongs outside re-rendered content
 
+For media storage, `get_media_root_health` can report `slow: true` while a
+read is pending. Show a check in progress in Settings → Library and reserve
+the outage banner and Repair SMB action for confirmed failures. The recovery
+loop posts a temporary warning in Notifications after five minutes of
+share-wide slowness and a separate slow read. Refresh the visible list on
+the badge poll so users see the warning disappear when storage responds.
+
 App-wide notices such as `libraryScanBanner` and `softwareUpdateBanner`
 are static siblings before the tab panels in `.view-stack`. The update
 banner and the Software update card share the same notice in `details.js`.

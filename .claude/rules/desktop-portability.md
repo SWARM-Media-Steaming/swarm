@@ -18,7 +18,8 @@ three. "It works on my Mac" covers one of them.
 Ask what the change does on each system. These are where they differ:
 
 - **Paths.** Build them with `Path::join`, never by gluing strings with `/`.
-  Windows has drive letters, backslashes and `\\server\share`. Paths in the
+  Windows has drive letters, backslashes and `\\server\share`. A drive letter can
+  be a network share too: ask `mapped_drive_group` in `settings.rs`. Paths in the
   database and the API use `/` everywhere.
 - **File names.** Windows forbids `\ / : * ? " < > |`, line breaks, a dot or
   space at the end, and names such as `CON`. Pass titles through `sanitize` and

@@ -79,6 +79,7 @@ const tick = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   const html = fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8");
   const failures = [];
+  const timers = [];
   const expect = (condition, message) => { if (!condition) failures.push(message); };
 
   const dom = new JSDOM(html, {
@@ -87,6 +88,7 @@ async function main() {
     resources: "usable",
     pretendToBeVisual: true,
     beforeParse(window) {
+      window.setInterval = (callback) => timers.push(callback);
       window.__TAURI__ = {
         core: { invoke: async (command, args) => invokeStub(command, args) },
         event: { listen: () => Promise.resolve(() => {}) },
@@ -116,6 +118,25 @@ async function main() {
   expect(!list().querySelector("#injected"), "A device's own name was parsed as HTML -- it must go through esc().");
   expect(rows()[0].textContent.includes("Anywhere") && rows()[0].textContent.includes("Online"), "Expected a SWARM-approved TV to say it works anywhere and is online.");
   expect(rows()[1].textContent.includes("Home network") && rows()[1].textContent.includes("Not yet"), "Expected a never-seen LAN TV to say so.");
+
+  const button = removeButton("Den Roku");
+  button.focus();
+  devices[2].online = true;
+  devices[2].streaming = true;
+  devices[2].streaming_title = '<img id="injected" src=x>';
+  devices[2].last_connected_at = 1800000000;
+  timers.forEach(callback => callback());
+  await tick();
+  const status = rows()[2].cells[1];
+  expect(status.textContent.includes("Online") && status.textContent.includes("Streaming"), "Expected playback to appear without clicking Refresh.");
+  expect(status.textContent.includes(devices[2].streaming_title) && !status.querySelector("#injected"), "Expected the title as plain text.");
+  expect(rows()[2].cells[3].textContent === new Date(1800000000000).toLocaleString(), "Expected the latest activity time.");
+  expect(document.activeElement === button, "A status update must preserve keyboard focus.");
+  devices[2].streaming = false;
+  devices[2].online = false;
+  timers.forEach(callback => callback());
+  await tick();
+  expect(status.textContent.includes("Offline") && !status.textContent.includes("Streaming"), "Expected playback to clear when the device goes offline.");
 
   // Saying no to the confirmation changes nothing.
   const questions = [];

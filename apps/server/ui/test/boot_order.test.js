@@ -179,20 +179,24 @@ function invokeStub(command, args) {
       return testMediaRoots;
     case "list_categories":
       return [];
-    case "list_client_errors":
-      return testClientErrors;
-    case "resolve_client_error":
-      testClientErrors = testClientErrors.map(error => error.id === args.id ? {
+    case "list_client_error_groups":
+      return structuredClone(testClientErrors);
+    case "resolve_client_errors":
+      testClientErrors = testClientErrors.map(group => group.map(error => args.ids.includes(error.id) ? {
         ...error,
         resolution_comments: args.comments,
         resolved_at_ms: Date.now(),
-      } : error);
+      } : error));
       return {};
-    case "list_server_notifications":
-      return testServerNotifications;
-    case "client_error_count":
+    case "list_server_notification_groups":
+      return structuredClone(testServerNotifications);
+    case "delete_server_notifications":
+      testServerNotifications = testServerNotifications
+        .map(group => group.filter(report => !args.ids.includes(report.id)))
+        .filter(group => group.length);
+      return {};
     case "notification_count":
-      return 0;
+      return testServerNotifications.length + testClientErrors.filter(group => group[0].resolved_at_ms == null).length;
     case "get_account_status":
       // Builds without the account gate report "not_required"; boot continues.
       return { phase: "not_required" };
@@ -575,13 +579,22 @@ async function main() {
     failures.push("Expected SMB passwords to stay in the macOS prompt instead of entering the SWARM webview.");
   }
 
-  testServerNotifications = [{
+  const scrapeReport = {
     id: 7,
     level: "error",
     title: "Metadata scrape finished with issues",
     message: "Matched: 2\nFailed: 1\n\nIssues:\n• Example Movie — request timed out",
     created_at_ms: Date.now(),
-  }];
+  };
+  const storageReports = Array.from({ length: 12 }, (_, index) => ({
+    id: 30 - index,
+    level: "error",
+    title: "Media storage unavailable",
+    message: `Folder ${index} <img src=x>
+Storage is offline`,
+    created_at_ms: scrapeReport.created_at_ms + (12 - index) * 1000,
+  }));
+  testServerNotifications = [storageReports, [scrapeReport]];
   await dom.window.refreshNotifications();
   const notificationRow = document.querySelector('[data-open-notification="server-7"]');
   if (!notificationRow) {
@@ -604,14 +617,40 @@ async function main() {
       document.getElementById("notificationModalTitle").textContent,
       document.getElementById("notificationModalMeta").textContent,
       document.getElementById("notificationModalBody").textContent,
-    ].join("\n\n");
+    ].filter(Boolean).join("\n\n");
     if (copiedText !== expectedCopiedText) {
       failures.push("Expected Copy notification to include the title, metadata, and full notification details.");
     }
   }
 
+  document.getElementById("notificationModalClose").click();
+  const storageRow = document.querySelector('[data-open-notification="server-30"]');
+  if (!storageRow?.textContent.includes("×12") || !storageRow.getAttribute("aria-label").includes("12") ||
+      !storageRow.textContent.includes(new Date(storageReports[0].created_at_ms).toLocaleString()) ||
+      notificationRow?.textContent.includes("×") || !document.getElementById("serverNotificationsCount").textContent.includes("2")) {
+    failures.push("Expected the latest storage alert and repeat count, with one heading count per group.");
+  }
+  storageRow?.click();
+  const details = document.getElementById("notificationModalBody");
+  if (details.querySelector("img") || !storageReports.every(report =>
+    details.textContent.includes(report.message) && details.textContent.includes(new Date(report.created_at_ms).toLocaleString()))) {
+    failures.push("Expected all storage reports and their timestamps as plain text.");
+  }
+  details.querySelector("button")?.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (testServerNotifications[0].length !== 11 || details.textContent.includes(storageReports[0].message)) {
+    failures.push("Expected deleting one occurrence to keep the other reports available.");
+  }
+  document.getElementById("notificationModalClose").click();
+  testServerNotifications[0] = [{ ...storageReports[0], id: 31 }, ...testServerNotifications[0]];
+  document.querySelector("#serverNotificationsList .notification-delete")?.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (testServerNotifications[0].length !== 1 || testServerNotifications[0][0].id !== 31) {
+    failures.push("Expected deleting a group to preserve the new arrival.");
+  }
+
   dom.window.showTab("notifications");
-  testServerNotifications.push({ id: 8, level: "warning", title: "Storage", message: "Slow", created_at_ms: Date.now() });
+  testServerNotifications.push([{ id: 8, level: "warning", title: "Storage", message: "Slow", created_at_ms: Date.now() }]);
   await dom.window.pollNotifications();
   if (!document.querySelector('[data-open-notification="server-8"]')) {
     failures.push("Expected the open Notifications tab to show a new storage warning.");
@@ -622,7 +661,7 @@ async function main() {
       !document.querySelector('[data-open-notification="server-7"]')) {
     failures.push("Expected only the cleared storage warning to disappear from the open tab.");
   }
-  testClientErrors = [{
+  const clientReport = {
     id: 11,
     device_id: "client-1",
     device_name: "Living Room Fire TV",
@@ -635,8 +674,12 @@ async function main() {
     resolution_comments: null,
     resolved_at_ms: null,
     dismissed_at_ms: null,
-  }];
+  };
+  testClientErrors = [[clientReport, { ...clientReport, id: 10 }]];
   await dom.window.refreshNotifications();
+  if (document.getElementById("notificationBadge").textContent !== "3") {
+    failures.push("Expected the badge to count both server groups and one open client group.");
+  }
   document.querySelector('[data-resolve-error="11"]')?.click();
   if (document.getElementById("notificationResolutionFields").classList.contains("d-none")) {
     failures.push("Expected resolving a client problem to offer optional comments.");
@@ -644,11 +687,12 @@ async function main() {
   document.getElementById("notificationResolutionComments").value = "Replaced the damaged file.";
   document.getElementById("notificationModalResolve").click();
   await new Promise((resolve) => setTimeout(resolve, 25));
-  const resolveCall = invokeCalls.find(call => call.command === "resolve_client_error");
-  if (!resolveCall || resolveCall.args.comments !== "Replaced the damaged file.") {
+  const resolveCall = invokeCalls.find(call => call.command === "resolve_client_errors");
+  if (!resolveCall || resolveCall.args.ids.join(",") !== "11,10" || resolveCall.args.comments !== "Replaced the damaged file.") {
     failures.push("Expected Mark resolved to persist optional resolution comments.");
   }
-  if (!document.querySelector('[data-open-notification="client-11"]')?.classList.contains("notification-level-success")) {
+  if (!document.querySelector('[data-open-notification="client-11"]')?.closest(".notification-level-success") ||
+      document.getElementById("notificationBadge").textContent !== "2") {
     failures.push("Expected a resolved client problem to remain visible with resolved status.");
   }
 

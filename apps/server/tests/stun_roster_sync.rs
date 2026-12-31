@@ -736,6 +736,8 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
 
     let approved = server.my_devices().await.unwrap();
     assert_eq!(approved.devices[0].name, "roku-code-tv");
+    assert!(approved.devices[0].online);
+    assert!(!approved.devices[0].streaming);
     server.remove_my_device(&approved.devices[0].id).await.unwrap();
     assert_eq!(status(secret).await, 401, "removed");
 }

@@ -558,7 +558,8 @@ async function refreshNotificationBadge() {
   if (!badge) return;
   try {
     const count = Number(await invoke("notification_count")) || 0;
-    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.textContent = String(count);
+    badge.closest("button").setAttribute("aria-label", count ? `Notifications, ${count}` : "Notifications");
     badge.classList.toggle("d-none", count <= 0);
   } catch {
     // Best-effort background poll — a failed check isn't worth a toast every interval.

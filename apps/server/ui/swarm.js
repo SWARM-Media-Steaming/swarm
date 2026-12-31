@@ -31,28 +31,54 @@ function deviceTypeName(platform) {
 }
 
 let myDevicesRequest = 0;
+let myDevicesBusy = false;
+let myDevicesLayout = "";
 
-async function loadMyDevices() {
+function deviceStatus(device) {
+  const online = device.online ? `<span class="status-pill running">Online</span>` : `<span class="muted">Offline</span>`;
+  if (!device.streaming) return online;
+  const title = device.streaming_title ? `<div>${esc(device.streaming_title)}</div>` : "";
+  return `${online} <span class="status-pill running">Streaming</span>${title}`;
+}
+
+async function loadMyDevices(automatic = false) {
   const list = document.getElementById("myDevicesList");
   const request = ++myDevicesRequest;
+  myDevicesBusy = true;
   let result;
   try {
     result = await invoke("list_my_devices");
   } catch (err) {
-    if (request !== myDevicesRequest) return;
+    if (request !== myDevicesRequest || automatic) return;
+    myDevicesLayout = "";
     list.innerHTML = `<p class="muted">Unable to load your devices.</p>`;
     showToast(String(err), "error");
     return;
+  } finally {
+    if (request === myDevicesRequest) myDevicesBusy = false;
   }
   // A slower, older answer must not bring back a device just removed.
   if (request !== myDevicesRequest) return;
   const { devices = [], service_reachable: serviceReachable = true } = result || {};
+  // Keep focused buttons and their handlers intact during status updates.
+  const layout = JSON.stringify([serviceReachable, devices.map(d => [d.id, d.name, d.approvals])]);
+  if (layout === myDevicesLayout) {
+    list.querySelectorAll("tbody tr").forEach((row, index) => {
+      const device = devices[index];
+      const status = deviceStatus(device);
+      if (row.cells[1].innerHTML !== status) row.cells[1].innerHTML = status;
+      const seen = deviceLastSeen(device);
+      if (row.cells[3].textContent !== seen) row.cells[3].textContent = seen;
+    });
+    return;
+  }
+  myDevicesLayout = layout;
   const note = serviceReachable ? "" : `<p class="muted compact-help"><i class="bi bi-info-circle"></i> SWARM can't be reached right now, so this list may be out of date.</p>`;
   list.innerHTML = devices.length ? `${note}<table>
     <thead><tr><th>Name</th><th>Status</th><th>Works</th><th>Last seen</th><th aria-label="Actions"></th></tr></thead>
     <tbody>${devices.map((device, index) => `<tr>
       <td>${esc(device.name)}</td>
-      <td>${device.online ? `<span class="status-pill running">Online</span>` : `<span class="muted">Offline</span>`}</td>
+      <td>${deviceStatus(device)}</td>
       <td>${esc(deviceReach(device))}</td>
       <td>${esc(deviceLastSeen(device))}</td>
       <td><button class="danger-button compact" data-remove-device="${index}" aria-label="Remove ${esc(device.name)}"><i class="bi bi-x-lg"></i>Remove</button></td>
@@ -63,13 +89,22 @@ async function loadMyDevices() {
   });
 }
 
+setInterval(() => {
+  if (!myDevicesBusy && !document.hidden && document.getElementById("tabPanel-swarm").classList.contains("active")) {
+    void loadMyDevices(true);
+  }
+}, 10000);
+
 async function removeMyDevice(device, btn) {
   if (!confirm(`Remove ${device.name}? It stops playing from this server right away and needs a new code to come back. Other servers it uses are not affected.`)) return;
   btn.disabled = true;
+  myDevicesBusy = true;
+  ++myDevicesRequest;
   try {
     await invoke("remove_my_device", { id: device.id });
     showToast(`${device.name} was removed.`, "success");
   } catch (err) {
+    btn.disabled = false;
     showToast(String(err), "error");
   }
   await loadMyDevices();

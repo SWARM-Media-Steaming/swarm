@@ -290,6 +290,10 @@ pub struct HttpMediaTlsConfig {
 }
 
 impl HttpMediaService {
+    pub(crate) fn requests(&self) -> &crate::my_devices::RecentActivity {
+        &self.app_state.requests
+    }
+
     /// Approves the short-lived code displayed by an HTTP-only device.
     /// Invoked only from a trusted local Tauri command
     /// (`gui.rs::approve_http_media_pairing`), never over the network — the
@@ -344,6 +348,7 @@ impl HttpMediaService {
 #[derive(Clone)]
 struct AppState {
     service: Arc<MediaService>,
+    requests: Arc<crate::my_devices::RecentActivity>,
     state_db: Arc<StateDb>,
     pairing: Arc<Mutex<PairingState>>,
     pair_limiter: Arc<AllocationLimiter>,
@@ -402,6 +407,7 @@ pub async fn start(
     let http_ca_pem = tls.as_ref().map(|config| config.ca.cert_pem.clone());
     let state = AppState {
         service,
+        requests: Default::default(),
         state_db: Arc::clone(&state_db),
         pairing: Arc::clone(&pairing),
         pair_limiter,
@@ -759,6 +765,7 @@ async fn run_for_member(
     if !roster.contains_remote(&hash) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    state.requests.record(&hash);
     let name = state
         .service
         .client_name(&hash)
@@ -789,22 +796,11 @@ fn platform_from_user_agent(user_agent: &str) -> &'static str {
     }
 }
 
-/// Record "last connected" at most once a minute per device, off the
-/// request path.
+/// Every authenticated request refreshes presence. Keep the admin report's
+/// database writes off the request path and limited to one per minute.
 fn note_http_device_seen(state: &AppState, hash: &str, headers: &HeaderMap) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    {
-        let mut last = LAST.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-        if last
-            .get(hash)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-        {
-            return;
-        }
-        last.insert(hash.to_string(), Instant::now());
+    if !state.requests.record(hash) {
+        return;
     }
     let platform = platform_from_user_agent(
         headers

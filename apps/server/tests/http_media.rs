@@ -233,6 +233,7 @@ async fn pair_negotiate_and_range_fetch_media_over_real_http() {
         .await
         .unwrap();
     assert_eq!(unauthenticated.status(), 401);
+    assert!(!core.my_devices().await.unwrap().devices[0].online);
 
     // --- Negotiate playback with the token. ---
     let plan: PlaybackPlan = client
@@ -252,6 +253,9 @@ async fn pair_negotiate_and_range_fetch_media_over_real_http() {
         .unwrap();
     assert_eq!(plan.mode, PlaybackMode::Direct);
     let media_path_from_plan = plan.path.clone();
+    let listed = core.my_devices().await.unwrap();
+    assert!(listed.devices[0].online);
+    assert!(!listed.devices[0].streaming, "a plan alone is not playback");
 
     // --- Fetch a real byte range through the negotiated path, with the
     // same token. ---
@@ -270,6 +274,14 @@ async fn pair_negotiate_and_range_fetch_media_over_real_http() {
     let body = ranged.bytes().await.unwrap();
     assert_eq!(body.len(), 100);
     assert_eq!(&body[..], &media_bytes[500_000..500_100]);
+    let listed = core.my_devices().await.unwrap();
+    let player = &listed.devices[0];
+    assert!(player.online && player.streaming);
+    assert_eq!(
+        player.streaming_title.as_deref(),
+        Some(entry.title.as_str())
+    );
+    assert!(player.last_connected_at.is_some());
 
     drop(core);
     let _ = std::fs::remove_dir_all(&base);

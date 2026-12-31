@@ -6,7 +6,10 @@
 //! SQLite rows, not stubs.
 
 use super::harness::test_app_with_media_root;
-use crate::{clear_client_errors, list_client_errors, resolve_client_error};
+use crate::{
+    clear_client_errors, list_client_error_groups, list_client_errors, list_server_notification_groups,
+    notification_count, resolve_client_error,
+};
 use swarm_core::peer::ClientErrorReport;
 use tauri::Manager;
 
@@ -44,6 +47,21 @@ async fn list_client_errors_reports_a_real_seeded_error() {
     assert_eq!(errors[0].device_name, "Test Fire TV");
     assert_eq!(errors[0].message, "playback failed: connection reset");
     assert!(errors[0].resolved_at_ms.is_none());
+
+    core.library.record_client_error(&fixture_report()).await.unwrap();
+    for folder in ["Movies", "Shows"] {
+        core.library
+            .record_server_notification("error", "Media storage unavailable", folder)
+            .await
+            .unwrap();
+    }
+    let client = list_client_error_groups(app.clone(), app.state()).await.unwrap();
+    let server = list_server_notification_groups(app.clone(), app.state()).await.unwrap();
+    assert_eq!(client.len(), 1);
+    assert_eq!(client[0].len(), 2);
+    assert_eq!(server.len(), 1);
+    assert_eq!(server[0].len(), 2);
+    assert_eq!(notification_count(app.clone(), app.state()).await.unwrap(), 2);
 }
 
 #[tokio::test]

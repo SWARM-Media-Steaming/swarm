@@ -226,6 +226,15 @@ supervisor.
    (route registration, middleware ordering, `ConnectInfo` availability)
    only surface over a real TCP connection.
 
+## HTTP presence on My Devices
+
+Record activity only after bearer authentication succeeds, including the
+SWARM member path. `AppState.requests` tracks each player's most recent
+request by token hash per server. My Devices uses a one-minute window and
+also counts active playback that outlasts it. Keep the admin database write
+throttled separately. The dashboard's `http:` prefix belongs to the removal
+handle. Match playback owners using the underlying hash.
+
 ## Route parity with the QUIC dispatch is complete — what's still different
 
 Every path `resolve_for_network`'s QUIC-side dispatch recognizes

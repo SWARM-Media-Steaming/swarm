@@ -144,7 +144,7 @@ impl StateDb {
         Ok(Self { pool })
     }
 
-    /// Record that a QUIC-paired TV just connected.
+    /// Record activity on a QUIC-paired TV's first connection or final disconnect.
     pub async fn touch_local_peer(&self, fingerprint: &str) -> sqlx::Result<()> {
         sqlx::query("UPDATE local_peer SET last_seen_at = ? WHERE fingerprint = ?")
             .bind(now())

@@ -289,25 +289,17 @@ must state that an automatic download is starting when applicable. See
 
 ## Adding a new report/feed-style panel: follow the "Client errors" shape
 
-The Notifications tab's "Client errors" panel (`notifications.js`'s
-`loadClientErrors`,
-`style.css`'s `.client-error-row`/`.client-error-meta`/`.client-error-context`)
-is the reference shape for "a list of server-recorded events a human
-should triage and dismiss": a header with a live count and a
-conditionally-shown "Clear all" (`.d-none`-toggled based on whether
-there's anything to clear), each row showing a primary message plus a
-`flex-wrap`ped meta line of small icon+text tags
-(`<i class="bi bi-...">` + value), an optional secondary context block,
-and a per-row delete button (`data-delete-*` attribute + a single
-`querySelectorAll(...).forEach(addEventListener)` pass after the
-`innerHTML` render, the standard way this codebase wires up
-dynamically-created rows). Copy this shape for any new "list of things
-from the backend that accumulate and get dismissed" panel rather than
-designing a new list layout from scratch. This panel moved here from the
-My Devices tab once its badge grew into its own "things to look at" surface
-distinct from device management — a similar future
-panel might belong on this tab too rather than wherever its data
-technically originates.
+The Notifications tab uses a live group count and a conditional Clear all
+button for each list. In `notifications.js`, both lists use a flat
+`.client-error-row` with a native button for details and sibling action
+buttons. Show the latest time and a single-line preview, with a count
+for repeats. Keep full messages and individual deletion in the dialog.
+
+The store shares grouping keys between the dashboard queries and badge.
+Server groups use level and title. Client groups use device ID, asset
+title, kind, message and resolution status. The badge counts server
+groups and open client groups. Send only the displayed occurrence IDs
+for group actions so later arrivals stay available.
 
 ## Adding a "row of things" list: give each row a real delineated card
 
@@ -325,8 +317,22 @@ row (padding, `border-radius`, `margin-bottom`) rather than bare
 adjacent `.row` divs with nothing marking where one entry ends and the
 next begins. Real feedback this fixed: a plain stack of `.row` divs (no
 border, no background, no margin) read as "too close together, no
-delineation" once there was more than one entry — the fix is the same
-"give it a card" shape `.client-error-row` already uses, scaled down.
+delineation" once there was more than one entry. Use thin dividers on flat pages.
+
+## My Devices status
+
+`swarm.js` calls `list_my_devices` every ten seconds while My Devices is visible.
+Keep polling separate from the Refresh button's `resync_swarm` action. Update
+the status and last-seen cells in place when the device list is stable so
+keyboard focus stays on the same button. Use `.status-pill.running` for Online
+and Streaming, and escape `streaming_title` like the device name.
+
+`my_devices.rs` combines the roster with live QUIC connections and recent
+authenticated HTTP activity. The latest local timestamp is in
+`last_connected_at` in Unix seconds. `last_seen_at` is the SWARM timestamp.
+Streaming requires a claimed foreground session with a transfer in progress
+or a clean read within the last minute. A preview or an unused plan does
+not count.
 
 ## One code box, several pairing paths tried in sequence
 

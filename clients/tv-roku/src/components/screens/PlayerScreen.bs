@@ -14,6 +14,16 @@ const SeekStepSecs = 15
 const InstantReplaySecs = 12
 ' Ticks of windTimer a button must be held before it starts to repeat.
 const WindHoldTicks = 3
+const PlaybackFailedMessage = "This couldn't be played."
+' The server makes a picture for every so many seconds.
+const SceneStepSecs = 5
+const SceneWidth = 292
+' This many failures and no picture mean the server cannot make them.
+const SceneFailuresAllowed = 3
+' A seek waits this many turns of pauseSeekTimer at most for the one before it.
+const SeekWaitTurns = 8
+' Stuck again this soon after a restart: another one will not help.
+const StuckAgainSecs = 120
 
 sub init()
     m.video = m.top.findNode("video")
@@ -49,7 +59,18 @@ sub init()
     m.windTimer.observeField("fire", "onWindTick")
     m.windBar = m.top.findNode("windBar")
     m.windBarTimer = m.top.findNode("windBarTimer")
-    m.windBarTimer.observeField("fire", "hideWindBar")
+    m.windBarTimer.observeField("fire", "onWindBarDone")
+    m.stuckTimer = m.top.findNode("stuckTimer")
+    m.stuckTimer.observeField("fire", "onVideoStuck")
+    m.stuckAt = 0
+    m.seekWaits = 0
+    m.scene = m.top.findNode("scene")
+    m.sceneShown = m.top.findNode("sceneA")
+    m.sceneNext = m.top.findNode("sceneB")
+    m.sceneAhead = m.top.findNode("sceneAhead")
+    m.sceneShown.observeField("loadStatus", "onSceneLoaded")
+    m.sceneNext.observeField("loadStatus", "onSceneLoaded")
+    resetScene()
     Swarm.Theme.RoundCorners(m.top.findNode("windCard"), 12)
     m.pausePickerTitle = m.top.findNode("pausePickerTitle")
     m.pausePickerPrompt = m.top.findNode("pausePickerPrompt")
@@ -234,6 +255,8 @@ sub onVideoStateChanged()
     if m.retryPositionSecs <> invalid and m.sessionId = "" then return
     videoState = m.video.state
     if videoState = "playing" or videoState = "error" then m.pausedSeekLoading = false
+    m.stuckTimer.control = "stop"
+    if videoState = "buffering" and m.hasPlayed and not m.torndown then m.stuckTimer.control = "start"
     if videoState = "playing"
         if not m.hasPlayed then m.appState.playbackShown = true
         m.hasPlayed = true
@@ -273,8 +296,28 @@ end sub
 sub showPlaybackError()
     m.playbackFailed = true
     hidePauseOverlay()
-    m.statusLabel.text = "Playback error."
-    m.appState.callFunc("notify", { message: "Playback error.", kind: "error" })
+    m.statusLabel.text = PlaybackFailedMessage
+    m.appState.callFunc("notify", { message: PlaybackFailedMessage, kind: "error" })
+end sub
+
+' Loading for this long after a seek does not end by itself. Asks for the title
+' again at the same place. If that soon sticks too, it is an error.
+sub onVideoStuck()
+    if m.torndown or m.playbackFailed or m.video.state <> "buffering" or m.sessionId = "" then return
+    now = Swarm.Registry.NowSeconds()
+    if now - m.stuckAt < StuckAgainSecs
+        m.video.control = "stop"
+        releaseSession()
+        showPlaybackError()
+        return
+    end if
+    m.stuckAt = now
+    m.appState.callFunc("notify", { message: "Playback got stuck, so SWARM restarted it.", kind: "warning" })
+    positionSecs = m.resumePositionSecs
+    if m.playedToSecs <> invalid then positionSecs = m.playedToSecs
+    if m.pauseSeekTarget <> invalid then positionSecs = m.pauseSeekTarget
+    m.startPaused = m.pauseOpen
+    restartAt(positionSecs)
 end sub
 
 ' A failure to start, or a decoding error (-3 unknown, -5 media format) later
@@ -291,7 +334,13 @@ sub retryWithH264(positionSecs as float)
     if failed = invalid then failed = {}
     failed[titleKey()] = true
     m.appState.h264OnlyTitles = failed
+    restartAt(positionSecs)
+end sub
 
+' Replaces the session with a new one for the same title.
+sub restartAt(positionSecs as float)
+    m.stuckTimer.control = "stop"
+    hideScene()
     hidePauseOverlay()
     hideSkipOffer(false)
     hideUpNext(false)
@@ -901,6 +950,8 @@ sub startAnotherVideo(nextEntry as object)
     m.video.control = "stop"
     releaseSession()
     m.entry = nextEntry
+    resetScene()
+    m.stuckAt = 0
     m.playbackFailed = false
     m.retryPositionSecs = invalid
     m.resumePositionSecs = resumePositionSecsFor(nextEntry)
@@ -950,6 +1001,7 @@ sub showPauseOverlay()
 end sub
 
 sub hidePauseOverlay()
+    if m.pauseSeekTarget = invalid then hideScene()
     m.pauseOpen = false
     m.pauseOverlay.visible = false
     closePausePicker()
@@ -1275,16 +1327,28 @@ sub seekBy(deltaSecs as float)
     if durationSecs > 0 and target > durationSecs - 1 then target = durationSecs - 1
     if target < 0 then target = 0
     m.pauseSeekTarget = target
+    m.seekWaits = 0
     m.pauseSeekTimer.control = "stop"
     m.pauseSeekTimer.control = "start"
+    showScene(target, deltaSecs)
     if m.pauseOpen
         updatePauseClock()
     else
         drawClock(target, m.top.findNode("windElapsed"), m.top.findNode("windRemaining"), m.top.findNode("windFill"), m.top.findNode("windTrack").width)
         m.windBar.visible = true
-        m.windBarTimer.control = "stop"
-        m.windBarTimer.control = "start"
     end if
+    m.windBarTimer.control = "stop"
+    m.windBarTimer.control = "start"
+end sub
+
+' Stays while the video still loads the new place.
+sub onWindBarDone()
+    if m.pauseSeekTarget <> invalid or m.video.state = "buffering" or m.pausedSeekLoading
+        m.windBarTimer.control = "start"
+        return
+    end if
+    hideWindBar()
+    hideScene()
 end sub
 
 sub hideWindBar()
@@ -1292,8 +1356,109 @@ sub hideWindBar()
     m.windBar.visible = false
 end sub
 
+' One seek at a time: while the last one loads, presses only move the target.
 sub onSeekSettled()
+    if m.video.state = "buffering" and m.seekWaits < SeekWaitTurns
+        m.seekWaits = m.seekWaits + 1
+        m.pauseSeekTimer.control = "start"
+        return
+    end if
     applyPausedSeek(not m.pauseOpen)
+end sub
+
+' ---- The picture of where a rewind or fast forward goes ----
+
+sub resetScene()
+    hideScene()
+    m.sceneLoading = ""
+    m.sceneFailures = 0
+    m.sceneReady = false
+end sub
+
+sub showScene(targetSecs as float, deltaSecs as float)
+    if m.sceneFailures >= SceneFailuresAllowed then return
+    m.sceneWanted = sceneUrl(targetSecs)
+    m.sceneAheadUrl = ""
+    if targetSecs + deltaSecs >= 0 then m.sceneAheadUrl = sceneUrl(targetSecs + deltaSecs)
+    placeScene(targetSecs)
+    m.scene.visible = m.sceneReady
+    loadScene()
+end sub
+
+function sceneUrl(positionSecs as float) as string
+    secs = Int(positionSecs / SceneStepSecs) * SceneStepSecs
+    return m.appState.serverBaseUrl + "/frame/" + m.entry.entry_key + "/" + secs.ToStr()
+end function
+
+' Above the bar that is up, over the place it goes to.
+sub placeScene(targetSecs as float)
+    trackX = 195
+    trackWidth = m.top.findNode("windTrack").width
+    y = 356
+    if m.pauseOpen
+        trackX = 250
+        trackWidth = m.pauseTimeline.width
+        y = 96
+    end if
+    fraction = 0.0
+    durationSecs = mediaDurationMs() / 1000
+    if durationSecs > 0 then fraction = targetSecs / durationSecs
+    x = trackX + fraction * trackWidth - SceneWidth / 2
+    if x < 59 then x = 59
+    if x > 1221 - SceneWidth then x = 1221 - SceneWidth
+    m.scene.translation = [x, y]
+end sub
+
+' One picture at a time, always the newest one asked for: changing the address
+' of a picture that still loads would throw it away, and a held button would
+' then show nothing until it is let go.
+sub loadScene()
+    if m.sceneWanted = "" or m.sceneLoading <> "" then return
+    if m.sceneNext.uri = m.sceneWanted
+        if m.sceneNext.loadStatus = "ready" then swapScene()
+        return
+    end if
+    if m.sceneShown.uri = m.sceneWanted
+        m.sceneReady = true
+        m.scene.visible = true
+        return
+    end if
+    m.sceneLoading = m.sceneWanted
+    Swarm.Http.ShowPicture(m.sceneNext, m.sceneWanted, m.appState.authToken)
+end sub
+
+sub swapScene()
+    shown = m.sceneNext
+    m.sceneNext = m.sceneShown
+    m.sceneShown = shown
+    m.sceneShown.visible = true
+    m.sceneNext.visible = false
+    m.sceneReady = true
+    m.scene.visible = true
+end sub
+
+sub onSceneLoaded()
+    if m.sceneLoading = "" or m.sceneNext.uri <> m.sceneLoading then return
+    status = m.sceneNext.loadStatus
+    if status <> "ready" and status <> "failed" then return
+    m.sceneLoading = ""
+    if status = "ready"
+        m.sceneFailures = 0
+        if m.sceneWanted <> "" then swapScene()
+        if m.sceneAheadUrl <> "" and m.sceneAhead.uri <> m.sceneAheadUrl then Swarm.Http.ShowPicture(m.sceneAhead, m.sceneAheadUrl, m.appState.authToken)
+        loadScene()
+    else
+        m.sceneFailures = m.sceneFailures + 1
+        if m.sceneWanted <> m.sceneNext.uri then loadScene()
+    end if
+end sub
+
+' The last picture is kept from then on, but is not right for the next place.
+sub hideScene()
+    m.scene.visible = false
+    m.sceneReady = false
+    m.sceneWanted = ""
+    m.sceneAheadUrl = ""
 end sub
 
 sub applyPausedSeek(resumeAfter = false as boolean)
@@ -1330,6 +1495,7 @@ sub teardown()
     m.torndown = true
     m.pauseSeekTimer.control = "stop"
     m.windTimer.control = "stop"
+    m.stuckTimer.control = "stop"
     m.suggestTimer.control = "stop"
     restorePauseCaptions()
     if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true

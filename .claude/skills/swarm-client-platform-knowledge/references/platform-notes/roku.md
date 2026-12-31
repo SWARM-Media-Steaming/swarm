@@ -128,6 +128,18 @@ picture over it when loaded, a failed one asked for again after 0.7, 1.4 and 2.1
 it, or a tile built on it, for every new picture card. A retry gets a new address (`&try=1`), so
 Roku cannot answer it from memory.
 
+### Scene pictures while winding
+
+`PlayerScreen` shows the server's `/frame/{entry_key}/{secs}` in two `Poster`s, on top of
+each other: one shows, the next loads behind it. Changing `uri` while a `Poster` still loads
+throws that load away, so only one loads at a time, always the newest place, or a held button
+would show nothing. After three failures in a row the app stops asking (older server).
+
+Measured on an onn. Roku TV (H809X, Roku OS 16.0.4), direct play and HLS: a held button got a
+new picture about every 0.15 seconds. About 800 fast skips never got the player stuck. With
+the server frozen mid-seek, `Video` stayed `buffering` with no error for over 20 seconds,
+which is why `stuckTimer` exists.
+
 ### Discovery: no mDNS API
 
 Roku has no equivalent of `NsdManager`/Bonjour browsing built in. `_swarm-peer._udp.local.`

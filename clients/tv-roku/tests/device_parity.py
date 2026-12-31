@@ -113,7 +113,7 @@ class DeviceParity(unittest.TestCase):
         roku = self.roku
         player = roku.query("media-player")
         status = roku.node(status_id)
-        if status is not None and status.get("text") == "Playback error.":
+        if status is not None and status.get("text") == "This couldn't be played.":
             self.fail(f"Roku media player reported an error ({player.findtext('media_error')})")
         value = player.findtext("position")
         if player.get("state") == "play" and value:

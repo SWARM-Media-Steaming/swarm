@@ -36,6 +36,8 @@
         <Timer id="pauseSeekTimer" duration="0.35" />
         <Timer id="windTimer" repeat="true" duration="0.15" />
         <Timer id="windBarTimer" duration="1.5" />
+        <!-- Runs while a video that has played is loading again. -->
+        <Timer id="stuckTimer" duration="20" />
         <!-- Where a rewind or fast forward goes, above the captions. -->
         <Group id="windBar" translation="[59,536]" visible="false">
             <Rectangle id="windCard" width="1162" height="64" color="0x101828E0" />
@@ -77,5 +79,15 @@
                 <Group id="pausePickerButtons" translation="[480,230]" />
             </Group>
         </Group>
+        <!-- The picture of where a rewind or fast forward goes, over either bar.
+             The next one loads behind the one that shows. sceneAhead has the
+             server make the picture that the press after that will need. -->
+        <Group id="scene" visible="false">
+            <Rectangle id="sceneFrame" width="292" height="166" color="0x00C2FFFF" />
+            <Rectangle translation="[2,2]" width="288" height="162" color="0x151F32FF" />
+            <Poster id="sceneA" translation="[2,2]" width="288" height="162" loadWidth="320" loadHeight="180" loadDisplayMode="scaleToZoom" />
+            <Poster id="sceneB" translation="[2,2]" width="288" height="162" loadWidth="320" loadHeight="180" loadDisplayMode="scaleToZoom" visible="false" />
+        </Group>
+        <Poster id="sceneAhead" width="1" height="1" loadWidth="320" loadHeight="180" opacity="0" />
     </children>
 </component>

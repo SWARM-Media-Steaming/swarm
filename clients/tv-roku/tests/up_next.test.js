@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PlayerHarness, runNextEpisode } = require('./player_harness');
+const { fromJson } = require('./brs_eval');
 
 function episode(show, season, number, extra = {}) {
   const slug = show.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -434,5 +435,85 @@ test('Roku: a press while the last seek still loads counts from where that seek 
   h.state('buffering');
   h.key('fastforward');
   h.fireTimer('pauseSeekTimer');
+  assert.deepEqual(h.video.written('seek'), [315], 'one seek at a time');
+  h.state('playing');
+  h.fireTimer('pauseSeekTimer');
   assert.deepEqual(h.video.written('seek'), [315, 330]);
+
+  // A video that never comes back does not hold the next seek forever.
+  h.state('buffering');
+  h.key('fastforward');
+  for (let i = 0; i < 20; i += 1) h.fireTimer('pauseSeekTimer');
+  assert.deepEqual(h.video.written('seek').slice(0, 3), [315, 330, 345]);
+});
+
+test('Roku: winding shows the newest picture that has loaded, never a half-loaded one', () => {
+  const { e1, catalog } = lokiCatalog();
+  for (const paused of [false, true]) {
+    const h = playing(new PlayerHarness({ entry: e1, catalog }));
+    h.position(302);
+    if (paused) h.key('OK');
+    const wind = (key) => {
+      h.key(key);
+      h.release(key);
+    };
+    const loaded = (secs, status = 'ready') => {
+      const next = h.mValue('sceneNext');
+      assert.match(next.getField('uri'), new RegExp(`/frame/${e1.entry_key}/${secs}$`));
+      next.platformSet('loadStatus', status);
+    };
+    const shown = () => h.field('scene', 'visible') && h.mValue('sceneShown').getField('uri').split('/').pop();
+
+    wind('fastforward');
+    assert.equal(shown(), false);
+    wind('fastforward');
+    wind('fastforward');
+    loaded(315);
+    assert.equal(shown(), '315', 'a held button shows pictures on the way');
+    loaded(345);
+    assert.equal(shown(), '345');
+    wind('rewind');
+    loaded(330, 'failed');
+    assert.equal(shown(), '345', 'the last good one stays');
+
+    h.fireTimer('pauseSeekTimer');
+    h.state('buffering');
+    h.fireTimer('windBarTimer');
+    assert.equal(shown(), '345', 'kept until the video is there');
+    h.state('playing');
+    h.fireTimer('windBarTimer');
+    assert.equal(shown(), false);
+    assertNoPlatformWarnings(h);
+  }
+});
+
+test('Roku: a video stuck after a seek starts again at that place, and says so if that soon sticks too', () => {
+  const { e1, catalog } = lokiCatalog();
+  const h = playing(new PlayerHarness({ entry: e1, catalog }));
+  const stick = () => {
+    h.position(300);
+    h.key('fastforward');
+    h.release('fastforward');
+    h.fireTimer('pauseSeekTimer');
+    h.state('buffering');
+    h.fireTimer('stuckTimer');
+  };
+  stick();
+  const stopped = h.stopTasks();
+  assert.equal(stopped.length, 1);
+  stopped[0].platformSet('negotiateResult', fromJson({ ok: true }));
+  const again = h.negotiateTasks();
+  assert.equal(again.length, 2);
+  assert.equal(again[1].getField('startPositionSecs'), 315);
+  h.completeNegotiation({ mode: 'direct', path: '/media/session-2', sessionId: 'session-2' });
+  h.state('playing');
+  h.now += 600;
+  stick();
+  h.stopTasks().at(-1).platformSet('negotiateResult', fromJson({ ok: true }));
+  assert.equal(h.negotiateTasks().length, 3, 'a stall much later is a new one');
+  h.completeNegotiation({ mode: 'direct', path: '/media/session-3', sessionId: 'session-3' });
+  h.state('playing');
+  stick();
+  assert.equal(h.negotiateTasks().length, 3, 'not over and over');
+  assert.equal(h.field('statusLabel', 'text'), "This couldn't be played.");
 });

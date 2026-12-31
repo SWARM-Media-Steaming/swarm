@@ -121,6 +121,10 @@ class PlayerHarness {
     interp.defineNative('Swarm.Theme.ShapeEffect', () => null);
     interp.defineNative('Swarm.Theme.RoundCorners', () => null);
     for (const file of PLAYER_FILES) interp.loadFile(file);
+    interp.defineNative('Swarm.Http.ShowPicture', (poster, url) => {
+      poster.setField('uri', url);
+      return null;
+    });
 
     this.appState = interp.nodeFactory('AppState');
     this.appState.fields.set('serverBaseUrl', 'http://127.0.0.1:9');

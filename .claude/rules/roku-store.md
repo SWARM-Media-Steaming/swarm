@@ -91,7 +91,8 @@ Roku runs two automatic tests. Failing either one blocks the submission.
 - **Not for us yet:** Continue Watching (4.13) and Instant Resume (4.14) start to
   count above 5 million streaming hours a month.
 - **Thumbnails while winding (4.7)** for anything over 15 minutes. They come from
-  the server, as a BIF file or as HLS or DASH thumbnails.
+  the server, as a BIF file or as HLS or DASH thumbnails. Ours are single JPEGs from
+  the server, one per 5 seconds, shown by the app. Roku has not confirmed that this counts.
 - **Saved positions (4.10)** for anything over 15 minutes, kept for 30 days or more.
   The tester leaves a video with Back and looks for a "resume option", so the button
   on a film's page says *Resume* then, not *Play*.

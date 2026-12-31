@@ -312,6 +312,21 @@ next begins. Real feedback this fixed: a plain stack of `.row` divs (no
 border, no background, no margin) read as "too close together, no
 delineation" once there was more than one entry. Use thin dividers on flat pages.
 
+## My Devices status
+
+`swarm.js` calls `list_my_devices` every ten seconds while My Devices is visible.
+Keep polling separate from the Refresh button's `resync_swarm` action. Update
+the status and last-seen cells in place when the device list is stable so
+keyboard focus stays on the same button. Use `.status-pill.running` for Online
+and Streaming, and escape `streaming_title` like the device name.
+
+`my_devices.rs` combines the roster with live QUIC connections and recent
+authenticated HTTP activity. The latest local timestamp is in
+`last_connected_at` in Unix seconds. `last_seen_at` is the SWARM timestamp.
+Streaming requires a claimed foreground session with a transfer in progress
+or a clean read within the last minute. A preview or an unused plan does
+not count.
+
 ## One code box, several pairing paths tried in sequence
 
 The My Devices tab's "Approve a device" box (`approveTvCode`/`approveTvBtn` in

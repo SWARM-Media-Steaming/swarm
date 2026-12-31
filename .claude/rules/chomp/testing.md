@@ -20,7 +20,7 @@ Never launch a desktop application or the machine's installed browser: no `open`
 
 ## Run validation once and wait for its result
 
-Run only the tests that cover your change: the files, classes or cases for the code you touched. Do not run the repository's full test suite; Chomp runs it once before delivery and sends back what the change broke. Outside a Chomp run, run the full suite once, before you push.
+Run only the tests that cover your change: the files, classes or cases for the code you touched. Do not run the repository's full test suite; Chomp runs it once before delivery and sends back what the change broke, or, where the repository leaves it to CI, its CI runs it. Outside a Chomp run, run the full suite once, before you push.
 
 Run validation commands in the foreground and keep at most one test or build invocation active per checkout. If a tool reports that a command is still running, wait for that invocation and read its exit status and complete diagnostic output; do not start another copy, a narrower overlapping suite, or a rerun just to obtain output. Capture both stdout and stderr once without filtering away failures. Fix the reported cause before retrying a failed check. Repeat a successful check only after relevant code changes or new evidence requires it. Independent work in different checkouts may proceed separately.
 

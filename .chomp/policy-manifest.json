@@ -3,7 +3,7 @@
     "claude",
     "codex"
   ],
-  "config_hash": "e4bfaafd108fbf74",
+  "config_hash": "73bbc1402c1eb9ce",
   "files": [
     {
       "agents": [
@@ -48,7 +48,7 @@
         "no-desktop-apps",
         "serialized-validation"
       ],
-      "sha256": "002a38d31b5dabf9995a28dd9d53ee730b8bae0ddc840c6221f1a23a1cfdd9b1"
+      "sha256": "8771d5f4c4f8d27ad2c9fded631de30d13403978ad538dce3e694494b1ffbe0e"
     },
     {
       "agents": [
@@ -67,7 +67,7 @@
         "serialized-validation"
       ],
       "section": "chomp:policy",
-      "sha256": "e0a14f36f18f5acc710df3a27f9f27a740adf46da47247012cc03d9342557100"
+      "sha256": "5b912253ddbb2dde0f4cfc8d77e20694e2a5a5602e21c1e926bf73ff985b955b"
     }
   ],
   "generator": "chomp-policy-engine",
@@ -161,9 +161,9 @@
       "delivery": "always",
       "id": "serialized-validation",
       "rule": "testing",
-      "version": "10d780031a0d7859"
+      "version": "b555b6904d27319b"
     }
   ],
-  "rules_revision": 2,
+  "rules_revision": 3,
   "schema_version": 1
 }

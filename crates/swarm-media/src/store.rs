@@ -8,7 +8,7 @@ use crate::recommend::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Connection, SqlitePool};
+use sqlx::{Connection, FromRow, Row, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -309,7 +309,7 @@ pub struct ScanManifestEntry {
 /// since the two can disagree (clock skew, queued-then-flushed reports) and
 /// triage cares about both: when it happened on the device, and when this
 /// server actually found out about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ClientErrorRecord {
     pub id: i64,
     pub device_id: String,
@@ -338,13 +338,24 @@ pub struct ClientResolutionNotification {
     pub resolved_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ServerNotificationRecord {
     pub id: i64,
     pub level: String,
     pub title: String,
     pub message: String,
     pub created_at_ms: i64,
+}
+
+// The dashboard lists and its lightweight badge query share these SQLite
+// expressions, including SQLite's treatment of missing titles and kinds.
+const SERVER_NOTIFICATION_KEY: &str = "level, title";
+const CLIENT_ERROR_KEY: &str = "device_id, asset_title, kind, message, resolved_at_ms IS NOT NULL";
+
+// A single bound JSON array lets SQLite handle large groups without hitting
+// the per-statement parameter limit.
+fn notification_ids(ids: &[i64]) -> sqlx::Result<String> {
+    serde_json::to_string(ids).map_err(|error| sqlx::Error::Encode(Box::new(error)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4017,64 +4028,17 @@ impl Library {
     /// Newest first — matches how the swarm page's Errors panel wants to
     /// present them (most recent triage-worthy thing first).
     pub async fn list_client_errors(&self) -> sqlx::Result<Vec<ClientErrorRecord>> {
-        type Row = (
-            i64,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            String,
-            Option<String>,
-            i64,
-            i64,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-        );
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, device_id, device_name, entry_key, asset_title, kind, message, context, occurred_at_ms, received_at_ms, \
-                    resolution_comments, resolved_at_ms, dismissed_at_ms \
-             FROM client_errors ORDER BY received_at_ms DESC, id DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    id,
-                    device_id,
-                    device_name,
-                    entry_key,
-                    asset_title,
-                    kind,
-                    message,
-                    context,
-                    occurred_at_ms,
-                    received_at_ms,
-                    resolution_comments,
-                    resolved_at_ms,
-                    dismissed_at_ms,
-                )| {
-                    ClientErrorRecord {
-                        id,
-                        device_id,
-                        device_name,
-                        entry_key,
-                        asset_title,
-                        kind,
-                        message,
-                        context,
-                        occurred_at_ms,
-                        received_at_ms,
-                        resolution_comments,
-                        resolved_at_ms,
-                        dismissed_at_ms,
-                    }
-                },
-            )
-            .collect())
+        sqlx::query_as("SELECT * FROM client_errors ORDER BY received_at_ms DESC, id DESC")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn client_error_groups(&self) -> sqlx::Result<Vec<Vec<ClientErrorRecord>>> {
+        self.notification_groups(&format!(
+            "SELECT *, DENSE_RANK() OVER (ORDER BY {CLIENT_ERROR_KEY}) AS group_id
+             FROM client_errors ORDER BY occurred_at_ms DESC, id DESC"
+        ))
+        .await
     }
 
     pub async fn client_error_count(&self) -> sqlx::Result<u64> {
@@ -4092,14 +4056,22 @@ impl Library {
         id: i64,
         comments: Option<&str>,
     ) -> sqlx::Result<bool> {
+        self.resolve_client_errors(&[id], comments).await
+    }
+
+    pub async fn resolve_client_errors(
+        &self,
+        ids: &[i64],
+        comments: Option<&str>,
+    ) -> sqlx::Result<bool> {
         let comments = comments.map(str::trim).filter(|value| !value.is_empty());
         let result = sqlx::query(
             "UPDATE client_errors SET resolution_comments = ?, resolved_at_ms = ? \
-             WHERE id = ? AND resolved_at_ms IS NULL",
+             WHERE id IN (SELECT value FROM json_each(?)) AND resolved_at_ms IS NULL",
         )
         .bind(comments)
         .bind(unix_time_ms())
-        .bind(id)
+        .bind(notification_ids(ids)?)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
@@ -4153,8 +4125,12 @@ impl Library {
     }
 
     pub async fn delete_client_error(&self, id: i64) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM client_errors WHERE id = ?")
-            .bind(id)
+        self.delete_client_errors(&[id]).await
+    }
+
+    pub async fn delete_client_errors(&self, ids: &[i64]) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM client_errors WHERE id IN (SELECT value FROM json_each(?))")
+            .bind(notification_ids(ids)?)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -4190,23 +4166,48 @@ impl Library {
     }
 
     pub async fn list_server_notifications(&self) -> sqlx::Result<Vec<ServerNotificationRecord>> {
-        let rows: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
-            "SELECT id, level, title, message, created_at_ms FROM server_notifications ORDER BY created_at_ms DESC, id DESC",
-        )
-        .fetch_all(&self.pool)
+        sqlx::query_as("SELECT * FROM server_notifications ORDER BY created_at_ms DESC, id DESC")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn server_notification_groups(
+        &self,
+    ) -> sqlx::Result<Vec<Vec<ServerNotificationRecord>>> {
+        self.notification_groups(&format!(
+            "SELECT *, DENSE_RANK() OVER (ORDER BY {SERVER_NOTIFICATION_KEY}) AS group_id
+             FROM server_notifications ORDER BY created_at_ms DESC, id DESC"
+        ))
+        .await
+    }
+
+    // Rows arrive newest first. Keep the first occurrence's position even
+    // when other groups' reports are interleaved with its older occurrences.
+    async fn notification_groups<T>(&self, query: &str) -> sqlx::Result<Vec<Vec<T>>>
+    where
+        T: for<'r> FromRow<'r, sqlx::sqlite::SqliteRow>,
+    {
+        let mut groups = Vec::new();
+        let mut positions = HashMap::new();
+        for row in sqlx::query(query).fetch_all(&self.pool).await? {
+            let group_id: i64 = row.try_get("group_id")?;
+            let index = *positions.entry(group_id).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[index].push(T::from_row(&row)?);
+        }
+        Ok(groups)
+    }
+
+    pub async fn notification_count(&self) -> sqlx::Result<u64> {
+        let (count,): (i64,) = sqlx::query_as(&format!(
+            "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM server_notifications GROUP BY {SERVER_NOTIFICATION_KEY}))
+                  + (SELECT COUNT(*) FROM (SELECT 1 FROM client_errors WHERE resolved_at_ms IS NULL GROUP BY {CLIENT_ERROR_KEY}))"
+        ))
+        .fetch_one(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(id, level, title, message, created_at_ms)| ServerNotificationRecord {
-                    id,
-                    level,
-                    title,
-                    message,
-                    created_at_ms,
-                },
-            )
-            .collect())
+        Ok(count as u64)
     }
 
     pub async fn server_notification_count(&self) -> sqlx::Result<u64> {
@@ -4217,10 +4218,16 @@ impl Library {
     }
 
     pub async fn delete_server_notification(&self, id: i64) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM server_notifications WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        self.delete_server_notifications(&[id]).await
+    }
+
+    pub async fn delete_server_notifications(&self, ids: &[i64]) -> sqlx::Result<()> {
+        sqlx::query(
+            "DELETE FROM server_notifications WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(notification_ids(ids)?)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

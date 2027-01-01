@@ -1,47 +1,79 @@
 package app.swarm.tv.app.ui.screens
 
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AudioBoostTest {
-    @Test
-    fun `gain maps dB levels to millibels`() {
-        assertEquals(0, audioBoostGainMillibels(0))
-        assertEquals(3000, audioBoostGainMillibels(3))
-        assertEquals(6000, audioBoostGainMillibels(6))
-        assertEquals(10000, audioBoostGainMillibels(10))
+    private val stereoFormat = Format.Builder()
+        .setSampleMimeType(MimeTypes.AUDIO_RAW)
+        .setSampleRate(48_000)
+        .setChannelCount(2)
+        .setPcmEncoding(C.ENCODING_PCM_16BIT)
+        .build()
+    private val processor = AudioBoostProcessor(0).apply { configure(stereoFormat) }
+
+    private fun play(vararg samples: Short): ShortArray {
+        val input = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+        samples.forEach { input.putShort(it) }
+        input.flip()
+        val output = processor.process(input).asShortBuffer()
+        return ShortArray(output.remaining()).also { output.get(it) }
     }
 
     @Test
-    fun `gain is bounded and non-negative`() {
-        assertEquals(0, audioBoostGainMillibels(-5))
-        assertEquals(10000, audioBoostGainMillibels(20))
+    fun `changing boost scales both channels by the selected decibels and off restores the original`() {
+        val stereo = shortArrayOf(1000, -2000, -1000, 2000, 0, 0)
+        for ((level, expected) in listOf(
+            0 to shortArrayOf(1000, -2000, -1000, 2000, 0, 0),
+            3 to shortArrayOf(1413, -2825, -1413, 2825, 0, 0),
+            6 to shortArrayOf(1995, -3991, -1995, 3991, 0, 0),
+            10 to shortArrayOf(3162, -6325, -3162, 6325, 0, 0),
+            0 to stereo,
+        )) {
+            processor.levelDb = level
+            assertArrayEquals(expected, play(*stereo), "Level $level dB")
+        }
     }
 
     @Test
-    fun `status is Off when boost disabled`() {
-        assertEquals("Off", audioBoostStatusFor(0, 123))
-        assertEquals("Off", audioBoostStatusFor(0, C.AUDIO_SESSION_ID_UNSET))
-        assertEquals("Off", audioBoostStatusFor(0, 0))
+    fun `a loud peak limits both channels together without clipping or wrapping`() {
+        processor.levelDb = 10
+        assertArrayEquals(
+            shortArrayOf(-32767, 8192, 16384, -8192),
+            play(-20000, 5000, 10000, -5000),
+        )
+        assertArrayEquals(
+            shortArrayOf(Short.MIN_VALUE, 1000),
+            play(Short.MIN_VALUE, 1000),
+        )
+        processor.flush()
+        assertArrayEquals(shortArrayOf(3162, -3162), play(1000, -1000))
     }
 
     @Test
-    fun `status is unavailable when session not ready`() {
-        assertEquals("Unavailable: audio session not ready", audioBoostStatusFor(6, C.AUDIO_SESSION_ID_UNSET))
-        assertEquals("Unavailable: audio session not ready", audioBoostStatusFor(3, 0))
-        assertEquals("Unavailable: audio session not ready", audioBoostStatusFor(10, -1))
-    }
+    fun `availability follows the input and output and unsupported audio passes through`() {
+        assertEquals("Off", processor.statusFor(null))
+        processor.levelDb = 6
+        assertEquals("Unavailable: audio output not ready", processor.statusFor(null))
+        assertEquals("Active on decoded audio", processor.statusFor(C.ENCODING_PCM_16BIT))
 
-    @Test
-    fun `status is active on decoded audio otherwise`() {
-        val status = audioBoostStatusFor(3, 42)
-        assertEquals("Active on decoded audio", status)
-        assertEquals("Active on decoded audio", audioBoostStatusFor(10, 99))
-    }
-
-    @Test
-    fun `unavailable failure constant is distinct from off`() {
-        assertEquals("Unavailable on this audio output", AUDIO_BOOST_UNAVAILABLE_STATUS)
+        val passthrough = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AC3).build()
+        val highResolution = stereoFormat.buildUpon().setPcmEncoding(C.ENCODING_PCM_24BIT).build()
+        for ((format, encoding) in listOf(
+            passthrough to C.ENCODING_AC3,
+            highResolution to C.ENCODING_PCM_16BIT,
+        )) {
+            processor.configure(format)
+            assertTrue(processor.statusFor(encoding).startsWith("Unavailable"))
+            assertArrayEquals(shortArrayOf(1000, -1000), play(1000, -1000))
+        }
     }
 }

@@ -541,6 +541,12 @@ Top to bottom, in one screen without scrolling:
   UAT tests must select the picker tag first. The icon uses
   `swarmQuietButtonColors`; the modal list stays high-contrast
   `SelectableChip`s.
+- Fire TV's `VideoPlayerPool` applies Audio Boost to decoded PCM through
+  `AudioBoostProcessor`. Off copies the samples exactly. At +3, +6 or +10 dB
+  all channels share one multiplier, limited by the loudest peak in the
+  buffer. Keep `AudioBoostSink` attached while Off so the menu can change
+  the level without restarting playback. Passthrough and Roku outputs
+  cannot use this control.
 - Feed the dropdown `PauseDropdownOption(label, value, isSelected)` values
   (`PauseDropdownOptions.kt`); a row hands back its own `value`, never an
   index, so a track list that changes while open cannot apply the wrong

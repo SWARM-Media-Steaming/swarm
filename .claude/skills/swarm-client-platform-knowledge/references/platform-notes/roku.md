@@ -241,6 +241,10 @@ subtitles fail.
 - The retry waits until the server confirms the release. `PlaybackTask` sends a failed
   `/stop` once more. If that fails too, the player shows the normal error instead of
   reserving a second session, and leaving the player tries the release again.
+- A network interruption during playback uses the current profile and the last position.
+  For video, wait for the release before asking for a new session. During recovery the
+  task retries transport failures and temporary 5xx responses at one-second intervals.
+  A second interruption within two minutes ends recovery.
 - Not yet verified on hardware: HEVC 1080p and 4K 10-bit, HDR on HDR and SDR screens,
   resume and seek in each, and an older Roku without HEVC.
 

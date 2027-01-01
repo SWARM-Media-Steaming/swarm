@@ -201,11 +201,14 @@ cross-cancel protection the way QUIC peers do (`resolve_for_client` passes
 
 - **429** → `Capacity`/`Bandwidth` exhaustion — not a bug, back off, don't hammer
 - **400** → `MissingPreferences` or similar client-side mistake
-- **404 on a direct-play stream mid-playback** → treat as an **expired session**, not a
+- **404 on a direct-play or HLS stream mid-playback** → treat as an **expired session**, not a
   generic error: renegotiate a fresh session at the current absolute position rather than
-  surfacing a hard error to the user (server sessions expire after several idle minutes).
+  surfacing a hard error to the user (the server forgets sessions on restart or after several idle minutes).
   If playback is paused, or another app has the sound, wait until it resumes: the fresh
   session starts playing by itself
+- **Temporary outage during playback** → retry the stream while the server reconnects. An update
+  can restart the server during playback. A temporary 503 can precede the 404 for an expired
+  session. Keep this recovery separate from codec fallback and stop when the viewer leaves.
 - **anything else 4xx/5xx** → surface as a real error, report via `/errors/report`
 
 ## Capability profile

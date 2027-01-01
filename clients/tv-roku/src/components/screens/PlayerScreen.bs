@@ -63,6 +63,7 @@ sub init()
     m.stuckTimer = m.top.findNode("stuckTimer")
     m.stuckTimer.observeField("fire", "onVideoStuck")
     m.stuckAt = 0
+    m.reconnecting = false
     m.seekWaits = 0
     m.scene = m.top.findNode("scene")
     m.sceneShown = m.top.findNode("sceneA")
@@ -162,6 +163,7 @@ sub negotiate()
     m.playbackTask.entryKey = m.entry.entry_key
     m.playbackTask.startPositionSecs = m.resumePositionSecs
     m.playbackTask.operation = "negotiate"
+    m.playbackTask.reconnecting = m.reconnecting
     failed = m.appState.h264OnlyTitles
     m.playbackTask.h264Only = failed <> invalid and failed.DoesExist(titleKey())
     m.playbackTask.ObserveField("negotiateResult", "onNegotiateResult")
@@ -260,6 +262,7 @@ sub onVideoStateChanged()
     if videoState = "playing"
         if not m.hasPlayed then m.appState.playbackShown = true
         m.hasPlayed = true
+        m.reconnecting = false
         m.retryPositionSecs = invalid
         if m.suggestions = invalid then m.suggestTimer.control = "start"
     end if
@@ -271,6 +274,8 @@ sub onVideoStateChanged()
     else if videoState = "playing" and m.pauseOpen
         ' Some HLS seek paths resume despite autoplayAfterSeek=false.
         m.video.control = "pause"
+    else if videoState = "error" and m.hasPlayed and (m.video.errorCode = -1 or m.video.errorCode = -2)
+        recoverVideo(false)
     else if videoState = "error" and canRetryWithH264()
         positionSecs = m.resumePositionSecs
         if m.playedToSecs <> invalid then positionSecs = m.playedToSecs
@@ -304,6 +309,14 @@ end sub
 ' again at the same place. If that soon sticks too, it is an error.
 sub onVideoStuck()
     if m.torndown or m.playbackFailed or m.video.state <> "buffering" or m.sessionId = "" then return
+    recoverVideo(true)
+end sub
+
+' A restart can break the current request outright or leave it buffering.
+' Reuse the same position and pause handling for both, with one recovery
+' per interruption. A transport failure says nothing about codec support.
+sub recoverVideo(stuck as boolean)
+    if m.torndown or m.playbackFailed or m.sessionId = "" then return
     now = Swarm.Registry.NowSeconds()
     if now - m.stuckAt < StuckAgainSecs
         m.video.control = "stop"
@@ -312,16 +325,17 @@ sub onVideoStuck()
         return
     end if
     m.stuckAt = now
-    m.appState.callFunc("notify", { message: "Playback got stuck, so SWARM restarted it.", kind: "warning" })
+    m.reconnecting = true
+    if stuck then m.appState.callFunc("notify", { message: "Playback got stuck, so SWARM restarted it.", kind: "warning" })
     positionSecs = m.resumePositionSecs
     if m.playedToSecs <> invalid then positionSecs = m.playedToSecs
     if m.pauseSeekTarget <> invalid then positionSecs = m.pauseSeekTarget
-    m.startPaused = m.pauseOpen
+    m.startPaused = m.startPaused or m.pauseOpen
     restartAt(positionSecs)
 end sub
 
 ' A failure to start, or a decoding error (-3 unknown, -5 media format) later
-' on, while using the wider profile. Network errors mid-play are not retried.
+' on, while using the wider profile. Network errors use recoverVideo.
 function canRetryWithH264() as boolean
     if m.torndown or not m.widenedProfile or m.sessionId = "" then return false
     return not m.hasPlayed or m.video.errorCode = -3 or m.video.errorCode = -5
@@ -952,6 +966,7 @@ sub startAnotherVideo(nextEntry as object)
     m.entry = nextEntry
     resetScene()
     m.stuckAt = 0
+    m.reconnecting = false
     m.playbackFailed = false
     m.retryPositionSecs = invalid
     m.resumePositionSecs = resumePositionSecsFor(nextEntry)
@@ -1499,6 +1514,7 @@ sub teardown()
     m.suggestTimer.control = "stop"
     restorePauseCaptions()
     if m.playbackTask <> invalid then m.playbackTask.cancelRequested = true
+    if m.releaseTask <> invalid then m.releaseTask.cancelRequested = true
     m.upNextTimer.control = "stop"
     m.skipTimer.control = "stop"
     if m.retryPositionSecs <> invalid
@@ -1522,6 +1538,7 @@ sub releaseSession(onReleased = "" as string)
     stopTask.operation = "stop"
     stopTask.sessionIdToStop = m.sessionId
     if onReleased <> ""
+        stopTask.reconnecting = m.reconnecting
         m.releaseTask = stopTask
         stopTask.ObserveField("negotiateResult", onReleased)
     end if

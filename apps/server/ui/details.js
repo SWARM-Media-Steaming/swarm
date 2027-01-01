@@ -90,18 +90,10 @@ function renderSoftwareUpdateNotice(notice) {
     if (version) settingsStatus.textContent = `Running version ${version}.`;
     return;
   }
-  const { version, notes, prerelease, installOnQuit } = notice.summary;
-  if (available) {
-    bannerText.textContent = `Version ${version} (${prerelease ? "Beta" : "Stable"}) is available.`;
-    const firstNote = (notes || "").trim().split("\n")[0];
-    settingsStatus.textContent = `Version ${version} is available.${firstNote ? ` ${firstNote}` : ""}`;
-  } else {
-    const message = installOnQuit
-      ? `Version ${version} is ready. Quit SWARM from the system tray to install it.`
-      : `Version ${version} is installed and will run after the next restart.`;
-    bannerText.textContent = message;
-    settingsStatus.textContent = message;
-  }
+  const { version, notes, prerelease } = notice.summary;
+  bannerText.textContent = `Version ${version} (${prerelease ? "Beta" : "Stable"}) is available.`;
+  const firstNote = (notes || "").trim().split("\n")[0];
+  settingsStatus.textContent = `Version ${version} is available.${firstNote ? ` ${firstNote}` : ""}`;
 }
 
 document.getElementById("autoUpdateModeSelect").addEventListener("change", async (event) => {
@@ -170,7 +162,7 @@ function renderUpdateCandidates(candidates) {
   list.querySelectorAll("[data-install-tag]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      showToast("Downloading update… the server will restart when playback is idle.", "success");
+      showToast("Downloading update… the server will restart after installation.", "success");
       try {
         await invoke("install_update", { tag: btn.dataset.installTag }); // process restarts on success
       } catch (err) {
@@ -190,7 +182,7 @@ async function upgradePendingUpdate(event) {
   installUpdateBtn.disabled = true;
   upgradeUpdateBtn.textContent = "Downloading…";
   if (event.currentTarget === installUpdateBtn) {
-    showToast("Downloading update… the server will restart when playback is idle.", "success");
+    showToast("Downloading update… the server will restart after installation.", "success");
   }
   try {
     await invoke("install_update", { tag: null }); // process restarts on success
@@ -214,12 +206,7 @@ async function watchSoftwareUpdates() {
   try {
     await Promise.all([
       listen("update-available", ({ payload }) => renderEvent({ status: "available", summary: payload })),
-      listen("update-staged", ({ payload }) => renderEvent({ status: "staged", summary: payload })),
       listen("update-cleared", () => renderEvent(null)),
-      listen("update-waiting-for-idle", () => {
-        if (upgradeUpdateBtn.disabled) upgradeUpdateBtn.textContent = "Waiting for playback…";
-      }),
-      listen("update-install-error", ({ payload }) => showToast(String(payload), "error")),
     ]);
     receivedEvent = false;
     const notice = await invoke("get_update_notice");

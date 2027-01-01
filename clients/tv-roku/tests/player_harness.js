@@ -42,6 +42,7 @@ function attributeValue(type, raw) {
 }
 
 const DEFAULTS = {
+  PlaybackTask: { cancelRequested: false, reconnecting: false },
   Group: { visible: true },
   Rectangle: { visible: true },
   Label: { visible: true, text: '' },

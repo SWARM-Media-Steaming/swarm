@@ -72,7 +72,7 @@ function sentProfiles(answers, requests) {
   });
   for (const fields of requests) {
     const top = new Node(interp, 'PlaybackTask');
-    for (const [k, v] of Object.entries({ baseUrl: 'http://s', authToken: 't', entryKey: 'e', mediaKind: '', preview: false, h264Only: false, ...fields })) {
+    for (const [k, v] of Object.entries({ baseUrl: 'http://s', authToken: 't', entryKey: 'e', mediaKind: '', preview: false, h264Only: false, reconnecting: false, ...fields })) {
       top.fields.set(k, v);
     }
     m.set('top', top);
@@ -160,6 +160,7 @@ function fail(h, errorCode) {
 function runStop(h, statuses) {
   const interp = new Interpreter();
   const urls = [];
+  interp.defineNative('sleep', () => {});
   interp.defineNative('Swarm.Http.PostJson', (url) => {
     const status = statuses[urls.length];
     urls.push(url);
@@ -281,14 +282,26 @@ test('the same title keeps its fallback across plays in this app session', () =>
   assert.equal(lastRequest(player()).getField('h264Only'), false);
 });
 
-test('a network error mid-play is not a decoding failure', () => {
-  const h = player();
-  answer(h, 'wide');
-  h.state('playing');
-  h.position(30);
-  fail(h, -1);
-  assert.equal(h.negotiateTasks().length, 1);
-  assert.equal(errorNotices(h), 1);
+test('a network interruption reopens the title once at the last position with the same profile', () => {
+  for (const mode of ['direct', 'hls']) {
+    const h = player({ resumePositionSecs: 600 });
+    answer(h, 'wide', { mode });
+    h.state('playing');
+    h.position(mode === 'hls' ? 30 : 630);
+    fail(h, -1);
+    assert.deepEqual(stopped(h), ['wide']);
+    assert.equal(h.negotiateTasks().length, 1, 'wait for the server to return');
+    assert.equal(runStop(h, [0, 503, 200]).length, 3);
+    assert.equal(h.negotiateTasks().length, 2);
+    assert.equal(lastRequest(h).getField('startPositionSecs'), 630);
+    assert.equal(lastRequest(h).getField('h264Only'), false);
+    assert.equal(errorNotices(h), 0);
+    answer(h, 'fresh', { mode });
+    h.state('playing');
+    fail(h, -1);
+    assert.equal(h.negotiateTasks().length, 2, 'a second immediate failure ends recovery');
+    assert.equal(errorNotices(h), 1);
+  }
 });
 
 test('a server failure preparing the wider stream retries; a busy server does not', () => {

@@ -1,0 +1,9 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.getByName('test').java.srcDir(
+                project.rootProject.file('../../tests/adversarial/issue_898')
+            )
+        }
+    }
+}

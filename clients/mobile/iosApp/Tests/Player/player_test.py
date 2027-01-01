@@ -53,6 +53,8 @@ class PlayerTest(unittest.TestCase):
         playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:EVENT\n" + "".join(
             f"#EXTINF:6.000,\nsegment{n}.aac\n" for n in range(20))
 
+        restarted = threading.Event()
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
@@ -62,6 +64,13 @@ class PlayerTest(unittest.TestCase):
                 asking = self.headers.get("Range") == "bytes=0-0"
                 if kind == "silent" or (kind == "forgotten-silently" and not asking):
                     time.sleep(120)
+                    return
+                if kind == "restarting" and not restarted.is_set():
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    if asking:
+                        restarted.set()
                     return
                 found = kind == "converted"
                 body = (segment if name.endswith("aac") else playlist.encode()) if found else b""
@@ -121,6 +130,7 @@ class PlayerTest(unittest.TestCase):
 
     def test_a_stream_that_cannot_go_on_says_why(self):
         cases = {
+            "server restarting": ("restarting/song.wav", 25, "expired"),
             "forgotten file": ("forgotten/song.wav", 20, "expired"),
             "forgotten conversion": ("forgotten/index.m3u8", 20, "expired"),
             "forgotten while the player only waits": ("forgotten-silently/song.wav", 25, "expired"),

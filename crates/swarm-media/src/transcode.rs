@@ -506,7 +506,6 @@ struct Session {
 #[derive(Default)]
 struct State {
     sessions: HashMap<String, Session>,
-    playback_transfers: usize,
     installing_update: bool,
     /// The media server is stopped (see [`TranscodeManager::stop`]): no
     /// session or file transfer may start until [`TranscodeManager::resume`].
@@ -642,17 +641,9 @@ pub struct TranscodeManager {
     segment_seconds: std::sync::atomic::AtomicU32,
 }
 
-pub(crate) struct PlaybackTransfer(Arc<TranscodeManager>);
+pub struct UpdateGuard(Arc<TranscodeManager>);
 
-impl Drop for PlaybackTransfer {
-    fn drop(&mut self) {
-        self.0.state.lock().unwrap().playback_transfers -= 1;
-    }
-}
-
-pub struct IdleUpdateGuard(Arc<TranscodeManager>);
-
-impl Drop for IdleUpdateGuard {
+impl Drop for UpdateGuard {
     fn drop(&mut self) {
         self.0.state.lock().unwrap().installing_update = false;
     }
@@ -831,27 +822,20 @@ impl TranscodeManager {
             .collect()
     }
 
-    pub(crate) fn begin_playback_transfer(self: &Arc<Self>) -> Option<PlaybackTransfer> {
-        let mut state = self.state.lock().unwrap();
-        if state.installing_update || state.stopped {
-            return None;
-        }
-        state.playback_transfers += 1;
-        Some(PlaybackTransfer(Arc::clone(self)))
+    pub(crate) fn accepts_playback_transfer(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.installing_update && !state.stopped
     }
 
-    /// Check idleness and close admission under the same lock used by
-    /// direct-play reservations, HLS startup and file transfers.
-    pub fn try_begin_idle_update(self: &Arc<Self>) -> Option<IdleUpdateGuard> {
+    /// Close admission without interrupting existing streams. Dropping the
+    /// guard reopens admission if installation fails.
+    pub fn try_begin_update(self: &Arc<Self>) -> Option<UpdateGuard> {
         let mut state = self.state.lock().unwrap();
-        if state.installing_update
-            || state.playback_transfers > 0
-            || state.sessions.values().any(|session| !session.cancelled.load(Ordering::Relaxed))
-        {
+        if state.installing_update {
             return None;
         }
         state.installing_update = true;
-        Some(IdleUpdateGuard(Arc::clone(self)))
+        Some(UpdateGuard(Arc::clone(self)))
     }
 
     pub fn reserved_bps(&self) -> u64 {
@@ -2848,7 +2832,7 @@ mod tests {
         assert_eq!(manager.active_sessions(), 0);
         assert!(manager.open_direct(&playing).is_none());
         assert!(matches!(reserve_direct(), Err(TranscodeError::Stopped)));
-        assert!(manager.begin_playback_transfer().is_none());
+        assert!(!manager.accepts_playback_transfer());
         // A playback request planned after the stop is refused up front.
         let preferences = PlaybackPreferences {
             capabilities: swarm_core::capability::CapabilityProfile::fire_tv_baseline(),
@@ -2865,12 +2849,12 @@ mod tests {
         manager.resume();
 
         assert!(!manager.is_stopped());
-        assert!(manager.begin_playback_transfer().is_some());
+        assert!(manager.accepts_playback_transfer());
         assert!(reserve_direct().is_ok());
     }
 
     #[test]
-    fn software_update_waits_for_playback_and_closes_admission() {
+    fn software_update_closes_admission_during_playback_and_reopens_on_failure() {
         let sessions = std::env::temp_dir().join(format!("swarm-update-test-{}", session_id()));
         let manager = TranscodeManager::new(TranscodeConfig::disabled(sessions));
         let reserve_direct = || {
@@ -2885,17 +2869,14 @@ mod tests {
         };
 
         let session = reserve_direct().unwrap();
-        assert!(manager.try_begin_idle_update().is_none());
-        manager.release(&session);
-
-        let transfer = manager.begin_playback_transfer().unwrap();
-        assert!(manager.try_begin_idle_update().is_none());
-        drop(transfer);
-
-        let update = manager.try_begin_idle_update().unwrap();
-        assert!(manager.begin_playback_transfer().is_none());
+        assert!(manager.open_direct(&session).is_some());
+        let update = manager.try_begin_update().unwrap();
+        assert!(manager.try_begin_update().is_none());
+        assert_eq!(manager.active_sessions(), 1);
+        assert!(!manager.accepts_playback_transfer());
         assert!(matches!(reserve_direct(), Err(TranscodeError::Updating)));
         drop(update);
+        assert!(manager.accepts_playback_transfer());
         assert!(reserve_direct().is_ok());
     }
 

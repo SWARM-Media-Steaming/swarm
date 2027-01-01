@@ -1391,8 +1391,8 @@ pub struct Settings {
     pub hls_segment_seconds: u32,
     /// How the app applies new releases from GitHub: `"notify"` (surface a
     /// banner; the user installs) or `"auto"` ("Automatically" in the UI —
-    /// wait for zero active playback/transcode sessions, then download and
-    /// install). A literal `"off"` — removed in issue #309 — upgrades to
+    /// download, install and restart even during playback).
+    /// A literal `"off"` — removed in issue #309 — upgrades to
     /// `"notify"` on load; see `load`. Defaults to `"notify"`.
     #[serde(default = "default_auto_update")]
     pub auto_update: String,
@@ -1521,7 +1521,7 @@ pub fn load(app_data_dir: &Path) -> Settings {
         }
     }
     // Issue #309: "Don't check for updates" was removed from the UI — every
-    // update is either applied automatically once playback is idle, or the
+    // update is either applied automatically, or the
     // user is notified and installs manually. A pre-#309 settings.json still
     // holding the literal "off" upgrades to "notify" in memory, same
     // not-written-back-until-the-next-save pattern as the media_root upgrade

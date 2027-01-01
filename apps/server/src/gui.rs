@@ -1964,7 +1964,7 @@ async fn set_scan_music_tracks<R: tauri::Runtime>(
 const GITHUB_REPO: &str = "SWARM-Media-Steaming/swarm";
 const RELEASE_TAG_PREFIX: &str = "server-v";
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const UPDATE_IDLE_RETRY: Duration = Duration::from_secs(30);
+const UPDATE_MOVE_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(serde::Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1986,7 +1986,7 @@ impl UpdateSummary {
             pub_date: update.date.map(|date| date.to_string()).unwrap_or_default(),
             prerelease: semver::Version::parse(&update.version)
                 .is_ok_and(|version| !version.pre.is_empty()),
-            install_on_quit: cfg!(windows),
+            install_on_quit: false,
         }
     }
 }
@@ -1995,20 +1995,15 @@ impl UpdateSummary {
 #[serde(tag = "status", content = "summary", rename_all = "camelCase")]
 enum UpdateNotice {
     Available(UpdateSummary),
-    Staged(UpdateSummary),
 }
 
 #[derive(Default)]
 struct SoftwareUpdates {
     // Keep the latest notice for webviews that start listening after the
-    // startup check (or reload after an update has already been staged).
+    // startup check.
     notice: std::sync::Mutex<Option<UpdateNotice>>,
     check_requested: tokio::sync::Notify,
     installing: Mutex<()>,
-    // Tauri's Windows installer exits this process as soon as it launches.
-    // Keep the verified download until the user quits SWARM from the tray.
-    #[cfg(windows)]
-    staged_package: std::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
 }
 
 impl SoftwareUpdates {
@@ -2021,18 +2016,11 @@ impl SoftwareUpdates {
             Some(UpdateNotice::Available(summary)) => {
                 let _ = app.emit("update-available", summary);
             }
-            Some(UpdateNotice::Staged(summary)) => {
-                let _ = app.emit("update-staged", summary);
-            }
             None => {
                 let _ = app.emit("update-cleared", ());
             }
         }
         *notice = next;
-    }
-
-    fn is_staged(&self) -> bool {
-        matches!(*self.notice.lock().unwrap(), Some(UpdateNotice::Staged(_)))
     }
 }
 
@@ -2102,17 +2090,6 @@ async fn pending_update<R: tauri::Runtime>(
     stable
 }
 
-/// Zero when no `ServerCore` has started yet (unconfigured, or simply not
-/// built yet) — no core running means nothing could possibly be playing.
-/// Reuses the exact session count the Metrics tab already shows (issue
-/// #309 explicitly calls out not inventing a second "busy" concept).
-fn active_playback_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> usize {
-    let Some(state) = app.try_state::<AppState>() else {
-        return 0;
-    };
-    state.core.get().map_or(0, |core| core.active_playback_sessions())
-}
-
 #[cfg(target_os = "macos")]
 fn strip_quarantine() {
     if let Ok(exe) = std::env::current_exe() {
@@ -2146,7 +2123,7 @@ async fn set_auto_update<R: tauri::Runtime>(
     settings.auto_update = mode;
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
     let updates = app.state::<SoftwareUpdates>();
-    if automatic && !updates.is_staged() {
+    if automatic {
         updates.set_notice(&app, None);
     }
     updates.check_requested.notify_one();
@@ -2285,8 +2262,7 @@ async fn release_update<R: tauri::Runtime>(
         .map_err(|e| e.to_string())
 }
 
-/// Downloads a signed update and restarts once the playback admission gate
-/// can be closed. Both Settings actions and the app-wide Upgrade use this.
+/// Both Settings actions and the app-wide Upgrade download before restarting.
 #[tauri::command]
 async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>, tag: Option<String>) -> Result<(), String> {
     let updates = app.state::<SoftwareUpdates>();
@@ -2297,27 +2273,24 @@ async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>, tag: Option
         None => pending_update(&app).await?,
     };
     let Some(update) = update else {
-        if tag.is_none() && !updates.is_staged() {
+        if tag.is_none() {
             updates.set_notice(&app, None);
         }
         return Err("No update is available.".into());
     };
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
-    install_when_idle(&app, &update, &bytes, false).await
+    install_and_restart(&app, false, || update.install(&bytes)).await
 }
 
-/// Acquire the same admission gate used by new playback and file transfers.
-/// SERVER_LIFECYCLE also keeps a core that is still starting from admitting
-/// playback between the idle check and installation.
-async fn install_when_idle<R: tauri::Runtime>(
+/// Keep the server lifecycle and settings stable across installation. Existing
+/// streams can continue until restart. The Windows installer relaunches SWARM
+/// itself, while macOS and Linux return here after replacing the application.
+async fn install_and_restart<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    update: &tauri_plugin_updater::Update,
-    bytes: &[u8],
     automatic: bool,
+    install: impl FnOnce() -> tauri_plugin_updater::Result<()>,
 ) -> Result<(), String> {
     let dir = app_data_dir(app)?;
-    let state = app.state::<AppState>();
-    let mut waiting_announced = false;
     loop {
         {
             let _lifecycle = SERVER_LIFECYCLE.lock().await;
@@ -2325,44 +2298,27 @@ async fn install_when_idle<R: tauri::Runtime>(
             if automatic && settings::load(&dir).auto_update != "auto" {
                 return Ok(());
             }
-
-            let core = state.core.get();
-            let moving = gui_move::is_active(app);
-            let idle = core.filter(|_| !moving).and_then(|core| {
-                core.media_service().transcode_manager().try_begin_idle_update()
-            });
-            if (core.is_none() && !moving) || idle.is_some() {
-                update.install(bytes).map_err(|e| e.to_string())?;
+            if !gui_move::is_active(app) {
+                let state = app.state::<AppState>();
+                let _admission = state.core.get().map(|core| {
+                    core.media_service().transcode_manager().try_begin_update()
+                        .ok_or("A software update is already in progress.")
+                }).transpose()?;
+                install().map_err(|e| e.to_string())?;
                 strip_quarantine();
-                if !automatic {
-                    app.restart();
-                }
-                app.state::<SoftwareUpdates>().set_notice(
-                    app,
-                    Some(UpdateNotice::Staged(UpdateSummary::from_update(update))),
-                );
-                return Ok(());
+                app.restart();
             }
         }
-        if !automatic && !waiting_announced {
-            let _ = app.emit("update-waiting-for-idle", ());
-            waiting_announced = true;
-        }
-        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
+        tokio::time::sleep(UPDATE_MOVE_RETRY).await;
     }
 }
 
 async fn refresh_update_notice<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &std::path::Path) -> Result<(), String> {
     let updates = app.state::<SoftwareUpdates>();
-    if updates.is_staged() {
-        return Ok(());
-    }
+    let _install = updates.installing.lock().await;
     let pending = pending_update(app).await?;
     {
         let _settings = settings::write_lock().await;
-        if updates.is_staged() {
-            return Ok(());
-        }
         if settings::load(dir).auto_update != "auto" {
             updates.set_notice(app, pending.as_ref().map(|update| {
                 UpdateNotice::Available(UpdateSummary::from_update(update))
@@ -2374,28 +2330,8 @@ async fn refresh_update_notice<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir
     let Some(update) = pending else {
         return Ok(());
     };
-    while active_playback_sessions(app) > 0 {
-        tokio::time::sleep(UPDATE_IDLE_RETRY).await;
-    }
-    let _install = updates.installing.lock().await;
-    if settings::load(dir).auto_update != "auto" {
-        return Ok(());
-    }
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
-
-    #[cfg(not(windows))]
-    return install_when_idle(app, &update, &bytes, true).await;
-
-    #[cfg(windows)]
-    {
-        let _settings = settings::write_lock().await;
-        if settings::load(dir).auto_update == "auto" {
-            let summary = UpdateSummary::from_update(&update);
-            *updates.staged_package.lock().unwrap() = Some((update, bytes));
-            updates.set_notice(app, Some(UpdateNotice::Staged(summary)));
-        }
-        Ok(())
-    }
+    install_and_restart(app, true, || update.install(&bytes)).await
 }
 
 fn spawn_update_checks<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
@@ -2410,7 +2346,7 @@ fn spawn_update_checks<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             tokio::select! {
                 result = refresh_update_notice(&app, &dir) => {
                     if result.is_err() {
-                        tracing::warn!("Background software update check or staging failed");
+                        tracing::warn!("Background software update check or installation failed");
                     }
                 }
                 _ = &mut next_check => continue,
@@ -2422,28 +2358,6 @@ fn spawn_update_checks<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             }
         }
     });
-}
-
-fn quit_with_staged_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    #[cfg(windows)]
-    if app.state::<SoftwareUpdates>().is_staged() {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let updates = app.state::<SoftwareUpdates>();
-            let _install = updates.installing.lock().await;
-            let package = updates.staged_package.lock().unwrap().take();
-            if let Some((update, bytes)) = package {
-                let update = update.restart_after_install(false);
-                if let Err(error) = install_when_idle(&app, &update, &bytes, false).await {
-                    *updates.staged_package.lock().unwrap() = Some((update, bytes));
-                    let _ = app.emit("update-install-error", error);
-                }
-            }
-        });
-        return;
-    }
-
-    app.exit(0);
 }
 
 #[cfg(test)]
@@ -6479,7 +6393,7 @@ fn install_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_main_window(app),
-            "tray-quit" => quit_with_staged_update(app),
+            "tray-quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

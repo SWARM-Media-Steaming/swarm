@@ -54,12 +54,12 @@ Away from home, devices connect straight to your computer. SWARM can open the po
 
 ## Updates
 
-SWARM looks for updates when it starts and every six hours, and waits until nothing is playing. Under
+SWARM looks for updates when it starts and every six hours. Under
 **Settings → General → Software updates** you choose whether it asks first or installs by itself. **Check
 now** also lists recent versions, including betas.
 
-If it installs by itself, the new version starts the next time you open SWARM. On Windows, choose **Quit
-SWARM** in the tray, then open it again. DEB and RPM packages may need your system's package manager.
+SWARM installs updates even during playback and restarts to run the new version. A stream may pause
+briefly while the player reconnects. DEB and RPM packages may need your system's package manager.
 
 ## Playing and converting video
 

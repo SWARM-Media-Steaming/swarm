@@ -48,6 +48,7 @@ final class Player: NSObject, IosPlayer {
     /// A call stopped it, also when the item was replaced since.
     private var interrupted = false
     private var reportedFailure = false
+    private var checkingStream = false
     /// Where it is heading, in seconds, until the player is there.
     private var target: Double?
     private var seekGeneration = 0
@@ -172,6 +173,7 @@ final class Player: NSObject, IosPlayer {
         self.item = item
         self.media = media
         reportedFailure = false
+        checkingStream = false
         waited = 0
         opening = Double(position) / 1000
         reopened = 0
@@ -289,20 +291,32 @@ final class Player: NSObject, IosPlayer {
         guard !reportedFailure, let item, let media else { return }
         reportedFailure = true
         Task { @MainActor in
-            let expired = await expired(media)
-            guard self.item === item else { return }
-            if expired { events?.expired(id: media.id) } else { events?.failed(id: media.id) }
+            // The loopback proxy can answer 503 while reconnecting. Wait for
+            // the server's answer before deciding whether to reopen the title.
+            let deadline = Date().addingTimeInterval(Double(givesUpAfter - waited))
+            repeat {
+                let status = await streamStatus(media)
+                guard self.item === item else { return }
+                if status == 404 || status == 410 {
+                    events?.expired(id: media.id)
+                    return
+                }
+                if let status, ![500, 502, 503, 504].contains(status) { break }
+                if Date() >= deadline { break }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            } while self.item === item && Date() < deadline
+            if self.item === item { events?.failed(id: media.id) }
         }
     }
 
     /// AVPlayer hides the server's answer, or just keeps waiting, so ask again.
-    private func expired(_ media: IosMedia) async -> Bool {
-        guard let url = URL(string: media.url) else { return false }
+    private func streamStatus(_ media: IosMedia) async -> Int? {
+        guard let url = URL(string: media.url) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        guard let (body, response) = try? await PrivateSession.shared.bytes(for: request) else { return false }
+        guard let (body, response) = try? await PrivateSession.shared.bytes(for: request) else { return nil }
         body.task.cancel()
-        return [404, 410].contains((response as? HTTPURLResponse)?.statusCode)
+        return (response as? HTTPURLResponse)?.statusCode
     }
 
     private var waiting: Bool { wantsPlay && (target != nil || player.timeControlStatus != .playing) }
@@ -313,9 +327,16 @@ final class Player: NSObject, IosPlayer {
         waited += 1
         if waited >= givesUpAfter {
             fail()
-        } else if waited == asksAfter {
+        } else if waited % asksAfter == 0 && !checkingStream && !reportedFailure {
+            checkingStream = true
             Task { @MainActor in
-                if await expired(media), self.item === item { fail() }
+                let status = await streamStatus(media)
+                guard self.item === item else { return }
+                checkingStream = false
+                if !reportedFailure && (status == 404 || status == 410) {
+                    reportedFailure = true
+                    events?.expired(id: media.id)
+                }
             }
         }
     }

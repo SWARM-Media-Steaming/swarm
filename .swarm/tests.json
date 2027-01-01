@@ -551,6 +551,38 @@
         "servers": []
       },
       "timeoutSeconds": 1800
+    },
+    {
+      "command": [
+        "./clients/tv-android/gradlew",
+        "-p",
+        "clients/tv-android",
+        "--init-script",
+        "../../tests/adversarial/issue_898/audio.gradle",
+        ":app:testDebugUnitTest",
+        "--tests",
+        "app.swarm.tv.app.ui.screens.AudioBoostContinuityTest"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-issue-898-boost-continuity",
+      "name": "Adversarial security: issue 898 Audio Boost buffer continuity",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "java"
+        ],
+        "files": [
+          "clients/tv-android/gradlew",
+          "tests/adversarial/issue_898/audio.gradle",
+          "tests/adversarial/issue_898/AudioBoostContinuityTest.kt"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 1800
     }
   ]
 }

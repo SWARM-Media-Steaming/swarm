@@ -165,6 +165,7 @@ const NODE_FIELDS = {
   Poster: { blendColor: 'string', bitmapWidth: 'float', bitmapHeight: 'float', effect: 'any', loadStatus: 'string', loadWidth: 'float', loadHeight: 'float', ...GROUP_FIELDS, uri: 'string', width: 'float', height: 'float', loadDisplayMode: 'string' },
   ContentNode: null, // ContentNode accepts arbitrary content meta-data.
   PlaybackTask: {
+    reconnecting: 'boolean',
     id: 'string',
     cancelRequested: 'boolean',
     control: 'string',

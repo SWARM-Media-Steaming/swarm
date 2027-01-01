@@ -24,7 +24,7 @@ function setup(t, invoke) {
   };
 }
 
-test("a startup notice is visible outside every tab, and staging removes the action", async (t) => {
+test("a startup notice is visible outside every tab, and clearing it removes the action", async (t) => {
   const { get, emit } = setup(t, async () => ({ status: "available", summary: stable }));
   const banner = get("softwareUpdateBanner");
   assert.equal(banner.closest(".view"), null);
@@ -34,14 +34,9 @@ test("a startup notice is visible outside every tab, and staging removes the act
   assert.match(get("softwareUpdateBannerText").textContent, /1\.2\.3 \(Stable\) is available/);
   assert.equal(get("installUpdateBtn").classList.contains("d-none"), false);
 
-  emit("update-staged", stable);
-  assert.match(get("softwareUpdateBannerText").textContent, /installed.*next restart/);
+  emit("update-cleared");
   assert.equal(get("upgradeUpdateBtn").classList.contains("d-none"), true);
   assert.equal(get("installUpdateBtn").classList.contains("d-none"), true);
-
-  emit("update-staged", { ...stable, installOnQuit: true });
-  assert.match(get("softwareUpdateBannerText").textContent, /system tray/);
-  emit("update-cleared");
   assert.equal(banner.classList.contains("d-none"), true);
 });
 
@@ -64,12 +59,11 @@ test("a new notice beats a late initial snapshot and Upgrade recovers from an er
   assert.equal(calls.at(-1).command, "install_update");
   assert.equal(calls.at(-1).args.tag, null);
   assert.equal(upgrade.disabled, true);
-  assert.equal(upgrade.textContent, "Downloading…");
-  emit("update-waiting-for-idle");
-  assert.equal(upgrade.textContent, "Waiting for playback…");
+  get("installUpdateBtn").click();
+  assert.equal(calls.filter(({ command }) => command === "install_update").length, 1);
   rejectInstall("Download failed.");
   await flush();
   assert.equal(upgrade.disabled, false);
-  assert.equal(upgrade.textContent, "Upgrade");
+  assert.equal(get("installUpdateBtn").disabled, false);
   assert.deepEqual(errors, [{ message: "Download failed.", type: "error" }]);
 });

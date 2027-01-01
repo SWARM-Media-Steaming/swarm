@@ -38,6 +38,7 @@ sub init()
     m.musicFocus = 2
     m.musicSession = ""
     m.musicTrackIndex = -1
+    m.musicRecoveryAt = 0
     m.musicQueuedIndex = -1
     m.musicShuffled = false
     m.musicSeekStart = 0
@@ -92,7 +93,7 @@ function handleMusicDockKey(key as string) as boolean
     return true
 end function
 
-sub beginMusicTrack(index as integer, resumeTrack as boolean)
+sub beginMusicTrack(index as integer, resumeTrack as boolean, reconnectAt = -1 as integer)
     if index < 0 or index >= m.musicTracks.Count() then return
     m.musicQueuedIndex = index
     m.musicResumeTrack = resumeTrack
@@ -105,13 +106,20 @@ sub beginMusicTrack(index as integer, resumeTrack as boolean)
     m.musicStarted = false
     m.musicEntry = m.musicTracks[index]
     m.musicLastSave = 0
+    m.musicPosition = 0
     m.musicSeekStart = 0
+    if reconnectAt >= 0
+        m.musicSeekStart = reconnectAt
+    else
+        m.musicRecoveryAt = 0
+    end if
     if resumeTrack
         saved = Swarm.Registry.GetWatchState(m.musicEntry.fingerprint)
         if saved <> invalid and not saved.watched and saved.positionSecs <> invalid
             m.musicSeekStart = Int(saved.positionSecs)
         end if
     end if
+    m.musicPosition = m.musicSeekStart
     setMusicLyrics(invalid)
     showMusicTrack()
     m.musicStatus.text = "Getting your stream ready..."
@@ -126,6 +134,7 @@ sub beginMusicTrack(index as integer, resumeTrack as boolean)
     m.musicTask.entryKey = m.musicEntry.entry_key
     m.musicTask.mediaKind = "track"
     m.musicTask.operation = "negotiate"
+    m.musicTask.reconnecting = reconnectAt >= 0
     m.musicTask.observeField("negotiateResult", "onMusicNegotiated")
     m.musicTask.control = "RUN"
 end sub
@@ -274,6 +283,12 @@ sub onMusicAudioState()
             setMusicPlayButton("Play", "play")
         end if
     else if audioState = "error"
+        now = Swarm.Registry.NowSeconds()
+        if m.musicStarted and (m.musicAudio.errorCode = -1 or m.musicAudio.errorCode = -2) and now - m.musicRecoveryAt >= 120
+            m.musicRecoveryAt = now
+            beginMusicTrack(m.musicTrackIndex, false, Int(m.musicPosition))
+            return
+        end if
         releaseMusicSession()
         setMusicPlayButton("Play", "play")
         m.musicStatus.text = "Playback error."
@@ -301,7 +316,10 @@ sub onMusicPosition()
     now = Swarm.Registry.NowSeconds()
     positionSecs = m.musicAudio.position
     durationSecs = m.musicAudio.duration
-    if positionSecs <> invalid then m.musicLyrics.position = positionSecs
+    if positionSecs <> invalid
+        m.musicPosition = positionSecs
+        m.musicLyrics.position = positionSecs
+    end if
     if now - m.musicLastSave >= 15 and positionSecs <> invalid and durationSecs > 0
         m.musicLastSave = now
         Swarm.Registry.SetWatchState(m.musicEntry.fingerprint, positionSecs, durationSecs)
@@ -338,6 +356,11 @@ sub closeMusic()
     m.top.miniFocused = false
     m.top.expanded = false
     m.musicQueuedIndex = -1
+    if m.musicTask <> invalid
+        m.musicTask.unobserveField("negotiateResult")
+        m.musicTask.cancelRequested = true
+        m.musicTask = invalid
+    end if
     releaseMusicSession()
     m.musicAudio.control = "stop"
 end sub

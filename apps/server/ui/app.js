@@ -173,8 +173,8 @@ const INFO_TOPICS = {
   "software-update": {
     icon: "bi-arrow-repeat", title: "Software updates",
     body:
-      "SWARM checks for new versions when it starts and every six hours, and never updates while something is playing.\n\n" +
-      "\"Ask me first\" shows an Upgrade button at the top of the app. \"Automatically\" installs the update by itself. On Windows, it's applied the next time you quit SWARM from the system tray.\n\n" +
+      "SWARM checks for new versions when it starts and every six hours, even while something is playing. The restart may briefly interrupt playback.\n\n" +
+      "\"Ask me first\" shows an Upgrade button at the top of the app. \"Automatically\" installs the update by itself.\n\n" +
       "\"Check now\" lists recent versions if you want to pick one yourself.",
   },
   "opensubtitles-downloads": {

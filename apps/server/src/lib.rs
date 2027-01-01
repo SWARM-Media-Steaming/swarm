@@ -1454,10 +1454,7 @@ impl ServerCore {
         })
     }
 
-    /// How many clients are actively streaming/transcoding right now. Used
-    /// both by [`Self::status`] (Metrics tab) and, per issue #309, as the
-    /// hard gate "Automatically" software-update installs wait on — never
-    /// disrupt a live stream to install an update.
+    /// How many clients are actively streaming/transcoding for the Metrics tab.
     pub fn active_playback_sessions(&self) -> usize {
         self.service.transcode_manager().active_sessions()
     }

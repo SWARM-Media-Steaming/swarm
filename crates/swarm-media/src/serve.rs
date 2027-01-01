@@ -18,7 +18,7 @@ use crate::scene_frames::SceneFrames;
 use crate::scrape::ScrapeConfig;
 use crate::store::{ArtworkKind, ArtworkRefreshEnqueue, Library};
 use crate::transcode::{
-    hls_content_type, PlaybackTransfer, SessionRateLimiter, TranscodeConfig, TranscodeError,
+    hls_content_type, SessionRateLimiter, TranscodeConfig, TranscodeError,
     TranscodeManager,
 };
 use bytes::Bytes;
@@ -1367,10 +1367,10 @@ impl MediaService {
         let Some(entry) = self.get_entry_for_playback(entry_key).await else {
             return status(404);
         };
-        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+        if !self.transcodes.accepts_playback_transfer() {
             return status(503);
-        };
-        let playback = SessionGuard::new(&self.transcodes, None, transfer);
+        }
+        let playback = SessionGuard::new(&self.transcodes, None);
         self.media_entry(entry, request, playback, self.rate_limiters(is_lan, None))
             .await
     }
@@ -1613,13 +1613,13 @@ impl MediaService {
         if tail != "media" {
             return status(404);
         }
-        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+        if !self.transcodes.accepts_playback_transfer() {
             return status(503);
-        };
+        }
         let Some((entry_key, rate_limiter)) = self.transcodes.open_direct(session_id) else {
             return status(404);
         };
-        let playback = SessionGuard::new(&self.transcodes, Some(session_id.to_string()), transfer);
+        let playback = SessionGuard::new(&self.transcodes, Some(session_id.to_string()));
         let Ok(Some(entry)) = self.library.get(&entry_key).await else {
             return status(404);
         };
@@ -1636,13 +1636,13 @@ impl MediaService {
         let Some((session_id, relative_path)) = rest.split_once('/') else {
             return status(404);
         };
-        let Some(transfer) = self.transcodes.begin_playback_transfer() else {
+        if !self.transcodes.accepts_playback_transfer() {
             return status(503);
-        };
+        }
         let Some(file) = self.transcodes.open_hls(session_id, relative_path) else {
             return status(404);
         };
-        let playback = SessionGuard::new(&self.transcodes, Some(file.session_id), transfer);
+        let playback = SessionGuard::new(&self.transcodes, Some(file.session_id));
         let Ok(metadata) = std::fs::metadata(&file.path) else {
             return status(404);
         };
@@ -2103,20 +2103,14 @@ struct SessionGuard {
     manager: Arc<TranscodeManager>,
     session_id: Option<String>,
     complete: bool,
-    _transfer: PlaybackTransfer,
 }
 
 impl SessionGuard {
-    fn new(
-        manager: &Arc<TranscodeManager>,
-        session_id: Option<String>,
-        transfer: PlaybackTransfer,
-    ) -> Self {
+    fn new(manager: &Arc<TranscodeManager>, session_id: Option<String>) -> Self {
         Self {
             manager: Arc::clone(manager),
             session_id,
             complete: false,
-            _transfer: transfer,
         }
     }
 }

@@ -58,6 +58,7 @@ impl Setup {
             renew_every: Duration::from_millis(100),
             recheck: Duration::from_millis(50),
             retry_every: Duration::from_millis(100),
+            roku_port: PORT,
         };
         let serving = watch::Sender::new(true);
         let link = watch::Sender::new(linked());

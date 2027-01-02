@@ -151,6 +151,10 @@ pub struct ActivationPreview {
     pub device_name: String,
     pub platform: String,
     pub expires_at: String,
+    /// What the device will be known by once it is approved. Empty from a
+    /// service that does not say.
+    #[serde(default)]
+    pub cert_fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -220,6 +224,49 @@ pub struct MetadataPatchRequest {
     /// Keys set to an empty string are removed; others upserted.
     pub metadata: BTreeMap<String, String>,
 }
+
+/// `POST /api/v1/devices/roku-address` — a media server asks the service to
+/// check from outside that it answers over HTTPS at `address`, and to tell its
+/// approved devices if it does. Without an address, the one the service has is
+/// withdrawn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RokuAddressRequest {
+    /// Must be the public IPv4 address the request comes from.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "203.0.113.5:8548"))]
+    #[serde(default)]
+    pub address: Option<std::net::SocketAddrV4>,
+    /// The one certificate authority the server's certificate must come from.
+    /// That certificate also has to carry [`roku_certificate_name`].
+    #[serde(default)]
+    pub ca_pem: Option<String>,
+    /// Strangers are taking up the server's connections, so a check that fails
+    /// does not mean that the address stopped working.
+    #[serde(default)]
+    pub crowded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RokuAddressResponse {
+    /// The address is on the device list: it worked from outside just now or,
+    /// for a crowded server, in the last few minutes.
+    pub verified: bool,
+}
+
+/// A name in the certificate a server presents to Rokus. It says for which
+/// device of the service the server answers, so that nobody else behind the
+/// same router can have that address and authority listed as their own.
+pub fn roku_certificate_name(device_id: &str) -> String {
+    format!("{device_id}.roku.invalid")
+}
+
+/// [`SwarmDevice::metadata`] keys the service itself fills in for a media
+/// server whose address it has checked: where a Roku reaches it away from home,
+/// and the certificate authority to trust there and nowhere else.
+pub const ROKU_URL_METADATA: &str = "roku_url";
+pub const ROKU_CA_METADATA: &str = "roku_ca";
 
 /// Uniform error body for every non-2xx REST response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

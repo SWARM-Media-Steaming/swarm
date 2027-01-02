@@ -13,14 +13,15 @@
 //! so its fingerprint is stable across restarts) and issues **short-lived
 //! leaves** from it (`issue_http_leaf`) carrying SANs for whatever
 //! hostnames/IPs the HTTPS listener needs to answer for. An HTTP-only
-//! client (Roku) is handed the CA's PEM once, at pairing time
-//! (`/pair/poll`'s `http_ca_pem` field), and trusts it as its sole root —
+//! client (Roku) gets the CA's PEM with the server's address on the SWARM
+//! service's device list, or at home when pairing (`/pair/poll`'s
+//! `http_ca_pem` field), and trusts it as its sole root —
 //! Roku's `Video`/`roUrlTransfer` APIs expose no way to disable hostname
 //! verification, so presenting a CA-signed leaf with real SANs is required,
 //! not a nicety; a bare self-signed leaf would not validate.
 //!
 //! Leaves are reissued (not cached) on every call — SANs change whenever
-//! the server's local IP or relay hostname changes, and re-signing is cheap
+//! the server's local or public IP changes, and re-signing is cheap
 //! (no I/O, no persistence) compared to tracking invalidation.
 
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -143,8 +144,7 @@ fn load_ca(cert_file: &Path, key_file: &Path) -> Result<HttpCa, HttpTlsError> {
 /// Issue a fresh short-lived leaf signed by `ca`, valid for the given SANs
 /// (a mix of IPv4/IPv6 literals and DNS names — `rcgen` classifies each
 /// string automatically). Not persisted: call again whenever the set of
-/// SANs the listener must answer for changes (a new local IP, a newly
-/// granted relay hostname).
+/// SANs the listener must answer for changes (a new address).
 pub fn issue_http_leaf(ca: &HttpCa, sans: Vec<String>) -> Result<HttpLeaf, HttpTlsError> {
     let mut params = rcgen::CertificateParams::new(sans)?;
     params
@@ -190,7 +190,7 @@ mod tests {
         let ca = ensure_http_ca(dir.path()).unwrap();
         let leaf = issue_http_leaf(
             &ca,
-            vec!["192.168.1.50".to_string(), "swarm-relay.example.org".to_string()],
+            vec!["192.168.1.50".to_string(), "media.example.org".to_string()],
         )
         .unwrap();
 

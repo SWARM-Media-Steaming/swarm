@@ -474,7 +474,7 @@ impl AppState {
                     core.set_account_token(account.credential().await);
                 }
                 core.set_streaming_upload_budget_enabled(settings.streaming_upload_budget_enabled);
-                core.set_router_port(router_port_settings(&settings));
+                apply_router_ports(&core, &settings);
                 // Issue #598: artwork is always cached (the old opt-out toggle
                 // is gone), including on installs that had turned it off.
                 core.set_artwork_disk_cache_enabled(true);
@@ -1742,6 +1742,7 @@ struct SettingsView {
     streaming_upload_budget_enabled: bool,
     router_port_automatic: bool,
     router_port_manual: Option<u16>,
+    roku_port_manual: Option<u16>,
     local_transcription_enabled: bool,
     local_credits_detection_enabled: bool,
     transcription_pause_while_streaming: bool,
@@ -1809,6 +1810,7 @@ async fn get_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Set
         streaming_upload_budget_enabled: settings.streaming_upload_budget_enabled,
         router_port_automatic: settings.router_port_automatic,
         router_port_manual: settings.router_port_manual,
+        roku_port_manual: settings.roku_port_manual,
         local_transcription_enabled: settings.local_transcription_enabled,
         local_credits_detection_enabled: settings.local_credits_detection_enabled,
         transcription_pause_while_streaming: settings.transcription_pause_while_streaming,
@@ -2975,11 +2977,14 @@ async fn set_streaming_upload_budget_enabled<R: tauri::Runtime>(
     Ok(())
 }
 
-fn router_port_settings(settings: &settings::Settings) -> RouterPortSettings {
-    RouterPortSettings {
+/// One switch for both ports; each can be forwarded by hand.
+fn apply_router_ports(core: &ServerCore, settings: &settings::Settings) {
+    let port = |manual: Option<u16>| RouterPortSettings {
         automatic: settings.router_port_automatic,
-        manual_port: settings.router_port_manual.filter(|port| *port != 0),
-    }
+        manual_port: manual.filter(|port| *port != 0),
+    };
+    core.set_router_port(port(settings.router_port_manual));
+    core.set_roku_port(port(settings.roku_port_manual));
 }
 
 /// Saves one of the home router settings and applies it to the running server.
@@ -2994,7 +2999,7 @@ async fn update_router_port<R: tauri::Runtime>(
     change(&mut settings);
     settings::save(&dir, &settings).map_err(|e| e.to_string())?;
     if let Some(core) = state.core.get() {
-        core.set_router_port(router_port_settings(&settings));
+        apply_router_ports(core, &settings);
     }
     Ok(())
 }
@@ -3008,26 +3013,44 @@ async fn set_router_port_automatic<R: tauri::Runtime>(
     update_router_port(&app, &state, |settings| settings.router_port_automatic = enabled).await
 }
 
-/// `port` is the external port the user forwarded by hand; none clears it.
+/// A port number the user typed; none clears it.
+fn typed_port(port: Option<u32>) -> Result<Option<u16>, String> {
+    match port.map(u16::try_from) {
+        None => Ok(None),
+        Some(Ok(port @ 1..)) => Ok(Some(port)),
+        Some(_) => Err("Enter a port number from 1 to 65535.".to_string()),
+    }
+}
+
+/// `port` is the external port the user forwarded by hand.
 #[tauri::command]
 async fn set_router_port_manual<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
     port: Option<u32>,
 ) -> Result<(), String> {
-    let port = match port.map(u16::try_from) {
-        None => None,
-        Some(Ok(port @ 1..)) => Some(port),
-        Some(_) => return Err("Enter a port number from 1 to 65535.".to_string()),
-    };
+    let port = typed_port(port)?;
     update_router_port(&app, &state, |settings| settings.router_port_manual = port).await
+}
+
+/// The one for a Roku away from home.
+#[tauri::command]
+async fn set_roku_port_manual<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    port: Option<u32>,
+) -> Result<(), String> {
+    let port = typed_port(port)?;
+    update_router_port(&app, &state, |settings| settings.roku_port_manual = port).await
 }
 
 #[derive(serde::Serialize)]
 struct RouterPortStatus {
     state: RouterPortState,
-    /// The port on this computer a forward has to lead to.
+    roku: swarm_server::roku_https::RokuAccess,
+    /// The ports on this computer a forward has to lead to.
     port: u16,
+    roku_port: u16,
 }
 
 /// Whether devices away from home can connect through the home router, polled
@@ -3040,7 +3063,9 @@ async fn get_router_port_status<R: tauri::Runtime>(
     let core = state.core(&app).await?;
     Ok(RouterPortStatus {
         state: core.router_port_state(),
+        roku: core.roku_access(),
         port: core.listen_addr.port(),
+        roku_port: swarm_p2p::port_mapping::ROKU_HTTPS_PORT,
     })
 }
 
@@ -6532,6 +6557,7 @@ fn main() {
             set_streaming_upload_budget_enabled,
             set_router_port_automatic,
             set_router_port_manual,
+            set_roku_port_manual,
             get_router_port_status,
             mark_tour_seen,
             set_auto_library_watch_enabled,

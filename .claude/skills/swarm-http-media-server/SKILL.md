@@ -300,3 +300,32 @@ response still streaming once the member leaves the roster (`stop_with_membershi
 so keep every route inside it. Add a route to
 `playback_routes()` only if a demo TV needs it to browse or play; anything added
 there is reachable from the internet.
+
+## Roku away from home (#906)
+
+`src/roku_https.rs` owns the only TCP listener the router is ever asked to open (port 8548). It
+serves `HttpMediaService::remote_router`: `playback_routes` behind `require_remote_member`.
+
+- A route added to `playback_routes` is reachable from the internet. Anything for home only
+  (pairing, error reports, health, debug) belongs in the LAN groups.
+- Only the synced device list signs in there. Tokens minted by `/pair/poll` never work, every
+  caller counts as remote, and every refusal is the same bare `401`.
+- `Limits` holds the connection, handshake and failed sign-in limits. Addresses that an approved
+  device used in the last hour are exempt from the strangers' share. At a limit a newcomer takes
+  the place of somebody who has not signed in: at once from whoever holds the most, otherwise from
+  the oldest after two seconds. Never just turn newcomers away, or a flood locks out an owner on a
+  new network and the service's check, which then withdraws the address. Handlers report sign-ins
+  through the `Visitor` extension.
+- While `Limits::crowded`, a failed check proves nothing, so the server says so and the service
+  keeps the address it confirmed last until that lapses.
+- `Keeper::step` runs in one order: bind, ask the router, issue the certificate, have the service
+  check. Never publish an address in another way, and withdraw it on every path that closes.
+- `/pair/service` and `/pair/retire` move a TV approved only at home onto the service's list. They
+  are LAN-only and take a home token only. That token crosses the home network in the clear, so
+  `approve_paired_roku` keeps it worth one device: `handed_over_device` links the two, a second
+  code replaces the first device, both have the name the owner knows, and removing either (here or
+  at the service) removes both. The owner gets a notification.
+- `/pair/prove` lets a TV check that this is its server before it sends its secret over plain
+  HTTP. Never add it to `playback_routes`: somebody posing as the server would pass the question on.
+- Tests: `a_roku_plays_over_https_away_from_home_while_it_is_approved` in
+  `tests/punch_connect_server_core.rs`, `tests/router_port.rs` and `tests/stun_roster_sync.rs`.

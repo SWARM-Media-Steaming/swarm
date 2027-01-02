@@ -19,8 +19,8 @@
         <field id="serverBaseUrl" type="string" />
         <field id="serverFingerprint" type="string" />
         <field id="serverName" type="string" />
-        <!-- PEM of the server's HTTP CA, learned once at pairing time
-             (/pair/poll's Approved.http_ca_pem) -- see platform-notes/roku.md. -->
+        <!-- PEM of the server's own certificate authority, for HTTPS away from
+             home -- see platform-notes/roku.md. -->
         <field id="httpCaPem" type="string" />
 
         <!-- Catalog (see http-client-contract.md's catalog section). The
@@ -74,6 +74,7 @@
         <function name="stopCodes" />
         <function name="useServer" />
         <function name="forgetServer" />
+        <function name="checkRoute" />
         <function name="notify" />
     </interface>
 </component>

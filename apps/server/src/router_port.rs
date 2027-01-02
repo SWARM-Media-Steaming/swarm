@@ -1,5 +1,6 @@
-//! Keeps the QUIC port open on the home router while remote access is on, so
-//! devices away from home connect more often, and says whether it worked.
+//! Keeps a port open on the home router while remote access is on, so devices
+//! away from home connect more often, and says whether it worked. One instance
+//! does it for QUIC, another for the HTTPS a Roku needs (`roku_https.rs`).
 //!
 //! One background task owns everything the router is asked (see
 //! `swarm_p2p::port_mapping`). It decides from four inputs what should be
@@ -69,6 +70,8 @@ pub struct RouterPortPolicy {
     pub recheck: Duration,
     /// After the router turned out not to support this.
     pub retry_every: Duration,
+    /// The port of this computer a Roku away from home is sent to.
+    pub roku_port: u16,
 }
 
 impl Default for RouterPortPolicy {
@@ -79,6 +82,7 @@ impl Default for RouterPortPolicy {
             renew_every: Duration::from_secs(5 * 60),
             recheck: Duration::from_secs(30),
             retry_every: Duration::from_secs(15 * 60),
+            roku_port: swarm_p2p::port_mapping::ROKU_HTTPS_PORT,
         }
     }
 }
@@ -115,6 +119,30 @@ impl RouterPort {
         link: watch::Receiver<SwarmLinkStatus>,
         on_router: impl Fn(Option<IpAddr>) + Send + Sync + 'static,
     ) -> Self {
+        let mapper = PortMapper::new(internal_port, nonce);
+        Self::start_mapper(internal_port, mapper, policy, serving, link, on_router)
+    }
+
+    /// The TCP port for [`crate::roku_https`], with the same guarantees.
+    pub fn start_roku_https(
+        nonce: [u8; 12],
+        policy: RouterPortPolicy,
+        serving: watch::Receiver<bool>,
+        link: watch::Receiver<SwarmLinkStatus>,
+    ) -> Self {
+        let port = policy.roku_port;
+        let mapper = PortMapper::roku_https(port, nonce);
+        Self::start_mapper(port, mapper, policy, serving, link, |_| {})
+    }
+
+    fn start_mapper(
+        internal_port: u16,
+        mapper: PortMapper,
+        policy: RouterPortPolicy,
+        serving: watch::Receiver<bool>,
+        link: watch::Receiver<SwarmLinkStatus>,
+        on_router: impl Fn(Option<IpAddr>) + Send + Sync + 'static,
+    ) -> Self {
         let (inputs, inputs_rx) = watch::channel(Inputs::default());
         let (publish, published) = watch::channel(Published {
             state: RouterPortState::Unused,
@@ -129,7 +157,7 @@ impl RouterPort {
             internal_port,
             policy,
             publish,
-            mapper: PortMapper::new(internal_port, nonce),
+            mapper,
             pursued: Goal::Closed(RouterPortState::Unused),
             verified: None,
             misses: 0,
@@ -143,6 +171,11 @@ impl RouterPort {
     pub fn configure(&self, settings: RouterPortSettings) {
         self.inputs
             .send_modify(|inputs| inputs.settings = Some(settings));
+    }
+
+    /// Closes the port until the next [`Self::configure`].
+    pub(crate) fn disable(&self) {
+        self.inputs.send_modify(|inputs| inputs.settings = None);
     }
 
     /// A signaling session went live with this reflector, or the service was

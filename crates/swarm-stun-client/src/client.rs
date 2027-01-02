@@ -8,7 +8,8 @@ use swarm_core::rest::{
     ActivationPreview, ActivationStatusResponse, ApiError, CreateActivationRequest,
     CreateActivationResponse, DeviceRegistration, LookupActivationRequest,
     MetadataPatchRequest, ProvisionManagedSwarmRequest, ProvisionManagedSwarmResponse,
-    RegisterDeviceRequest, RegisterDeviceResponse, SwarmDevicesResponse,
+    RegisterDeviceRequest, RegisterDeviceResponse, RokuAddressRequest,
+    RokuAddressResponse, SwarmDevicesResponse,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +35,7 @@ impl StunClientError {
     }
 }
 
+#[derive(Clone)]
 pub struct StunClient {
     http: reqwest::Client,
     base_url: String,
@@ -90,6 +92,28 @@ impl StunClient {
             access_token,
         )
         .await
+    }
+
+    /// Asks the service to check from outside that this server answers at
+    /// `address` with a certificate from `ca_pem`, and to tell the approved
+    /// devices if it does. No address withdraws the one it has. When `crowded`,
+    /// a failed check leaves a confirmed address listed until it lapses.
+    pub async fn publish_roku_address(
+        &self,
+        access_token: &str,
+        address: Option<std::net::SocketAddrV4>,
+        ca_pem: Option<&str>,
+        crowded: bool,
+    ) -> Result<bool, StunClientError> {
+        let request = RokuAddressRequest {
+            address,
+            ca_pem: ca_pem.filter(|_| address.is_some()).map(str::to_string),
+            crowded,
+        };
+        let path = "/api/v1/devices/roku-address";
+        let answer: RokuAddressResponse =
+            self.post_json(path, &request, Some(access_token)).await?;
+        Ok(answer.verified)
     }
 
     pub async fn lookup_activation(

@@ -424,6 +424,7 @@ fn portable_settings(path: &Path) -> Result<Vec<u8>, MoveError> {
     }
     if let Some(settings) = settings.as_object_mut() {
         settings.remove("router_port_manual");
+        settings.remove("roku_port_manual");
     }
     serde_json::to_vec_pretty(&settings).map_err(unreadable)
 }

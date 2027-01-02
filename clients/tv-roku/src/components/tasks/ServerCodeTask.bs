@@ -67,7 +67,7 @@ end function
 function newCode() as object
     retryMs = RetryFirstMs
     while true
-        issued = codeFromService()
+        issued = Swarm.Connection.ServiceCode(m.top.deviceName, m.top.deviceId)
         if issued = invalid then issued = codeFromHome()
         if issued <> invalid then return issued
         m.top.shown = { unavailable: true }
@@ -75,23 +75,6 @@ function newCode() as object
         if issued <> invalid then return issued
         retryMs = longer(retryMs)
     end while
-end function
-
-function codeFromService() as dynamic
-    ' A new secret each time: whoever approves this code gets a TV of its own.
-    secret = Swarm.Demo.NewSecret()
-    response = Swarm.Http.PostJson(Swarm.Demo.ServiceUrl + "/api/v1/activations", {
-        device: Swarm.Demo.Registration(m.top.deviceName, m.top.deviceId, secret)
-    }, "", Swarm.Demo.RequestLimitMs)
-    given = response.json
-    if not response.ok or given = invalid or given.code = invalid or given.access_token = invalid then return invalid
-    return {
-        code: given.code
-        activationId: given.activation_id
-        pollToken: given.poll_token
-        accessToken: given.access_token
-        secret: secret
-    }
 end function
 
 function codeFromHome() as dynamic
@@ -183,15 +166,7 @@ function follow(issued as object, worked as boolean) as object
 end function
 
 function ask(issued as object) as object
-    if issued.secret <> invalid
-        response = Swarm.Http.Get(Swarm.Demo.ServiceUrl + "/api/v1/activations/" + issued.activationId, issued.pollToken, Swarm.Demo.RequestLimitMs)
-        if response.status <= 0 then return { status: "silent" }
-        answer = response.json
-        if not response.ok or answer = invalid then return { status: "lost" }
-        if answer.status = "pending" or answer.status = "expired" then return { status: answer.status }
-        if answer.device_id = invalid or answer.swarm = invalid then return { status: "lost" }
-        return { status: "approved", issued: issued, deviceId: answer.device_id, swarmId: answer.swarm.id }
-    end if
+    if issued.secret <> invalid then return Swarm.Connection.AskService(issued)
 
     response = Swarm.Http.PostJson(issued.baseUrl + "/pair/poll", {
         activation_id: issued.activationId
@@ -217,6 +192,7 @@ function connect(approved as object) as object
     return { approval: {
         connection: {
             baseUrl: issued.baseUrl
+            homeUrl: issued.baseUrl
             serverName: issued.serverName
             serverFingerprint: issued.serverFingerprint
             httpCaPem: approved.httpCaPem
@@ -232,33 +208,44 @@ function connectThroughService(approved as object) as object
     elapsed = CreateObject("roTimespan")
     while elapsed.TotalMilliseconds() < Swarm.Demo.ConnectTimeoutMs
         roster = Swarm.Demo.Roster(Swarm.Demo.ServiceUrl, approved.swarmId, issued.accessToken, Swarm.Demo.RequestLimitMs)
+        waitMs = 1000
         for each server in Swarm.Connection.ServersIn(roster.json)
-            reply = Swarm.Connection.Probe(server.baseUrl, issued.secret)
-            if reply.ok then return { approval: approvalFor(server, approved, true) }
-            if reply.status = 401 and not server.takesServiceCodes
-                again = codeFromServer(server.baseUrl, server.serverName, server.serverFingerprint)
-                if again <> invalid
-                    again.secondCode = true
-                    return { issued: again }
+            found = Swarm.Connection.Reach(server, issued.secret, true)
+            if found.reply.ok then return { approval: approvalFor(server, found.baseUrl, approved, true) }
+            if found.reply.status = 401
+                if not server.takesServiceCodes and server.homeUrl <> ""
+                    again = codeFromServer(server.homeUrl, server.serverName, server.serverFingerprint)
+                    if again <> invalid
+                        again.secondCode = true
+                        return { issued: again }
+                    end if
                 end if
+                ' It hasn't heard of the approval yet. From outside, it takes
+                ' only so many wrong secrets a minute.
+                waitMs = 4000
             end if
             if silent = invalid then silent = server
         end for
-        sleep(1000)
+        sleep(waitMs)
     end while
     if silent = invalid then return { notice: NotReadyMessage }
-    ' Approved, but not reachable from here: kept, so that the TV connects once
-    ' both are on the same network.
-    return { approval: approvalFor(silent, approved, false) }
+    ' Approved, but not reachable from here: kept, so that the TV connects as
+    ' soon as it can.
+    baseUrl = silent.homeUrl
+    if baseUrl = "" then baseUrl = silent.remoteUrl
+    return { approval: approvalFor(silent, baseUrl, approved, false) }
 end function
 
-function approvalFor(server as object, approved as object, reachable as boolean) as object
+function approvalFor(server as object, baseUrl as string, approved as object, reachable as boolean) as object
     return {
         connection: {
-            baseUrl: server.baseUrl
+            baseUrl: baseUrl
+            homeUrl: server.homeUrl
+            remoteUrl: server.remoteUrl
             serverName: server.serverName
             serverFingerprint: server.serverFingerprint
-            httpCaPem: ""
+            httpCaPem: server.httpCaPem
+            mustProve: server.mustProve
             serviceUrl: Swarm.Demo.ServiceUrl
             swarmId: approved.swarmId
             accessToken: approved.issued.accessToken

@@ -483,8 +483,8 @@ pub(super) async fn pending_activation(
     code: &str,
     expected_fingerprint: Option<&str>,
 ) -> ApiResult<Option<ActivationPreview>> {
-    let row: Option<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, device_name, platform, expires_at FROM device_activations \
+    let row: Option<(String, String, String, i64, String)> = sqlx::query_as(
+        "SELECT id, device_name, platform, expires_at, cert_fingerprint FROM device_activations \
          WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2
            AND ($3::text IS NULL OR (cert_fingerprint = $3 AND device_type = 'client'))",
     )
@@ -494,11 +494,14 @@ pub(super) async fn pending_activation(
     .fetch_optional(&state.db)
     .await?;
     Ok(row.map(
-        |(activation_id, device_name, platform, expires_at)| ActivationPreview {
-            activation_id,
-            device_name,
-            platform,
-            expires_at: rfc3339(expires_at),
+        |(activation_id, device_name, platform, expires_at, cert_fingerprint)| {
+            ActivationPreview {
+                activation_id,
+                device_name,
+                platform,
+                expires_at: rfc3339(expires_at),
+                cert_fingerprint,
+            }
         },
     ))
 }

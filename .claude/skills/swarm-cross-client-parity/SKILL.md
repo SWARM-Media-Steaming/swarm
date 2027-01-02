@@ -70,8 +70,8 @@ later.
    is significant. This is fine — it's an honest, visible gap, not silent drift.
 3. **Intentional platform-specific deviation** — the other client genuinely should behave
    differently (a platform capability doesn't exist there, a platform convention overrides
-   the shared one, a security/trust-model difference like Roku's relay vs. Fire TV's
-   hole-punch). Add or update a row in `feature-inventory.md`'s deviation table **with a
+   the shared one, a security/trust-model difference like Roku's HTTPS port vs. Fire
+   TV's hole-punch). Add or update a row in `feature-inventory.md`'s deviation table **with a
    real reason** — "ran out of time" or "didn't think about it" are never valid deviation
    reasons; those are outcome 2 (a gap) mislabeled.
 4. **Not applicable** — the change is genuinely platform-specific with no shared-product
@@ -96,6 +96,9 @@ prevent. Recording it is not optional busywork.
 - [ ] If this touched the phone and tablet app: is it in shared code, do both the Android
       and the iPhone app have it, and is every difference between them forced by the
       platform and recorded?
+- [ ] If this touched how a server is reached: does it work at home and away on every client?
+      Roku goes its own way (HTTPS to the router's port, `Connection.bs`), not through the
+      shared connection code.
 - [ ] For each *other* client, which of the four outcomes applies to this change?
 - [ ] If "ported together" or "tracked as a gap": is `feature-inventory.md` updated in this
       same change?

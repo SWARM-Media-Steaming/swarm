@@ -103,15 +103,15 @@ end function
 ' Only an interrupted stream gets a short window for the server to come back.
 ' Keep the same authenticated server and never retry a refusal or a busy server.
 function postPlayback(path as string, payload as object) as object
-    url = m.top.baseUrl + path
-    response = Swarm.Http.PostJson(url, payload, m.top.authToken)
+    response = Swarm.Http.PostJson(m.top.baseUrl + path, payload, m.top.authToken)
     if not m.top.reconnecting then return response
     for attempt = 1 to 15
         if m.top.cancelRequested then exit for
         if response.status > 0 and response.status <> 502 and response.status <> 503 and response.status <> 504 then exit for
         sleep(1000)
         if m.top.cancelRequested then exit for
-        response = Swarm.Http.PostJson(url, payload, m.top.authToken)
+        ' Its address changes when this TV changes networks.
+        response = Swarm.Http.PostJson(m.top.baseUrl + path, payload, m.top.authToken)
     end for
     return response
 end function

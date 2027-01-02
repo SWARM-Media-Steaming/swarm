@@ -129,10 +129,10 @@ impl FakeRouter {
     /// same port number there that SWARM uses.
     pub fn occupy(&self, external_port: u16, client: Ipv4Addr, description: &str) -> Mapping {
         let mapping = Mapping {
-            protocol: "UDP",
+            protocol: if external_port == 8548 { "TCP" } else { "UDP" },
             external_port,
             client,
-            internal_port: 8543,
+            internal_port: external_port,
             description: description.into(),
             lease: 0,
             nonce: None,
@@ -188,7 +188,11 @@ fn answer_pcp(state: &mut State, request: &[u8]) -> Option<Vec<u8>> {
     let nonce: [u8; 12] = request[24..36].try_into().unwrap();
     let internal_port = u16::from_be_bytes([request[40], request[41]]);
     let wanted = u16::from_be_bytes([request[42], request[43]]);
-    let protocol = if request[36] == 17 { "UDP" } else { "other" };
+    let protocol = match request[36] {
+        17 => "UDP",
+        6 => "TCP",
+        _ => "other",
+    };
     if state.pcp == Behavior::Works && lease > 0 {
         state.asked.push(Asked {
             protocol,
@@ -363,6 +367,7 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
         Some(rest.split_once("</")?.0.to_string())
     };
     let port = |name: &str| argument(name).unwrap().parse::<u16>().unwrap();
+    let protocol = argument("NewProtocol");
     let action = request.split_once('#').unwrap().1;
     let action = action.split_once('"').unwrap().0;
     let done = |arguments: String| {
@@ -380,7 +385,7 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
         "GetSpecificPortMappingEntry" if state.upnp_lookups_fail => soap_error(501),
         "GetSpecificPortMappingEntry" => {
             let wanted = port("NewExternalPort");
-            match state.mappings.iter().find(|m| m.external_port == wanted) {
+            match state.mappings.iter().find(|m| m.external_port == wanted && Some(m.protocol) == protocol.as_deref()) {
                 Some(m) => done(format!(
                     "<NewInternalPort>{}</NewInternalPort><NewInternalClient>{}</NewInternalClient>\
                      <NewEnabled>1</NewEnabled><NewPortMappingDescription>{}</NewPortMappingDescription>\
@@ -431,7 +436,9 @@ fn answer_soap(state: &mut State, request: &str) -> Option<String> {
         "DeletePortMapping" if state.upnp == Behavior::Refuses => soap_error(606),
         "DeletePortMapping" => {
             let wanted = port("NewExternalPort");
-            state.mappings.retain(|m| m.external_port != wanted);
+            state
+                .mappings
+                .retain(|m| m.external_port != wanted || Some(m.protocol) != protocol.as_deref());
             done(String::new())
         }
         _ => soap_error(401),

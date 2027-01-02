@@ -2,7 +2,7 @@
 
 `clients/tv-roku`. BrighterScript (`.bs`, compiles to `.brs`) + SceneGraph XML, built with
 `bsc`/`ropm`/`roku-deploy`, unit-tested with `rooibos`. No QUIC, no custom transports — the
-whole client speaks plain HTTPS to `apps/server/src/http_media.rs` (see
+whole client speaks HTTP at home and HTTPS away from home to `apps/server/src/http_media.rs` (see
 `http-client-contract.md`) plus the STUN REST API.
 
 ## Portable-concept ↔ platform-primitive map
@@ -19,8 +19,8 @@ whole client speaks plain HTTPS to `apps/server/src/http_media.rs` (see
 | Catalog cache | `cachefs:/` (OS-evictable, do not rely on it surviving) |
 | Image loading | `Poster` node straight from the server, with the bearer token in an `roHttpAgent` (see "Artwork" below) |
 | Video/audio playback | `Video` node + `ContentNode` |
-| Transport (remote) | Plain HTTPS to a TLS-passthrough relay (server-side work, see the server-side skill/plan for issue #54) |
-| Transport (LAN) | Plain HTTP/HTTPS, address from hand-rolled mDNS over `roDatagramSocket` |
+| Transport (remote) | HTTPS straight to a port on the server's router, see "Away from home" below |
+| Transport (LAN) | Plain HTTP, address from hand-rolled mDNS over `roDatagramSocket` |
 | Media→player bridge | **None needed** — `Video` node consumes the server's HTTP(S) URLs directly |
 | Capability probe | `roDeviceInfo.CanDecodeVideo()`/`GetVideoMode()`/`GetDisplayProperties()` |
 
@@ -148,43 +148,42 @@ raw DNS-SD PTR/SRV/TXT records. Validate TXT fields exactly as strictly as
 `LanDiscoveryManager.parse` does on Fire TV (fingerprint must be exactly 64 lowercase hex
 chars, ports must parse into `1..65535`) — a malformed/spoofed mDNS record on the LAN is not
 a hypothetical concern, it's the same threat model the Fire TV client already defends
-against. A manual "enter server address" fallback is required regardless (and doubles as
-the entry point for a relay-reached remote server, once that ships).
+against. A manual "enter server address" fallback is required regardless, for home addresses.
 
-### Server-side status (as of this writing)
+### Away from home (#906)
 
-`apps/server/src/http_media.rs` now runs **two** listeners: the original
-plain-HTTP one (`http_media_bind`, default `:8546`) and a second **TLS**
-listener (`http_media_tls_bind`, default `:8547`) terminated with a leaf
-issued fresh at every server start from a dedicated, persisted HTTP CA
-(`swarm_p2p::http_tls` — deliberately separate from the QUIC peer identity
-cert; see that module's doc comment). `/pair/poll`'s `Approved` response
-carries the CA's PEM in an additive `http_ca_pem` field, so a device that
-just paired learns its trust anchor at the same moment it learns its bearer
-token. `lan.rs`'s mDNS TXT record advertises the TLS port as
-`http_media_tls_port` (only present once the listener actually started).
-Proven end-to-end in `apps/server/tests/http_media.rs`'s
-`pair_over_http_learns_ca_then_media_is_reachable_over_pinned_tls` test: a
-`reqwest` client trusting only the returned CA PEM successfully negotiates
-and range-fetches real media over the TLS listener, while a client that
-doesn't trust it fails at the handshake itself.
+Roku reaches its server directly: HTTPS to a TCP port on the home router, never through a relay.
+`apps/server/src/roku_https.rs` is a listener of its own (port 8548), with browse and play only,
+and runs only while remote access is set up. The server asks the router to forward the port (or
+the owner does), has the SWARM service confirm the address from outside, and the service then
+lists it for approved devices as `roku_url` and `roku_ca`.
 
-**What this does and doesn't solve**: this gets a Roku client TLS-secured
-reach to a server it can already route to (same LAN, or a manually
-port-forwarded remote address) — a real improvement over plaintext HTTP.
-The port SWARM Server opens on the home router by itself (#711) does not help
-here: it leads only to the QUIC listener, and the HTTP ports are never opened.
-It does **not** yet solve *discovery/routing* to a server the client has no
-network path to at all (the genuinely off-LAN, no-port-forward case), which
-was scoped in planning as a TLS-passthrough relay through the hosted STUN
-service. That relay (a pooled-port TCP passthrough on the STUN server, an
-opt-in outbound tunnel from the media server, `relay_addr` published via
-device metadata) is **not implemented yet** — tracked as a real gap, not
-silently dropped. Until it lands, Roku should be built and shipped as
-**LAN-first** (mDNS discovery, or manual host entry for a reachable
-address/port-forward), with remote-relay reach as a clearly separate,
-later increment. Update this note and `feature-inventory.md`'s
-corresponding row the moment the relay actually ships.
+- **Trust.** `roku_ca` is the PEM of the server's own certificate authority
+  (`swarm_p2p::http_tls`), and the certificate names the public IP address. A home connection has
+  no DNS name, so a publicly trusted certificate would need one and a service to issue it.
+  `Swarm.Http.TrustServer` writes the PEM to `tmp:/swarm-server-ca.pem`. `CertificatesFor` uses
+  that file for every `https://` address that is an IP address, and the public bundle for the
+  rest. A missing file makes the request fail; verification is never turned off. A server never
+  changes its authority, so the TV ignores another one listed under its fingerprint.
+- **Route.** `Connection.bs` tries home, then away. The secret goes over plain HTTP only to a
+  server that proved it is this TV's own (`Recognize`, `/pair/prove` in the HTTP contract).
+  `GetExternalIp()` only saves time: when it shows another internet address than the server's,
+  home is skipped. Never decide by it alone, because it can be empty.
+- **Older servers** can't prove themselves. `mustProve` in the saved connection, once set, stops
+  the TV from believing that its server is one. It is never cleared, so a server that goes back to
+  a version before #906 needs to approve its Rokus again.
+- **Following.** `AppState.checkRoute` runs every minute, and at once after a failed library load
+  or an interrupted video or song. It sets `authToken`, then `serverBaseUrl`. A screen with a
+  request that waits for the server observes `serverBaseUrl`.
+- **Home-only TVs** get on the service's list by themselves (`Connection.Upgrade`), once their
+  server can be reached from outside. Nothing is saved unless the list that took the TV names the
+  server with the authority the TV already has (`ownServerIn`). The new
+  secret is saved at once and used from the next launch, or earlier when the address changes.
+  The old token is given up after that (`Retire`).
+- **Not verified on hardware.** Nobody has yet seen a real Roku accept a private authority from
+  `tmp:/` in `roUrlTransfer`, `Poster`, `Video` (playlist, segments, subtitles) and `Audio`. Try
+  this first. If the player refuses it, away from home fails safely and needs publicly trusted
+  certificates instead.
 
 ### Identity & pairing: no persistent client certificate
 
@@ -216,11 +215,8 @@ subtitles fail.
   only reaches the manifest but not the `.m4s` segments would silently break every HLS
   playback path while direct-play (single-request) kept working, which would be an easy
   false "it works" signal during early testing.
-- `HTTPCertificatesFile` has no accompanying host-verification opt-out — this is exactly
-  why the relay design issues a CA-signed leaf with real SANs rather than trying to pin a
-  bare self-signed leaf (see the server-side relay design). Validate this against a
-  throwaway CA/leaf and a plain `roUrlTransfer` GET *before* any relay-dependent client code
-  is written on top of the assumption that it works.
+- `HTTPCertificatesFile` has no host-verification opt-out, which is why the server presents a
+  leaf with the real address in it, signed by its authority, and not a bare self-signed one.
 
 ### Capability profile and H.264 fallback (#779)
 
@@ -267,8 +263,9 @@ subtitles fail.
 
 - [ ] Confirm fMP4/CMAF + EVENT playlist HLS playback on real target hardware.
 - [ ] Confirm `HttpHeaders` reaches HLS segment requests, not just the manifest.
-- [ ] Confirm CA-signed-leaf + `HTTPCertificatesFile` satisfies hostname verification for
-      the relay path.
+- [ ] Confirm that a private authority in `tmp:/` works for requests, pictures, video and music
+      (see "Away from home").
+- [ ] Confirm what `GetExternalIp()` says right after the TV changes networks.
 - [ ] Confirm on a real Roku how `GetSpaceAvailable()` counts compressed data and how a full
       registry fails.
 - [ ] Confirm the `ArtworkTask` pool keeps a 5-wide scrolling grid populated acceptably;

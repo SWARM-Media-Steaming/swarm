@@ -11,7 +11,7 @@ read whichever of the two transport docs matches your platform's capability
 either from scratch.
 
 Everything below is keyed by **path**, not by transport. `{base}` = the loopback proxy URL
-prefix on Fire TV, or `https://{server}:8547` / relay host on Roku.
+prefix on Fire TV, or `http://{home address}:8546` or, away from home, `https://{public IPv4}:{port}` on Roku.
 
 ## Rendezvous (STUN) REST — `apps/stun-server`, always plain HTTPS + JSON
 
@@ -25,7 +25,8 @@ prefix on Fire TV, or `https://{server}:8547` / relay host on Roku.
 | POST | `/api/v1/swarms/join` | bearer = access token | Legacy: join by 8-char code. Clients add a server through an activation instead |
 | GET | `/api/v1/swarms/{id}/devices` | bearer | One server's approved devices, with `metadata`. A client reads this for each server that approved it; `403` means that server removed it |
 | DELETE | `/api/v1/swarms/{id}/devices/{deviceId}` | bearer | Remove a device from one server: the device itself, or the swarm's media server |
-| PATCH | `/api/v1/devices/{id}/metadata` | bearer | Publish routing metadata (`peer_addr`, `relay_addr`, …) |
+| PATCH | `/api/v1/devices/{id}/metadata` | bearer | Publish routing metadata (`http_media_port`, …) |
+| POST | `/api/v1/devices/roku-address` | bearer, media server only | `{"address": "ip:port", "ca_pem": "…"}`. The service connects there from outside and, if the server proves itself with a certificate from that authority, lists the address for five minutes. `{}` withdraws it. Answers `{"verified": bool}` |
 
 Demo join errors use the standard `ApiError` shape. The service returns `404 not_found`
 when the demo is unconfigured, `429 rate_limited` when the caller exceeds the join limit,
@@ -42,18 +43,50 @@ likes, problem reports, notifications and `/health` do not. Reading the roster o
 launch keeps the membership alive; `401`/`403` from it means the membership expired.
 
 `SwarmDevice.metadata` is a free-form string map — this is how a server publishes its
-reachability (QUIC `peer_addr`, or a Roku-relevant `http_media_port`/`relay_addr` once
-built) without a schema change. A client should read metadata defensively (missing keys are
+reachability (`peer_addr`, and for Roku `http_media_port`, `http_media_proof`, `roku_url` and `roku_ca`) without a schema change. A client should read metadata defensively (missing keys are
 normal) and never assume every key a Fire TV expects is present for every device.
 
 **A home server over HTTP (Roku).** The same idea at home. The client starts an activation at
 the service with `cert_fingerprint = SHA-256(secret)`. Once somebody has entered the code, it
 reads the roster and sends `Authorization: Bearer <secret>` to the server's private home
-address, port `metadata.http_media_port`. It never sends the secret to any other address. A
+address, port `metadata.http_media_port`. Over plain HTTP it never sends the secret anywhere else,
+and there only after the server proved itself (next paragraph). A
 server accepts it while its hash is on the synced roster, so retry a `401` for up to 35 s. A
 server without `http_media_port` in its metadata is older than this and needs a second code
 from its own `/pair/begin`. The replies of `/pair/begin` carry `server_name` and
 `server_fingerprint`, which older servers leave out.
+
+**Is this my server? (Roku, #906.)** The secret works from the whole internet, and on another
+network anybody can have the server's home address. So before the client sends the secret over
+plain HTTP it posts `{"nonce", "device"}` to `/pair/prove` at that address, without a token:
+`nonce` is 64 random hex digits, `F = SHA-256(secret)` in hex, and
+`device = SHA-256("swarm-device/1:" + nonce + ":" + F)`. Its own server answers
+`{"proof": SHA-256("swarm-server/1:" + nonce + ":" + F)}`. `401` means a server that does not let
+this device in (yet), and any other proof a stranger. `404` is a server from before this question.
+It still gets the secret at home, but only if this client's server never proved itself, never had
+an address away from home and does not list `metadata.http_media_proof`. Otherwise "I am an older
+server" is what a stranger would say. Never compare internet addresses instead: Roku often does
+not know its own, and a server that is off lists none.
+
+**The same server away from home (Roku, #906).** A roster read by an approved device (never by
+a demo TV or the web account) can hold `metadata.roku_url`, a bare `https://<public IPv4>:<port>`
+origin, and `metadata.roku_ca`, the PEM of that server's own certificate authority. Only the
+service writes them, after it reached the address itself. The client sends the same secret there,
+trusts that one authority for it and nothing else, and never turns verification off. Only the
+demo address's routes exist there, with `/frame` and `/buzz`; pairing, likes, problem reports,
+notifications and `/health` do not. A like is kept on the TV. Every refusal is a bare `401`, and after 20 in a minute the address
+is shut out for up to a minute, so wait about 4 s between tries while a new approval arrives.
+
+**From home-only to everywhere (Roku, #906).** A Roku with a token from `/pair/begin` asks
+`POST /pair/service` with `{"code": ""}` on the home address: `400` means the server takes one,
+`409` that it can't be reached from outside now, `404` that it is older. It then starts an
+activation at the service and posts the real code. The server approves it by itself (`204`). The
+TV only goes on if the list of whoever approved it names its own server with the `roku_ca` it was
+given as `http_ca_pem` when it was paired: a stranger at that address can approve a code too. Once
+the server proves that it knows the new secret, the TV saves
+it, and at its next launch gives up the old token with `POST /pair/retire` (`204`, or `401` if it
+was gone already). Both calls take the home token and exist only on the home network's listener.
+A home token is good for one device on the list at a time: a second code replaces the first device.
 
 **401 on any bearer call ⇒ drop the stored token and re-prompt for pairing.** Every client
 must treat this the same way — a stale/revoked token is not a retryable error.
@@ -90,7 +123,7 @@ treat only a media server that is not itself as the demo server (`selectDemoServ
 ## Media-server surface — identical path space on both transports
 
 Base examples: Fire TV's loopback proxy (`http://127.0.0.1:{port}/{serverId}{path}`) or
-Roku's direct HTTPS (`https://{host}:8547{path}` with `Authorization: Bearer {token}`).
+Roku's direct HTTP or HTTPS (`{base}{path}` with `Authorization: Bearer {token}`).
 
 | Method | Path | Notes |
 |---|---|---|

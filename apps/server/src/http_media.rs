@@ -31,11 +31,8 @@
 //! the exact same `Router` over TLS (`HttpMediaTlsConfig`), terminated with
 //! a leaf certificate freshly issued from this server's own long-lived HTTP
 //! CA (`swarm_p2p::http_tls` — deliberately not the QUIC peer identity cert;
-//! see that module's doc comment for why). This is what lets a paired
-//! HTTP-only client reach the server through the relay (issue #54) without
-//! the relay ever seeing plaintext: the relay only ever forwards already-
-//! TLS-wrapped bytes, ciphertext in, ciphertext out. The plain listener is
-//! unaffected either way and keeps serving ordinary same-LAN clients.
+//! see that module's doc comment for why). Both of these listeners are for
+//! home use. The one for a Roku away from home is separate: `roku_https.rs`.
 //! `/pair/poll`'s `Approved` response carries the CA's PEM
 //! (`http_ca_pem`) so a device that just paired learns its trust anchor at
 //! the same moment it learns its bearer token — it has no other way to
@@ -290,8 +287,7 @@ pub struct HttpMediaTlsConfig {
     pub bind: SocketAddr,
     pub ca: Arc<swarm_p2p::http_tls::HttpCa>,
     /// SANs the freshly issued leaf must cover — every address/hostname a
-    /// client might actually connect through (LAN IP, loopback, and,
-    /// eventually, a granted relay hostname).
+    /// client at home might actually connect through (LAN IP, loopback).
     pub sans: Vec<String>,
 }
 
@@ -336,6 +332,28 @@ impl HttpMediaService {
         Ok((name, token))
     }
 
+    /// What a Roku away from home reaches: no pairing, error reports, health or
+    /// debug hook, and every caller counts as remote. See [`crate::roku_https`].
+    pub(crate) fn remote_router(&self) -> Router {
+        let state = self.app_state.clone();
+        playback_routes()
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_remote_member,
+            ))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_serving,
+            ))
+            .with_state(state)
+    }
+
+    /// Lets devices paired at home ask this server to approve them on the
+    /// SWARM service too.
+    pub(crate) fn set_core(&self, core: std::sync::Weak<crate::ServerCore>) {
+        let _ = self.app_state.core.set(core);
+    }
+
     /// The public demo server's listener, reached only through the TLS front
     /// end on the same machine. A separate router, so pairing, health and the
     /// debug hook do not exist on it whatever the front end forwards. See
@@ -378,8 +396,7 @@ struct AppState {
     /// The HTTP CA's PEM, handed back once in `/pair/poll`'s `Approved`
     /// response so a freshly paired device learns its trust anchor at the
     /// same moment it learns its bearer token. `None` when the TLS listener
-    /// isn't running — such a device is LAN-only and has no relay path to
-    /// need a trust anchor for.
+    /// isn't running.
     http_ca_pem: Option<String>,
     /// Live SWARM-link status for `/health`.
     link_status: tokio::sync::watch::Receiver<SwarmLinkStatus>,
@@ -390,6 +407,8 @@ struct AppState {
     /// whose members only get [`HttpMediaService::start_demo_backend`].
     members: Option<AllowedPeers>,
     server_fingerprint: String,
+    /// Set once the server runs, and never on the demo server.
+    core: Arc<std::sync::OnceLock<std::sync::Weak<crate::ServerCore>>>,
 }
 
 /// `name` is the device's display name (dashboard/log label); `owner` is its
@@ -439,11 +458,15 @@ pub async fn start(
         serving,
         members,
         server_fingerprint,
+        core: Default::default(),
     };
 
     let pairing_routes = Router::new()
         .route("/pair/begin", post(pair_begin))
         .route("/pair/poll", post(pair_poll))
+        .route("/pair/prove", post(pair_prove))
+        .route("/pair/service", post(pair_service))
+        .route("/pair/retire", post(pair_retire))
         .layer(middleware::from_fn(reject_cross_site))
         .layer(middleware::from_fn(require_lan));
 
@@ -749,6 +772,43 @@ async fn require_bearer(
     }
 }
 
+/// Authentication for the listener the internet can reach. Only a device on the
+/// synced device list gets in, and every refusal looks the same.
+async fn require_remote_member(
+    State(state): State<AppState>,
+    Extension(visitor): Extension<crate::roku_https::Visitor>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let secret = member_secret(request.headers()).map(str::to_owned);
+    let member = state
+        .members
+        .clone()
+        .zip(secret)
+        .filter(|(roster, secret)| roster.contains_remote(&token_hash(secret)));
+    let Some((roster, secret)) = member else {
+        visitor.sign_in_failed();
+        // Guessing again takes a new connection, which is limited.
+        return (StatusCode::UNAUTHORIZED, [(header::CONNECTION, "close")]).into_response();
+    };
+    visitor.signed_in();
+    if request.method() == axum::http::Method::POST {
+        let body = axum::body::to_bytes(std::mem::take(request.body_mut()), MAX_REMOTE_BODY);
+        match tokio::time::timeout(REMOTE_BODY_TIMEOUT, body).await {
+            Ok(Ok(body)) => *request.body_mut() = axum::body::Body::from(body),
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        }
+    }
+    run_for_member(&state, roster, &secret, "SWARM device", true, request, next)
+        .await
+        .into_response()
+}
+
+/// A TV only ever sends what it can play.
+const MAX_REMOTE_BODY: usize = 64 * 1024;
+const REMOTE_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Authentication for the public demo listener, which only takes members.
 async fn require_demo_member(
     State((state, roster)): State<(AppState, AllowedPeers)>,
@@ -924,6 +984,125 @@ async fn pair_poll(
         },
         PollStatus::Expired => PairPollResponse::Expired,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct PairProveRequest {
+    /// 64 hex digits the device made up for this question.
+    nonce: String,
+    /// Which device is asking, in a form only this server can read.
+    device: String,
+}
+
+#[derive(serde::Serialize)]
+struct PairProveResponse {
+    proof: String,
+}
+
+/// Shows an approved device that this is its server, before it sends its
+/// secret over plain HTTP. On another network anybody can have this server's
+/// home address. Both sides only show that they know the SHA-256 of the secret,
+/// which tells whoever is listening nothing.
+///
+/// Never to be added to a listener the internet reaches: whoever poses as this
+/// server somewhere else would pass the question on.
+async fn pair_prove(
+    State(state): State<AppState>,
+    Json(body): Json<PairProveRequest>,
+) -> Result<Json<PairProveResponse>, StatusCode> {
+    if body.nonce.len() != 64 || !body.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let paired = state.state_db.http_media_devices().await.map_err(|err| {
+        tracing::error!(%err, "http media auth lookup failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let listed = state.members.iter().flat_map(AllowedPeers::remote_peers);
+    let mut hashes = paired
+        .into_iter()
+        .map(|device| device.token_hash)
+        .chain(listed);
+    let known_by = |who: &str, hash: &str| token_hash(&format!("{who}/1:{}:{hash}", body.nonce));
+    let hash = hashes.find(|hash| known_by("swarm-device", hash) == body.device);
+    let hash = hash.ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok(Json(PairProveResponse {
+        proof: known_by("swarm-server", &hash),
+    }))
+}
+
+/// The paired device's token hash, or a refusal. Only for a device this server
+/// approved itself: one on the synced device list has nothing to ask for.
+async fn home_device(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    let hash = member_secret(headers)
+        .map(token_hash)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    match state.state_db.http_media_device_name(&hash).await {
+        Ok(Some(_)) => Ok(hash),
+        Ok(None) => Err(StatusCode::UNAUTHORIZED),
+        Err(err) => {
+            tracing::error!(%err, "http media auth lookup failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PairServiceRequest {
+    code: String,
+}
+
+/// A device approved here hands over the code the SWARM service gave it, so
+/// that it also works away from home. The owner already approved it, so nobody
+/// is asked again. See [`crate::ServerCore::approve_paired_roku`] for what that
+/// can't be used for.
+async fn pair_service(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PairServiceRequest>,
+) -> StatusCode {
+    let hash = match home_device(&state, &headers).await {
+        Ok(hash) => hash,
+        Err(refused) => return refused,
+    };
+    let Some(core) = state.core.get().and_then(std::sync::Weak::upgrade) else {
+        return StatusCode::NOT_FOUND;
+    };
+    // Nothing to gain yet, and the device could not tell by the device list
+    // that it was this server that took its code.
+    if core.roku_access() != crate::roku_https::RokuAccess::Working {
+        return StatusCode::CONFLICT;
+    }
+    if body.code.len() != 8 || !body.code.bytes().all(|b| b.is_ascii_digit()) {
+        return StatusCode::BAD_REQUEST;
+    }
+    if !state.pair_limiter.allow(addr.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
+    match core.approve_paired_roku(&body.code, &hash).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::FORBIDDEN,
+        Err(err) => {
+            tracing::warn!(%err, "could not approve a paired device on the SWARM service");
+            StatusCode::BAD_GATEWAY
+        }
+    }
+}
+
+/// The device uses what the service gave it now, and gives up its old token.
+/// Without this it would be listed twice, and removing one would leave it in.
+async fn pair_retire(State(state): State<AppState>, headers: HeaderMap) -> StatusCode {
+    let hash = match home_device(&state, &headers).await {
+        Ok(hash) => hash,
+        Err(refused) => return refused,
+    };
+    match state.state_db.remove_http_media_device(&hash).await {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(err) => {
+            tracing::error!(%err, "could not remove a replaced device token");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
 }
 
 async fn play(

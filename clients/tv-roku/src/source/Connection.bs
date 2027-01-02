@@ -1,6 +1,9 @@
-' Where a media server is, and whether it still lets this TV in. The TV reaches
-' its owner's server only on the home network, over plain HTTP, so its secret
-' never goes to an address outside one.
+' Where a media server is, and whether it still lets this TV in. At home the TV
+' reaches it over plain HTTP. Away from home it goes straight to the server over
+' HTTPS, at the address the SWARM service checked, trusting only that server's
+' own certificate authority (Swarm.Http.TrustServer). The TV's secret opens the
+' library from the whole internet, so over plain HTTP it only goes to a home
+' address whose server has just shown that it is this TV's own (Recognize).
 ' Callers run inside Task nodes.
 import "pkg:/source/Http.bs"
 import "pkg:/source/Demo.bs"
@@ -9,10 +12,12 @@ import "pkg:/source/Registry.bs"
 namespace Swarm.Connection
     const HttpPort = 8546
     const ProbeLimitMs = 5000
+    const Octet = "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])"
+    ' How often a server that just approved this TV is asked whether it knows.
+    const ApprovalTries = 5
 
     function IsHomeAddress(host as string) as boolean
-        octet = "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])"
-        home = "^(10\." + octet + "|192\.168|172\.(1[6-9]|2[0-9]|3[01])|169\.254)\." + octet + "\." + octet + "$"
+        home = "^(10\." + Octet + "|192\.168|172\.(1[6-9]|2[0-9]|3[01])|169\.254)\." + Octet + "\." + Octet + "$"
         return CreateObject("roRegex", home, "").IsMatch(host)
     end function
 
@@ -27,23 +32,41 @@ namespace Swarm.Connection
         return "http://" + host + ":" + port.ToStr()
     end function
 
+    ' Its address away from home, or "". Only an IP address, because that is what
+    ' Swarm.Http checks against the server's own authority, and only with one.
+    function RemoteUrl(server as object) as string
+        if server.metadata = invalid then return ""
+        address = server.metadata.roku_url
+        authority = server.metadata.roku_ca
+        if address = invalid or authority = invalid then return ""
+        if Left(authority, 27) <> "-----BEGIN CERTIFICATE-----" or not Swarm.Registry.PairingFits(authority, "") then return ""
+        origin = "^https://" + Octet + "\." + Octet + "\." + Octet + "\." + Octet + ":[0-9]{1,5}$"
+        if not CreateObject("roRegex", origin, "").IsMatch(address) then return ""
+        return address
+    end function
+
     ' The servers of a device list that can be asked, those online first.
     function ServersIn(body as dynamic) as object
         online = []
         others = []
+        mustProve = false
         if body = invalid or body.devices = invalid then return online
         for each device in body.devices
             if device.device_type = "server"
-                address = HomeUrl(device)
-                if address <> ""
-                    server = {
-                        baseUrl: address
-                        serverName: device.name
-                        serverFingerprint: device.cert_fingerprint
-                        ' An older server only takes a code of its own.
-                        takesServiceCodes: device.metadata.http_media_port <> invalid
-                    }
-                    if device.online = true
+                server = {
+                    homeUrl: HomeUrl(device)
+                    remoteUrl: RemoteUrl(device)
+                    httpCaPem: ""
+                    serverName: device.name
+                    serverFingerprint: device.cert_fingerprint
+                    online: device.online = true
+                    ' An older server only takes a code of its own.
+                    takesServiceCodes: device.metadata <> invalid and device.metadata.http_media_port <> invalid
+                }
+                if server.remoteUrl <> "" then server.httpCaPem = device.metadata.roku_ca
+                if server.remoteUrl <> "" or (device.metadata <> invalid and device.metadata.http_media_proof <> invalid) then mustProve = true
+                if server.homeUrl <> "" or server.remoteUrl <> ""
+                    if server.online
                         online.Push(server)
                     else
                         others.Push(server)
@@ -52,6 +75,11 @@ namespace Swarm.Connection
             end if
         end for
         online.Append(others)
+        ' One secret is for all of them, so one that takes it from the internet
+        ' is reason enough not to show it to a stranger in another's place.
+        for each server in online
+            server.mustProve = mustProve
+        end for
         return online
     end function
 
@@ -73,35 +101,313 @@ namespace Swarm.Connection
         return Swarm.Http.Get(baseUrl + "/catalog/thumbprint", token, ProbeLimitMs)
     end function
 
+    ' This network's address on the internet, as Roku knows it, or "".
+    function ExternalIp() as string
+        address = CreateObject("roDeviceInfo").GetExternalIp()
+        if address = invalid then return ""
+        return address
+    end function
+
+    function LinkUp() as boolean
+        return CreateObject("roDeviceInfo").GetLinkStatus()
+    end function
+
+    ' The server's home has another internet address than this network, so
+    ' whatever answers at its home address here is somebody else's.
+    function IsElsewhere(server as object) as boolean
+        if server.remoteUrl = "" then return false
+        here = ExternalIp()
+        return here <> "" and server.remoteUrl.Split("/")[2].Split(":")[0] <> here
+    end function
+
+    ' Who answers at a home address. On another network that can be anybody's
+    ' computer, so this gives nothing away: both sides only show that they know
+    ' the SHA-256 of the secret, which is what the server knows this TV by.
+    ' "own", "forgotten" (a server that doesn't let this TV in, or not yet),
+    ' "older" (a server from before this question) or "stranger".
+    function Recognize(homeUrl as string, token as string) as string
+        nonce = Swarm.Demo.NewSecret()
+        known = ":" + nonce + ":" + Swarm.Demo.Sha256Hex(token)
+        response = Swarm.Http.PostJson(homeUrl + "/pair/prove", {
+            nonce: nonce
+            device: Swarm.Demo.Sha256Hex("swarm-device/1" + known)
+        }, "", ProbeLimitMs)
+        if response.status = 404 then return "older"
+        if response.status = 401 then return "forgotten"
+        if not response.ok or type(response.json) <> "roAssociativeArray" then return "stranger"
+        ' As JSON, because a stranger can answer with anything.
+        if FormatJson(response.json.proof) = FormatJson(Swarm.Demo.Sha256Hex("swarm-server/1" + known)) then return "own"
+        return "stranger"
+    end function
+
+    ' Tries a server at home, then away. olderAllowed: a server that can't prove
+    ' itself is asked with the secret all the same, as it always was. Such a
+    ' server takes it at home only.
+    ' { baseUrl, reply, who }: what answered, or what the home address said.
+    function Reach(server as object, token as string, olderAllowed as boolean) as object
+        found = { baseUrl: server.homeUrl, who: "", reply: { ok: false, status: 0, json: invalid } }
+        if server.homeUrl <> "" and not IsElsewhere(server)
+            found.who = Recognize(server.homeUrl, token)
+            if found.who = "own" or (found.who = "older" and olderAllowed and not server.mustProve)
+                found.reply = Probe(server.homeUrl, token)
+                if found.reply.ok then return found
+            else if found.who = "forgotten"
+                found.reply.status = 401
+            end if
+        end if
+        if server.remoteUrl <> "" and Swarm.Http.TrustServer(server.httpCaPem)
+            reply = Probe(server.remoteUrl, token)
+            if reply.ok or server.homeUrl = "" then return { baseUrl: server.remoteUrl, who: "own", reply: reply }
+        end if
+        return found
+    end function
+
+    ' A saved connection as Reach takes it. One saved by an earlier version only
+    ' has the address at home.
+    function SavedServer(connection as object) as object
+        home = connection.homeUrl
+        if home = invalid then home = connection.baseUrl
+        remote = connection.remoteUrl
+        if remote = invalid then remote = ""
+        return {
+            homeUrl: home
+            remoteUrl: remote
+            httpCaPem: connection.httpCaPem
+            mustProve: connection.mustProve = true or remote <> ""
+        }
+    end function
+
+    ' Puts what the device list says about a server in a connection. The last
+    ' address away from home is kept while the server is off, which lists none,
+    ' and while this TV is using it. So is the authority: a server never changes
+    ' it, so another one under its name is somebody else's.
+    sub Adopt(connection as object, server as object)
+        saved = SavedServer(connection)
+        connection.mustProve = saved.mustProve or server.mustProve
+        sameServer = connection.serverFingerprint = server.serverFingerprint
+        connection.serverName = server.serverName
+        connection.serverFingerprint = server.serverFingerprint
+        connection.homeUrl = server.homeUrl
+        if sameServer and not SameAuthority(connection, server) then return
+        if server.remoteUrl <> ""
+            connection.remoteUrl = server.remoteUrl
+            connection.httpCaPem = server.httpCaPem
+        else if server.online and connection.baseUrl <> saved.remoteUrl
+            connection.remoteUrl = ""
+        end if
+    end sub
+
+    ' False when the list names another authority than the one this TV trusts.
+    function SameAuthority(connection as object, server as object) as boolean
+        trusted = connection.httpCaPem
+        return trusted = invalid or trusted = "" or server.httpCaPem = "" or server.httpCaPem = trusted
+    end function
+
+    ' Saves a connection, unless the viewer chose another server meanwhile.
+    sub save(connection as object, token as string)
+        if Swarm.Registry.LoadAuthToken() = token then Swarm.Registry.SaveConnection(connection)
+    end sub
+
     ' Asks the saved server whether it is there. If it isn't, the SWARM service
     ' may know its new address, or that it no longer lets this TV in.
-    ' { state: "connected" | "unreachable" | "removed", connection, reply }
+    ' { state: "connected" | "unreachable" | "removed", connection, reply,
+    '   failure: see FailureText }
     function Check(connection as object, token as string) as object
         if connection.demo = true then return checkDemo(connection, token)
 
-        reply = Probe(connection.baseUrl, token)
-        if reply.ok then return { state: "connected", connection: connection, reply: reply.json }
-        away = { state: "unreachable", connection: connection }
-        ' A server that gave this TV a code of its own is not on any list.
-        if connection.swarmId = invalid then return away
+        before = FormatJson(connection)
+        server = SavedServer(connection)
+        ' For a TV on a list, only the list can say that its server is an older
+        ' one. A stranger would say so too.
+        found = Reach(server, token, connection.swarmId = invalid)
+        if found.reply.ok
+            connection.homeUrl = server.homeUrl
+            return connectedAt(found, connection, token, before)
+        end if
+        away = { state: "unreachable", connection: connection, failure: "service" }
+        if not LinkUp()
+            away.failure = "network"
+            return away
+        end if
+        ' A server that gave this TV a code of its own is not on any list. What
+        ' refuses it may be another computer that has its address here.
+        if connection.swarmId = invalid
+            away.failure = "home"
+            if found.reply.status = 401 then away.failure = "removed"
+            return away
+        end if
 
         roster = Swarm.Demo.Roster(connection.serviceUrl, connection.swarmId, connection.accessToken, Swarm.Demo.RequestLimitMs)
         if roster.status = 401 or roster.status = 403 then return { state: "removed", connection: connection }
-        if not roster.ok then return away
-        for each server in ServersIn(roster.json)
-            if server.baseUrl <> connection.baseUrl
-                reply = Probe(server.baseUrl, token)
-                if reply.ok
-                    connection.baseUrl = server.baseUrl
-                    connection.serverName = server.serverName
-                    connection.serverFingerprint = server.serverFingerprint
-                    Swarm.Registry.SaveConnection(connection)
-                    return { state: "connected", connection: connection, reply: reply.json }
+        askedOlder = found.who = "older" and not server.mustProve
+        if not roster.ok
+            if roster.status <= 0 and ExternalIp() = "" then away.failure = "network"
+            ' A server that never proved itself to this TV keeps working at home
+            ' while the service is down.
+            if askedOlder then found = Reach(server, token, true)
+            if found.reply.ok then return connectedAt(found, connection, token, before)
+            return away
+        end if
+        away.failure = "off"
+        for each listed in ServersIn(roster.json)
+            if server.mustProve then listed.mustProve = true
+            if listed.serverFingerprint = connection.serverFingerprint
+                if not SameAuthority(connection, listed)
+                    listed.remoteUrl = ""
+                    listed.httpCaPem = ""
+                end if
+                if listed.online
+                    away.failure = "blocked"
+                    if listed.remoteUrl <> "" then away.failure = "silent"
+                else if listed.remoteUrl = ""
+                    listed.remoteUrl = server.remoteUrl
+                    listed.httpCaPem = server.httpCaPem
+                end if
+            end if
+            if askedOlder or listed.homeUrl <> server.homeUrl or listed.remoteUrl <> server.remoteUrl or listed.httpCaPem <> server.httpCaPem
+                found = Reach(listed, token, true)
+                if found.reply.ok
+                    connection.baseUrl = found.baseUrl
+                    Adopt(connection, listed)
+                    return connectedAt(found, connection, token, before)
                 end if
             end if
         end for
         return away
     end function
+
+    function connectedAt(found as object, connection as object, token as string, before as string) as object
+        connection.baseUrl = found.baseUrl
+        if found.who = "own" then connection.mustProve = true
+        if FormatJson(connection) <> before then save(connection, token)
+        return { state: "connected", connection: connection, reply: found.reply.json }
+    end function
+
+    ' In the words of ConnectionFailure.kt in the other apps.
+    function FailureText(failure as dynamic, name as string) as string
+        quoted = Chr(34) + name + Chr(34)
+        if failure = "network" then return "You're offline. Check your internet connection."
+        if failure = "service" then return "Can't reach the SWARM service. Servers on your home network still work."
+        if failure = "off" then return quoted + " is offline. Check that the computer is on and SWARM Server is running."
+        if failure = "silent" then return quoted + " is online but didn't answer. Try again."
+        if failure = "blocked" then return "This network is blocking the connection to " + quoted + ". Turn on automatic router setup in SWARM Server on your computer."
+        if failure = "removed" then return quoted + " no longer allows this device. Add it again with a new code."
+        return "This TV can't reach it right now. Check that SWARM Server is running on the same network."
+    end function
+
+    ' Learns where the connected server is now, for when this TV leaves home.
+    sub Refresh(connection as object, token as string)
+        if connection.swarmId = invalid or connection.demo = true then return
+        roster = Swarm.Demo.Roster(connection.serviceUrl, connection.swarmId, connection.accessToken, Swarm.Demo.RequestLimitMs)
+        if not roster.ok then return
+        for each server in ServersIn(roster.json)
+            if server.serverFingerprint = connection.serverFingerprint
+                before = FormatJson(connection)
+                Adopt(connection, server)
+                if FormatJson(connection) <> before then save(connection, token)
+            end if
+        end for
+    end sub
+
+    ' ---- codes of the SWARM service ----
+
+    function ServiceCode(deviceName as string, deviceId as string) as dynamic
+        ' A new secret each time: whoever approves this code gets a TV of its own.
+        secret = Swarm.Demo.NewSecret()
+        response = Swarm.Http.PostJson(Swarm.Demo.ServiceUrl + "/api/v1/activations", {
+            device: Swarm.Demo.Registration(deviceName, deviceId, secret)
+        }, "", Swarm.Demo.RequestLimitMs)
+        given = response.json
+        if not response.ok or given = invalid or given.code = invalid or given.access_token = invalid then return invalid
+        return {
+            code: given.code
+            activationId: given.activation_id
+            pollToken: given.poll_token
+            accessToken: given.access_token
+            secret: secret
+        }
+    end function
+
+    ' { status: "approved" | "pending" | "expired" | "lost" | "silent", ... }
+    function AskService(issued as object) as object
+        response = Swarm.Http.Get(Swarm.Demo.ServiceUrl + "/api/v1/activations/" + issued.activationId, issued.pollToken, Swarm.Demo.RequestLimitMs)
+        if response.status <= 0 then return { status: "silent" }
+        answer = response.json
+        if not response.ok or answer = invalid then return { status: "lost" }
+        if answer.status = "pending" or answer.status = "expired" then return { status: answer.status }
+        if answer.device_id = invalid or answer.swarm = invalid then return { status: "lost" }
+        return { status: "approved", issued: issued, deviceId: answer.device_id, swarmId: answer.swarm.id }
+    end function
+
+    ' ---- a TV that only its server at home approved ----
+
+    ' Gets it approved on the SWARM service too, without the viewer: the server
+    ' already trusts this TV, so it takes the code from it. The new secret is
+    ' saved and used from the next launch on. True when that worked.
+    ' Whoever took the code could be somebody else at the server's home address,
+    ' and would own this TV from then on. So nothing is saved until the list of
+    ' the one who took it names the authority this TV was given when it was
+    ' approved. The service only lists it for a server that holds its key.
+    function Upgrade(connection as object, token as string, deviceName as string, deviceId as string) as boolean
+        if connection.swarmId <> invalid or connection.demo = true or Left(connection.baseUrl, 7) <> "http://" then return false
+        if connection.httpCaPem = invalid or connection.httpCaPem = "" then return false
+        if Recognize(connection.baseUrl, token) <> "own" then return false
+        ' It misses the code, unless it can't be reached from outside anyway.
+        if handOver(connection, token, "") <> 400 then return false
+        issued = ServiceCode(deviceName, deviceId)
+        if issued = invalid then return false
+        if handOver(connection, token, issued.code) <> 204 then return false
+        for attempt = 1 to ApprovalTries
+            answer = AskService(issued)
+            if answer.status = "approved"
+                roster = Swarm.Demo.Roster(Swarm.Demo.ServiceUrl, answer.swarmId, issued.accessToken, Swarm.Demo.RequestLimitMs)
+                if roster.ok
+                    server = ownServerIn(roster.json, connection)
+                    if server = invalid then return false
+                    if Recognize(connection.baseUrl, issued.secret) = "own"
+                        if Swarm.Registry.LoadAuthToken() <> token then return false
+                        upgraded = ParseJson(FormatJson(connection))
+                        Adopt(upgraded, server)
+                        upgraded.serviceUrl = Swarm.Demo.ServiceUrl
+                        upgraded.swarmId = answer.swarmId
+                        upgraded.accessToken = issued.accessToken
+                        upgraded.deviceId = answer.deviceId
+                        upgraded.retiredToken = token
+                        return Swarm.Registry.SavePairing(upgraded, issued.secret)
+                    end if
+                end if
+            else if answer.status = "expired" or answer.status = "lost"
+                return false
+            end if
+            sleep(1000)
+        end for
+        return false
+    end function
+
+    ' The saved server on the list of the SWARM service, or invalid. A server
+    ' says itself which fingerprint it has, and one that gave this TV its code
+    ' long ago may not have said it then, so its authority decides.
+    function ownServerIn(body as dynamic, connection as object) as dynamic
+        for each server in ServersIn(body)
+            named = Left(connection.serverFingerprint, 7) = "http://" or server.serverFingerprint = connection.serverFingerprint
+            if named and server.httpCaPem = connection.httpCaPem then return server
+        end for
+        return invalid
+    end function
+
+    function handOver(connection as object, token as string, code as string) as integer
+        return Swarm.Http.PostJson(connection.baseUrl + "/pair/service", { code: code }, token, Swarm.Demo.RequestLimitMs).status
+    end function
+
+    ' Gives up the token Upgrade replaced, so the server lists this TV once.
+    ' Only when nothing uses it any more, and only at home.
+    sub Retire(connection as object, token as string)
+        if connection.retiredToken = invalid or Left(connection.baseUrl, 7) <> "http://" then return
+        status = Swarm.Http.PostJson(connection.baseUrl + "/pair/retire", {}, connection.retiredToken, Swarm.Demo.RequestLimitMs).status
+        if status <> 204 and status <> 401 then return
+        connection.Delete("retiredToken")
+        save(connection, token)
+    end sub
 
     ' Asking for the roster keeps a demo membership alive (it expires a week
     ' after the TV was last seen) and picks up a new server address.

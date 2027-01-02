@@ -1,16 +1,25 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Asks whether the saved server is there (Swarm.Connection.Check), or takes
-  this TV off the list of a server that it no longer uses. Used by
-  DashboardScreen and AppState; StartupTask checks for itself.
+  Asks whether the saved server is there (Swarm.Connection.Check), follows it
+  from one network to another while the app is open, or takes this TV off the
+  list of a server that it no longer uses. Used by DashboardScreen and AppState;
+  StartupTask checks for itself.
 -->
 <component name="ServerCheckTask" extends="Task">
     <interface>
-        <!-- "check" or "leave" -->
+        <!-- "check", "route" or "leave" -->
         <field id="operation" type="string" value="check" />
         <field id="connection" type="assocarray" />
         <field id="authToken" type="string" />
-        <!-- { state, connection } -->
+        <!-- For "route", which reads the saved connection itself. prepare: also
+             learn its address away from home, and get a TV approved only at
+             home on the SWARM service's list. retire: the token that replaced
+             is no longer in use. -->
+        <field id="prepare" type="boolean" />
+        <field id="retire" type="boolean" />
+        <field id="deviceName" type="string" />
+        <field id="deviceId" type="string" />
+        <!-- { state, connection, failure }, for "route" also { token, upgraded } -->
         <field id="checkResult" type="assocarray" />
     </interface>
 </component>

@@ -77,6 +77,7 @@ sub maybePopulate()
     if m.top.appState = invalid or m.top.screenData = invalid then return
     m.appState = m.top.appState
     m.populated = true
+    m.appState.observeField("serverBaseUrl", "onServerMoved")
     savedBrowse = m.top.screenData.restoreBrowse
     if savedBrowse <> invalid
         m.tab = savedBrowse.tab
@@ -114,6 +115,19 @@ sub fetchCatalog()
         known = held.thumbprint
     end if
     startCatalogTask(familyKey, known)
+end sub
+
+' The server answers at another address now: its pictures come from there, and a
+' page without a library can ask for it.
+sub onServerMoved()
+    if m.appState.serverBaseUrl = "" or not isOnShow() then return
+    if m.entryCount > 0
+        useCatalog(focusSpot())
+        return
+    end if
+    task = m.appState.catalogTask
+    if task <> invalid and task.state = "run" then return
+    fetchCatalog()
 end sub
 
 function currentFamilyKey() as string
@@ -218,6 +232,7 @@ sub releaseTaskField(name as string)
 end sub
 
 sub showCatalogError(result as object)
+    if not result.keepSaved then m.appState.callFunc("checkRoute", {})
     m.appState.callFunc("notify", { message: result.errorMessage, kind: "warning" })
     ' The server answered but the download failed: keep the saved library.
     if result.keepSaved and m.entryCount > 0 then return

@@ -22,5 +22,6 @@
         <MusicPlayerScreen id="musicPlayer" visible="false" />
         <ToastHost id="toastHost" translation="[1227, 690]" />
         <Timer id="settleTimer" duration="0.01" />
+        <Timer id="routeTimer" duration="60" repeat="true" />
     </children>
 </component>

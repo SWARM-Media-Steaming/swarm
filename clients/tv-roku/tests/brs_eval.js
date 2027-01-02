@@ -13,6 +13,7 @@
 // comparing mismatched types, setting a node field that is not declared,
 // or setting a node field with the wrong type all fail the run.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { installRokuDependencies } = require('./dependencies');
@@ -83,6 +84,29 @@ function fromJson(value) {
   return value;
 }
 
+function byteArray() {
+  const array = { bytes: Buffer.alloc(0) };
+  array.brsMethods = {
+    fromasciistring: (text) => {
+      array.bytes = Buffer.from(text);
+      return null;
+    },
+    count: () => array.bytes.length,
+  };
+  return array;
+}
+
+function digest() {
+  let hash;
+  return { brsMethods: {
+    setup: (name) => {
+      hash = name;
+      return 0;
+    },
+    process: (array) => crypto.createHash(hash).update(array.bytes).digest('hex'),
+  } };
+}
+
 function typeName(v) {
   if (v === null) return 'invalid';
   if (typeof v === 'boolean') return 'boolean';
@@ -111,7 +135,7 @@ const NODE_FIELDS = {
   BusySpinner: { ...GROUP_FIELDS, poster: 'node', control: 'string' },
   ServerCodeText: { ...GROUP_FIELDS, shown: 'assocarray', textWidth: 'float' },
   ServerCodeTask: { control: 'string', deviceName: 'string', deviceId: 'string', knownFingerprint: 'string', issued: 'assocarray', shown: 'assocarray', approval: 'assocarray', notice: 'string', enteredAddress: 'string', addressResult: 'assocarray' },
-  ServerCheckTask: { control: 'string', operation: 'string', connection: 'assocarray', authToken: 'string', checkResult: 'assocarray' },
+  ServerCheckTask: { control: 'string', operation: 'string', connection: 'assocarray', authToken: 'string', prepare: 'boolean', retire: 'boolean', deviceName: 'string', deviceId: 'string', checkResult: 'assocarray' },
   DemoTask: { control: 'string', operation: 'string', deviceName: 'string', deviceId: 'string', demoResult: 'assocarray', cancelRequested: 'boolean' },
   StandardKeyboardDialog: { title: 'string', message: 'array', buttons: 'array', text: 'string', buttonSelected: 'integer', close: 'boolean', wasClosed: 'any' },
   Font: { role: 'string', uri: 'string', size: 'integer' },
@@ -794,10 +818,15 @@ class Interpreter {
         return (s, radix) => (radix === undefined ? parseFloat(s) : parseInt(s, radix)) || 0;
       case 'parsejson':
         return (text) => fromJson(JSON.parse(text));
+      case 'formatjson':
+        return (value) => JSON.stringify(value, (_, part) =>
+          part instanceof AA ? Object.fromEntries(part.keys().sort().map((key) => [key, part.get(key)])) : part);
       case 'createobject':
         return (kind, nodeType, ...args) => {
           if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
           if (kind === 'roRegex') return regex(nodeType, args[0]);
+          if (kind === 'roByteArray') return byteArray();
+          if (kind === 'roEVPDigest') return digest();
           // Platform objects a test supplies, e.g. roDeviceInfo.
           if (this.objectFactory && kind !== 'roSGNode') return this.objectFactory(kind);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);

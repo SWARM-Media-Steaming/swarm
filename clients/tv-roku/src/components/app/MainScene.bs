@@ -49,6 +49,9 @@ sub init()
     m.appState.observeField("currentScreen", "onScreenChanged")
     m.settleTimer = m.top.findNode("settleTimer")
     m.settleTimer.observeField("fire", "onSettled")
+    m.routeTimer = m.top.findNode("routeTimer")
+    m.routeTimer.observeField("fire", "onRouteTimer")
+    m.routeTimer.control = "start"
     m.appState.observeField("libraryShown", "onLibraryShown")
     m.appState.observeField("playbackShown", "signalLaunched")
     mountScreen(m.appState.currentScreen, {})
@@ -131,6 +134,10 @@ sub signalLaunched()
     if m.launchSignaled = true then return
     m.launchSignaled = true
     m.top.signalBeacon("AppLaunchComplete")
+end sub
+
+sub onRouteTimer()
+    m.appState.callFunc("checkRoute", {})
 end sub
 
 sub onStopMediaRequested()

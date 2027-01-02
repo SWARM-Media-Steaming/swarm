@@ -656,6 +656,19 @@
           </div>
         </div>
       </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-name info-trigger" id="rokuPortManualName" data-info="roku-port-by-hand" tabindex="0" role="button">Port you opened for Roku <i class="bi bi-info-circle info-affordance"></i></div>
+          <p class="setting-desc">Roku needs a port of its own. Leave it empty if automatic setup works.</p>
+          <p id="rokuAccessStatus" class="setting-desc d-none" role="status" aria-live="polite"></p>
+        </div>
+        <div class="setting-control">
+          <div class="api-key-entry">
+            <input id="rokuPortManualInput" type="text" inputmode="numeric" maxlength="5" placeholder="Port number" autocomplete="off" aria-labelledby="rokuPortManualName">
+            <button id="saveRokuPortManualBtn" class="secondary-button compact"><i class="bi bi-check-lg"></i>Save</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 

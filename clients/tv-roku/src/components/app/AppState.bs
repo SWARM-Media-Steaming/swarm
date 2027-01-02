@@ -2,9 +2,14 @@
 ' screens.
 import "pkg:/source/Registry.bs"
 import "pkg:/source/CatalogStore.bs"
+import "pkg:/source/Connection.bs"
+
+const RoutePrepareEvery = 10
 
 sub init()
     m.navigationHistory = []
+    m.routeChecks = 0
+    m.upgraded = false
 end sub
 
 ' params: { screen: string, data: assocarray (optional) }
@@ -113,6 +118,43 @@ function useServer(params as object) as void
     end if
 end function
 
+' Makes sure the server is still reached the right way: every minute from
+' MainScene, and at once from a screen whose request failed. A TV that changes
+' networks carries on at the server's other address.
+function checkRoute(params = invalid as dynamic) as void
+    state = m.top
+    if state.serverBaseUrl = "" or m.routeTask <> invalid then return
+    m.routeTask = CreateObject("roSGNode", "ServerCheckTask")
+    m.routeTask.operation = "route"
+    m.routeTask.deviceName = state.deviceName
+    m.routeTask.deviceId = state.deviceId
+    ' At the first check, and then every ten minutes.
+    m.routeTask.prepare = m.routeChecks mod RoutePrepareEvery = 0
+    ' Until the next launch, screens still use the token from before.
+    m.routeTask.retire = not m.upgraded
+    m.routeChecks = m.routeChecks + 1
+    m.routeTask.observeField("checkResult", "onRouteChecked")
+    m.routeTask.control = "RUN"
+end function
+
+sub onRouteChecked()
+    if m.routeTask = invalid then return
+    result = m.routeTask.checkResult
+    if result = invalid then return
+    m.routeTask = invalid
+    state = m.top
+    if result.connection = invalid or state.serverBaseUrl = "" then return
+    if result.upgraded = true then m.upgraded = true
+    if result.state = "removed" and result.connection.demo <> true
+        forgetServer({ message: Swarm.Connection.FailureText("removed", state.serverName), removedByServer: true })
+    else if result.state = "connected" and result.connection.baseUrl <> state.serverBaseUrl
+        ' The token first: screens act on the address.
+        state.authToken = result.token
+        state.serverFingerprint = result.connection.serverFingerprint
+        state.serverBaseUrl = result.connection.baseUrl
+    end if
+end sub
+
 ' Drops the saved server and returns to the first screen with no history.
 ' params: { message, removedByServer (optional) }
 function forgetServer(params as object) as void
@@ -132,6 +174,14 @@ end function
 ' nextSwarmId is invalid.
 sub dropServer(nextSwarmId as dynamic)
     state = m.top
+    if m.routeTask <> invalid
+        ' It must not save anything about this server any more.
+        m.routeTask.unobserveField("checkResult")
+        m.routeTask.control = "STOP"
+        m.routeTask = invalid
+    end if
+    m.routeChecks = 0
+    m.upgraded = false
     state.stopMediaRequested = true
     saved = Swarm.Registry.LoadConnection()
     if saved <> invalid and saved.swarmId <> invalid and saved.demo <> true and nextSwarmId <> invalid and saved.swarmId <> nextSwarmId

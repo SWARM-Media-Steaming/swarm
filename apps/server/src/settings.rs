@@ -1323,6 +1323,9 @@ pub struct Settings {
     /// The port number the user forwarded on the router by hand, if any.
     #[serde(default)]
     pub router_port_manual: Option<u16>,
+    /// The same for the port a Roku away from home connects to.
+    #[serde(default)]
+    pub roku_port_manual: Option<u16>,
     // Issue #598: the artwork disk cache is always on, so the old
     // `artwork_disk_cache_enabled` preference is gone. A settings.json that
     // still carries it (including `false`) loads fine; serde ignores the
@@ -1469,6 +1472,7 @@ impl Default for Settings {
             streaming_upload_budget_enabled: false,
             router_port_automatic: default_router_port_automatic(),
             router_port_manual: None,
+            roku_port_manual: None,
             local_transcription_enabled: false,
             local_credits_detection_enabled: default_local_credits_detection_enabled(),
             transcription_pause_while_streaming: true,

@@ -27,7 +27,7 @@ Browse your library with artwork, pick up where you left off, save titles to you
 
 Just want a look? Choose "Try the demo server" on the first screen. You don't need a computer.
 
-SWARM plays media you already have. It does not come with movies, shows or music of its own. Your computer needs to be on, and on the same network as your TV.
+SWARM plays media you already have. It does not come with movies, shows or music of its own. Your computer needs to be on. Away from home, your router must allow the connection.
 
 Need help? Visit swarm-media.tv/support or email support@swarm-media.tv.
 

@@ -4,8 +4,9 @@
 //!
 //! What this module guarantees, whatever the router answers:
 //!
-//! - **UDP only, one port.** [`PortMapper`] is built for a single internal port
-//!   and no function takes a protocol, so nothing else can be opened by mistake.
+//! - **One port each.** A [`PortMapper`] is built for a single internal port:
+//!   the QUIC one over UDP, or the HTTPS one for Roku over TCP. No function
+//!   takes a protocol, so nothing else can be opened by mistake.
 //! - **Limited lease.** A router that only makes permanent mappings, whether it
 //!   says so or not, counts as one that does not support this: a crash would
 //!   leave the port open forever.
@@ -164,8 +165,12 @@ struct Held {
     confirmed: bool,
 }
 
-/// Keeps one UDP port of this computer open on the router.
+/// The TCP port SWARM Server listens on for a Roku away from home.
+pub const ROKU_HTTPS_PORT: u16 = 8548;
+
+/// Keeps one port of this computer open on the router.
 pub struct PortMapper {
+    protocol: PortMappingProtocol,
     internal_port: u16,
     nonce: [u8; 12],
     /// The last one is in use. The others could not be closed yet.
@@ -178,9 +183,33 @@ impl PortMapper {
     /// blocking the port.
     pub fn new(internal_port: u16, nonce: [u8; 12]) -> Self {
         Self {
+            protocol: PortMappingProtocol::UDP,
             internal_port,
             nonce,
             held: Vec::new(),
+        }
+    }
+
+    /// The only way to a TCP port: the HTTPS listener for a Roku away from
+    /// home. Like the UDP one it is fixed here, for the life of the mapper.
+    pub fn roku_https(internal_port: u16, nonce: [u8; 12]) -> Self {
+        Self {
+            protocol: PortMappingProtocol::TCP,
+            ..Self::new(internal_port, nonce)
+        }
+    }
+
+    fn pcp_protocol(&self) -> u8 {
+        match self.protocol {
+            PortMappingProtocol::UDP => 17,
+            PortMappingProtocol::TCP => 6,
+        }
+    }
+
+    fn pmp_opcode(&self) -> u8 {
+        match self.protocol {
+            PortMappingProtocol::UDP => 1,
+            PortMappingProtocol::TCP => 2,
         }
     }
 
@@ -248,6 +277,7 @@ impl PortMapper {
         let answer = match &held.via {
             Via::Pcp(server) => {
                 let request = pcp_map_request(
+                    self.pcp_protocol(),
                     router.client,
                     &self.nonce,
                     self.internal_port,
@@ -255,14 +285,15 @@ impl PortMapper {
                     Duration::ZERO,
                 );
                 exchange(router, *server, &request, |reply| {
-                    parse_pcp_map(reply, &self.nonce, self.internal_port)
+                    parse_pcp_map(self.pcp_protocol(), reply, &self.nonce, self.internal_port)
                 })
                 .await
             }
             Via::NatPmp(server) => {
-                let request = nat_pmp_map_request(self.internal_port, 0, Duration::ZERO);
+                let request =
+                    nat_pmp_map_request(self.pmp_opcode(), self.internal_port, 0, Duration::ZERO);
                 exchange(router, *server, &request, |reply| {
-                    parse_nat_pmp_map(reply, self.internal_port)
+                    parse_nat_pmp_map(self.pmp_opcode(), reply, self.internal_port)
                 })
                 .await
             }
@@ -272,7 +303,7 @@ impl PortMapper {
                     Entry::Free | Entry::Taken => true,
                     Entry::Unclear => false,
                     Entry::Ours { .. } => {
-                        let remove = gateway.remove_port(PortMappingProtocol::UDP, port);
+                        let remove = gateway.remove_port(self.protocol, port);
                         matches!(router.bounded(remove).await, Ok(Ok(())))
                     }
                 };
@@ -307,6 +338,7 @@ impl PortMapper {
     ) -> Result<OpenPort, MapError> {
         let was_open = self.expect(router, external_port, Via::Pcp(server), lease);
         let request = pcp_map_request(
+            self.pcp_protocol(),
             router.client,
             &self.nonce,
             self.internal_port,
@@ -314,7 +346,7 @@ impl PortMapper {
             lease,
         );
         let answer = exchange(router, server, &request, |reply| {
-            parse_pcp_map(reply, &self.nonce, self.internal_port)
+            parse_pcp_map(self.pcp_protocol(), reply, &self.nonce, self.internal_port)
         })
         .await
         .and_then(granted);
@@ -330,9 +362,10 @@ impl PortMapper {
     ) -> Result<OpenPort, MapError> {
         let external_ip = exchange(router, server, &[0, 0], parse_nat_pmp_address).await?;
         let was_open = self.expect(router, external_port, Via::NatPmp(server), lease);
-        let request = nat_pmp_map_request(self.internal_port, external_port, lease);
+        let request =
+            nat_pmp_map_request(self.pmp_opcode(), self.internal_port, external_port, lease);
         let answer = exchange(router, server, &request, |reply| {
-            parse_nat_pmp_map(reply, self.internal_port)
+            parse_nat_pmp_map(self.pmp_opcode(), reply, self.internal_port)
         })
         .await
         .and_then(granted)
@@ -419,20 +452,12 @@ impl PortMapper {
             };
             self.expect(router, port, Via::Upnp(gateway.clone()), lease);
             self.confirm(entry == Entry::Ours { limited: true });
-            let add = || {
-                gateway.add_port(
-                    PortMappingProtocol::UDP,
-                    port,
-                    internal,
-                    lease_secs,
-                    DESCRIPTION,
-                )
-            };
+            let add = || gateway.add_port(self.protocol, port, internal, lease_secs, DESCRIPTION);
             let mut added = router.bounded(add()).await?;
             if was_open && matches!(added, Err(AddPortError::PortInUse)) {
                 // Some routers refuse to renew an entry in place.
                 let _ = router
-                    .bounded(gateway.remove_port(PortMappingProtocol::UDP, port))
+                    .bounded(gateway.remove_port(self.protocol, port))
                     .await?;
                 added = router.bounded(add()).await?;
             }
@@ -482,13 +507,17 @@ impl PortMapper {
     async fn upnp_entry(&self, router: &Router, gateway: &Gateway<Guarded>, port: u16) -> Entry {
         let service = &gateway.service_type;
         let action = format!("\"{service}#GetSpecificPortMappingEntry\"");
+        let protocol = match self.protocol {
+            PortMappingProtocol::UDP => "UDP",
+            PortMappingProtocol::TCP => "TCP",
+        };
         let body = format!(
             "<?xml version=\"1.0\"?>\
              <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
              s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>\
              <u:GetSpecificPortMappingEntry xmlns:u=\"{service}\">\
              <NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort>\
-             <NewProtocol>UDP</NewProtocol></u:GetSpecificPortMappingEntry>\
+             <NewProtocol>{protocol}</NewProtocol></u:GetSpecificPortMappingEntry>\
              </s:Body></s:Envelope>"
         );
         let url = gateway.to_string();
@@ -575,11 +604,11 @@ async fn exchange<T>(
 
 const PCP_VERSION: u8 = 2;
 const PCP_MAP: u8 = 1;
-const UDP: u8 = 17;
 /// Set in the opcode of every answer.
 const ANSWER: u8 = 0x80;
 
 fn pcp_map_request(
+    protocol: u8,
     client: Ipv4Addr,
     nonce: &[u8; 12],
     internal_port: u16,
@@ -592,7 +621,7 @@ fn pcp_map_request(
     packet[4..8].copy_from_slice(&(lease.as_secs() as u32).to_be_bytes());
     packet[8..24].copy_from_slice(&client.to_ipv6_mapped().octets());
     packet[24..36].copy_from_slice(nonce);
-    packet[36] = UDP;
+    packet[36] = protocol;
     packet[40..42].copy_from_slice(&internal_port.to_be_bytes());
     packet[42..44].copy_from_slice(&external_port.to_be_bytes());
     packet[44..60].copy_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
@@ -600,6 +629,7 @@ fn pcp_map_request(
 }
 
 fn parse_pcp_map(
+    protocol: u8,
     reply: &[u8],
     nonce: &[u8; 12],
     internal_port: u16,
@@ -616,7 +646,7 @@ fn parse_pcp_map(
     }
     if reply.len() < 60
         || reply[24..36] != nonce[..]
-        || reply[36] != UDP
+        || reply[36] != protocol
         || be16(reply, 40) != internal_port
     {
         return None;
@@ -632,9 +662,14 @@ fn parse_pcp_map(
     }))
 }
 
-fn nat_pmp_map_request(internal_port: u16, external_port: u16, lease: Duration) -> [u8; 12] {
+fn nat_pmp_map_request(
+    opcode: u8,
+    internal_port: u16,
+    external_port: u16,
+    lease: Duration,
+) -> [u8; 12] {
     let mut packet = [0u8; 12];
-    packet[1] = 1; // map UDP
+    packet[1] = opcode;
     packet[4..6].copy_from_slice(&internal_port.to_be_bytes());
     packet[6..8].copy_from_slice(&external_port.to_be_bytes());
     packet[8..12].copy_from_slice(&(lease.as_secs() as u32).to_be_bytes());
@@ -653,8 +688,12 @@ fn parse_nat_pmp_address(reply: &[u8]) -> Option<Result<Ipv4Addr, MapError>> {
 }
 
 /// The answer does not say the external address, so that is left unspecified.
-fn parse_nat_pmp_map(reply: &[u8], internal_port: u16) -> Option<Result<OpenPort, MapError>> {
-    if reply.len() < 8 || reply[0] != 0 || reply[1] != ANSWER | 1 {
+fn parse_nat_pmp_map(
+    opcode: u8,
+    reply: &[u8],
+    internal_port: u16,
+) -> Option<Result<OpenPort, MapError>> {
+    if reply.len() < 8 || reply[0] != 0 || reply[1] != ANSWER | opcode {
         return None;
     }
     if be16(reply, 2) != 0 {

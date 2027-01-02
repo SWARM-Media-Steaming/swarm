@@ -15,6 +15,7 @@ namespace Swarm.Http
 
     const RequestTimeoutMs = 15000
     const PublicCertificates = "common:/certs/ca-bundle.crt"
+    const ServerCertificates = "tmp:/swarm-server-ca.pem"
 
     function Get(url as string, authToken = "" as string, timeoutMs = 15000 as integer) as object
         xfer = newTransfer(url, authToken)
@@ -63,41 +64,31 @@ namespace Swarm.Http
         return responseFrom(awaitEvent(port, timeoutMs))
     end function
 
-    ' Same as Get/PostJson but validates the server's certificate against a
-    ' single pinned CA file instead of Roku's public trust store -- the
-    ' path a device takes once it has learned httpCaPem at pairing time and
-    ' cached it locally (see StartupTask/ServerCodeTask and
-    ' platform-notes/roku.md's TLS section). Implemented; verify against
-    ' real hardware before relying on it as the default path.
-    function GetPinned(url as string, authToken as string, caFilePath as string) as object
-        xfer = newTransfer(url, authToken)
-        pin(xfer, caFilePath)
-        port = newPort()
-        xfer.SetMessagePort(port)
-        if not xfer.AsyncGetToString()
-            return { status: 0, ok: false, body: invalid, json: invalid }
-        end if
-        return responseFrom(awaitEvent(port, RequestTimeoutMs))
+    ' Every HTTPS request names the certificates it accepts. The demo server and
+    ' the SWARM service have public ones and a name. A media server away from
+    ' home is reached at its IP address, where only its own authority counts:
+    ' without that file (see TrustServer) the request fails.
+    function CertificatesFor(url as string) as string
+        address = CreateObject("roRegex", "^https://[0-9.]+(:[0-9]+)?(/|$)", "i")
+        if address.IsMatch(url) then return ServerCertificates
+        return PublicCertificates
     end function
 
-    function PostJsonPinned(url as string, payload as object, authToken as string, caFilePath as string) as object
-        xfer = newTransfer(url, authToken)
-        pin(xfer, caFilePath)
-        xfer.AddHeader("Content-Type", "application/json")
-        port = newPort()
-        xfer.SetMessagePort(port)
-        if not xfer.AsyncPostFromString(FormatJson(payload))
-            return { status: 0, ok: false, body: invalid, json: invalid }
-        end if
-        return responseFrom(awaitEvent(port, RequestTimeoutMs))
+    ' Accepts certificates from this authority, and no other, for the media
+    ' server at an IP address. False when that could not be arranged.
+    function TrustServer(caPem as dynamic) as boolean
+        if caPem = invalid or caPem = "" then return false
+        if ReadAsciiFile(ServerCertificates) = caPem then return true
+        return WriteAsciiFile(ServerCertificates, caPem)
     end function
 
     function newTransfer(url as string, authToken as string) as object
         xfer = CreateObject("roUrlTransfer")
         xfer.SetUrl(url)
-        ' The demo server and the SWARM service use publicly trusted HTTPS.
         if isHttps(url)
-            xfer.SetCertificatesFile(PublicCertificates)
+            xfer.SetCertificatesFile(CertificatesFor(url))
+            xfer.EnablePeerVerification(true)
+            xfer.EnableHostVerification(true)
         end if
         if authToken <> invalid and authToken <> ""
             xfer.AddHeader("Authorization", "Bearer " + authToken)
@@ -124,12 +115,12 @@ namespace Swarm.Http
         return LCase(Left(url, 8)) = "https://"
     end function
 
-    ' Gives a Video or Audio node and its content the public certificates, so
+    ' Gives a Video or Audio node and its content the certificates to accept, so
     ' the stream and its subtitles load over HTTPS. LAN HTTP is untouched.
     sub SecureMedia(player as object, content as object)
         if not isHttps(content.url) then return
-        content.HttpCertificatesFile = PublicCertificates
-        player.SetCertificatesFile(PublicCertificates)
+        content.HttpCertificatesFile = CertificatesFor(content.url)
+        player.SetCertificatesFile(CertificatesFor(content.url))
     end sub
 
     ' Shows a picture from a media server in a Poster. The server wants the
@@ -140,7 +131,7 @@ namespace Swarm.Http
         agent = CreateObject("roHttpAgent")
         agent.AddHeader("Authorization", "Bearer " + authToken)
         if isHttps(url)
-            agent.SetCertificatesFile(PublicCertificates)
+            agent.SetCertificatesFile(CertificatesFor(url))
         end if
         poster.setHttpAgent(agent)
         poster.uri = url
@@ -149,12 +140,6 @@ namespace Swarm.Http
     function newPort() as object
         return CreateObject("roMessagePort")
     end function
-
-    sub pin(xfer as object, caFilePath as string)
-        xfer.SetCertificatesFile(caFilePath)
-        xfer.EnableHostVerification(true)
-        xfer.EnablePeerVerification(true)
-    end sub
 
     function responseFrom(result as object) as object
         code = result.status

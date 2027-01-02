@@ -267,6 +267,7 @@ impl Old {
                 "tmdb_api_key": API_KEY,
                 "example_setting": 42,
                 "router_port_manual": 41000,
+                "roku_port_manual": 41001,
             })
             .to_string(),
         );
@@ -618,6 +619,7 @@ async fn a_fresh_computer_takes_over_as_the_same_server() {
     assert!(!settings.contains(SHARE_PASSWORD) && !settings.contains("reconnect_url"));
     // The router still sends that port to the old computer.
     assert!(parsed.get("router_port_manual").is_none());
+    assert!(parsed.get("roku_port_manual").is_none());
 
     // Same server: identity, paired devices, history, and paths that work here.
     // The standard port is free on the new computer. Use a separate UDP

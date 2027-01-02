@@ -147,6 +147,19 @@
         </div>
         <div class="grid-2">
           <div>
+            <div class="panel" id="add-device">
+              <div class="panel-head"><div><h3>Add a device</h3><p class="subtle">Type the 8-digit code your TV, phone or tablet shows. It works wherever you are.</p></div></div>
+              <p class="subtle" id="add-device-no-server" hidden>Link a server first. On the computer running SWARM Server, open My Devices and choose Link this server.</p>
+              <div class="banner" id="add-device-verify" hidden>
+                <span>Confirm your email address to add a device.</span>
+                <button type="button" class="button small secondary" id="add-device-resend-verify">Resend email</button>
+              </div>
+              <form class="inline-form" id="add-device-form" hidden>
+                <input type="text" id="add-device-code" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="8-digit code" required aria-label="Code shown on your device" />
+                <button class="button small primary" type="submit">Continue</button>
+              </form>
+              <div id="add-device-result" aria-live="polite"></div>
+            </div>
             <div class="panel">
               <div class="panel-head"><h3>Profile</h3></div>
               <div class="kv" id="account-profile" style="margin-top: 0"></div>
@@ -243,6 +256,21 @@
       <div class="dialog-actions">
         <button type="button" class="button small ghost" value="cancel" id="confirm-cancel">Cancel</button>
         <button type="button" class="button small danger" value="ok" id="confirm-ok">Confirm</button>
+      </div>
+    </dialog>
+    <dialog id="reauth-dialog" aria-labelledby="reauth-title">
+      <h3 id="reauth-title">Confirm it's you</h3>
+      <p>You signed in a while ago. Sign in again to add a device.</p>
+      <div class="sso" id="reauth-options"></div>
+      <form id="reauth-form">
+        <div class="field">
+          <label for="reauth-password">Password</label>
+          <input type="password" id="reauth-password" autocomplete="current-password" required />
+        </div>
+        <button class="button small primary" type="submit">Confirm</button>
+      </form>
+      <div class="dialog-actions">
+        <button type="button" class="button small ghost" id="reauth-cancel">Cancel</button>
       </div>
     </dialog>
     <div id="drawer-root"></div>

@@ -3611,6 +3611,20 @@ async fn google_signs_up_signs_in_again_and_links_from_the_account_page() {
 
     let taken = provider_trip(&base, "google/start?mode=link", Some(&newcomer)).await;
     assert_eq!(landing(&taken), "/#oauth_error=already_linked");
+
+    // Proving who they are again gives the same browser a new session. Only an
+    // identity that is already linked to the account will do.
+    sqlx::query("UPDATE sessions SET created_at = 1").execute(&pool).await.unwrap();
+    let wrong = provider_trip(&base, "google/start?mode=reauth", Some(&newcomer)).await;
+    assert_eq!(landing(&wrong), "/#oauth_error=interrupted");
+    assert_eq!(session_of(&newcomer).await["authenticated"], true);
+    let proved = provider_trip(&base, "google/start?mode=reauth", Some(&owner)).await;
+    assert_eq!(landing(&proved), "/#/account");
+    assert_eq!(session_of(&owner).await["authenticated"], false, "the old session is replaced");
+    assert_eq!(session_of(&Browser::from_sign_in(&base, &proved)).await, account);
+    let proofs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE created_at > 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(proofs, 1, "no other session counts as proved");
     cleanup.cleanup().await;
 }
 
@@ -3844,5 +3858,232 @@ async fn provider_sign_in_starts_are_rate_limited_per_address() {
     assert_eq!(error_code(start().await.unwrap()).await, (429, "rate_limited".into()));
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_states").fetch_one(&pool).await.unwrap();
     assert_eq!(stored, 60, "a refused start stores nothing");
+    cleanup.cleanup().await;
+}
+
+// ---- Approving a device from the website ----
+
+/// Registers `server` to the account, as its owner does from SWARM Server.
+/// Returns the server's id and its own credential.
+async fn link_server(
+    pool: &sqlx::PgPool,
+    server: &ProvisionManagedSwarmResponse,
+    email: &str,
+) -> (String, String) {
+    use stun_server::security::{generate_token, new_id, token_hash};
+    let (id, credential) = (new_id(), generate_token());
+    sqlx::query(
+        "INSERT INTO media_servers (id, owner_user_id, swarm_id, name, platform, app_version, \
+         credential_hash, registered_at, heartbeat_at) \
+         SELECT $1, u.id, $2, $3, 'test', '1.0.0', $4, $5, $5 FROM users u WHERE u.email = $6",
+    )
+    .bind(&id)
+    .bind(&server.swarm.id)
+    .bind(&server.swarm.name)
+    .bind(token_hash(&credential))
+    .bind(stun_server::db::now())
+    .bind(email)
+    .execute(pool)
+    .await
+    .unwrap();
+    (id, credential)
+}
+
+async fn show_code(base: &str, device: &DeviceRegistration) -> CreateActivationResponse {
+    reqwest::Client::new()
+        .post(format!("{base}/api/v1/activations"))
+        .json(&serde_json::json!({ "device": device }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap()
+}
+
+/// POST to a website approval route: status and body.
+async fn website(account: &Browser, step: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    let response = account
+        .request(reqwest::Method::POST, &format!("/api/platform/v1/activations/{step}"))
+        .json(&body)
+        .send().await.unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or_default())
+}
+
+async fn look_up(account: &Browser, code: &str) -> (u16, serde_json::Value) {
+    website(account, "lookup", serde_json::json!({ "code": code })).await
+}
+
+async fn approve_on_website(account: &Browser, found: &serde_json::Value, server: &str) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({ "confirmation": found["confirmation"], "server_id": server });
+    website(account, "approve", body).await
+}
+
+#[tokio::test]
+async fn a_code_approved_on_the_website_joins_one_chosen_server() {
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_with_db(pool.clone(), 600).await;
+    let owner = seeded_account(&base, &pool, "owner@example.com", false).await;
+    let den = provision_server(&base, "11", "Den").await;
+    let attic = provision_server(&base, "33", "Attic").await;
+    let (den_id, _) = link_server(&pool, &den, "owner@example.com").await;
+    let (attic_id, _) = link_server(&pool, &attic, "owner@example.com").await;
+
+    // A Roku has no certificate. It registers the hash of a secret the same way.
+    let mut roku = registration("Den Roku", DeviceType::Client, "roku-1", "55");
+    roku.platform = "roku".into();
+    for device in [family_tv(), roku] {
+        let shown = show_code(&base, &device).await;
+        let (status, found) = look_up(&owner, &shown.code).await;
+        assert_eq!((status, &found["device_name"]), (200, &device.name.clone().into()));
+        assert_eq!(found["server_id"], serde_json::Value::Null, "any of their servers");
+        let poll = || async {
+            reqwest::Client::new()
+                .get(format!("{base}/api/v1/activations/{}", shown.activation_id))
+                .bearer_auth(&shown.poll_token)
+                .send().await.unwrap().json::<ActivationStatusResponse>().await.unwrap()
+        };
+        assert_eq!(poll().await.status, ActivationStatus::Pending, "a lookup approves nothing");
+
+        // Approved for both servers at the same moment, it joins only one.
+        let (_, again) = look_up(&owner, &shown.code).await;
+        let (first, second) = tokio::join!(
+            approve_on_website(&owner, &found, &den_id),
+            approve_on_website(&owner, &again, &attic_id),
+        );
+        let mut outcomes = [first.0, second.0];
+        outcomes.sort();
+        assert_eq!(outcomes, [200, 404]);
+        let (server, server_id, other) =
+            if first.0 == 200 { (&den, &den_id, &attic) } else { (&attic, &attic_id, &den) };
+        let approved = poll().await;
+        assert_eq!(approved.status, ActivationStatus::Approved);
+        assert_eq!(approved.swarm.unwrap().id, server.swarm.id);
+        assert_eq!(roster_status(&base, &server.swarm.id, &shown.access_token).await, 200);
+        assert_ne!(roster_status(&base, &other.swarm.id, &shown.access_token).await, 200);
+
+        let (by, name): (String, String) = sqlx::query_as(
+            "SELECT u.email, a.device_name FROM website_approvals a JOIN users u ON u.id = a.approved_by \
+             WHERE a.device_id = $1 AND a.server_id = $2",
+        )
+        .bind(approved.device_id.as_deref())
+        .bind(server_id)
+        .fetch_one(&pool).await.unwrap();
+        assert_eq!((by.as_str(), name), ("owner@example.com", device.name));
+    }
+    cleanup.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_website_refuses_to_add_a_device() {
+    use serde_json::json;
+    let (pool, cleanup) = open_direct_db().await;
+    let base = spawn_with_db(pool.clone(), 600).await;
+    let owner = seeded_account(&base, &pool, "owner@example.com", false).await;
+    let stranger = seeded_account(&base, &pool, "stranger@example.com", false).await;
+    let den = provision_server(&base, "11", "Den").await;
+    let attic = provision_server(&base, "33", "Attic").await;
+    let (den_id, den_credential) = link_server(&pool, &den, "owner@example.com").await;
+    let (attic_id, _) = link_server(&pool, &attic, "stranger@example.com").await;
+    let run = |sql: &'static str| {
+        let pool = pool.clone();
+        async move { sqlx::raw_sql(sql).execute(&pool).await.unwrap() }
+    };
+    let set_switch = |on: bool| {
+        reqwest::Client::new()
+            .put(format!("{base}/api/platform/v1/website-approval"))
+            .bearer_auth(&den_credential)
+            .json(&json!({ "website_approval": on }))
+            .send()
+    };
+
+    // (case, what goes wrong after a good lookup, what puts it right, answer)
+    let fine = "SELECT 1";
+    let cases = [
+        ("another account's server", fine, fine, (404, "not_found")),
+        ("unconfirmed email", "UPDATE users SET email_verified_at = NULL", "UPDATE users SET email_verified_at = 1", (403, "forbidden")),
+        // In use all along and good for another month, but signed in long ago.
+        ("no recent proof of identity", "UPDATE sessions SET created_at = created_at - 601, expires_at = expires_at + 2592000",
+            "UPDATE sessions SET created_at = created_at + 601", (403, "reauthenticate")),
+        ("missing CSRF header", fine, fine, (403, "forbidden")),
+        ("expired code", "UPDATE device_activations SET expires_at = 1", fine, (404, "not_found")),
+        ("used code", "UPDATE device_activations SET status = 'approved', approved_at = 1, approved_swarm_id = o.swarm_id,
+            completed_device_id = o.owner_device_id FROM managed_swarm_owners o", fine, (404, "not_found")),
+        ("website approval off", fine, fine, (403, "website_approval_off")),
+        ("device limit reached",
+            "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, access_token_hash, created_at)
+               SELECT 'full-' || n, (SELECT id FROM users WHERE email = 'owner@example.com'), 'TV', 'client', 'full-' || n, n::text, 'test', '1', 'full-' || n, 1 FROM generate_series(1, 20) n;
+             INSERT INTO swarm_devices (swarm_id, device_id, joined_at)
+               SELECT m.swarm_id, d.id, 1 FROM devices d, media_servers m WHERE d.id LIKE 'full-%' AND m.name = 'Den'",
+            "DELETE FROM devices WHERE id LIKE 'full-%'", (409, "client_limit")),
+    ];
+    for (case, break_it, repair, (status, code)) in cases {
+        let shown = show_code(&base, &family_tv()).await;
+        let (looked_up, found) = look_up(&owner, &shown.code).await;
+        assert_eq!(looked_up, 200, "{case}: {found}");
+        run(break_it).await;
+        if case == "website approval off" {
+            // The account can see the switch and has no way to change it.
+            let tried = owner.request(reqwest::Method::PUT, "/api/platform/v1/website-approval")
+                .json(&json!({ "website_approval": false })).send().await.unwrap();
+            assert_eq!(tried.status(), 401);
+            set_switch(false).await.unwrap().error_for_status().unwrap();
+        }
+        let answer = match case {
+            "another account's server" => {
+                let theirs = approve_on_website(&owner, &found, &attic_id).await;
+                let missing = approve_on_website(&owner, &found, "no-such-server").await;
+                assert_eq!(theirs, missing, "no hint that the server exists");
+                theirs
+            }
+            "missing CSRF header" => {
+                let response = reqwest::Client::new()
+                    .post(format!("{base}/api/platform/v1/activations/approve"))
+                    .header("cookie", format!("swarm_session={}; swarm_csrf={}", owner.session, owner.csrf))
+                    .json(&json!({ "confirmation": found["confirmation"], "server_id": den_id }))
+                    .send().await.unwrap();
+                (response.status().as_u16(), response.json().await.unwrap())
+            }
+            _ => approve_on_website(&owner, &found, &den_id).await,
+        };
+        assert_eq!((answer.0, answer.1["code"].as_str().unwrap()), (status, code), "{case}: {}", answer.1);
+        run(repair).await;
+        set_switch(true).await.unwrap().error_for_status().unwrap();
+        // One account's confirmation is no use to another.
+        assert_eq!(approve_on_website(&stranger, &found, &attic_id).await.0, 404, "{case}");
+        let added: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM website_approvals) + (SELECT COUNT(*) FROM devices WHERE machine_id = 'tv-1')",
+        )
+        .fetch_one(&pool).await.unwrap();
+        assert_eq!(added, 0, "{case}");
+        run("DELETE FROM device_activations; DELETE FROM website_pairing_guesses").await;
+    }
+
+    // A code the service does not know: why a server could not be asked.
+    for (case, hint) in [
+        ("offline", "Den is offline"),
+        ("too old to be asked", "Update SWARM Server"),
+    ] {
+        // An older server keeps its connection open and never says it can answer.
+        let mut connection = match case {
+            "offline" => None,
+            _ => Some(ws_connect(&base, &den.device_id, &den.access_token).await),
+        };
+        let (status, body) = look_up(&owner, "12345678").await;
+        let message = body["message"].as_str().unwrap();
+        assert!(status == 404 && message.contains(hint), "{case}: {message}");
+        assert!(!message.contains("Attic"), "another account's server is never named");
+        if let Some(connection) = &mut connection {
+            let sent = tokio::time::timeout(std::time::Duration::from_millis(300), connection.next()).await;
+            assert!(sent.is_err(), "an older server gets no message it doesn't know");
+        }
+    }
+
+    // Guesses run out for the account, found or not. This computer's address is
+    // never blocked, so only the account's own limit can stop them.
+    run("DELETE FROM website_pairing_guesses").await;
+    let shown = show_code(&base, &family_tv()).await;
+    for guess in 0..10 {
+        let code = if guess % 2 == 0 { &shown.code } else { "87654321" };
+        assert_ne!(look_up(&owner, code).await.0, 429, "guess {guess}");
+    }
+    assert_eq!(look_up(&owner, &shown.code).await.0, 429);
+    assert_eq!(look_up(&stranger, &shown.code).await.0, 200, "others are not held up");
     cleanup.cleanup().await;
 }

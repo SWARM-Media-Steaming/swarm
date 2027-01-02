@@ -49,7 +49,7 @@ The cleanup sweep removes a demo membership after seven days of inactivity and p
 
 Media servers also advertise `_swarm-peer._udp.local.` over mDNS with their QUIC port, certificate fingerprint, and local pairing port. Android and iOS clients browse that service with DNS-SD and construct the same pinned `SwarmDevice` shape used by a STUN roster; catalog and playback traffic therefore continue over the existing mutually authenticated QUIC transport and never pass through the pairing socket.
 
-Discovery is not authorization. The client asks the server for an eight-digit, single-use code and shows it to the viewer. The owner enters the code under My Devices on the computer and approves the device. The client submits its name and certificate fingerprint from a private/link-local source address and polls for approval. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
+Discovery is not authorization. The client asks the server for an eight-digit, single-use code and shows it to the viewer. The owner enters the code under My Devices on the computer and approves the device, or does the same on the account page at stun.swarm-media.tv. The client submits its name and certificate fingerprint from a private/link-local source address and polls for approval. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
 
 ### Working away from home after pairing at home
 
@@ -80,6 +80,16 @@ A device with both approvals is one entry in My Devices, and removing it there e
 3. Server pushes `presence` deltas for devices sharing ≥1 swarm. Server apps fold `streaming {transcode_capacity, active_sessions, hw_accel}` into their presence.
 4. `ping`/`pong` keepalive (client-driven, ~30s). Reconnect with capped exponential backoff.
 5. `signal {to, payload}` messages are relayed only between devices that share a swarm; the server stamps `from` and never interprets `payload` beyond routing.
+
+### Questions from the account website
+
+These are messages between the service and a server only. They are separate from `signal`, so a device cannot have one relayed.
+
+- `website_ready {server_id}`: the server supports these questions. It sends this after a heartbeat reply that contains `website_approval`, so an older service never sees it. The service asks nothing before it.
+- `website_request {request_id, server_id, operation}`: `lookup {code}`, `approve {activation_id}`, `remove {device}` or `sync` (fetch the device list now). A lookup does not use up the code.
+- `website_reply {request_id, result}`: `found {activation_id, name, roku}`, `approved {device}`, `done`, `missing`, `disabled` or `failed`. It never carries a pairing secret or token.
+
+The service waits four seconds. Routes and limits are in the [platform architecture](reference/platform-architecture.md#adding-a-device-from-the-account-page).
 
 ## Reflexive address discovery (reflector)
 

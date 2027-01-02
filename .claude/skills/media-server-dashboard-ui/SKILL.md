@@ -356,6 +356,13 @@ tried before the network one specifically (latency and cost, not
 correctness — a network call working first would still behave
 correctly, just slower for the common local case).
 
+**Approve devices from the website** is the switch above the device list. It is
+not a `save_settings` value: `set_website_approval` saves it at the SWARM service
+first, so the switch moves only after that worked, and a failure is a toast.
+`get_website_approval` returns null until the server is linked to an account.
+A website approval runs the same `approve_*` functions as this box
+(`website_pairing.rs`), so a new pairing flow has to be added there too.
+
 ## First-run tour
 
 `tour.js` + `#tourBackdrop` (index.html) walk through the sidebar one step

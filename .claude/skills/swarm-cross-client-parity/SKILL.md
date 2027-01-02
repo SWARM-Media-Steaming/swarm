@@ -105,6 +105,9 @@ prevent. Recording it is not optional busywork.
       `http-client-contract.md` (or `state-model.md`/`ux-rules.md`, whichever applies) still
       accurately describe the contract? A server change that isn't reflected there will mislead
       the *next* platform client's author, not just today's readers.
+- [ ] If this touched the code screen or pairing: do Fire TV, Roku, Android, iPhone and iPad
+      show the same words, naming SWARM Server and stun.swarm-media.tv, and does a code from
+      a home server still name that server?
 - [ ] If this was itself a new discovery about a platform limitation, workaround, or lesson
       learned (not just a routine feature port): did I add it to the relevant
       `references/platform-notes/<platform>.md` file? Don't let a hard-won discovery live

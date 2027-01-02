@@ -64,6 +64,13 @@ pub struct StateDb {
     pool: SqlitePool,
 }
 
+/// What the SWARM service calls a device paired directly with this server: a
+/// hash of the local identifier, never a credential.
+pub(crate) fn client_key(transport: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(format!("{transport}:{id}").as_bytes())[..16])
+}
+
 impl StateDb {
     pub async fn open(data_dir: &Path) -> sqlx::Result<Self> {
         let path = data_dir.join("server-state.sqlite");
@@ -190,8 +197,6 @@ impl StateDb {
     /// Every directly paired client, for the SWARM service's admin view.
     /// Keys are a hash of the local identifier, never a credential.
     pub async fn lan_client_report(&self) -> sqlx::Result<Vec<swarm_core::rest::LanClientReport>> {
-        use sha2::{Digest, Sha256};
-        let key = |prefix: &str, id: &str| hex::encode(&Sha256::digest(format!("{prefix}:{id}").as_bytes())[..16]);
         let quic: Vec<(String, String, i64, Option<i64>)> =
             sqlx::query_as("SELECT fingerprint, name, paired_at, last_seen_at FROM local_peer")
                 .fetch_all(&self.pool)
@@ -204,7 +209,7 @@ impl StateDb {
         let mut out: Vec<swarm_core::rest::LanClientReport> = quic
             .into_iter()
             .map(|(fp, name, paired_at, last_seen_at)| swarm_core::rest::LanClientReport {
-                client_key: key("quic", &fp),
+                client_key: client_key("quic", &fp),
                 name,
                 transport: "quic".into(),
                 platform: "SWARM app".into(),
@@ -214,7 +219,7 @@ impl StateDb {
             .collect();
         out.extend(http.into_iter().map(|(hash, name, paired_at, last_seen_at, platform)| {
             swarm_core::rest::LanClientReport {
-                client_key: key("http", &hash),
+                client_key: client_key("http", &hash),
                 name,
                 transport: "http".into(),
                 platform: platform.filter(|p| !p.is_empty()).unwrap_or_else(|| "HTTP client".into()),

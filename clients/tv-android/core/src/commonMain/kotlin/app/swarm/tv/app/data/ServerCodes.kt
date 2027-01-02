@@ -38,7 +38,7 @@ data class ServerCode(
     val approved: Boolean = false,
 ) {
     val instructions: String
-        get() = "On your computer, open SWARM Server, choose My Devices and enter this code." +
+        get() = "Enter this code in SWARM Server under My Devices, or at stun.swarm-media.tv." +
             serverName?.let { " It is for \"$it\"." }.orEmpty()
 }
 

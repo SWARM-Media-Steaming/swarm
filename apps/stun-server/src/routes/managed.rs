@@ -15,7 +15,7 @@ use crate::routes::swarms::device_type_str;
 use crate::security::{generate_join_code, generate_token, new_id, token_hash, AllocationLimiter};
 use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::Json;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
@@ -466,29 +466,41 @@ pub async fn lookup_activation(
         return Err(AppError::too_many_requests());
     }
     owner_swarm(&state, &headers).await?;
-    let row: Option<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, device_name, platform, expires_at FROM device_activations \
-         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2
-           AND ($3::text IS NULL OR (cert_fingerprint = $3 AND device_type = 'client'))",
-    )
-    .bind(token_hash(req.code.trim()))
-    .bind(now())
-    .bind(&req.expected_fingerprint)
-    .fetch_optional(&state.db)
-    .await?;
-    let Some((activation_id, device_name, platform, expires_at)) = row else {
+    let Some(preview) =
+        pending_activation(&state, &req.code, req.expected_fingerprint.as_deref()).await?
+    else {
         state.blocker.record_failure(addr.ip());
         return Err(AppError::not_found(
             "activation code is invalid, expired, or already used",
         ));
     };
     state.blocker.record_success(addr.ip());
-    Ok(Json(ActivationPreview {
-        activation_id,
-        device_name,
-        platform,
-        expires_at: rfc3339(expires_at),
-    }))
+    Ok(Json(preview))
+}
+
+pub(super) async fn pending_activation(
+    state: &SharedState,
+    code: &str,
+    expected_fingerprint: Option<&str>,
+) -> ApiResult<Option<ActivationPreview>> {
+    let row: Option<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, device_name, platform, expires_at FROM device_activations \
+         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2
+           AND ($3::text IS NULL OR (cert_fingerprint = $3 AND device_type = 'client'))",
+    )
+    .bind(token_hash(code.trim()))
+    .bind(now())
+    .bind(expected_fingerprint)
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(row.map(
+        |(activation_id, device_name, platform, expires_at)| ActivationPreview {
+            activation_id,
+            device_name,
+            platform,
+            expires_at: rfc3339(expires_at),
+        },
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/activations/{activation_id}/approve",
@@ -500,9 +512,44 @@ pub async fn approve_activation(
 ) -> ApiResult<Json<ActivationStatusResponse>> {
     let (swarm_id, swarm_name) = owner_swarm(&state, &headers).await?;
     let mut tx = state.db.begin().await?;
+    let approved = approve_in_transaction(
+        &state,
+        &mut tx,
+        &activation_id,
+        swarm_id,
+        swarm_name,
+        false,
+        headers.get("x-swarm-peer-fingerprint"),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(approved))
+}
+
+/// The one approval of a code the service gave out, for SWARM Server and for
+/// the website. The caller has checked who owns `swarm_id`. With `website` a
+/// code that is already approved is refused instead of answered again. `peer`
+/// is the certificate of an already approved device speaking over its own
+/// connection; the code must belong to that same device. The website never
+/// speaks for a device and passes none.
+pub(super) async fn approve_in_transaction(
+    state: &SharedState,
+    tx: &mut PgConnection,
+    activation_id: &str,
+    swarm_id: String,
+    swarm_name: String,
+    website: bool,
+    peer: Option<&HeaderValue>,
+) -> ApiResult<ActivationStatusResponse> {
+    // Serialize the limit check across different codes for this server,
+    // and the single-use check across different servers for this code.
+    sqlx::query("SELECT swarm_id FROM managed_swarm_owners WHERE swarm_id = $1 FOR UPDATE")
+        .bind(&swarm_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let row: Option<ActivationApprovalRow> = sqlx::query_as(
         "SELECT device_name, device_type, machine_id, cert_fingerprint, platform, app_version, metadata_json, access_token_hash, requesting_device_id, \
-         status, expires_at, approved_swarm_id, completed_device_id FROM device_activations WHERE id = $1",
+         status, expires_at, approved_swarm_id, completed_device_id FROM device_activations WHERE id = $1 FOR UPDATE",
     ).bind(&activation_id).fetch_optional(&mut *tx).await?;
     let Some(ActivationApprovalRow {
         device_name: name,
@@ -522,7 +569,6 @@ pub async fn approve_activation(
     else {
         return Err(AppError::not_found("activation not found"));
     };
-    let peer = headers.get("x-swarm-peer-fingerprint");
     if let Some(expected) = peer {
         if expected.as_bytes() != cert_fingerprint.as_bytes() || device_type != "client" {
             return Err(AppError::forbidden(
@@ -531,12 +577,15 @@ pub async fn approve_activation(
         }
     }
     if status == "approved" {
+        if website {
+            return Err(AppError::not_found("This code has already been used."));
+        }
         if approved_swarm.as_deref() != Some(&swarm_id) {
             return Err(AppError::forbidden(
                 "activation was approved by another swarm",
             ));
         }
-        return Ok(Json(ActivationStatusResponse {
+        return Ok(ActivationStatusResponse {
             status: ActivationStatus::Approved,
             device_id: completed_device,
             swarm: Some(SwarmSummary {
@@ -544,25 +593,12 @@ pub async fn approve_activation(
                 name: swarm_name,
             }),
             expires_at: rfc3339(expires),
-        }));
+        });
     }
     if expires < now() {
         return Err(AppError::not_found("activation has expired"));
     }
-    let client_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM swarm_devices sd JOIN devices d ON d.id = sd.device_id \
-         WHERE sd.swarm_id = $1 AND NOT sd.is_demo AND d.device_type IN ('client','both') AND d.revoked_at IS NULL",
-    )
-    .bind(&swarm_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if client_count >= state.config.managed_swarm_max_clients {
-        return Err(AppError::new(
-            StatusCode::CONFLICT,
-            "client_limit",
-            "this swarm has reached its client limit",
-        ));
-    }
+    check_client_limit(state, &mut *tx, &swarm_id).await?;
     let device_id = if let Some(requesting_device_id) = requesting_device_id {
         // A demo record never joins another swarm. `create_activation`
         // refuses demo tokens; this keeps an approval from doing it anyway.
@@ -601,13 +637,13 @@ pub async fn approve_activation(
             metadata,
         };
         if peer.is_some() {
-            register_peer(&mut tx, &user_id, registration, &access_hash).await?
+            register_peer(&mut *tx, &user_id, registration, &access_hash).await?
         } else {
-            detach_foreign_approvals(&mut tx, &user_id, &registration.machine_id).await?;
-            upsert_device(&mut tx, &user_id, &registration, &access_hash).await?
+            detach_foreign_approvals(&mut *tx, &user_id, &registration.machine_id).await?;
+            upsert_device(&mut *tx, &user_id, &registration, &access_hash).await?
         }
     };
-    add_membership(&mut tx, &swarm_id, &device_id).await?;
+    add_membership(&mut *tx, &swarm_id, &device_id).await?;
     let changed = sqlx::query(
         "UPDATE device_activations SET status = 'approved', approved_swarm_id = $1, completed_device_id = $2, approved_at = $3 \
          WHERE id = $4 AND status = 'pending'",
@@ -627,8 +663,7 @@ pub async fn approve_activation(
     .bind(&swarm_id)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(Json(ActivationStatusResponse {
+    Ok(ActivationStatusResponse {
         status: ActivationStatus::Approved,
         device_id: Some(device_id),
         swarm: Some(SwarmSummary {
@@ -636,7 +671,33 @@ pub async fn approve_activation(
             name: swarm_name,
         }),
         expires_at: rfc3339(expires),
-    }))
+    })
+}
+
+/// Devices approved at home through the website count too; ones approved in
+/// SWARM Server at home never did.
+pub(super) async fn check_client_limit(
+    state: &SharedState,
+    tx: &mut PgConnection,
+    swarm_id: &str,
+) -> ApiResult<()> {
+    let client_count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM swarm_devices sd JOIN devices d ON d.id = sd.device_id \
+         WHERE sd.swarm_id = $1 AND NOT sd.is_demo AND d.device_type IN ('client','both') AND d.revoked_at IS NULL)
+          + (SELECT COUNT(*) FROM website_approvals a JOIN media_servers m ON m.id = a.server_id
+             WHERE m.swarm_id = $1 AND a.local_pairing AND a.removed_at IS NULL)",
+    )
+    .bind(swarm_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if client_count >= state.config.managed_swarm_max_clients {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "client_limit",
+            "this swarm has reached its client limit",
+        ));
+    }
+    Ok(())
 }
 
 #[utoipa::path(get, path = "/api/v1/activations/{activation_id}",

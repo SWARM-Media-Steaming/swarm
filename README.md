@@ -14,7 +14,8 @@ never sees your media.
    account and choose your media folder.
 2. **Install the app** on your TV or phone (below).
 3. **Connect them.** Open the app. It shows an 8-digit code. Enter the code in SWARM Server under
-   **My Devices → Approve a device**.
+   **My Devices → Approve a device**. Not at that computer? Sign in at
+   [stun.swarm-media.tv](https://stun.swarm-media.tv), open your account page and use **Add a device**.
 
 Windows, Linux, network drives and settings: [SWARM Server guide](docs/media-server/README.md).
 

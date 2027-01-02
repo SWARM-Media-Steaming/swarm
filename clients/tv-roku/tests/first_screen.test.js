@@ -38,6 +38,7 @@ function openTv({ saved = null, screenData = {} } = {}) {
             return node;
         };
         interp.defineNative("Swarm.Registry.LoadConnection", () => store.connection);
+        interp.defineNative("Swarm.Registry.LoadAuthToken", () => store.token);
         interp.defineNative("Swarm.Registry.SaveConnection", (value) => { store.connection = value; });
         interp.defineNative("Swarm.Registry.SaveAuthToken", (value) => { store.token = value; });
         interp.defineNative("Swarm.Registry.ClearConnection", () => { store.connection = null; });
@@ -53,7 +54,7 @@ function openTv({ saved = null, screenData = {} } = {}) {
     };
 
     setUp(app);
-    app.loadFile("components/app/AppState.bs");
+    for (const file of ["source/Demo.bs", "source/Connection.bs", "components/app/AppState.bs"]) app.loadFile(file);
     const appState = app.nodeFactory("AppState");
     const values = { currentScreen: "loading", serverBaseUrl: "", serverName: "", serverFingerprint: "", authToken: "", deviceName: "TV", deviceId: "tv", mediaLibrary: new Node(app, "MediaLibrary") };
     if (saved) Object.assign(values, { serverBaseUrl: saved.baseUrl, serverName: saved.serverName, serverFingerprint: saved.serverFingerprint, authToken: "saved-token" });
@@ -66,7 +67,7 @@ function openTv({ saved = null, screenData = {} } = {}) {
         if (screen) screen.top.parent = null;
         const interp = new Interpreter();
         setUp(interp);
-        for (const file of ["source/Demo.bs", "source/Theme.bs", "components/screens/DashboardScreen.bs"]) interp.loadFile(file);
+        for (const file of ["source/Demo.bs", "source/Theme.bs", "source/Connection.bs", "components/screens/DashboardScreen.bs"]) interp.loadFile(file);
         const top = new Node(interp, "DashboardScreen");
         buildChildren(interp, top, "DashboardScreen");
         top.findNode("demoSpinner").fields.set("poster", new Node(interp, "Poster"));
@@ -279,6 +280,8 @@ function getCode({ net, home = [], known = "", issued = null, at = {}, seconds =
     interp.defineNative("Swarm.Demo.NewSecret", () => `secret-${++secrets}`);
     interp.defineNative("Swarm.Demo.Registration", (name, id, secret) => fromJson({ name, machine_id: id, cert_fingerprint: `hash of ${secret}` }));
     interp.defineNative("sleep", (ms) => pass(ms));
+    interp.defineNative("Swarm.Http.TrustServer", (pem) => pem === CA);
+    interp.defineNative("Swarm.Connection.ExternalIp", () => "198.51.100.7");
     interp.objectFactory = (kind) => {
         const start = clock;
         if (kind === "roTimespan") return { brsMethods: { totalmilliseconds: () => clock - start } };
@@ -301,6 +304,7 @@ function getCode({ net, home = [], known = "", issued = null, at = {}, seconds =
     };
 }
 
+const CA = "-----BEGIN CERTIFICATE-----\nden\n-----END CERTIFICATE-----\n";
 const activation = { code: "12345678", activation_id: "a1", poll_token: "poll", access_token: "access" };
 const approved = { status: "approved", device_id: "d1", swarm: { id: "s1" } };
 const device = (metadata, more = {}) => ({ device_id: "srv", device_type: "server", name: "Den", cert_fingerprint: "den", online: true, metadata, ...more });
@@ -347,9 +351,16 @@ test("an approved server that can't be reached is kept for later", () => {
     assert.equal(run.approval.connection.swarmId, "s1");
 });
 
-test("the secret never leaves the home network", () => {
+test("the secret never leaves the home network without the server's own certificate", () => {
     const addresses = ["203.0.113.5:8543", "8.8.8.8:8543", "192.168.0.10.example.com:8543", "evil.example:8543", "172.32.0.1:8543", ""];
-    const run = getCode({ net: service(addresses.map((peer_addr) => device({ peer_addr, http_media_port: "8546" }))) });
+    const remotes = [
+        { roku_url: "http://203.0.113.5:8548", roku_ca: CA },
+        { roku_url: "https://203.0.113.5:8548" },
+        { roku_url: "https://203.0.113.5:8548", roku_ca: "not a certificate" },
+        { roku_url: "https://evil.example:8548", roku_ca: CA },
+        { roku_url: "https://203.0.113.5:8548@evil.example", roku_ca: CA },
+    ];
+    const run = getCode({ net: service([...addresses.map((peer_addr) => ({ peer_addr, http_media_port: "8546" })), ...remotes].map((metadata) => device(metadata))) });
     assert.deepEqual(run.requests.filter(({ url }) => !url.startsWith("https://stun.swarm-media.tv/")), []);
     assert.equal(run.approval, null);
 });
@@ -412,4 +423,111 @@ test("a code from before is followed, not asked for again", () => {
     const run = getCode({ seconds: 8, issued: { code: "11112222", activationId: "a1", pollToken: "poll", accessToken: "access", secret: "kept" }, net: service([]) });
     assert.equal(run.shown[0].code, "11112222");
     assert.ok(run.requests.every(({ url }) => url === `${SERVICE}/activations/a1`));
+});
+
+// ---- finding the server again ----
+
+const HOME = "http://192.168.0.10:8546";
+const AWAY = "https://203.0.113.5:8548";
+const MOVED = "https://203.0.113.9:8548";
+const remote = (roku_url, more) => device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546", roku_url, roku_ca: CA }, more);
+const paired = { ...den, homeUrl: HOME, remoteUrl: AWAY, httpCaPem: CA };
+const homeOnly = { baseUrl: HOME, serverName: "Den", serverFingerprint: "den", httpCaPem: CA };
+
+// Calls a function of Connection.bs on a TV whose network has the internet
+// address `ip`. `answers` maps the start of a web address to a status, or to a
+// function of (token, body) that gives [status, json].
+function onTv({ saved, token = "secret", ip = "", link = true, answers }) {
+    const interp = new Interpreter();
+    for (const file of ["source/Demo.bs", "source/Connection.bs"]) interp.loadFile(file);
+    const tv = { requests: [], store: { connection: saved, token }, trusted: null };
+    const send = (url, bearer, body) => {
+        tv.requests.push({ url, token: bearer });
+        if (url.startsWith("https://203.")) assert.equal(tv.trusted, CA, "trust comes before the secret");
+        const match = Object.keys(answers).find((start) => url.startsWith(start));
+        const answer = match ? answers[match] : 0;
+        const [status, json] = typeof answer === "function" ? answer(bearer, body) : [answer, {}];
+        return fromJson({ status, ok: status >= 200 && status < 300, json });
+    };
+    interp.defineNative("Swarm.Http.Get", (url, bearer) => send(url, bearer));
+    interp.defineNative("Swarm.Http.PostJson", (url, body, bearer) => send(url, bearer, plain(body)));
+    interp.defineNative("Swarm.Http.TrustServer", (pem) => { tv.trusted = pem; return true; });
+    interp.defineNative("Swarm.Connection.ExternalIp", () => ip);
+    interp.defineNative("Swarm.Connection.LinkUp", () => link);
+    interp.defineNative("Swarm.Registry.PairingFits", () => true);
+    interp.defineNative("Swarm.Registry.LoadAuthToken", () => tv.store.token);
+    interp.defineNative("Swarm.Registry.SaveConnection", (value) => { tv.store.connection = plain(value); });
+    interp.defineNative("Swarm.Registry.SavePairing", (value, secret) => { tv.store = { connection: plain(value), token: secret }; return true; });
+    interp.defineNative("Swarm.Demo.NewSecret", () => "new-secret");
+    interp.defineNative("Swarm.Demo.Registration", () => fromJson({}));
+    interp.defineNative("sleep", () => null);
+    tv.call = (name, ...args) => interp.callByName(`Swarm.Connection.${name}`, [fromJson(tv.store.connection), tv.store.token, ...args], new AA());
+    return tv;
+}
+
+test("the TV follows its server between home and away, and says what is wrong when it can't", () => {
+    const list = (...devices) => () => [200, { devices }];
+    const roster = "https://service/";
+    const cases = [
+        ["at home", { ip: "203.0.113.5", answers: { [HOME]: 200, [AWAY]: 200 } }, HOME],
+        ["away, where something else has its address", { ip: "198.51.100.7", answers: { [HOME]: 200, [AWAY]: 200 } }, AWAY],
+        ["back home", { saved: { ...paired, baseUrl: AWAY }, ip: "203.0.113.5", answers: { [HOME]: 200, [AWAY]: 200 } }, HOME],
+        ["the home got another internet address", { ip: "198.51.100.7", answers: { [MOVED]: 200, [roster]: list(remote(MOVED)) } }, MOVED],
+        ["at home after that, with no way in from outside", { ip: "203.0.113.9", answers: { [HOME]: 200, [roster]: list(device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })) } }, HOME],
+        ["saved by an earlier version", { saved: den, answers: { [AWAY]: 200, [roster]: list(remote(AWAY)) } }, AWAY],
+        ["no network", { link: false, answers: {} }, "You're offline."],
+        ["no internet", { answers: {} }, "You're offline."],
+        ["no service", { ip: "198.51.100.7", answers: { [roster]: 503 } }, "Can't reach the SWARM service."],
+        ["the computer is off", { ip: "198.51.100.7", answers: { [roster]: list(remote(AWAY, { online: false })) } }, '"Den" is offline.'],
+        ["no answer", { ip: "198.51.100.7", answers: { [roster]: list(remote(AWAY)) } }, '"Den" is online but didn\'t answer.'],
+        ["no way in from outside", { ip: "198.51.100.7", answers: { [roster]: list(device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })) } }, "This network is blocking"],
+        ["only known at home", { saved: homeOnly, ip: "198.51.100.7", answers: {} }, "This TV can't reach it right now."],
+        ["taken off the list", { ip: "198.51.100.7", answers: { [roster]: 401 } }, "removed"],
+    ];
+    for (const [label, setting, expected] of cases) {
+        const tv = onTv({ saved: paired, ...setting });
+        const result = plain(tv.call("Check"));
+        if (expected.startsWith("http")) {
+            assert.equal(result.state, "connected", label);
+            assert.equal(tv.store.connection.baseUrl, expected, label);
+        } else if (expected === "removed") {
+            assert.equal(result.state, "removed", label);
+        } else {
+            assert.equal(result.state, "unreachable", label);
+            const text = new Interpreter();
+            text.loadFile("source/Connection.bs");
+            assert.ok(text.callByName("Swarm.Connection.FailureText", [result.failure, "Den"], new AA()).startsWith(expected), `${label}: ${result.failure}`);
+            assert.equal(tv.store.connection.serverName, "Den", `${label}: kept`);
+        }
+        if (expected === AWAY && setting.saved === undefined) {
+            assert.ok(!tv.requests.some(({ url }) => url.startsWith("http://")), `${label}: nothing over plain HTTP`);
+        }
+    }
+});
+
+test("a TV approved only at home gets on the service's list by itself, and an older server is left alone", () => {
+    for (const [label, known, expected] of [["new server", true, "new-secret"], ["older server", false, "secret"]]) {
+        let handed = "";
+        const tv = onTv({ saved: homeOnly, answers: {
+            [`${HOME}/pair/service`]: (token, { code }) => {
+                if (!known) return [404, null];
+                if (token !== "secret") return [401, null];
+                handed = code;
+                return [code ? 204 : 400, null];
+            },
+            [`${HOME}/pair/retire`]: (token) => [token === "secret" ? 204 : 401, null],
+            [`${HOME}/catalog`]: (token) => [token === "new-secret" && handed === "12345678" ? 200 : 401, {}],
+            [`${SERVICE}/activations/a1`]: () => [200, approved],
+            [`${SERVICE}/activations`]: () => [201, activation],
+        } });
+        assert.equal(tv.call("Upgrade", "TV", "tv"), known, label);
+        assert.equal(tv.store.token, expected, label);
+        assert.equal(tv.store.connection.swarmId, known ? "s1" : undefined, label);
+        if (!known) {
+            assert.equal(tv.requests.length, 1, "no code is asked for in vain");
+            continue;
+        }
+        tv.call("Retire");
+        assert.ok(!("retiredToken" in tv.store.connection), "the old token is given up");
+    }
 });

@@ -29,7 +29,7 @@ const baseStatus = {
   dependents: [], needs_attention: false,
 };
 let linkStatus = { ...baseStatus };
-let routerPort = { state: "unused", port: 9543 };
+let routerPort = { state: "unused", port: 9543, roku: "unused", roku_port: 9548 };
 let routerCommandError = null;
 const routerCommands = [];
 
@@ -44,6 +44,7 @@ function invokeStub(command, args) {
         streaming_upload_budget_enabled: true,
         router_port_automatic: true,
         router_port_manual: 4100,
+        roku_port_manual: 4200,
         tour_seen: true,
         local_transcription_enabled: false,
         transcription_pause_while_streaming: true,
@@ -56,6 +57,7 @@ function invokeStub(command, args) {
       return routerPort;
     case "set_router_port_automatic":
     case "set_router_port_manual":
+    case "set_roku_port_manual":
       routerCommands.push([command, args]);
       if (routerCommandError) throw new Error(routerCommandError);
       return null;
@@ -202,21 +204,27 @@ async function main() {
 
   // 8. The home router line. A router that can't be set up is explained once,
   //    in place, and never pops up: most devices connect without it.
-  const line = () => document.getElementById("routerPortStatus");
+  //    Roku, which has a port of its own, gets the same.
+  let lineId = "routerPortStatus";
+  const line = () => document.getElementById(lineId);
   const hidden = (el) => el.classList.contains("d-none");
   const helpLink = () => line().querySelector("[data-info]");
   const toastCount = () => document.querySelectorAll(".toast").length;
   expect(hidden(line()), "Without remote access there is nothing to say about the router.");
   const toastsBefore = toastCount();
-  for (const [state, needsHelp] of [["checking", false], ["working", false], ["unsupported", true], ["blocked", true], ["off", false]]) {
-    routerPort = { ...routerPort, state };
+  for (const [id, field, rule, states] of [
+    ["routerPortStatus", "state", "UDP port 9543", [["checking", false], ["working", false], ["unsupported", true], ["blocked", true], ["off", false]]],
+    ["rokuAccessStatus", "roku", "TCP port 9548", [["checking", false], ["working", false], ["unsupported", true], ["blocked", true], ["unreachable", true], ["busy", false], ["failed", false], ["off", false]]],
+  ]) for (const [state, needsHelp] of states) {
+    lineId = id;
+    routerPort = { ...routerPort, [field]: state };
     await refreshSwarmLinkStatus();
     await tick();
     expect(!hidden(line()) && line().textContent.trim() !== "", `Expected a status line for ${state}.`);
     expect(!!helpLink() === needsHelp, `Unexpected help link for ${state}.`);
     if (helpLink()) {
       helpLink().click();
-      expect(document.getElementById("infoModalBody").textContent.includes("UDP port 9543"), `Expected the help for ${state} to name this server's port.`);
+      expect(document.getElementById("infoModalBody").textContent.includes(rule), `Expected the help for ${state} to name this server's port.`);
       document.getElementById("infoModalClose").click();
     }
   }
@@ -227,7 +235,8 @@ async function main() {
   await tick(60);
   const check = document.getElementById("routerPortCheck");
   const port = document.getElementById("routerPortManualInput");
-  expect(check.checked && port.value === "4100", "Expected the saved router settings to be shown.");
+  const rokuPort = document.getElementById("rokuPortManualInput");
+  expect(check.checked && port.value === "4100" && rokuPort.value === "4200", "Expected the saved router settings to be shown.");
   check.click();
   await tick();
   expect(!check.checked, "Expected the switch to stay off once saved.");
@@ -241,11 +250,15 @@ async function main() {
     document.getElementById("saveRouterPortManualBtn").click();
     await tick();
   }
+  rokuPort.value = "5300";
+  document.getElementById("saveRokuPortManualBtn").click();
+  await tick();
   expect(JSON.stringify(routerCommands) === JSON.stringify([
     ["set_router_port_automatic", { enabled: false }],
     ["set_router_port_automatic", { enabled: true }],
     ["set_router_port_manual", { port: 5200 }],
     ["set_router_port_manual", { port: null }],
+    ["set_roku_port_manual", { port: 5300 }],
   ]), `Unexpected router commands: ${JSON.stringify(routerCommands)}`);
 
   dom.window.close();

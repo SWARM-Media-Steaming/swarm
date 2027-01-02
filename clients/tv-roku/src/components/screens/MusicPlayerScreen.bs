@@ -50,6 +50,7 @@ sub observeMusicRequests()
     if m.musicAppState <> invalid or m.top.appState = invalid then return
     m.musicAppState = m.top.appState
     m.musicAppState.observeField("musicRequest", "onMusicRequest")
+    m.musicAppState.observeField("serverBaseUrl", "onMusicServerMoved")
 end sub
 
 sub onMusicRequest()
@@ -137,6 +138,15 @@ sub beginMusicTrack(index as integer, resumeTrack as boolean, reconnectAt = -1 a
     m.musicTask.reconnecting = reconnectAt >= 0
     m.musicTask.observeField("negotiateResult", "onMusicNegotiated")
     m.musicTask.control = "RUN"
+end sub
+
+' The same server at another address. A different one closes this player first.
+sub onMusicServerMoved()
+    if not m.top.visible or m.musicServer = invalid or m.musicAppState.serverBaseUrl = "" then return
+    m.musicServer = { baseUrl: m.musicAppState.serverBaseUrl, authToken: m.musicAppState.authToken }
+    if m.musicTask = invalid then return
+    m.musicTask.authToken = m.musicServer.authToken
+    m.musicTask.baseUrl = m.musicServer.baseUrl
 end sub
 
 sub onMusicNegotiated()
@@ -286,6 +296,7 @@ sub onMusicAudioState()
         now = Swarm.Registry.NowSeconds()
         if m.musicStarted and (m.musicAudio.errorCode = -1 or m.musicAudio.errorCode = -2) and now - m.musicRecoveryAt >= 120
             m.musicRecoveryAt = now
+            m.musicAppState.callFunc("checkRoute", {})
             beginMusicTrack(m.musicTrackIndex, false, Int(m.musicPosition))
             return
         end if

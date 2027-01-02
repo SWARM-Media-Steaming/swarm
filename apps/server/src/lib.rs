@@ -13,6 +13,7 @@ pub mod lan;
 pub mod link;
 mod my_devices;
 mod platform;
+pub mod roku_https;
 pub use swarm_connect as punch_connect;
 pub mod reorganize;
 pub mod router_port;
@@ -304,6 +305,7 @@ pub struct ServerCore {
     serving: watch::Sender<bool>,
     /// Keeps the QUIC port open on the home router.
     router_port: RouterPort,
+    roku_https: roku_https::Remote,
     /// Announces every authenticated peer connection as it is made.
     arrivals: broadcast::Sender<Arrival>,
     /// Bumped whenever a device may have lost its approval, so connections
@@ -743,8 +745,7 @@ impl ServerCore {
             (Some(ca), Some(tls_bind)) => Some(http_media::HttpMediaTlsConfig {
                 bind: tls_bind,
                 ca: Arc::clone(ca),
-                // The SANs a relay-reached or LAN-reached client might
-                // connect through. `detect_local_ipv4` is the same
+                // The SANs a client at home might connect through. `detect_local_ipv4` is the same
                 // zero-packet route-table probe `lan.rs`'s mDNS
                 // advertisement already trusts for this server's LAN
                 // address; loopback/localhost cover same-machine testing.
@@ -757,11 +758,20 @@ impl ServerCore {
             _ => None,
         };
         let (link_status, link_status_rx) = watch::channel(SwarmLinkStatus::not_linked());
+        let roku_https = roku_https::Remote::new(
+            router_policy.roku_port,
+            RouterPort::start_roku_https(
+                router_port_nonce(&config.data_dir, &identity, "roku-https")?,
+                router_policy.clone(),
+                serving_rx.clone(),
+                link_status_rx.clone(),
+            ),
+        );
         let router_port = {
             let service = Arc::clone(&service);
             RouterPort::start(
                 listen_addr.port(),
-                router_port_nonce(&config.data_dir, &identity)?,
+                router_port_nonce(&config.data_dir, &identity, "router-port")?,
                 router_policy,
                 serving_rx.clone(),
                 link_status_rx.clone(),
@@ -857,10 +867,15 @@ impl ServerCore {
             demo_mode,
             demo_public_url: std::sync::OnceLock::new(),
             router_port,
+            roku_https,
             arrivals,
             approvals_changed,
             serving_hold: std::sync::Mutex::new(None),
         });
+        if !demo_mode {
+            core.http_media.set_core(Arc::downgrade(&core));
+            roku_https::keep(&core);
+        }
         {
             // Record the first connection and final disconnect. Keep the
             // dashboard current even while a throttled write is pending.
@@ -1978,6 +1993,17 @@ impl ServerCore {
         Ok(result)
     }
 
+    /// Approves the code of a Roku that is paired with this server already, so
+    /// that it also works away from home. False when the code is not a Roku's.
+    async fn approve_paired_roku(&self, code: &str) -> Result<bool, ServerError> {
+        let asking = self.lookup_activation(code).await?;
+        if asking.platform != "roku" {
+            return Ok(false);
+        }
+        self.approve_activation(&asking.activation_id).await?;
+        Ok(true)
+    }
+
     /// Manually trigger a roster re-sync (a GUI "Resync" button, or a test
     /// that doesn't want to wait for `ROSTER_SYNC_INTERVAL`). Also runs on
     /// that fixed schedule automatically while linked. Returns the number of
@@ -2155,6 +2181,7 @@ impl ServerCore {
         self.signaling_alive.store(true, Ordering::SeqCst);
         self.update_link_status(|status| status.signaling = true);
         self.router_port.set_reflector(Some(reflector_addr));
+        self.roku_https.set_reflector(Some(reflector_addr));
         Arc::clone(self).spawn_punch_dispatch_loop(signaling, signal_rx, reflector_addr, generation);
         Ok(())
     }
@@ -2334,6 +2361,19 @@ impl ServerCore {
         }
     }
 
+    /// The same for the port a Roku away from home connects to. `automatic` is
+    /// the one switch for both; the port forwarded by hand is another one.
+    pub fn set_roku_port(&self, settings: RouterPortSettings) {
+        if !self.demo_mode {
+            self.roku_https.configure(settings);
+        }
+    }
+
+    /// Whether a Roku can connect away from home.
+    pub fn roku_access(&self) -> roku_https::RokuAccess {
+        self.roku_https.state()
+    }
+
     pub fn router_port_state(&self) -> RouterPortState {
         self.router_port.state()
     }
@@ -2341,7 +2381,7 @@ impl ServerCore {
     /// Takes back what this server changed outside this computer. Call it
     /// before the app exits, with a time limit.
     pub async fn close_router_port(&self) {
-        self.router_port.shutdown().await;
+        tokio::join!(self.router_port.shutdown(), self.roku_https.shutdown(self));
     }
 
     fn spawn_roster_sync_loop(self: Arc<Self>) {
@@ -2685,6 +2725,7 @@ impl ServerCore {
             self.lan_service.refresh_advertisement();
             self.retire_signaling();
             self.router_port.wake();
+            self.roku_https.network_changed();
             *failures = 0;
         }
 
@@ -2750,6 +2791,7 @@ impl ServerCore {
     pub async fn forget_swarm_link(&self) -> Result<(), ServerError> {
         let _op = self.link_op.lock().await;
         self.retire_signaling();
+        self.roku_https.withdraw(self).await;
         *self.stun.lock().await = None;
         self.state_db.clear_stun_link().await?;
         self.state_db.clear_managed_swarm_identity().await?;
@@ -2762,6 +2804,8 @@ impl ServerCore {
         self.sync_roster().await?;
         self.note_not_linked();
         self.router_port.set_reflector(None);
+        self.roku_https.set_reflector(None);
+        self.roku_https.allow();
         self.update_link_status(|status| status.dependents.clear());
         self.link_wake.notify_one();
         token_cleanup.and(claim_cleanup)
@@ -2911,6 +2955,7 @@ impl ServerCore {
         if !self.serving.send_replace(false) {
             return;
         }
+        self.roku_https.notice();
         let sessions = self.service.transcode_manager().stop();
         self.lan_service.suspend();
         self.retire_signaling();
@@ -3113,11 +3158,15 @@ async fn remove_entry_thumbnails(directory: &Path, entry_key: &str) -> std::io::
 /// Identifies this server's mapping to the router. The same on every start, so
 /// a mapping left behind by a crash is taken over again, and not guessable by
 /// another device on the network.
-fn router_port_nonce(data_dir: &Path, identity: &DeviceIdentity) -> std::io::Result<[u8; 12]> {
+fn router_port_nonce(
+    data_dir: &Path,
+    identity: &DeviceIdentity,
+    purpose: &str,
+) -> std::io::Result<[u8; 12]> {
     use sha2::{Digest, Sha256};
     let machine_id = swarm_stun_client::machine_id::ensure_machine_id(data_dir)?;
     let digest = Sha256::digest(format!(
-        "swarm-router-port/1:{machine_id}:{}",
+        "swarm-{purpose}/1:{machine_id}:{}",
         identity.fingerprint
     ));
     let mut nonce = [0u8; 12];

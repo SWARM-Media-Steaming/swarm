@@ -111,7 +111,7 @@ const NODE_FIELDS = {
   BusySpinner: { ...GROUP_FIELDS, poster: 'node', control: 'string' },
   ServerCodeText: { ...GROUP_FIELDS, shown: 'assocarray', textWidth: 'float' },
   ServerCodeTask: { control: 'string', deviceName: 'string', deviceId: 'string', knownFingerprint: 'string', issued: 'assocarray', shown: 'assocarray', approval: 'assocarray', notice: 'string', enteredAddress: 'string', addressResult: 'assocarray' },
-  ServerCheckTask: { control: 'string', operation: 'string', connection: 'assocarray', authToken: 'string', checkResult: 'assocarray' },
+  ServerCheckTask: { control: 'string', operation: 'string', connection: 'assocarray', authToken: 'string', prepare: 'boolean', retire: 'boolean', deviceName: 'string', deviceId: 'string', checkResult: 'assocarray' },
   DemoTask: { control: 'string', operation: 'string', deviceName: 'string', deviceId: 'string', demoResult: 'assocarray', cancelRequested: 'boolean' },
   StandardKeyboardDialog: { title: 'string', message: 'array', buttons: 'array', text: 'string', buttonSelected: 'integer', close: 'boolean', wasClosed: 'any' },
   Font: { role: 'string', uri: 'string', size: 'integer' },
@@ -794,6 +794,9 @@ class Interpreter {
         return (s, radix) => (radix === undefined ? parseFloat(s) : parseInt(s, radix)) || 0;
       case 'parsejson':
         return (text) => fromJson(JSON.parse(text));
+      case 'formatjson':
+        return (value) => JSON.stringify(value, (_, part) =>
+          part instanceof AA ? Object.fromEntries(part.keys().sort().map((key) => [key, part.get(key)])) : part);
       case 'createobject':
         return (kind, nodeType, ...args) => {
           if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);

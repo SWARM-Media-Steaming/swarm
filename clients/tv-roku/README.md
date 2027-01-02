@@ -1,7 +1,7 @@
 # SWARM for Roku
 
 The Roku app is built with BrighterScript and SceneGraph. It connects to a
-SWARM server at home and provides Movies, Shows, Music, Search, Ask Buzz and
+SWARM server, at home or away, and provides Movies, Shows, Music, Search, Ask Buzz and
 settings. With no saved server it shows a code to enter in SWARM Server, and
 **Try the demo server** when the hosted demo is open. Before a change to the
 listing or the package, read the
@@ -30,7 +30,9 @@ repository root, sideload the app using the Roku's IP address.
 ```
 
 The script prompts for the developer password if `SWARM_ROKU_PASSWORD` is
-unset. The desktop server's Roku HTTP media port defaults to 8546.
+unset. The desktop server's Roku HTTP media port defaults to 8546 at home. Away from
+home it is HTTPS on 8548, see the
+[Roku notes](../../.claude/skills/swarm-client-platform-knowledge/references/platform-notes/roku.md#away-from-home-906).
 
 ## Package for the store
 

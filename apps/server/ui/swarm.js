@@ -358,8 +358,32 @@ const ROUTER_PORT_STATUS = {
   off: { icon: "bi-info-circle", text: "Automatic router setup is off." },
 };
 
+// The same for a Roku, which needs a port of its own.
+const ROKU_ACCESS_STATUS = {
+  checking: { icon: "bi-arrow-repeat", text: "Checking if a Roku can connect away from home…" },
+  working: { icon: "bi-check-circle-fill", text: "Roku works away from home." },
+  unsupported: { icon: "bi-exclamation-triangle", text: "Roku only works at home, because your router doesn't allow automatic setup.", help: true },
+  blocked: { icon: "bi-exclamation-triangle", text: "Roku only works at home, because your internet provider or a second router is blocking direct connections.", help: true },
+  unreachable: { icon: "bi-exclamation-triangle", text: "Roku only works at home. The port is open, but nothing gets through from outside. A firewall may be blocking it.", help: true },
+  busy: { icon: "bi-exclamation-triangle", text: "Roku only works at home, because another program on this computer uses the port it needs." },
+  failed: { icon: "bi-exclamation-triangle", text: "Roku only works at home, because something went wrong on this computer. Restart SWARM Server to try again." },
+  off: { icon: "bi-info-circle", text: "Roku only works at home while automatic router setup is off." },
+};
+
 let routerPortNumber = 8543;
-let lastRouterPortState = null;
+let rokuPortNumber = 8548;
+const shownRouterLines = {};
+
+// Without remote access there is nothing to report ("unused").
+function showRouterLine(boxId, state, line, helpTopic) {
+  if (shownRouterLines[boxId] === state) return; // Keeps a focused help link in place.
+  shownRouterLines[boxId] = state;
+  const box = document.getElementById(boxId);
+  box.classList.toggle("d-none", !line);
+  box.innerHTML = line
+    ? `<i class="bi ${line.icon}"></i> ${esc(line.text)}${line.help ? ` <button type="button" class="text-button" data-info="${helpTopic}">Open the port yourself</button>` : ""}`
+    : "";
+}
 
 async function refreshRouterPortStatus() {
   let status;
@@ -368,17 +392,11 @@ async function refreshRouterPortStatus() {
   } catch {
     return; // Background poll, like the link status above.
   }
-  if (status && status.port) routerPortNumber = status.port;
-  const state = status && status.state;
-  if (state === lastRouterPortState) return; // Keeps a focused help link in place.
-  lastRouterPortState = state;
-  // Without remote access there is nothing to report ("unused").
-  const line = ROUTER_PORT_STATUS[state];
-  const box = document.getElementById("routerPortStatus");
-  box.classList.toggle("d-none", !line);
-  box.innerHTML = line
-    ? `<i class="bi ${line.icon}"></i> ${esc(line.text)}${line.help ? ` <button type="button" class="text-button" data-info="router-port-by-hand">Open the port yourself</button>` : ""}`
-    : "";
+  if (!status) return;
+  if (status.port) routerPortNumber = status.port;
+  if (status.roku_port) rokuPortNumber = status.roku_port;
+  showRouterLine("routerPortStatus", status.state, ROUTER_PORT_STATUS[status.state], "router-port-by-hand");
+  showRouterLine("rokuAccessStatus", status.roku, ROKU_ACCESS_STATUS[status.roku], "roku-port-by-hand");
 }
 
 async function loadRouterPortSettings() {
@@ -386,6 +404,7 @@ async function loadRouterPortSettings() {
     const settings = await invoke("get_settings");
     document.getElementById("routerPortCheck").checked = settings.router_port_automatic;
     document.getElementById("routerPortManualInput").value = settings.router_port_manual ?? "";
+    document.getElementById("rokuPortManualInput").value = settings.roku_port_manual ?? "";
   } catch (err) {
     showToast(String(err), "error");
   }
@@ -406,9 +425,8 @@ document.getElementById("routerPortCheck").addEventListener("change", async (eve
   }
 });
 
-document.getElementById("saveRouterPortManualBtn").addEventListener("click", async (event) => {
-  const btn = event.currentTarget;
-  const text = document.getElementById("routerPortManualInput").value.trim();
+async function saveManualPort(btn, inputId, command) {
+  const text = document.getElementById(inputId).value.trim();
   const port = text === "" ? null : Number(text);
   if (port !== null && !(/^\d+$/.test(text) && port >= 1 && port <= 65535)) {
     showToast("Enter a port number from 1 to 65535.", "error");
@@ -416,7 +434,7 @@ document.getElementById("saveRouterPortManualBtn").addEventListener("click", asy
   }
   btn.disabled = true;
   try {
-    await invoke("set_router_port_manual", { port });
+    await invoke(command, { port });
     showToast(port === null ? "Port number cleared." : `Port ${port} saved.`, "success");
     await refreshRouterPortStatus();
   } catch (err) {
@@ -424,7 +442,14 @@ document.getElementById("saveRouterPortManualBtn").addEventListener("click", asy
   } finally {
     btn.disabled = false;
   }
-});
+}
+
+for (const [buttonId, inputId, command] of [
+  ["saveRouterPortManualBtn", "routerPortManualInput", "set_router_port_manual"],
+  ["saveRokuPortManualBtn", "rokuPortManualInput", "set_roku_port_manual"],
+]) {
+  document.getElementById(buttonId).addEventListener("click", (event) => saveManualPort(event.currentTarget, inputId, command));
+}
 
 async function refreshSwarm() {
   await refreshSwarmLinkStatus();

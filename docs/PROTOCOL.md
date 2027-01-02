@@ -7,6 +7,7 @@ Three planes. The STUN server coordinates; media never touches it.
 | Control/REST | HTTPS :443 | browser + devices ↔ STUN | `swarm-core::rest` |
 | Signaling/presence | WSS :443 `/api/v1/ws` | devices ↔ STUN | `swarm-core::signal` |
 | Media | QUIC over hole-punched UDP | device ↔ device | `swarm-core::peer` |
+| Media for Roku | HTTP at home, HTTPS away | Roku → media server | `apps/server/src/http_media.rs`, `roku_https.rs` |
 
 ## Servers, devices and swarms
 
@@ -78,6 +79,15 @@ UDP datagram `b"bind"` → JSON reply `{"ip": "<observed ip>", "port": <observed
 - **When it is left out.** Only a port believed to be reachable is published: the router's external address must be public and equal the address the reflector sees. A private or `100.64.0.0/10` address, or a mismatch, means a second router or a shared provider address. It is also left out for a peer whose certificate is not approved, and there is none in demo mode.
 - **Who may use it.** The port leads to the same listener as every other connection, so the same mutual pinning and approved-device list apply. These connections count as remote for upload limits and statistics, even when a router rewrites their source to its own home address.
 - **Compatibility.** `forwarded` has always been a valid candidate kind. An initiator that does not dial it directly punches it like any other address, which is harmless, and an answer without one is handled as before.
+
+### Roku: HTTPS instead of QUIC
+
+Roku can't use QUIC or punch holes, so away from home it connects by HTTPS to one TCP port open on the server's router (port 8548 on the computer).
+
+- **The port.** It follows the same switch, lease, renewal, removal and public-address rules as the `forwarded` candidate. A port opened by hand for Roku is a setting of its own.
+- **Publishing.** The server calls `POST /api/v1/devices/roku-address` with its public address and certificate authority. The service connects there from outside, only if the address is the one the call came from, and lists it for approved devices as `roku_url` and `roku_ca` when a certificate from that authority answers. The server repeats this every two minutes, after a change at once, and withdraws the address when the listener stops. Unconfirmed addresses lapse after five minutes.
+- **Sign-in.** The Roku sends its secret as a bearer token. Its SHA-256 is the fingerprint on the device list. The server accepts nothing else there.
+- **Certificate.** It names the public IP address, is issued by the server's own authority and is replaced when the address changes. The Roku trusts that authority for that server and no other.
 
 Route memory: persist the last successful candidate per peer and try it first next time — preference changes, the trusted candidate set never widens (Drone rule).
 

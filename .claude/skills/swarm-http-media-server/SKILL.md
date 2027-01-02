@@ -296,3 +296,22 @@ response still streaming once the member leaves the roster (`stop_with_membershi
 so keep every route inside it. Add a route to
 `playback_routes()` only if a demo TV needs it to browse or play; anything added
 there is reachable from the internet.
+
+## Roku away from home (#906)
+
+`src/roku_https.rs` owns the only TCP listener the router is ever asked to open (port 8548). It
+serves `HttpMediaService::remote_router`: `playback_routes` behind `require_remote_member`.
+
+- A route added to `playback_routes` is reachable from the internet. Anything for home only
+  (pairing, error reports, health, debug) belongs in the LAN groups.
+- Only the synced device list signs in there. Tokens minted by `/pair/poll` never work, every
+  caller counts as remote, and every refusal is the same bare `401`.
+- `Limits` holds the connection, handshake and failed sign-in limits. Addresses that an approved
+  device used in the last hour are exempt from the strangers' share. Keep it that way, or a flood
+  locks owners out.
+- `Keeper::step` runs in one order: bind, ask the router, issue the certificate, have the service
+  check. Never publish an address in another way, and withdraw it on every path that closes.
+- `/pair/service` and `/pair/retire` move a TV approved only at home onto the service's list. They
+  are LAN-only and take a home token only.
+- Tests: `a_roku_plays_over_https_away_from_home_while_it_is_approved` in
+  `tests/punch_connect_server_core.rs`, `tests/router_port.rs` and `tests/stun_roster_sync.rs`.

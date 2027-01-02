@@ -263,8 +263,8 @@ const INFO_TOPICS = {
   "router-port": {
     icon: "bi-router-fill", title: "Set up my router automatically",
     body:
-      "Asks your router to open one port to this server, so your devices can connect directly from networks that would otherwise block them. Only devices you approved can use it.\n\n" +
-      "Turn the switch off to close the port. It also closes when you quit SWARM Server.",
+      "Asks your router to open two ports to this server: one for phones and TVs, and one for Roku. Your devices can then connect directly from networks that would otherwise block them. Only devices you approved can use them.\n\n" +
+      "Turn the switch off to close them. They also close when you quit SWARM Server.",
   },
   "router-port-by-hand": {
     icon: "bi-router-fill", title: "Open the port yourself",
@@ -272,6 +272,13 @@ const INFO_TOPICS = {
     body: () =>
       `In your router's settings, find "Port forwarding" and add a rule that sends UDP port ${routerPortNumber} to port ${routerPortNumber} on this computer. Then enter ${routerPortNumber} here. If you picked a different outside port, enter that one.\n\n` +
       "If you have two routers, add the rule on both. If your internet provider shares one address between homes, this can't work until they give you your own public address.\n\n" +
+      "Only devices you approved can use the port. To undo this, clear the number here and delete the rule on your router.",
+  },
+  "roku-port-by-hand": {
+    icon: "bi-router-fill", title: "Open the port for Roku yourself",
+    body: () =>
+      `In your router's settings, find "Port forwarding" and add a rule that sends TCP port ${rokuPortNumber} to port ${rokuPortNumber} on this computer. Then enter ${rokuPortNumber} here. If you picked a different outside port, enter that one.\n\n` +
+      "SWARM checks from outside that it works before your Roku uses it. If you have two routers, add the rule on both. If your internet provider shares one address between homes, this can't work until they give you your own public address.\n\n" +
       "Only devices you approved can use the port. To undo this, clear the number here and delete the rule on your router.",
   },
 };

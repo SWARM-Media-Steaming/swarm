@@ -740,6 +740,60 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
     assert!(!approved.devices[0].streaming);
     server.remove_my_device(&approved.devices[0].id).await.unwrap();
     assert_eq!(status(secret).await, 401, "removed");
+
+    // A Roku paired at home hands over the code the service gave it, is
+    // approved without the owner, and trades its old token for the new secret.
+    let pair = |path: &str, token: &str, body: serde_json::Value| {
+        let request = http
+            .post(format!("http://{}{path}", server.http_media_addr))
+            .bearer_auth(token)
+            .json(&body);
+        async move { request.send().await.unwrap() }
+    };
+    let begun: serde_json::Value =
+        pair("/pair/begin", "", serde_json::json!({ "name": "Den Roku" }))
+            .await
+            .json()
+            .await
+            .unwrap();
+    let code = begun["code"].as_str().unwrap();
+    let (_, home_token) = server.approve_http_media_pairing(code).await.unwrap();
+    let secret = "7".repeat(64);
+    let mut registration = roku.registration();
+    registration.machine_id = "den-roku".into();
+    registration.cert_fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
+    for (platform, token, expected) in [
+        ("android-tv", &home_token, 403),
+        ("roku", &secret, 401),
+        ("roku", &home_token, 204),
+    ] {
+        registration.platform = platform.into();
+        let activation = stun
+            .create_activation(registration.clone(), None)
+            .await
+            .unwrap();
+        let handed = pair(
+            "/pair/service",
+            token,
+            serde_json::json!({ "code": activation.code }),
+        )
+        .await;
+        assert_eq!(handed.status(), expected, "{platform}");
+        assert_eq!(
+            status(secret.clone()).await == 200,
+            expected == 204,
+            "{platform}"
+        );
+    }
+    assert_eq!(
+        pair("/pair/retire", &home_token, serde_json::json!({}))
+            .await
+            .status(),
+        204
+    );
+    assert_eq!(status(home_token).await, 401, "retired");
+    assert_eq!(status(secret).await, 200);
+    assert_eq!(server.my_devices().await.unwrap().devices.len(), 1);
 }
 
 /// A server self-reports where it can be dialed (`peer_addr` metadata) —

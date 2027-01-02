@@ -146,6 +146,7 @@ sub maybePopulate()
     m.populated = true
     m.entry = m.top.screenData.entry
     m.startPaused = m.top.screenData.startPaused = true
+    m.appState.observeField("serverBaseUrl", "onServerMoved")
     m.resumePositionSecs = 0.0
     if m.top.screenData.resumePositionSecs <> invalid
         m.resumePositionSecs = m.top.screenData.resumePositionSecs
@@ -168,6 +169,17 @@ sub negotiate()
     m.playbackTask.h264Only = failed <> invalid and failed.DoesExist(titleKey())
     m.playbackTask.ObserveField("negotiateResult", "onNegotiateResult")
     m.playbackTask.control = "RUN"
+end sub
+
+' A reconnection that is under way carries on at the server's new address.
+sub onServerMoved()
+    if m.torndown or m.appState.serverBaseUrl = "" then return
+    for each task in [m.playbackTask, m.releaseTask]
+        if task <> invalid
+            task.authToken = m.appState.authToken
+            task.baseUrl = m.appState.serverBaseUrl
+        end if
+    end for
 end sub
 
 sub onNegotiateResult()
@@ -326,6 +338,8 @@ sub recoverVideo(stuck as boolean)
     end if
     m.stuckAt = now
     m.reconnecting = true
+    ' The TV may be on another network now.
+    m.appState.callFunc("checkRoute", {})
     if stuck then m.appState.callFunc("notify", { message: "Playback got stuck, so SWARM restarted it.", kind: "warning" })
     positionSecs = m.resumePositionSecs
     if m.playedToSecs <> invalid then positionSecs = m.playedToSecs

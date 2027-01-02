@@ -40,7 +40,7 @@ sub doRun()
         Swarm.CatalogStore.Forget()
         appState.callFunc("pushScreen", { screen: "dashboard", data: {} })
         if connection.demo <> true
-            appState.callFunc("notify", { message: connection.serverName + " no longer lets this TV in. Enter the new code to come back.", kind: "warning" })
+            appState.callFunc("notify", { message: Swarm.Connection.FailureText("removed", connection.serverName), kind: "warning" })
         end if
         return
     end if
@@ -61,6 +61,6 @@ sub doRun()
         appState.catalogThumbprint = Swarm.CatalogStore.ThumbprintOf(checked.reply)
         appState.callFunc("pushScreen", { screen: "catalog", data: {} })
     else
-        appState.callFunc("pushScreen", { screen: "dashboard", data: { unreachable: true } })
+        appState.callFunc("pushScreen", { screen: "dashboard", data: { unreachable: true, failure: checked.failure } })
     end if
 end sub

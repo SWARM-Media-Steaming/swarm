@@ -12,7 +12,10 @@ use axum::Json;
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use swarm_core::rest::{DeviceType, SwarmDevice, SwarmDevicesResponse, SwarmSummary};
+use swarm_core::rest::{
+    DeviceType, SwarmDevice, SwarmDevicesResponse, SwarmSummary, ROKU_CA_METADATA,
+    ROKU_URL_METADATA,
+};
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
@@ -232,6 +235,8 @@ pub async fn devices(
     // fingerprints from.
     // `viewer` is set for a demo TV: it sees the media server and itself, but
     // never the other demo TVs (their names, certificates and addresses).
+    // Only an approved device is told where a server answers from outside.
+    let mut approved_device = false;
     let (swarm, viewer) = if let Some(user) = session_user(&state, &jar).await? {
         // The account owner of a media server's swarm may view its roster.
         let row: Option<(String, String)> = sqlx::query_as(
@@ -247,6 +252,7 @@ pub async fn devices(
         (swarm, None)
     } else {
         let device = require_device(&state, &headers).await?;
+        approved_device = !device.is_demo;
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT s.id, s.name FROM swarms s JOIN swarm_devices sd ON sd.swarm_id = s.id \
              WHERE s.id = $1 AND sd.device_id = $2 AND sd.is_demo = $3 \
@@ -295,6 +301,14 @@ pub async fn devices(
         .map(
             |(device_id, name, device_type, cert_fingerprint, last_seen_at)| {
                 let mut metadata = metadata.remove(&device_id).unwrap_or_default();
+                // Only what the service checked itself, never what a device says.
+                metadata.remove(ROKU_URL_METADATA);
+                metadata.remove(ROKU_CA_METADATA);
+                if let Some((url, ca)) = state.hub.roku.get(&device_id).filter(|_| approved_device)
+                {
+                    metadata.insert(ROKU_URL_METADATA.into(), url);
+                    metadata.insert(ROKU_CA_METADATA.into(), ca);
+                }
                 if let Some(address) = state.hub.peer_addr(&device_id) {
                     metadata.insert("peer_addr".into(), address);
                 }

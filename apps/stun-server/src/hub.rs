@@ -16,6 +16,8 @@ pub const INBOX_CAPACITY: usize = 256;
 
 pub struct Hub {
     inner: Mutex<HashMap<String, Connected>>,
+    /// Where a Roku reaches each media server away from home.
+    pub roku: crate::routes::roku::Addresses,
     route_hints: Mutex<HashMap<String, (String, Instant)>>,
     /// Turns true once, when the process is asked to stop. Every WebSocket
     /// session holds a receiver until it has closed.
@@ -37,6 +39,7 @@ impl Hub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
+            roku: Default::default(),
             route_hints: Mutex::new(HashMap::new()),
             shutdown: watch::Sender::new(false),
         }

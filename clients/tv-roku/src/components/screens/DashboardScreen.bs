@@ -1,6 +1,7 @@
 import "pkg:/source/Registry.bs"
 import "pkg:/source/Demo.bs"
 import "pkg:/source/Theme.bs"
+import "pkg:/source/Connection.bs"
 
 sub init()
     m.subheading = m.top.findNode("subheading")
@@ -49,6 +50,7 @@ sub onDashboardReady()
     m.appState = m.top.appState
     m.hasServer = m.appState.serverBaseUrl <> invalid and m.appState.serverBaseUrl <> ""
     m.reachable = m.top.screenData.unreachable <> true
+    m.failure = m.top.screenData.failure
     if m.hasServer
         saved = Swarm.Registry.LoadConnection()
         m.isDemo = saved <> invalid and saved.demo = true
@@ -124,9 +126,10 @@ end sub
 
 function serverDetail() as string
     if m.reachable and m.isDemo then return "Connected"
+    if m.reachable and Left(m.appState.serverBaseUrl, 8) = "https://" then return "Connected away from home"
     if m.reachable then return "Connected on your network"
     if m.isDemo then return "This TV can't reach it right now"
-    return "This TV can't reach it right now. Check that SWARM Server is running on the same network."
+    return Swarm.Connection.FailureText(m.failure, m.appState.serverName)
 end function
 
 function onKeyEvent(key as string, press as boolean) as boolean
@@ -266,7 +269,7 @@ sub checkServer()
     m.checkedOnce = true
     m.checkTask = CreateObject("roSGNode", "ServerCheckTask")
     m.checkTask.connection = Swarm.Registry.LoadConnection()
-    m.checkTask.authToken = m.appState.authToken
+    m.checkTask.authToken = Swarm.Registry.LoadAuthToken()
     m.checkTask.observeField("checkResult", "onServerChecked")
     m.checkTask.control = "RUN"
 end sub
@@ -278,12 +281,14 @@ sub onServerChecked()
     m.checkTask = invalid
     if m.top.getParent() = invalid then return
     if result.state = "removed"
-        message = m.appState.serverName + " no longer lets this TV in. Enter the new code to come back."
+        message = Swarm.Connection.FailureText("removed", m.appState.serverName)
         leave("forgetServer", { message: message, removedByServer: true })
         return
     end if
     m.reachable = result.state = "connected"
+    m.failure = result.failure
     if m.reachable
+        m.appState.authToken = Swarm.Registry.LoadAuthToken()
         m.appState.serverBaseUrl = result.connection.baseUrl
         m.appState.serverFingerprint = result.connection.serverFingerprint
     end if

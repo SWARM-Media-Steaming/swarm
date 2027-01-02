@@ -289,7 +289,9 @@ namespace Swarm.Registry
     end sub
 
     ' ---- server connection ----
-    ' { baseUrl, deviceId, deviceName, serverName, serverFingerprint, httpCaPem }
+    ' { baseUrl (in use), homeUrl, remoteUrl, httpCaPem (for remoteUrl),
+    '   serverName, serverFingerprint }, and for a TV on the SWARM service's list
+    ' { serviceUrl, swarmId, accessToken, deviceId, retiredToken }
 
     function LoadConnection() as dynamic
         return ReadJson(SectionConn, "connection")
@@ -303,6 +305,16 @@ namespace Swarm.Registry
         end if
         SaveText(SectionConn, "connection", text)
     end sub
+
+    ' A connection and the token that goes with it: both or neither.
+    function SavePairing(connection as object, token as string) as boolean
+        text = FormatJson(connection)
+        if Len(text) > MaxConnectionBytes or Len(token) > MaxTokenBytes then return false
+        return StoreChanges([
+            { section: SectionConn, key: "connection", text: text }
+            { section: SectionAuth, key: "token", text: token }
+        ])
+    end function
 
     ' Pairing checks this first, so that a new connection is never saved
     ' beside the token of the server before it.

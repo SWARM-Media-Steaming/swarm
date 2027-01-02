@@ -168,6 +168,8 @@ Roku has confirmed that reading, so:
 - `tests/device_parity.py` is written for a full library. With the demo, 8 of its 14
   tests fail: the demo has no genres, converts no video (so no previews), and lacks
   the titles searched for. On OS 16.0.4 the *Enter* key does not close the keyboard.
+- Try a server away from home too, with the TV on another internet connection such as a
+  phone's hotspot (#906): library, pictures, a film, a converted film, subtitles and music.
 - Say which model and Roku OS version you used, and which rules you only reasoned
   about.
 

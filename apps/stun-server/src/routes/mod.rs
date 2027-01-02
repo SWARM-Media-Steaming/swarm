@@ -9,6 +9,7 @@ pub mod managed;
 pub mod oauth;
 pub mod passkeys;
 pub mod platform;
+pub mod roku;
 pub mod swarms;
 pub mod ws;
 
@@ -37,7 +38,7 @@ use utoipa::{Modify, OpenApi};
         passkeys::login_start, passkeys::login_finish,
         desktop::start, desktop::token, desktop::whoami, desktop::logout, desktop::move_proof,
         swarms::list, swarms::create, swarms::delete, swarms::create_code, swarms::devices, swarms::leave,
-        devices::register, devices::join_swarm, devices::my_devices, devices::revoke, devices::patch_metadata,
+        devices::register, devices::join_swarm, devices::my_devices, devices::revoke, devices::patch_metadata, roku::publish,
         devices::report_lan_clients,
         managed::provision, managed::claim_account, managed::create_activation, managed::lookup_activation,
         managed::approve_activation, managed::activation_status,
@@ -49,6 +50,7 @@ use utoipa::{Modify, OpenApi};
         swarm_core::rest::JoinSwarmRequest, swarm_core::rest::SwarmSummary,
         swarm_core::rest::SwarmDevice, swarm_core::rest::SwarmDevicesResponse,
         swarm_core::rest::MetadataPatchRequest, swarm_core::rest::ApiError,
+        swarm_core::rest::RokuAddressRequest, swarm_core::rest::RokuAddressResponse,
         swarm_core::rest::ProvisionManagedSwarmRequest, swarm_core::rest::ProvisionManagedSwarmResponse,
         swarm_core::rest::CreateActivationRequest, swarm_core::rest::CreateActivationResponse,
         swarm_core::rest::LookupActivationRequest, swarm_core::rest::ActivationPreview,
@@ -181,6 +183,7 @@ pub fn build_router_with_providers(
             "/swarms/{swarm_id}/devices/{device_id}",
             delete(swarms::leave),
         )
+        .route("/devices/roku-address", post(roku::publish))
         .route("/devices/register", post(devices::register))
         .route("/me/devices", get(devices::my_devices))
         .route("/devices/{device_id}", delete(devices::revoke))

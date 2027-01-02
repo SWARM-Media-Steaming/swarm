@@ -562,6 +562,7 @@ pub async fn login_finish(
         // Removed while this sign-in was in flight.
         return Err(refuse(&state, ip, account, &meta, failed()).await);
     }
+    crate::authn::check_reauthentication(&state, &jar, &headers, &user_id).await?;
     let jar = start_session(&state, jar, &user_id).await?;
     record_login(&state.db, &user_id, "passkey", true, &meta.0, &meta.1).await?;
     let jar = jar.remove(Cookie::build(BROWSER_COOKIE).path(BROWSER_COOKIE_PATH).build());

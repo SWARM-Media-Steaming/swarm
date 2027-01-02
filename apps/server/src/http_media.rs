@@ -84,7 +84,7 @@ fn generate_token() -> String {
     hex::encode(bytes)
 }
 
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
@@ -243,14 +243,20 @@ impl PairingState {
         }
     }
 
-    /// Owner-only: mints a fresh bearer token for the pending activation
-    /// matching `code`. Never called from the network — see
-    /// [`HttpMediaService::approve`].
-    fn approve(&mut self, code: &str) -> Result<(String, String), &'static str> {
+    /// Activations the owner can still approve.
+    fn waiting(&mut self) -> impl Iterator<Item = &mut PendingActivation> {
         self.purge_expired();
-        let activation = self
-            .activations
+        self.activations
             .iter_mut()
+            .filter(|activation| activation.approved_token.is_none())
+    }
+
+    /// Owner-only: mints a fresh bearer token for the pending activation
+    /// matching `code`, once. See [`HttpMediaService::approve`] for who may
+    /// ask.
+    fn approve(&mut self, code: &str) -> Result<(String, String), &'static str> {
+        let activation = self
+            .waiting()
             .find(|activation| activation.code == code)
             .ok_or("invalid_code")?;
         let token = generate_token();
@@ -294,10 +300,27 @@ impl HttpMediaService {
         &self.app_state.requests
     }
 
+    /// The activation and device name behind a code this server gave out. Does
+    /// not approve it or use it up.
+    pub(crate) fn find_code(&self, code: &str) -> Option<(String, String)> {
+        let mut pairing = self.pairing.lock().unwrap();
+        let found = pairing.waiting().find(|activation| activation.code == code)?;
+        Some((found.activation_id.clone(), found.name.clone()))
+    }
+
+    pub(crate) fn code_of(&self, activation_id: &str) -> Option<String> {
+        let mut pairing = self.pairing.lock().unwrap();
+        let found = pairing
+            .waiting()
+            .find(|activation| activation.activation_id == activation_id)?;
+        Some(found.code.clone())
+    }
+
     /// Approves the short-lived code displayed by an HTTP-only device.
-    /// Invoked only from a trusted local Tauri command
-    /// (`gui.rs::approve_http_media_pairing`), never over the network — the
-    /// same trust boundary as `lan::LanService::approve_pairing_code`.
+    /// Invoked only for the owner: by the local Tauri command
+    /// (`gui.rs::approve_http_media_pairing`), or by `website_pairing.rs` when
+    /// the SWARM service says the owner approved it on the website. The same
+    /// trust boundary as `lan::LanService::approve_pairing_code`.
     /// Persists the newly-minted token's hash and returns the raw token
     /// once (the caller is expected to discard it after this call; the
     /// device itself learns it via its next `/pair/poll`).

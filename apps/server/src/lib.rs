@@ -22,6 +22,7 @@ mod subtitle_download;
 pub mod transcode_activity;
 pub mod credits_detect;
 pub mod transcription;
+mod website_pairing;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -1748,6 +1749,16 @@ impl ServerCore {
         self.platform.registered()
     }
 
+    /// Whether the owner lets the account website approve devices. `None`
+    /// until this server is linked to an account.
+    pub fn website_approval(&self) -> Option<bool> {
+        self.platform.website_approval(self)
+    }
+
+    pub async fn set_website_approval(&self, enabled: bool) -> Result<(), &'static str> {
+        self.platform.set_website_approval(self, enabled).await
+    }
+
     pub async fn platform_enrollment_url(&self) -> Result<String, &'static str> {
         self.platform.enrollment_url(self).await
     }
@@ -2012,8 +2023,8 @@ impl ServerCore {
 
     /// Approves the short-lived code displayed by an HTTP-only (Roku-class)
     /// device — see `http_media.rs`'s module doc comment for how this
-    /// differs from `approve_lan_pairing`'s cert-based flow. Owner-only,
-    /// never called from the network.
+    /// differs from `approve_lan_pairing`'s cert-based flow. Owner-only: from
+    /// the app, or from the website through `website_pairing.rs`.
     pub async fn approve_http_media_pairing(
         &self,
         code: &str,
@@ -2155,6 +2166,7 @@ impl ServerCore {
         self.signaling_alive.store(true, Ordering::SeqCst);
         self.update_link_status(|status| status.signaling = true);
         self.router_port.set_reflector(Some(reflector_addr));
+        let signal_rx = website_pairing::intercept(self, base_url, signaling.clone(), signal_rx);
         Arc::clone(self).spawn_punch_dispatch_loop(signaling, signal_rx, reflector_addr, generation);
         Ok(())
     }

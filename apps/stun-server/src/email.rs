@@ -81,6 +81,29 @@ impl Mailer {
         .await;
     }
 
+    pub async fn device_added(
+        &self,
+        email: &str,
+        device: &str,
+        server: &str,
+        time: &str,
+        url: &str,
+    ) {
+        // Plain text only. Keep untrusted labels on one line, including bidi controls.
+        let label = |s: &str| {
+            s.chars()
+                .filter(|c| {
+                    !c.is_control()
+                        && !matches!(c,
+            '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+                .collect::<String>()
+        };
+        self.send(email, "A device was added to your SWARM server",
+            format!("Device: {}\nServer: {}\nApproved: {time}\n\nReview or remove this device in your account:\n{url}",
+                label(device), label(server)), "device approval").await;
+    }
+
     async fn send(&self, to_email: &str, subject: &str, body: String, kind: &str) {
         let Some(configured) = &self.inner else {
             tracing::warn!(

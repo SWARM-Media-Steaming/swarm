@@ -18,7 +18,7 @@ sub render()
     m.codeDigits.visible = hasCode
     m.codeStatus.visible = hasCode
     if hasCode
-        instructions = "On your computer, open SWARM Server, choose My Devices and enter this code."
+        instructions = "Enter this code in SWARM Server under My Devices, or at stun.swarm-media.tv."
         if shown.serverName <> invalid then instructions = instructions + " It is for " + Chr(34) + shown.serverName + Chr(34) + "."
         m.codeInstructions.text = instructions
         ' The server's name can need a second line.

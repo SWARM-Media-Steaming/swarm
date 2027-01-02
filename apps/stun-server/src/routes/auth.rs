@@ -332,6 +332,7 @@ pub async fn login(
         record_login(&state.db, &user_id, "password", false, &ip, &user_agent).await?;
         return Err(AppError::forbidden("this account has been disabled"));
     }
+    crate::authn::check_reauthentication(&state, &jar, &headers, &user_id).await?;
     let jar = session_jar(&state, jar, &user_id, Some(&password_hash)).await?;
     record_login(&state.db, &user_id, "password", true, &ip, &user_agent).await?;
     Ok((jar, Json(describe_session(&state, &user_id).await?)))

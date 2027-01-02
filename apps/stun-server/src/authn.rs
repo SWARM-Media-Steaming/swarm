@@ -80,6 +80,17 @@ pub async fn require_session(
         .ok_or_else(|| AppError::unauthorized("login required"))
 }
 
+/// A fresh sign-in for a sensitive action must be for this account.
+pub async fn check_reauthentication(state: &SharedState, jar: &CookieJar, headers: &HeaderMap, account: &str) -> Result<(), AppError> {
+    if headers.contains_key("x-swarm-reauthenticate") {
+        require_csrf(jar, headers)?;
+        if require_session(state, jar).await?.user_id != account {
+            return Err(AppError::forbidden("Use a sign-in linked to this account."));
+        }
+    }
+    Ok(())
+}
+
 /// A signed-in administrator, or 403. Callers of mutating routes still run
 /// [`require_csrf`] first.
 pub async fn require_admin(

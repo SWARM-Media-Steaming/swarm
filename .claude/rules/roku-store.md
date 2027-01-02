@@ -127,6 +127,10 @@ Roku has confirmed that reading, so:
 - Say "connect" and "code". Never "sign in", "log in", "activate", "account" or
   "subscribe" on a Roku screen.
 - Show no link to a sign-up or payment page.
+- The code text names `stun.swarm-media.tv` as a second place to enter the code,
+  as on every other client (#905). A reviewer could read that as activating on a
+  web page. If Roku objects, drop it from `ServerCodeText.bs` only; the code
+  works the same.
 - Keep *Try the demo server*, which needs no code at all.
 - Tell the tester about the account of SWARM Server in the testing note. The
   person decides what to declare in the dashboard.

@@ -1,7 +1,7 @@
 {
   "name": "swarm-account-site-browser-tests",
   "private": true,
-  "description": "Chromium tests for signing in to the account site with a passkey (a virtual authenticator) or Google (a fake provider). They start the real service (cargo example passkey_site) against SWARM_TEST_DATABASE_URL.",
+  "description": "Chromium tests for signing in to the account site with a passkey (a virtual authenticator) or Google (a fake provider), and for adding a device there. They start the real service (cargo example passkey_site) against SWARM_TEST_DATABASE_URL.",
   "type": "module",
   "scripts": {
     "test": "node --test"

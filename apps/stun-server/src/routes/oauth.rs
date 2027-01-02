@@ -219,7 +219,8 @@ pub async fn start(
         Ok(config) => config,
         Err(_) => return Ok(error_redirect("provider_unavailable")),
     };
-    let (link_user_id, link_session_hash) = if query.mode.as_deref() == Some("link") {
+    let reauthenticate = query.mode.as_deref() == Some("reauth");
+    let (link_user_id, link_session_hash) = if reauthenticate || query.mode.as_deref() == Some("link") {
         let session = jar.get(SESSION_COOKIE).map(|cookie| token_hash(cookie.value()));
         match session_user(&state, &jar).await? {
             Some(user) => (Some(user.user_id), session),
@@ -238,7 +239,7 @@ pub async fn start(
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     sqlx::query(
         "INSERT INTO oauth_states (state_hash, provider, pkce_verifier, link_user_id, return_hash, expires_at, \
-         link_session_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         link_session_hash, reauthenticate) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(token_hash(&oauth_state))
     .bind(&provider)
@@ -247,6 +248,7 @@ pub async fn start(
     .bind(sanitize_return(query.return_to.as_deref().unwrap_or("")))
     .bind(ts + STATE_TTL_SECS)
     .bind(&link_session_hash)
+    .bind(reauthenticate)
     .execute(&state.db)
     .await?;
 
@@ -326,7 +328,7 @@ pub async fn callback(
     }
     let row: Option<StateRow> = sqlx::query_as(
         "DELETE FROM oauth_states WHERE state_hash = $1 \
-         RETURNING provider, pkce_verifier, link_user_id, link_session_hash, return_hash, expires_at",
+         RETURNING provider, pkce_verifier, link_user_id, link_session_hash, return_hash, expires_at, reauthenticate",
     )
     .bind(token_hash(&oauth_state))
     .fetch_optional(&state.db)
@@ -349,10 +351,11 @@ pub async fn callback(
         }
     };
     let (ip, user_agent) = client_meta(&headers, &addr);
-    let linking = row.link_user_id.is_some();
+    let linking = row.link_user_id.is_some() && !row.reauthenticate;
     let link = row.link_user_id.map(|user_id| LinkRequest {
         user_id,
         session_hash: row.link_session_hash.unwrap_or_default(),
+        reauthenticate: row.reauthenticate,
     });
     let replaced = jar.get(SESSION_COOKIE).map(|cookie| cookie.value().to_string());
 
@@ -378,7 +381,9 @@ pub async fn callback(
         return Ok((jar, Redirect::to(&format!("/#linked={provider}"))).into_response());
     }
     record_login(&state.db, &user_id, &provider, true, &ip, &user_agent).await?;
-    let target = if row.return_hash.is_empty() {
+    let target = if row.reauthenticate {
+        "/#/account".to_string()
+    } else if row.return_hash.is_empty() {
         "/#signed-in".to_string()
     } else {
         format!("/#{}", row.return_hash)
@@ -392,12 +397,14 @@ struct StateRow {
     pkce_verifier: String,
     link_user_id: Option<String>,
     link_session_hash: Option<String>,
+    reauthenticate: bool,
     return_hash: String,
     expires_at: i64,
 }
 
 /// A link asked for on the account page, and the session that asked.
 struct LinkRequest {
+    reauthenticate: bool,
     user_id: String,
     session_hash: String,
 }
@@ -486,6 +493,9 @@ async fn settle(
             if !still_signed_in(&mut tx, &account.id, &link.session_hash).await? {
                 return Ok(Outcome::Refused("login_required"));
             }
+            if link.reauthenticate && owner.as_deref() != Some(&account.id) {
+                return Ok(Outcome::Refused("interrupted"));
+            }
             if owner.as_ref().is_some_and(|owner| *owner != account.id) {
                 return Ok(Outcome::Refused("already_linked"));
             }
@@ -544,7 +554,16 @@ async fn settle(
         return Ok(INTERRUPTED);
     }
     // A takeover also signed out the browser that asked for the link.
-    let session = if link.is_none() || takes_over {
+    let session = if let Some(request) = link.as_ref().filter(|l| l.reauthenticate) {
+        // A Strict session cookie is absent on the provider callback. Rotate
+        // the exact session that started the flow, even on a cross-site return.
+        let removed = sqlx::query("DELETE FROM sessions WHERE token_hash = $1 AND user_id = $2")
+            .bind(&request.session_hash).bind(&account.id).execute(&mut *tx).await?;
+        if removed.rows_affected() != 1 {
+            return Ok(INTERRUPTED);
+        }
+        Some(insert_session(&mut tx, state, &account.id, None).await?)
+    } else if link.is_none() || takes_over {
         Some(insert_session(&mut tx, state, &account.id, replaced_session.as_deref()).await?)
     } else {
         None

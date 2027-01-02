@@ -39,7 +39,7 @@ Managed activation is the normal remote-network flow:
 1. Open SWARM on the TV. With no server yet, the first screen shows a code. To
    add one more, choose **Add another server**.
 2. Open the media server's **My Devices** tab.
-3. Enter the TV's code and approve it. A new code replaces one that runs out.
+3. Enter the TV's code and approve it, or use **Add a device** on the account page. A new code replaces one that runs out.
 4. The client stores the connection and opens the library.
 
 Each server approves the TV separately. To use two, repeat this with the
@@ -51,7 +51,7 @@ web UI remains a compatibility fallback, not the first-run path.
 
 The TV shows no list of servers to add. When the SWARM service can't be reached,
 a server on the same network gives the code instead, for itself only; enter it on
-the same My Devices page. With neither, the TV offers **Enter IP address**. To see
+the same My Devices page, or on the account page while that server is online. With neither, the TV offers **Enter IP address**. To see
 these, build with `-PswarmRendezvousUrl=https://stun.invalid`.
 
 LAN transport takes precedence when the same server is also available through

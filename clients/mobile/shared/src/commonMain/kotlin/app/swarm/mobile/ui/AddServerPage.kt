@@ -53,6 +53,7 @@ import app.swarm.tv.app.data.CODE_APPROVED
 import app.swarm.tv.app.data.CODE_ON_ITS_WAY
 import app.swarm.tv.app.data.CODE_UNAVAILABLE
 import app.swarm.tv.app.data.CODE_WAITING
+import app.swarm.tv.app.data.ServerCode
 import app.swarm.tv.app.data.addServerLabel
 import org.jetbrains.compose.resources.painterResource
 
@@ -188,7 +189,7 @@ private fun Code(state: AddState.ShowingCode, onCancel: () -> Unit) {
         style = MaterialTheme.typography.headlineMedium,
         textAlign = TextAlign.Center,
     )
-    Text("On your computer, open SWARM Server and enter this code under My Devices.", color = Swarm.Muted, textAlign = TextAlign.Center)
+    Text(ServerCode(state.code, state.serverName).instructions, color = Swarm.Muted, textAlign = TextAlign.Center)
     Digits(state.code)
     Text("Waiting for approval. The code lasts about five minutes.", color = Swarm.Muted, textAlign = TextAlign.Center)
     SwarmButton("Cancel", onCancel, quiet = true)

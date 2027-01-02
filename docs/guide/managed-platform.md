@@ -31,7 +31,8 @@ its account credential inside the encrypted archive. Retire the old copy before
 starting a restored copy. If the archive predates registration, link the restored
 server through the account page again.
 
-TV users pair through the eight-digit code shown on the TV. After the hosted
+TV users pair through the eight-digit code shown on the TV. The owner enters it in
+SWARM Server or under **Add a device** on the account page. After the hosted
 account requirement is enabled, owners of newly created remote swarms register
 before approving remote pairings. Existing remote swarms keep their pairing
 workflow.

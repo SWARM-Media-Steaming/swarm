@@ -618,6 +618,16 @@
         <h2 class="info-trigger" data-info="my-devices" tabindex="0" role="button">My Devices <i class="bi bi-info-circle info-affordance"></i></h2>
         <button id="refreshMyDevicesBtn" class="secondary-button compact"><i class="bi bi-arrow-repeat"></i>Refresh</button>
       </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-name" id="websiteApprovalName">Approve devices from the website</div>
+          <p class="setting-desc">Lets you enter a device's code at stun.swarm-media.tv, wherever you are.</p>
+          <p id="websiteApprovalStatus" class="setting-desc d-none">Link this server to your SWARM account to use this.</p>
+        </div>
+        <div class="setting-control">
+          <label class="checkbox-label setting-switch"><input type="checkbox" id="websiteApprovalCheck" aria-labelledby="websiteApprovalName" disabled></label>
+        </div>
+      </div>
       <div id="myDevicesList" class="panel-list" aria-live="polite">Loading…</div>
     </div>
     <div class="section swarm-remote-card">

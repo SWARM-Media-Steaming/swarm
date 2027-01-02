@@ -38,7 +38,8 @@ different keys, so one can't install over the other. You will have to add your s
 
 1. Open **SWARM** on the phone, at home or away. It shows an 8-digit code.
 2. On the computer, open SWARM Server, go to **My Devices → Approve a device**, enter the code and
-   approve the phone. When a code runs out, the phone shows a new one.
+   approve the phone. Not at the computer? Enter it at [stun.swarm-media.tv](https://stun.swarm-media.tv) under
+   **Add a device** on your account page. When a code runs out, the phone shows a new one.
 3. Your library opens on the phone. You only do this once.
 
 No server yet? Tap **Try the demo server**, when it is offered.
@@ -160,7 +161,8 @@ simulator you only need the Mac.
 2. Open SWARM on the phone or tablet. It shows a code of eight digits, which
    works at home and away. If no code appears, join the same Wi-Fi as the
    computer and allow SWARM to use the local network.
-3. In **My Devices** on the computer, enter those eight digits. Check the device name and approve it. The library opens
+3. In **My Devices** on the computer, or under **Add a device** on your account page at
+   [stun.swarm-media.tv](https://stun.swarm-media.tv), enter those eight digits. Check the device name and approve it. The library opens
    on the phone. Choose a title and tap **Play**.
 4. To add another computer, use **Settings → Add another server**. To explore
    without a computer, choose **Try the demo server** on the first screen
@@ -196,7 +198,7 @@ scripts/deploy_ios.sh --simulator
 | Developer Mode off | Turn it on under Privacy & Security, restart and confirm. |
 | Developer untrusted | Trust the developer under General → VPN & Device Management. |
 | No code appears | Check the internet connection. Without one, allow SWARM under Privacy & Security → Local Network, and check the computer’s firewall and Wi-Fi. |
-| Code expired | A new one appears by itself. Enter that one in My Devices. |
+| Code expired | A new one appears by itself. Enter that one instead. |
 | No demo button | The demo has no space for another viewer right now, or the phone is offline. |
 | Network blocks playback | Try home Wi-Fi. Away from home, enable automatic router setup on the server. Some networks block the UDP connection SWARM needs. |
 | Video will not play | Check that FFmpeg and ffprobe are installed and conversion is enabled on your computer. |

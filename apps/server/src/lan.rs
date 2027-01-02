@@ -160,6 +160,15 @@ impl PairingState {
         Ok(started)
     }
 
+    /// Activations the owner can still approve. Testing ones are approved only
+    /// on this computer.
+    fn waiting(&mut self) -> impl Iterator<Item = &PendingActivation> {
+        self.purge_expired();
+        self.activations
+            .iter()
+            .filter(|activation| !activation.approved && !activation.testing)
+    }
+
     fn poll(
         &mut self,
         activation_id: &str,
@@ -450,6 +459,22 @@ impl LanService {
             .map_err(|err| tracing::warn!(%err, "could not re-register mDNS advertisement"))
             .ok()?;
         Some(address)
+    }
+
+    /// The activation and device name behind a code this server gave out. Does
+    /// not approve it or use it up.
+    pub(crate) async fn find_code(&self, code: &str) -> Option<(String, String)> {
+        let mut state = self.pairing.lock().await;
+        let found = state.waiting().find(|activation| activation.code == code)?;
+        Some((found.activation_id.clone(), found.name.clone()))
+    }
+
+    pub(crate) async fn code_of(&self, activation_id: &str) -> Option<String> {
+        let mut state = self.pairing.lock().await;
+        let found = state
+            .waiting()
+            .find(|activation| activation.activation_id == activation_id)?;
+        Some(found.code.clone())
     }
 
     pub async fn approve_pairing_code(

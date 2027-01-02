@@ -15,7 +15,8 @@ iPhone or iPad.
 
 Install SWARM Server on your computer and choose your media folders. In the
 app, select your server or get a code. Enter the eight digits in My Devices
-on your computer to approve the connection.
+on your computer, or on your account page at stun.swarm-media.tv, to approve
+the connection.
 
 - Browse several computers as one library.
 - Pick up a movie where you left off and choose your audio and subtitles.

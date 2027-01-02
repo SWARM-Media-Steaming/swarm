@@ -56,12 +56,65 @@ pub enum SignalMessage {
         to: String,
         payload: SignalPayload,
     },
+    /// A media server tells the service it can answer [`Self::WebsiteRequest`].
+    /// The service never sends one to a server that has not said so.
+    /// These three are top-level messages on purpose: a device can only relay
+    /// a [`SignalPayload`], which cannot carry a website pairing request.
+    WebsiteReady {
+        server_id: String,
+    },
+    WebsiteRequest {
+        request_id: String,
+        server_id: String,
+        operation: WebsiteOperation,
+    },
+    WebsiteReply {
+        request_id: String,
+        result: WebsiteResult,
+    },
     /// Graceful shutdown notice from either side.
     Bye {},
     Error {
         code: String,
         message: String,
     },
+}
+
+/// What the service asks a media server when its owner uses the website.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum WebsiteOperation {
+    /// Whether this server gave out `code`. Changes nothing.
+    Lookup {
+        code: String,
+    },
+    Approve {
+        activation_id: String,
+    },
+    /// `device` is the key from [`WebsiteResult::Approved`].
+    Remove {
+        device: String,
+    },
+    /// The service approved a device for this server, so fetch the roster now.
+    Sync,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WebsiteResult {
+    Found {
+        activation_id: String,
+        name: String,
+        roku: bool,
+    },
+    /// `device` is the same opaque key as `LanClientReport::client_key`.
+    Approved {
+        device: String,
+    },
+    Done,
+    Missing,
+    Disabled,
+    Failed,
 }
 
 /// Server-app load advertisement, folded into presence so clients can score

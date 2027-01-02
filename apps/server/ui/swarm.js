@@ -278,8 +278,45 @@ async function refreshPlatformAccountStatus() {
   }
 }
 
+// Whether the account website may approve devices. The SWARM service keeps the
+// choice, so the switch shows a change only once the service has saved it.
+const websiteApprovalCheck = document.getElementById("websiteApprovalCheck");
+let websiteApprovalSaving = false;
+
+async function refreshWebsiteApproval() {
+  let allowed;
+  try {
+    allowed = await invoke("get_website_approval");
+  } catch {
+    return; // Background poll, like the link status below.
+  }
+  if (websiteApprovalSaving) return;
+  const linked = typeof allowed === "boolean";
+  websiteApprovalCheck.disabled = !linked;
+  websiteApprovalCheck.checked = allowed === true;
+  document.getElementById("websiteApprovalStatus").classList.toggle("d-none", linked);
+}
+
+websiteApprovalCheck.addEventListener("change", async () => {
+  const enabled = websiteApprovalCheck.checked;
+  websiteApprovalSaving = true;
+  websiteApprovalCheck.disabled = true;
+  websiteApprovalCheck.checked = !enabled;
+  try {
+    await invoke("set_website_approval", { enabled });
+    websiteApprovalCheck.checked = enabled;
+    showToast(enabled ? "You can approve devices from the website." : "Devices can't be approved from the website any more. Ones already approved keep working.", "success");
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    websiteApprovalSaving = false;
+    websiteApprovalCheck.disabled = false;
+  }
+});
+
 async function refreshSwarmLinkStatus() {
   void refreshPlatformAccountStatus();
+  void refreshWebsiteApproval();
   void refreshRouterPortStatus();
   let status;
   try {

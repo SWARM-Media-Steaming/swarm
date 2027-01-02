@@ -4,6 +4,7 @@
 //! Each media server decides for itself who may use it. Removing a device
 //! here never touches what another server approved.
 
+use crate::state_db::client_key;
 use crate::{ServerCore, ServerError};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -316,6 +317,23 @@ impl ServerCore {
         self.note_approvals_changed();
         self.load_swarm_dependents().await;
         Ok(())
+    }
+
+    /// The [`MyDevice::id`] of a device paired directly with this server, from
+    /// the key the SWARM service knows it by.
+    pub(crate) async fn my_device_by_key(&self, key: &str) -> Result<Option<String>, ServerError> {
+        let peers = self.state_db.local_peers().await?;
+        if let Some(peer) = peers
+            .into_iter()
+            .find(|peer| client_key("quic", &peer.fingerprint) == key)
+        {
+            return Ok(Some(peer.fingerprint));
+        }
+        let players = self.state_db.http_media_devices().await?;
+        Ok(players
+            .into_iter()
+            .find(|player| client_key("http", &player.token_hash) == key)
+            .map(|player| format!("{HTTP_ID_PREFIX}{}", player.token_hash)))
     }
 
     /// Makes every open connection re-check that its device is still approved.

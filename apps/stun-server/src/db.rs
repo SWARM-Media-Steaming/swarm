@@ -325,6 +325,9 @@ async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0010_provider_link_session.sql"))
         .execute(pool)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0011_website_pairing.sql"))
+        .execute(pool)
+        .await?;
 
     // Smoke check: every table the application touches must exist, so a
     // half-applied schema fails fast instead of surfacing as odd runtime errors.
@@ -345,6 +348,9 @@ async fn init_schema(pool: &PgPool) -> sqlx::Result<()> {
         "managed_swarm_owners",
         "device_activations",
         "media_servers",
+        "website_approvals",
+        "website_pairing_previews",
+        "website_pairing_guesses",
         "server_enrollments",
         "user_preferences",
         "connection_events",

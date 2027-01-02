@@ -250,7 +250,7 @@ const INFO_TOPICS = {
   },
   "approve-tv": {
     icon: "bi-shield-check", title: "Approve a device",
-    body: "Enter the code shown on your device. The same box works however the device found this server.",
+    body: "Enter the code shown on your device. The same box works however the device found this server. You can also enter it at stun.swarm-media.tv when you're not at this computer.",
   },
   "my-devices": {
     icon: "bi-tv-fill", title: "My Devices",

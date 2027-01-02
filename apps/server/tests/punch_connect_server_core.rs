@@ -781,13 +781,7 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
         ("home network", &attic, "192.168.0.1:80", ca, 400),
         ("no port", &attic, "127.0.0.1:0", ca, 400),
         ("no certificate", &attic, here.as_str(), "hello", 400),
-        (
-            "two certificates",
-            &attic,
-            here.as_str(),
-            two.as_str(),
-            400,
-        ),
+        ("two certificates", &attic, here.as_str(), two.as_str(), 400),
         ("not a server", &client, here.as_str(), ca, 403),
     ] {
         let service = StunClient::new(&linked.stun_base);

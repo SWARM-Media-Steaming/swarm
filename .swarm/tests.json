@@ -549,6 +549,41 @@
         "servers": []
       },
       "timeoutSeconds": 600
+    },
+    {
+      "command": [
+        "node",
+        "--test",
+        "tests/adversarial/security/roku_home_only_906.test.js"
+      ],
+      "disruptive": false,
+      "enabled": true,
+      "id": "adversarial-security-906-roku-home-only",
+      "name": "Adversarial security: issue 906 documents no longer say home only",
+      "origin": "adversarial-security",
+      "requirements": {
+        "credentials": [],
+        "devices": [],
+        "executables": [
+          "node"
+        ],
+        "files": [
+          "tests/adversarial/security/roku_home_only_906.test.js",
+          "docs/reference/platform-architecture.md",
+          "docs/PROTOCOL.md",
+          ".claude/skills/swarm-client-platform-knowledge/references/http-client-contract.md",
+          ".claude/skills/swarm-client-platform-knowledge/references/platform-notes/roku.md",
+          ".claude/skills/swarm-client-platform-knowledge/references/feature-inventory.md",
+          ".claude/skills/swarm-cross-client-parity/SKILL.md",
+          "deploy/landing/site/support/index.html",
+          ".claude/rules/roku-store.md",
+          "assets/roku/listing.md",
+          "clients/tv-roku/README.md"
+        ],
+        "mounts": [],
+        "servers": []
+      },
+      "timeoutSeconds": 600
     }
   ]
 }

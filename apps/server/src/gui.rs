@@ -5957,6 +5957,27 @@ async fn platform_open_enrollment<R: tauri::Runtime>(
         .map_err(|_| "Could not open the SWARM account page.".into())
 }
 
+/// The "Approve devices from the website" switch. `None` until the server is
+/// linked to an account.
+#[tauri::command]
+async fn get_website_approval<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<bool>, String> {
+    Ok(state.core(&app).await?.website_approval())
+}
+
+/// Saved by the SWARM service first, so an error means nothing changed.
+#[tauri::command]
+async fn set_website_approval<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let core = state.core(&app).await?;
+    core.set_website_approval(enabled).await.map_err(str::to_owned)
+}
+
 #[tauri::command]
 async fn lookup_tv_activation<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -6587,6 +6608,8 @@ fn main() {
             approve_http_media_pairing,
             list_my_devices,
             remove_my_device,
+            get_website_approval,
+            set_website_approval,
             platform_account_registered,
             platform_open_enrollment,
             lookup_tv_activation,

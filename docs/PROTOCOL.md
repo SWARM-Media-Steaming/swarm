@@ -50,7 +50,29 @@ The cleanup sweep removes a demo membership after seven days of inactivity and p
 
 Media servers also advertise `_swarm-peer._udp.local.` over mDNS with their QUIC port, certificate fingerprint, and local pairing port. Android and iOS clients browse that service with DNS-SD and construct the same pinned `SwarmDevice` shape used by a STUN roster; catalog and playback traffic therefore continue over the existing mutually authenticated QUIC transport and never pass through the pairing socket.
 
-Discovery is not authorization. The client asks the server for an eight-digit, single-use code and shows it to the viewer. The owner enters the code under My Devices on the computer and approves the device. The client submits its name and certificate fingerprint from a private/link-local source address and polls for approval. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
+Discovery is not authorization. The client asks the server for an eight-digit, single-use code and shows it to the viewer. The owner enters the code under My Devices on the computer and approves the device, or does the same on the account page at stun.swarm-media.tv. The client submits its name and certificate fingerprint from a private/link-local source address and polls for approval. The server persists that fingerprint in `server-state.sqlite` and adds it to `AllowedPeers`. Later launches can connect directly to the rediscovered server without STUN or another code. Revoking the local peer removes it from both persistent storage and the live allow-list.
+
+### Working away from home after pairing at home
+
+The SWARM service never hears of a pairing made at home, so it can't connect the two later. The device therefore upgrades itself once both reach the service, with no second code for the owner:
+
+1. While connected at home and with nothing playing, the device asks `/activation/remote`. This costs no code. Only `204` means go on. An older server answers `404` and keeps working at home.
+2. It gets a code from `POST /api/v1/activations`, with its existing sign-in if it has one, and asks `/activation/remote/{code}` over the same pinned connection.
+3. The server looks the code up with `expected_fingerprint` and approves it with the header `x-swarm-peer-fingerprint`, both set to the certificate **of that connection**. The service refuses a code made for any other certificate. A service too old to know `expected_fingerprint` rejects the lookup, so nothing is approved.
+4. The device reads the result from `GET /api/v1/activations/{id}`, then the new list. It saves the approval only if that list names the certificate it pinned at home. Otherwise it leaves the list and stays as it was.
+
+| Status | Meaning | Device |
+|---|---|---|
+| `204` | Ready, or approved | Goes on |
+| `400` | Not an eight-digit code | Tries later |
+| `403` | Not for this device: not paired here, taken off the service's list, or another device's code | Tries later |
+| `404` | The server is older, or runs in demo mode | Tries later |
+| `429` | Asked again within 30 seconds | Tries later |
+| `503` | Not now: no link to the service, remote access off, or the request didn't come from the home network | Tries later |
+
+Waits start at two minutes and triple up to six hours, because the service gives an address 20 codes an hour. A device that already has servers on the service, the public demo included, never replaces its sign-in for this.
+
+A device with both approvals is one entry in My Devices, and removing it there ends both. One taken off on the service's side (the account website, or by the device itself) keeps its approval at home but is not upgraded again until its owner approves it again.
 
 ## Signaling session
 
@@ -59,6 +81,16 @@ Discovery is not authorization. The client asks the server for an eight-digit, s
 3. Server pushes `presence` deltas for devices sharing ≥1 swarm. Server apps fold `streaming {transcode_capacity, active_sessions, hw_accel}` into their presence.
 4. `ping`/`pong` keepalive (client-driven, ~30s). Reconnect with capped exponential backoff.
 5. `signal {to, payload}` messages are relayed only between devices that share a swarm; the server stamps `from` and never interprets `payload` beyond routing.
+
+### Questions from the account website
+
+These are messages between the service and a server only. They are separate from `signal`, so a device cannot have one relayed.
+
+- `website_ready {server_id}`: the server supports these questions. It sends this after a heartbeat reply that contains `website_approval`, so an older service never sees it. The service asks nothing before it.
+- `website_request {request_id, server_id, operation}`: `lookup {code}`, `approve {activation_id}`, `remove {device}` or `sync` (fetch the device list now). A lookup does not use up the code.
+- `website_reply {request_id, result}`: `found {activation_id, name, roku}`, `approved {device}`, `done`, `missing`, `disabled` or `failed`. It never carries a pairing secret or token.
+
+The service waits four seconds. Routes and limits are in the [platform architecture](reference/platform-architecture.md#adding-a-device-from-the-account-page).
 
 ## Reflexive address discovery (reflector)
 
@@ -115,6 +147,7 @@ Routes:
 | `/errors/report` | empty (204) | request carries a client problem report for server-side triage; an `Artwork`-category report with an `entry_key` additionally triggers a targeted background re-scrape of that asset plus its show/album siblings for missing metadata and artwork (new art/metadata surfaces on TVs through the normal `/catalog/changes` feed and versioned `/art/*` URLs), throttled to one spawn per minute globally and one refresh per asset per 30 minutes — rapid repeats stay triage-only |
 | `/notifications/{device_id}` | `ClientResolutionNotification[]` | resolved reports for that client that have not been dismissed |
 | `/notifications/{device_id}/{error_id}/dismiss` | empty (204) | acknowledges and dismisses one resolved-problem notification |
+| `/activation/remote[/{code}]` | empty | see [Working away from home after pairing at home](#working-away-from-home-after-pairing-at-home) |
 | `/likes/toggle` | empty (204) | request carries an idempotent desired like state |
 
 `entry_key` values must pass `entry_key::is_valid_entry_key` before any filesystem lookup. Session ids are random 128-bit values. Status vocabulary additionally uses 400 for missing playback preferences, 429 for exhausted session/upload capacity, and 503 for an unavailable/failed transcoder.

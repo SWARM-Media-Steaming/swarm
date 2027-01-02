@@ -23,6 +23,7 @@ mod subtitle_download;
 pub mod transcode_activity;
 pub mod credits_detect;
 pub mod transcription;
+mod website_pairing;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -221,6 +222,7 @@ pub struct ServerCore {
     http_ca: Option<Arc<swarm_p2p::http_tls::HttpCa>>,
     service: Arc<MediaService>,
     recent_peers: Arc<my_devices::RecentActivity>,
+    peer_activations: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     transcription: Arc<TranscriptionManager>,
     credits_detection: Arc<CreditsDetectionManager>,
     transcode_activity: Arc<TranscodeActivityMeter>,
@@ -829,6 +831,7 @@ impl ServerCore {
             http_ca,
             service,
             recent_peers: Default::default(),
+            peer_activations: Default::default(),
             transcription,
             credits_detection,
             transcode_activity,
@@ -891,6 +894,22 @@ impl ServerCore {
                         tracing::debug!(%err, "could not record TV activity");
                     }
                 });
+            }));
+        }
+        if !demo_mode {
+            let weak = Arc::downgrade(&core);
+            core.service.set_peer_activation(Box::new(move |fingerprint, code| {
+                let core = weak.upgrade();
+                Box::pin(async move {
+                    let Some(core) = core else { return 503 };
+                    // In its own task: a device that hangs up must not stop an
+                    // approval halfway, with a removal slipping in between.
+                    tokio::spawn(async move {
+                        core.approve_home_peer(&fingerprint, code.as_deref()).await
+                    })
+                    .await
+                    .unwrap_or(503)
+                })
             }));
         }
         // First attempt runs inline so a working link is in place by the time
@@ -1763,6 +1782,16 @@ impl ServerCore {
         self.platform.registered()
     }
 
+    /// Whether the owner lets the account website approve devices. `None`
+    /// until this server is linked to an account.
+    pub fn website_approval(&self) -> Option<bool> {
+        self.platform.website_approval(self)
+    }
+
+    pub async fn set_website_approval(&self, enabled: bool) -> Result<(), &'static str> {
+        self.platform.set_website_approval(self, enabled).await
+    }
+
     pub async fn platform_enrollment_url(&self) -> Result<String, &'static str> {
         self.platform.enrollment_url(self).await
     }
@@ -2083,8 +2112,8 @@ impl ServerCore {
 
     /// Approves the short-lived code displayed by an HTTP-only (Roku-class)
     /// device — see `http_media.rs`'s module doc comment for how this
-    /// differs from `approve_lan_pairing`'s cert-based flow. Owner-only,
-    /// never called from the network.
+    /// differs from `approve_lan_pairing`'s cert-based flow. Owner-only: from
+    /// the app, or from the website through `website_pairing.rs`.
     pub async fn approve_http_media_pairing(
         &self,
         code: &str,
@@ -2227,6 +2256,7 @@ impl ServerCore {
         self.update_link_status(|status| status.signaling = true);
         self.router_port.set_reflector(Some(reflector_addr));
         self.roku_https.set_reflector(Some(reflector_addr));
+        let signal_rx = website_pairing::intercept(self, base_url, signaling.clone(), signal_rx);
         Arc::clone(self).spawn_punch_dispatch_loop(signaling, signal_rx, reflector_addr, generation);
         Ok(())
     }
@@ -3130,7 +3160,7 @@ impl ServerCore {
 
     async fn record_swarm_dependents(&self, dependents: BTreeMap<String, String>) {
         let devices: Vec<(String, String)> = dependents.into_iter().collect();
-        if let Err(err) = self.state_db.replace_swarm_dependents(&devices).await {
+        if let Err(err) = self.state_db.save_service_roster(&devices).await {
             tracing::warn!(%err, "could not save which devices are paired through SWARM");
         }
         let mut names: Vec<String> = devices.into_iter().map(|(_, name)| name).collect();

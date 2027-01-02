@@ -49,6 +49,15 @@ Add folders under **Settings → Library → Media folders**.
 
 Pick the server in the app, then enter the 8-digit code it shows under **My Devices → Approve a device**.
 
+**Not at that computer?** Sign in at [stun.swarm-media.tv](https://stun.swarm-media.tv), open your account page and
+enter the code under **Add a device**. Check the name, choose the server if you have several, and press **Approve**.
+Approve only a device you have in front of you. You get an email for each device added.
+
+- The server must be linked to your account: **My Devices → Link this server**.
+- A code the server itself gave out works only while that server is on and online.
+- A Roku plays only on your home network.
+- To stop this, turn off **My Devices → Approve devices from the website**. Devices already added keep working.
+
 Away from home, devices connect straight to your computer. SWARM can open the port on your router for this:
 **My Devices → Remote access → Set up my router automatically**.
 

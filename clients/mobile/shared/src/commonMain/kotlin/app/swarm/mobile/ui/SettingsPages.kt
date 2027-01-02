@@ -126,7 +126,7 @@ private fun ServerCard(model: AppModel, row: ServerRow) {
         Text(listOfNotNull(row.standing.label, where).joinToString("  •  "), color = color, style = MaterialTheme.typography.labelLarge)
         row.problem?.let { Text(it) }
         if (row.homeOnly && model.platform.service != null) {
-            Text("Works on your home network only. To use it away from home as well, add it with a code.", color = Swarm.Muted)
+            Text("Works on your home network only. SWARM sets it up for use away from home by itself when it can. You can also add it with a code.", color = Swarm.Muted)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (row.standing == ServerStanding.UNREACHABLE) SwarmButton("Try again", model::refresh)

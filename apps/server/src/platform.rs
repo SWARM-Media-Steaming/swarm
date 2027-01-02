@@ -13,10 +13,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swarm_core::rest::ConnectionReport;
 use swarm_media::serve::QuicObservation;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
 pub(crate) const LINK_FILE: &str = "platform-link";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+/// After someone opened the page that links this server, so the app notices
+/// within seconds. Lasts as long as that page works.
+const LINKING_INTERVAL: Duration = Duration::from_secs(5);
+const LINKING_WINDOW: Duration = Duration::from_secs(15 * 60);
 const ANALYTICS_LEASE: Duration = Duration::from_secs(150);
 
 #[derive(Deserialize, Serialize)]
@@ -25,6 +29,22 @@ struct Link {
     swarm_id: String,
     active: Option<String>,
     pending: Option<String>,
+    /// The owner's choice, which the service has confirmed. Kept here too so
+    /// this server refuses whatever the service says.
+    #[serde(default = "on")]
+    website_approval: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// This server's registration, once the service has confirmed it and can ask
+/// it about codes. See `website_pairing.rs`.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Registration {
+    pub origin: String,
+    pub server_id: String,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +58,9 @@ struct Heartbeat {
     analytics: bool,
     #[serde(default)]
     connection_reports: bool,
+    /// `None` from a service that cannot approve devices on its website.
+    #[serde(default)]
+    website_approval: Option<bool>,
 }
 
 struct Observation {
@@ -103,6 +126,8 @@ pub(crate) struct Platform {
     op: Mutex<()>,
     registered: AtomicBool,
     analytics: Arc<AtomicBool>,
+    registration: watch::Sender<Option<Registration>>,
+    linking_since: std::sync::Mutex<Option<Instant>>,
 }
 
 fn read(path: &Path) -> std::io::Result<Option<Link>> {
@@ -122,7 +147,7 @@ fn write(path: &Path, link: &Link) -> std::io::Result<()> {
     Ok(())
 }
 
-fn origin(url: &str) -> Option<Url> {
+pub(crate) fn origin(url: &str) -> Option<Url> {
     let url = Url::parse(url).ok()?;
     let https = url.scheme() == "https";
     let local_http = url.scheme() == "http"
@@ -150,11 +175,22 @@ impl Platform {
             op: Mutex::new(()),
             registered: AtomicBool::new(false),
             analytics: Arc::new(AtomicBool::new(false)),
+            registration: watch::Sender::new(None),
+            linking_since: Default::default(),
         }
     }
 
     pub(crate) fn registered(&self) -> bool {
         self.registered.load(Ordering::Relaxed)
+    }
+
+    fn heartbeat_interval(&self) -> Duration {
+        let linking = *self.linking_since.lock().unwrap();
+        if linking.is_some_and(|since| since.elapsed() < LINKING_WINDOW) {
+            LINKING_INTERVAL
+        } else {
+            HEARTBEAT_INTERVAL
+        }
     }
 
     pub(crate) fn start(core: &Arc<ServerCore>) {
@@ -189,7 +225,9 @@ impl Platform {
                     continue;
                 }
                 let platform = &core.platform;
-                if last_heartbeat.is_none_or(|last: Instant| last.elapsed() >= HEARTBEAT_INTERVAL) {
+                if last_heartbeat
+                    .is_none_or(|last: Instant| last.elapsed() >= platform.heartbeat_interval())
+                {
                     last_heartbeat = Some(Instant::now());
                     let share_count =
                         last_consent.is_some_and(|at: Instant| at.elapsed() < ANALYTICS_LEASE);
@@ -264,14 +302,17 @@ impl Platform {
             .and_then(|store| store.load().ok().flatten())
             .ok_or("Swarm remote access has no server credential.")?;
         let path = core.data_dir.join(LINK_FILE);
-        let mut link = read(&path)
-            .map_err(|_| "Unable to read account registration.")?
+        let saved = read(&path).map_err(|_| "Unable to read account registration.")?;
+        // Linking again must not turn website approval back on.
+        let website_approval = saved.as_ref().is_none_or(|link| link.website_approval);
+        let mut link = saved
             .filter(|link| link.origin == url.as_str() && link.swarm_id == swarm_id)
             .unwrap_or_else(|| Link {
                 origin: url.to_string(),
                 swarm_id,
                 active: None,
                 pending: None,
+                website_approval,
             });
         // Persist before requesting an enrollment so a completed browser
         // action always has a corresponding credential after a restart.
@@ -301,6 +342,7 @@ impl Platform {
             return Err("The account service returned an invalid registration link.");
         }
         url.set_fragment(Some(&format!("enroll={}", response.token)));
+        *self.linking_since.lock().unwrap() = Some(Instant::now());
         Ok(url.into())
     }
 
@@ -308,7 +350,7 @@ impl Platform {
         let _guard = self.op.lock().await;
         let path = core.data_dir.join(LINK_FILE);
         let Some((url, swarm_id)) = Self::server_origin(core).await else {
-            self.registered.store(false, Ordering::Relaxed);
+            self.unregistered();
             return Some(None);
         };
         let mut link = match read(&path)
@@ -318,7 +360,7 @@ impl Platform {
         {
             Some(link) => link,
             None => {
-                self.registered.store(false, Ordering::Relaxed);
+                self.unregistered();
                 return Some(None);
             }
         };
@@ -346,15 +388,122 @@ impl Platform {
             if pending {
                 link.active = Some(token);
                 link.pending = None;
+                *self.linking_since.lock().unwrap() = None;
                 if write(&path, &link).is_err() {
                     tracing::warn!("could not finalize platform credential rotation");
                 }
             }
+            self.agree_on_website_approval(&path, &url, &mut link, heartbeat.website_approval)
+                .await;
             self.registered.store(true, Ordering::Relaxed);
+            let registration = heartbeat.website_approval.map(|_| Registration {
+                origin: url.to_string(),
+                server_id: heartbeat.server_id.clone(),
+            });
+            self.registration.send_if_modified(|current| {
+                let changed = *current != registration;
+                *current = registration;
+                changed
+            });
             return Some(Some(heartbeat));
         }
-        self.registered.store(false, Ordering::Relaxed);
+        self.unregistered();
         Some(None)
+    }
+
+    fn unregistered(&self) {
+        self.registered.store(false, Ordering::Relaxed);
+        self.registration.send_replace(None);
+    }
+
+    /// The service and this server each keep the choice. Should they differ,
+    /// for example because the server was linked again, off wins on both.
+    async fn agree_on_website_approval(
+        &self,
+        path: &Path,
+        url: &Url,
+        link: &mut Link,
+        service: Option<bool>,
+    ) {
+        match (link.website_approval, service) {
+            (false, Some(true)) => {
+                let token = link.active.as_deref().unwrap_or_default();
+                if self.put_website_approval(url, token, false).await.is_err() {
+                    tracing::warn!("could not turn website approval off at the SWARM service");
+                }
+            }
+            (true, Some(false)) => {
+                link.website_approval = false;
+                if write(path, link).is_err() {
+                    tracing::warn!("could not save that website approval is off");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn put_website_approval(
+        &self,
+        url: &Url,
+        token: &str,
+        enabled: bool,
+    ) -> reqwest::Result<()> {
+        self.http
+            .put(url.join("/api/platform/v1/website-approval").unwrap())
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "website_approval": enabled }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub(crate) fn registration(&self) -> watch::Receiver<Option<Registration>> {
+        self.registration.subscribe()
+    }
+
+    /// Whether the owner lets the website approve devices. Refuses when the
+    /// choice cannot be read.
+    pub(crate) fn website_approval_allowed(&self, core: &ServerCore) -> bool {
+        read(&core.data_dir.join(LINK_FILE))
+            .ok()
+            .flatten()
+            .is_some_and(|link| link.website_approval)
+    }
+
+    /// The switch in My Devices. `None` until the server is linked to an
+    /// account and the service has answered.
+    pub(crate) fn website_approval(&self, core: &ServerCore) -> Option<bool> {
+        self.registration.borrow().as_ref()?;
+        Some(self.website_approval_allowed(core))
+    }
+
+    /// Saves the choice at the service first. Nothing changes here unless the
+    /// service has it.
+    pub(crate) async fn set_website_approval(
+        &self,
+        core: &ServerCore,
+        enabled: bool,
+    ) -> Result<(), &'static str> {
+        const NOT_LINKED: &str = "Link this server to your SWARM account first.";
+        const NOT_SAVED: &str =
+            "SWARM can't be reached, so the change was not saved. Try again in a moment.";
+        let _guard = self.op.lock().await;
+        let (url, swarm_id) = Self::server_origin(core).await.ok_or(NOT_LINKED)?;
+        let path = core.data_dir.join(LINK_FILE);
+        let mut link = read(&path)
+            .map_err(|_| "Unable to read account registration.")?
+            .filter(|link| link.origin == url.as_str() && link.swarm_id == swarm_id)
+            .ok_or(NOT_LINKED)?;
+        let token = link.active.clone().ok_or(NOT_LINKED)?;
+        self.put_website_approval(&url, &token, enabled)
+            .await
+            .map_err(|error| match error.status() {
+                Some(StatusCode::UNAUTHORIZED) => NOT_LINKED,
+                _ => NOT_SAVED,
+            })?;
+        link.website_approval = enabled;
+        write(&path, &link).map_err(|_| "The change could not be saved on this computer.")
     }
 
     async fn flush(

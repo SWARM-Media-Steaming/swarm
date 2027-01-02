@@ -1090,29 +1090,127 @@ class SwarmViewModel(
     private val StunClientError.removedThisTv: Boolean
         get() = this is StunClientError.Api && status == 403 && code == "forbidden"
 
+    private fun registrationAs(name: String) = DeviceRegistration(
+        name = name,
+        deviceType = DeviceType.CLIENT,
+        machineId = machineId,
+        certFingerprint = certFingerprint,
+        platform = "android-tv",
+        appVersion = "0.1.0",
+    )
+
+    /** A sign-in only means something to the service that gave it. */
+    private suspend fun serviceSignIn(): String? =
+        accessToken?.takeIf { baseUrl?.trim()?.trimEnd('/') == activationServiceUrl() }
+
     /** The name the next server sees this TV as. */
     private var codeDeviceName = "Fire TV"
     private val serverCodes = ServerCodes(
         pairing = lanDiscovery,
-        registration = {
-            DeviceRegistration(
-                name = codeDeviceName,
-                deviceType = DeviceType.CLIENT,
-                machineId = machineId,
-                certFingerprint = certFingerprint,
-                platform = "android-tv",
-                appVersion = "0.1.0",
-            )
-        },
+        registration = { registrationAs(codeDeviceName) },
         nearby = lanDiscovery.servers.map { found ->
             val mine = _pairedLanFingerprints.value + rosterServers.map { it.fingerprint }
             found.filterNot { normalizeFingerprint(it.certFingerprint) in mine }
         },
         service = { activationServiceUrl().takeIf { it.isNotEmpty() }?.let { StunApiClient(it) } },
-        // A sign-in only means something to the service that gave it.
-        accessToken = { accessToken?.takeIf { baseUrl?.trim()?.trimEnd('/') == activationServiceUrl() } },
+        accessToken = ::serviceSignIn,
     )
     val serverCode: StateFlow<ServerCode> = serverCodes.current
+
+    /** Servers approved over the local network become usable away from it. */
+    private val awayAccess = AwayAccess(object : AwayAccessHost {
+        override val service: ServerListService?
+            get() = activationServiceUrl().takeIf { it.isNotEmpty() }?.let { url ->
+                val api = StunApiClient(url)
+                object : ServerListService, CodeService by api {
+                    override suspend fun serversOf(accessToken: String, swarmId: String) =
+                        api.swarmDevices(accessToken, swarmId).devices
+                    override suspend fun leave(accessToken: String, swarmId: String, deviceId: String) =
+                        api.leaveSwarm(accessToken, swarmId, deviceId)
+                }
+            }
+
+        override fun registration() = registrationAs(deviceName ?: "Fire TV")
+        override suspend fun accessToken() = serviceSignIn()
+        override fun joinedLists() = cachedSwarms.mapTo(hashSetOf()) { it.id }
+
+        override fun homeOnlyServers(): List<SwarmDevice> {
+            if (_testingMode.value != null) return emptyList()
+            return knownDevices().filter { device ->
+                device.metadata["lan_only"] == "true" && !isDisconnected(device) &&
+                    normalizeFingerprint(device.certFingerprint) in reachedLanServers
+            }
+        }
+
+        override fun isHomeServer(fingerprint: String) =
+            _testingMode.value == null && fingerprint in _pairedLanFingerprints.value
+
+        override fun isQuiet(): Boolean {
+            val screen = _state.value
+            // Buzz talks to one server, by the id it had when it was opened.
+            val settled = screen is UiState.Dashboard || screen is UiState.Settings ||
+                (screen.embeddedCatalog() != null && screen !is UiState.Buzz)
+            return settled && _minimizedPlayer.value == null && pendingPlaybackReplacement == null &&
+                !_playbackPending.value && _browsePreview.value == null
+        }
+
+        override suspend fun ask(server: SwarmDevice, path: String) = withContext(Dispatchers.IO) {
+            catalogSession.ask(server, path, clientCertificate, clientKey)
+        }
+
+        override suspend fun preload(server: SwarmDevice) {
+            withTimeoutOrNull(CATALOG_LOAD_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    catalogSession.refresh(listOf(withPreferredLanRoute(server)), clientCertificate, clientKey)
+                }
+            }
+        }
+
+        override suspend fun adopt(approval: ServerApproval.ThroughService, server: SwarmDevice) =
+            adoptAwayAccess(approval, server)
+    })
+
+    init {
+        viewModelScope.launch { awayAccess.keepUpgrading() }
+    }
+
+    /** The SWARM service now lists a server this TV used at home. Whatever is
+     * on screen stays; only the way the server is reached changes. */
+    private suspend fun adoptAwayAccess(approval: ServerApproval.ThroughService, server: SwarmDevice) {
+        val url = activationServiceUrl()
+        val fingerprint = normalizeFingerprint(server.certFingerprint)
+        val homeIds = serverDeviceIds(fingerprint) - server.deviceId
+        saveApprovedMembership(
+            StunApiClient(url), url, deviceName ?: "Fire TV",
+            RegisterDeviceResponse(approval.accessToken, approval.deviceId, approval.swarm),
+            reuseToken = approval.keepsOthers,
+        )
+        rosterServers = rosterServers.filterNot { it.fingerprint == fingerprint } +
+            RosterServer(server, setOf(approval.swarm.id))
+        if (fingerprint in removedServers) {
+            removedServers = removedServers - fingerprint
+            disconnectedServerStore.setRemoved(fingerprint, false)
+        }
+        persistServers()
+        val devices = knownDevices()
+        if (openCatalogState() != null) {
+            // Titles name the server they came from, so they change with the list.
+            catalogUpdatesJob?.cancel()
+            catalogLoadGeneration += 1
+            val generation = catalogLoadGeneration
+            val usable = devices.filterNot(::isDisconnected)
+            val entries = withContext(Dispatchers.IO) {
+                catalogSession.cachedEntries(usable, clientCertificate, clientKey)
+            }
+            if (entries.isNotEmpty()) showCatalogEntries(generation, entries)
+            refreshLibraryInPlace()
+        } else {
+            (_state.value as? UiState.Dashboard)?.takeUnless { it.connectionSetup }?.let { _state.value = it.copy(devices = devices) }
+        }
+        settingsReturnDashboard = settingsReturnDashboard?.let { if (it.connectionSetup) it else it.copy(devices = devices) }
+        homeIds.forEach { catalogSession.forget(it) }
+        establishSignaling(url, approval.accessToken, approval.deviceId)
+    }
 
     /** Shows a code until a server takes it, then connects to that server.
      * Runs for as long as the code can be seen. This TV's sign-in stays in

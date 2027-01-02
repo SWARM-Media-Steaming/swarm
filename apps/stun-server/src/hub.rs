@@ -3,11 +3,15 @@
 //! the route layer (they need the database); the hub is pure connection
 //! bookkeeping.
 
+use crate::security::new_id;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use swarm_core::signal::SignalMessage;
-use tokio::sync::{mpsc, watch};
+use swarm_core::signal::{SignalMessage, WebsiteOperation, WebsiteResult};
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// How long the website waits for a media server's answer.
+const WEBSITE_ANSWER: Duration = Duration::from_secs(4);
 
 /// Most undelivered messages one device's session may hold. A session that
 /// does not drain (a stalled TV, or a peer flooding it) loses new messages
@@ -27,6 +31,10 @@ pub struct Hub {
 struct Connected {
     session_id: String,
     sender: mpsc::Sender<SignalMessage>,
+    /// The registration this media server answers website questions for.
+    /// `None` for every other device and for servers too old to be asked.
+    website_server: Option<String>,
+    requests: HashMap<String, oneshot::Sender<WebsiteResult>>,
 }
 
 impl Default for Hub {
@@ -70,6 +78,8 @@ impl Hub {
             Connected {
                 session_id: session_id.to_string(),
                 sender: tx,
+                website_server: None,
+                requests: HashMap::new(),
             },
         );
         rx
@@ -90,6 +100,68 @@ impl Hub {
 
     pub fn is_online(&self, device_id: &str) -> bool {
         self.inner.lock().unwrap().contains_key(device_id)
+    }
+
+    /// This session can answer questions for `server_id`. Nothing is asked
+    /// unless that id belongs to a server this device owns; see `pairing.rs`.
+    pub fn website_ready(&self, device: &str, session: &str, server_id: String) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(c) = inner.get_mut(device).filter(|c| c.session_id == session) {
+            if c.website_server.as_ref() != Some(&server_id) {
+                c.requests.clear();
+                c.website_server = Some(server_id);
+            }
+        }
+    }
+
+    pub fn supports_website(&self, device: &str, server: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(device)
+            .is_some_and(|c| c.website_server.as_deref() == Some(server))
+    }
+
+    pub fn website_reply(&self, device: &str, session: &str, id: &str, result: WebsiteResult) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(c) = inner.get_mut(device).filter(|c| c.session_id == session) {
+            if let Some(reply) = c.requests.remove(id) {
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    /// Ask a media server something and wait a few seconds for its answer.
+    /// `None` when it is offline, too old, busy or silent.
+    pub async fn ask(
+        &self,
+        device: &str,
+        server: &str,
+        operation: WebsiteOperation,
+    ) -> Option<WebsiteResult> {
+        let request_id = new_id();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let connected = inner.get_mut(device)?;
+            if connected.website_server.as_deref() != Some(server) {
+                return None;
+            }
+            connected.requests.retain(|_, reply| !reply.is_closed());
+            if connected.requests.len() >= 16 {
+                return None;
+            }
+            connected
+                .sender
+                .try_send(SignalMessage::WebsiteRequest {
+                    request_id: request_id.clone(),
+                    server_id: server.into(),
+                    operation,
+                })
+                .ok()?;
+            connected.requests.insert(request_id, tx);
+        }
+        tokio::time::timeout(WEBSITE_ANSWER, rx).await.ok()?.ok()
     }
 
     /// Keep only the latest connectable address in memory. Clients refresh

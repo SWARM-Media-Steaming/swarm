@@ -90,6 +90,9 @@ prevent. Recording it is not optional busywork.
       `clients/` — don't rely on memory; a new client can have been added since you last
       looked. Today: Fire TV, Roku, Android phones and tablets, and iPhone and iPad. The
       last two come from the same `clients/mobile` code.)
+- [ ] If this touched pairing or how a server is reached: does a device approved at home
+      still end up working away from home with no second code (`AwayAccess` in `:core`,
+      for Fire TV, Android and iOS), and does removing it end both?
 - [ ] If this touched the phone and tablet app: is it in shared code, do both the Android
       and the iPhone app have it, and is every difference between them forced by the
       platform and recorded?
@@ -105,6 +108,9 @@ prevent. Recording it is not optional busywork.
       `http-client-contract.md` (or `state-model.md`/`ux-rules.md`, whichever applies) still
       accurately describe the contract? A server change that isn't reflected there will mislead
       the *next* platform client's author, not just today's readers.
+- [ ] If this touched the code screen or pairing: do Fire TV, Roku, Android, iPhone and iPad
+      show the same words, naming SWARM Server and stun.swarm-media.tv, and does a code from
+      a home server still name that server?
 - [ ] If this was itself a new discovery about a platform limitation, workaround, or lesson
       learned (not just a routine feature port): did I add it to the relevant
       `references/platform-notes/<platform>.md` file? Don't let a hard-won discovery live

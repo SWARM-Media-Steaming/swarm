@@ -102,6 +102,8 @@ it's out of scope by construction. (Roku still reads the roster, see above.)
 **Never signal for a server approved on the home network only.** The service never heard of the
 pair and answers `not_swarm_mates`, which reads as "this device was refused". `CatalogSession`
 skips the hole punch for a server marked `lan_only`, so away from home it is reported offline.
+That mark goes once `AwayAccess` has the service's approval as well (#907, "Working away from
+home after pairing at home" in `docs/PROTOCOL.md`).
 
 **Candidates in a server's `answer`.** `lan` and `reflexive` addresses are punched. A
 `forwarded` one is a port open on the server's router (#711): dial QUIC straight to it, with

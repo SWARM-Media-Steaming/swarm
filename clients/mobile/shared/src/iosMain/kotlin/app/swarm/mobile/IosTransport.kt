@@ -144,6 +144,9 @@ internal class IosTransport(
         true
     }
 
+    override suspend fun ask(server: SwarmDevice, path: String): Int? =
+        attempt(null) { send(server, PeerRequest(path)).status }
+
     // The path monitor already asked Rust to restore the live routes. Drop
     // only our memoized targets so newly discovered addresses take priority.
     override suspend fun dropConnections() {

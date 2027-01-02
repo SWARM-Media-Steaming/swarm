@@ -3,8 +3,8 @@
 // The My Devices tab lists every TV approved for this server, however it was
 // approved, and removes one at a time. Covers: one merged list, names shown
 // as text (a TV picks its own name), removal only after a confirmation, the
-// list refreshing afterwards, a failed removal keeping the TV on screen, and
-// no leftover "join/leave/switch a swarm" wording anywhere in the app.
+// list refreshing afterwards, a failed removal keeping the TV on screen, the
+// website switch showing only what the service saved, and no leftover "join/leave/switch a swarm" wording anywhere in the app.
 //
 // Run: cd apps/server/ui/test && npm install && npm test
 
@@ -23,6 +23,8 @@ let devices = [
 ];
 const removed = [];
 let pendingPlatform = "";
+let websiteApproval = null; // Not linked to an account yet.
+let websiteApprovalError = null;
 
 function invokeStub(command, args) {
   switch (command) {
@@ -54,6 +56,12 @@ function invokeStub(command, args) {
       if (removeError) throw removeError;
       removed.push(args.id);
       devices = devices.filter((d) => d.id !== args.id);
+      return null;
+    case "get_website_approval":
+      return websiteApproval;
+    case "set_website_approval":
+      if (websiteApprovalError) throw websiteApprovalError;
+      websiteApproval = args.enabled;
       return null;
     case "approve_lan_pairing":
     case "approve_http_media_pairing":
@@ -157,6 +165,22 @@ async function main() {
   await tick();
   expect(list().textContent.includes("Den Roku"), "A failed removal must leave the device listed.");
   expect([...document.querySelectorAll(".toast-message")].some((el) => el.textContent.includes("can't be reached")), "Expected a failed removal to say why.");
+
+  const websiteSwitch = document.getElementById("websiteApprovalCheck");
+  expect(websiteSwitch.disabled, "A server with no account has nothing to switch.");
+  websiteApproval = true;
+  timers.forEach(callback => callback());
+  await tick();
+  expect(!websiteSwitch.disabled && websiteSwitch.checked, "Expected the switch to show the service's choice.");
+  websiteApprovalError = "SWARM can't be reached, so the setting was not changed.";
+  websiteSwitch.click();
+  await tick();
+  expect(websiteSwitch.checked && !websiteSwitch.disabled, "A failed save must leave the switch where it was.");
+  expect([...document.querySelectorAll(".toast-message")].some((el) => el.textContent.includes("setting was not changed")), "Expected a failed save to say so.");
+  websiteApprovalError = null;
+  websiteSwitch.click();
+  await tick();
+  expect(websiteApproval === false && !websiteSwitch.checked, "Expected the switch to save through the service.");
 
   // The kind of device asking to be approved, in words; anything unknown is
   // shown as it came, as text.

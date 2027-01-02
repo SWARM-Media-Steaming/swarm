@@ -226,6 +226,10 @@ supervisor.
    (route registration, middleware ordering, `ConnectInfo` availability)
    only surface over a real TCP connection.
 
+The code can also be approved from the account website: `website_pairing.rs` finds
+it with `http_media::find_code` and calls `approve_http_media_pairing` like the
+dashboard does. Only the name and a hash of the token leave the server.
+
 ## HTTP presence on My Devices
 
 Record activity only after bearer authentication succeeds, including the

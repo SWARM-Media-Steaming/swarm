@@ -6,10 +6,10 @@ package app.swarm.mobile.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import app.swarm.tv.app.data.CodeService
 import app.swarm.tv.app.data.LanPairing
 import app.swarm.tv.app.data.LanServer
 import app.swarm.tv.app.data.ProblemReportDiagnostics
+import app.swarm.tv.app.data.ServerListService
 import app.swarm.tv.core.capability.CapabilityProfile
 import app.swarm.tv.core.catalog.MergedEntry
 import app.swarm.tv.core.connect.ConnectionAttempt
@@ -91,11 +91,9 @@ interface ServerDiscovery {
 }
 
 /** The SWARM service's REST calls. All throw `StunClientError` on failure. */
-interface SwarmService : CodeService {
+interface SwarmService : ServerListService {
     suspend fun demoAvailable(): Boolean
     suspend fun joinDemo(device: DeviceRegistration): RegisterDeviceResponse
-    suspend fun serversOf(accessToken: String, swarmId: String): List<SwarmDevice>
-    suspend fun leave(accessToken: String, swarmId: String, deviceId: String)
 }
 
 enum class ServiceLink { CONNECTED, UNREACHABLE, REFUSED }
@@ -131,6 +129,9 @@ interface ServerTransport {
     suspend fun loadLibrary(servers: List<SwarmDevice>, onProgress: suspend (LibraryLoad) -> Unit): LibraryLoad
     suspend fun nextChange(server: SwarmDevice, all: List<SwarmDevice>): LibraryChange
     suspend fun canReach(server: SwarmDevice): Boolean
+
+    /** The status [server] gives for [path], or null if it doesn't answer. */
+    suspend fun ask(server: SwarmDevice, path: String): Int?
 
     /** What the last failed attempt to reach a server found out. */
     fun lastAttempt(serverId: String): ConnectionAttempt?

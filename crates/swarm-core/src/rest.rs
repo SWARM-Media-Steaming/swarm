@@ -139,6 +139,9 @@ pub struct CreateActivationResponse {
 #[serde(deny_unknown_fields)]
 pub struct LookupActivationRequest {
     pub code: String,
+    /// A desktop acting for a LAN peer can only look up that peer's own code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

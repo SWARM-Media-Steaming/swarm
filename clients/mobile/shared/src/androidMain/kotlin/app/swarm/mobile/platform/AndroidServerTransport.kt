@@ -188,6 +188,9 @@ class AndroidServerTransport(
     override suspend fun canReach(server: SwarmDevice): Boolean =
         withContext(Dispatchers.IO) { session.probe(server, certificate, key) }
 
+    override suspend fun ask(server: SwarmDevice, path: String): Int? =
+        withContext(Dispatchers.IO) { session.ask(server, path, certificate, key) }
+
     override fun lastAttempt(serverId: String): ConnectionAttempt? = session.lastAttempt(serverId)
 
     override suspend fun dropConnections() = withContext(Dispatchers.IO) {

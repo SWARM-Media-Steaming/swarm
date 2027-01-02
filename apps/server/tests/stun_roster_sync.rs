@@ -36,13 +36,17 @@ use swarm_stun_client::StunClient;
 static INTEGRATION_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn spawn_stun_server() -> String {
+    spawn_stun_server_with_db().await.0
+}
+
+async fn spawn_stun_server_with_db() -> (String, sqlx::PgPool) {
     // Never contacted, but a server advertising none leaves the signaling
     // link down, so the supervisor re-provisions mid-test and rotates the
     // access token under an in-flight request.
-    spawn_stun_server_with_reflector(9).await
+    spawn_stun_server_with_db_and_reflector(9).await
 }
 
-async fn spawn_stun_server_with_reflector(reflector_port: u16) -> String {
+async fn spawn_stun_server_with_db_and_reflector(reflector_port: u16) -> (String, sqlx::PgPool) {
     let admin_url = std::env::var("SWARM_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
     let (db, _scratch) = stun_server::db::connect_scratch_db(&admin_url, "swarm-roster-sync-stun")
@@ -63,6 +67,7 @@ async fn spawn_stun_server_with_reflector(reflector_port: u16) -> String {
         admin_emails: Vec::new(),
         secret_key: None,
     };
+    let pool = db.clone();
     let state = Arc::new(AppState {
         db,
         hub: Hub::new(),
@@ -99,7 +104,33 @@ async fn spawn_stun_server_with_reflector(reflector_port: u16) -> String {
         .await
         .unwrap();
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), pool)
+}
+
+/// Links `server` to a confirmed account the way its owner does: from the page
+/// SWARM Server opens. Returns the signed-in browser and the server's id.
+async fn link_to_account(base: &str, db: &sqlx::PgPool, server: &ServerCore) -> (Browser, String) {
+    let owner = Browser::login_fresh_account(base, "owner@example.com").await;
+    sqlx::query("UPDATE users SET email_verified_at = 1").execute(db).await.unwrap();
+    eventually("the server is ready to link", async || server.platform_enrollment_url().await.is_ok()).await;
+    let url = server.platform_enrollment_url().await.unwrap();
+    let (_, token) = url.split_once("#enroll=").unwrap();
+    let linked = owner
+        .post("/api/platform/v1/enrollments/claim", serde_json::json!({ "token": token }))
+        .await;
+    assert_eq!(linked.0, 200, "{}", linked.1);
+    eventually("the switch appears", async || server.website_approval() == Some(true)).await;
+    (owner, linked.1["id"].as_str().unwrap().to_string())
+}
+
+/// Well under the 30-second roster sync and the minute between heartbeats, so
+/// a pass proves nothing waited for those.
+async fn eventually(what: &str, check: impl AsyncFn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Minimal cookie-session client for the STUN web API — just enough to
@@ -160,6 +191,44 @@ impl Browser {
                 format!("swarm_session={}; swarm_csrf={}", self.session, self.csrf),
             )
             .header("x-swarm-csrf", &self.csrf)
+    }
+
+    /// Status and body of a POST with a JSON body.
+    async fn post(&self, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+        let response = self.request(reqwest::Method::POST, path).json(&body).send().await.unwrap();
+        (response.status().as_u16(), response.json().await.unwrap_or_default())
+    }
+
+    async fn look_up(&self, code: &str) -> (u16, serde_json::Value) {
+        self.post("/api/platform/v1/activations/lookup", serde_json::json!({ "code": code })).await
+    }
+
+    /// Types `code` on the website and approves what comes back. Returns the
+    /// id the device has in the server's list there.
+    async fn approve_on_website(&self, server_id: &str, code: &str) -> String {
+        let (status, found) = self.look_up(code).await;
+        assert_eq!(status, 200, "{found}");
+        let (status, added) = self
+            .post(
+                "/api/platform/v1/activations/approve",
+                serde_json::json!({ "confirmation": found["confirmation"], "server_id": server_id }),
+            )
+            .await;
+        assert_eq!(status, 200, "{added}");
+        added["device_id"].as_str().unwrap().to_string()
+    }
+
+    async fn website_devices(&self, server_id: &str) -> Vec<String> {
+        let path = format!("/api/platform/v1/servers/{server_id}/devices");
+        let listed: Vec<serde_json::Value> =
+            self.request(reqwest::Method::GET, &path).send().await.unwrap().json().await.unwrap();
+        listed.iter().map(|device| device["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    async fn remove_on_website(&self, server_id: &str, device: &str) {
+        let path = format!("/api/platform/v1/servers/{server_id}/devices/{device}");
+        let removed = self.request(reqwest::Method::DELETE, &path).send().await.unwrap();
+        assert_eq!(removed.status(), 204);
     }
 
     async fn create_swarm(&self, name: &str) -> String {
@@ -705,13 +774,13 @@ async fn removing_a_tv_stops_it_on_that_server_alone() {
 /// its fingerprint and sends the secret, which works while a server approves it.
 /// The roster tells it where at home that server answers.
 #[tokio::test]
-async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
+async fn a_roku_approved_on_the_website_uses_the_home_http_port_with_its_secret() {
     use sha2::{Digest, Sha256};
     let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
     let reflector = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let reflector_port = reflector.local_addr().unwrap().port();
     tokio::spawn(stun_server::reflector::serve(reflector));
-    let stun_base = spawn_stun_server_with_reflector(reflector_port).await;
+    let (stun_base, db) = spawn_stun_server_with_db_and_reflector(reflector_port).await;
     let probe = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
     let roku_port = probe.local_addr().unwrap().port();
     drop(probe);
@@ -726,6 +795,7 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
     let server = ServerCore::start_with_router(config, false, policy)
         .await
         .unwrap();
+    let (owner, server_id) = link_to_account(&stun_base, &db, &server).await;
     let secret = "5".repeat(64);
     let mut roku = Tv::new("roku-code-tv");
     roku.identity.fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
@@ -738,8 +808,13 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
     };
     assert_eq!(status(secret.clone()).await, 401, "not approved yet");
 
-    roku.get_approved_by(&stun_base, &server).await;
-    assert_eq!(status(secret.clone()).await, 200);
+    let shown = StunClient::new(stun_base.clone())
+        .create_activation(roku.registration(), None)
+        .await
+        .unwrap();
+    let device = owner.approve_on_website(&server_id, &shown.code).await;
+    roku.token = Some(shown.access_token);
+    eventually("the Roku gets in", async || status(secret.clone()).await == 200).await;
     for wrong in ["6".repeat(64), "5".repeat(63), roku.identity.fingerprint.clone()] {
         assert_eq!(status(wrong).await, 401);
     }
@@ -764,7 +839,8 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
     assert_eq!(approved.devices[0].name, "roku-code-tv");
     assert!(approved.devices[0].online);
     assert!(!approved.devices[0].streaming);
-    server.remove_my_device(&approved.devices[0].id).await.unwrap();
+    owner.remove_on_website(&server_id, &device).await;
+    server.resync().await.unwrap();
     assert_eq!(status(secret).await, 401, "removed");
 
     // A Roku paired at home hands over the code the service gave it, is
@@ -908,6 +984,127 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
             assert_eq!(status(secret).await, 401, "{case}");
         }
     }
+}
+
+/// A code the server itself gave out, because the device could not reach the
+/// service. The service knows nothing about it and has to ask.
+#[tokio::test]
+async fn a_home_servers_codes_are_approved_on_the_website() {
+    use swarm_core::signal::{SignalMessage, WebsiteOperation};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
+    let (stun_base, db) = spawn_stun_server_with_db().await;
+    let server = start_media_server("home-code", Some(stun_base.clone())).await;
+    let (owner, server_id) = link_to_account(&stun_base, &db, &server).await;
+
+    let ask_at_home = async |request: serde_json::Value| -> serde_json::Value {
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", server.pairing_port())).await.unwrap();
+        socket.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).await.unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let begin = async |tv: &Tv| {
+        ask_at_home(serde_json::json!({
+            "action": "begin", "name": tv.name, "fingerprint": tv.identity.fingerprint,
+        }))
+        .await
+    };
+    let poll = async |begun: &serde_json::Value| {
+        let answer = ask_at_home(serde_json::json!({
+            "action": "poll", "activation_id": begun["activation_id"], "poll_token": begun["poll_token"],
+        }))
+        .await;
+        answer["status"].as_str().unwrap().to_string()
+    };
+    let tv = Tv::new("home-code-tv");
+    let begun = begin(&tv).await;
+    let code = begun["code"].as_str().unwrap();
+
+    // A device this server already trusts cannot have the question relayed.
+    let mut insider = Tv::new("home-code-insider");
+    insider.get_approved_by(&stun_base, &server).await;
+    let (signaling, _inbox) = swarm_stun_client::signaling::SignalingClient::connect(
+        &stun_base,
+        insider.token.as_deref().unwrap(),
+        insider.device_id.as_deref().unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    signaling
+        .send(SignalMessage::WebsiteReady { server_id: server_id.clone() })
+        .unwrap();
+    signaling
+        .send(SignalMessage::WebsiteRequest {
+            request_id: "x".into(),
+            server_id: server_id.clone(),
+            operation: WebsiteOperation::Approve {
+                activation_id: begun["activation_id"].as_str().unwrap().into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(owner.look_up(code).await.0, 200, "the server still answers, not the insider");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(poll(&begun).await, "pending", "neither a lookup nor a device approves it");
+
+    let device = owner.approve_on_website(&server_id, code).await;
+    assert_eq!(poll(&begun).await, "approved");
+    assert!(tv.can_use(&server).await);
+    assert_eq!(owner.look_up(code).await.0, 404, "a code works once");
+
+    // The Roku kind: no certificate, and a token only the Roku ever gets.
+    let http = reqwest::Client::new();
+    let home = format!("http://{}", server.http_media_addr);
+    let pair = async |step: &str, body: serde_json::Value| -> serde_json::Value {
+        http.post(format!("{home}/pair/{step}")).json(&body).send().await.unwrap().json().await.unwrap()
+    };
+    let begun = pair("begin", serde_json::json!({ "name": "Attic Roku" })).await;
+    let roku = owner.approve_on_website(&server_id, begun["code"].as_str().unwrap()).await;
+    let paired = pair("poll", serde_json::json!({
+        "activation_id": begun["activation_id"], "poll_token": begun["poll_token"],
+    }))
+    .await;
+    assert_eq!(paired["status"], "approved");
+    let token = paired["token"].as_str().unwrap();
+    let browse = async || {
+        http.get(format!("{home}/catalog/thumbprint")).bearer_auth(token).send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(browse().await, 200);
+
+    // Both are ordinary devices, here and on the website.
+    let mine = server.my_devices().await.unwrap().devices;
+    for name in ["home-code-tv", "Attic Roku"] {
+        assert!(mine.iter().any(|device| device.name == name), "{name}");
+    }
+    let listed = owner.website_devices(&server_id).await;
+    assert!(listed.contains(&device) && listed.contains(&roku), "{listed:?}");
+
+    // Off means off, whatever the service says, and takes nobody's access away.
+    server.set_website_approval(false).await.unwrap();
+    sqlx::query("UPDATE media_servers SET website_approval = TRUE").execute(&db).await.unwrap();
+    let late = begin(&Tv::new("home-code-late")).await;
+    let (status, refused) = owner.look_up(late["code"].as_str().unwrap()).await;
+    assert_eq!(status, 404);
+    assert!(refused["message"].as_str().unwrap().contains("turned off"), "{refused}");
+    assert!(tv.can_use(&server).await);
+
+    owner.remove_on_website(&server_id, &device).await;
+    owner.remove_on_website(&server_id, &roku).await;
+    assert!(!tv.can_use(&server).await);
+    assert_eq!(browse().await, 401);
+
+    // A change the service did not save is an error and changes nothing.
+    sqlx::query("UPDATE media_servers SET credential_hash = repeat('0', 64)").execute(&db).await.unwrap();
+    assert!(server.set_website_approval(true).await.is_err());
+    assert_eq!(server.website_approval(), Some(false));
+
+    server.stop_serving();
+    eventually("the website says the server is offline", async || {
+        let (_, answer) = owner.look_up("12345678").await;
+        answer["message"].as_str().unwrap().contains("is offline")
+    })
+    .await;
 }
 
 /// A server self-reports where it can be dialed (`peer_addr` metadata) —

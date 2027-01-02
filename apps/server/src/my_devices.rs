@@ -4,7 +4,7 @@
 //! Each media server decides for itself who may use it. Removing a device
 //! here never touches what another server approved.
 
-use crate::{ServerCore, ServerError};
+use crate::{ServerCore, ServerError, StunContext};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -191,7 +191,9 @@ impl ServerCore {
                     .or_insert((name, false, None));
             }
         }
+        let names = self.state_db.handed_over_names().await?;
         for (fingerprint, (name, online, last_seen_at)) in through_swarm {
+            let name = names.get(&fingerprint).cloned().unwrap_or(name);
             let device = by_fingerprint
                 .entry(fingerprint.clone())
                 .or_insert_with(|| MyDevice {
@@ -272,43 +274,37 @@ impl ServerCore {
     /// service has been told, because the next roster sync would otherwise
     /// let it straight back in. If the service cannot be reached nothing
     /// changes and the caller is told so.
+    ///
+    /// A Roku approved at home that got itself on the service's list goes from
+    /// both, whichever of the two is removed.
     pub async fn remove_my_device(&self, id: &str) -> Result<(), ServerError> {
-        if let Some(token_hash) = id.strip_prefix(HTTP_ID_PREFIX) {
-            self.state_db.remove_http_media_device(token_hash).await?;
-            return Ok(());
-        }
         // Roster syncs hold this lock throughout, so none can be halfway
         // through re-approving the device while it is removed.
         let link = self.stun.lock().await;
+        let paired = id.strip_prefix(HTTP_ID_PREFIX);
+        let both = self.state_db.handed_over(paired.unwrap_or(id)).await?;
+        let id = match (&both, paired) {
+            (Some(both), _) => both.fingerprint.as_str(),
+            (None, None) => id,
+            (None, Some(token_hash)) => {
+                self.state_db.remove_http_media_device(token_hash).await?;
+                return Ok(());
+            }
+        };
         let through_swarm = self
             .state_db
             .swarm_dependents()
             .await?
             .iter()
             .any(|(fingerprint, _)| fingerprint == id);
+        let must_be_told = through_swarm || both.is_some();
         match link.as_ref() {
-            Some(ctx) => {
-                for swarm in &ctx.link.swarms {
-                    let roster = match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await
-                    {
-                        Ok(roster) => roster,
-                        Err(err) if through_swarm => return Err(err.into()),
-                        Err(_) => continue,
-                    };
-                    for device in roster.devices {
-                        if device.cert_fingerprint == id && device.device_type != DeviceType::Server
-                        {
-                            ctx.client
-                                .leave_swarm(&ctx.access_token, &swarm.id, &device.device_id)
-                                .await?;
-                        }
-                    }
-                }
-            }
-            None if through_swarm => {
-                return Err(StunClientError::Network("not connected right now".into()).into())
-            }
+            Some(ctx) => self.take_off_list(ctx, id, must_be_told).await?,
+            None if must_be_told => return Err(not_connected()),
             None => {}
+        }
+        if let Some(both) = &both {
+            self.state_db.remove_handed_over(both).await?;
         }
         self.state_db.remove_local_peer(id).await?;
         self.state_db.remove_swarm_dependent(id).await?;
@@ -318,10 +314,41 @@ impl ServerCore {
         Ok(())
     }
 
+    /// Tells the SWARM service that this server no longer lets a device in.
+    /// `is_listed` when it is known to have it on its list.
+    pub(crate) async fn take_off_list(
+        &self,
+        ctx: &StunContext,
+        fingerprint: &str,
+        is_listed: bool,
+    ) -> Result<(), ServerError> {
+        for swarm in &ctx.link.swarms {
+            let roster = match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await {
+                Ok(roster) => roster,
+                Err(err) if is_listed => return Err(err.into()),
+                Err(_) => continue,
+            };
+            for device in roster.devices {
+                if device.cert_fingerprint == fingerprint
+                    && device.device_type != DeviceType::Server
+                {
+                    ctx.client
+                        .leave_swarm(&ctx.access_token, &swarm.id, &device.device_id)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Makes every open connection re-check that its device is still approved.
     pub(crate) fn note_approvals_changed(&self) {
         self.approvals_changed.send_modify(|epoch| *epoch += 1);
     }
+}
+
+pub(crate) fn not_connected() -> ServerError {
+    StunClientError::Network("not connected right now".into()).into()
 }
 
 #[cfg(test)]

@@ -12,7 +12,8 @@
 //! address that gives, have the SWARM service confirm it from outside. Only
 //! then does the service tell the approved devices. The certificate comes from
 //! this server's own HTTP authority, which the service hands out with the
-//! address, so a Roku accepts this server and no other.
+//! address, so a Roku accepts this server and no other. It also names this
+//! server's record at the service, which lists it for no other one.
 
 use crate::link::SwarmLinkState;
 use crate::router_port::{RouterPort, RouterPortSettings, RouterPortState};
@@ -27,10 +28,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use swarm_core::rest::roku_certificate_name;
 use swarm_media::serve::is_lan_ip;
 use swarm_p2p::http_tls::{issue_http_leaf, HttpCa};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -49,11 +51,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Also how long an idle connection is kept.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 128;
-/// What addresses no approved device has used lately may take of that.
-const MAX_STRANGERS: usize = 64;
-const MAX_HANDSHAKES: usize = 32;
 const MAX_PER_ADDRESS: usize = 32;
-const MAX_HANDSHAKES_PER_ADDRESS: usize = 16;
+/// How many of those may be strangers: nobody has signed in on them, if their
+/// handshake is over at all, or lately from their address.
+const MAX_STRANGERS: usize = 64;
+const MAX_STRANGERS_PER_ADDRESS: usize = 16;
+/// How long a stranger may keep its place when others need it. Several round
+/// trips on a slow connection.
+const FAIR_CHANCE: Duration = Duration::from_secs(2);
 const MAX_FAILURES: usize = 240;
 const MAX_FAILURES_PER_ADDRESS: usize = 20;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
@@ -79,39 +84,90 @@ pub enum RokuAccess {
 
 // ---------- limits ----------
 
+/// One open connection.
+struct Place {
+    id: u64,
+    /// `None` when the router hides who is calling.
+    address: Option<IpAddr>,
+    started: Instant,
+    /// An approved device used the address lately.
+    known: bool,
+    signed_in: bool,
+    /// Ends the connection when dropped.
+    _open: oneshot::Sender<()>,
+}
+
+impl Place {
+    fn is_stranger(&self) -> bool {
+        !self.known && !self.signed_in
+    }
+}
+
 #[derive(Default)]
 struct Caller {
-    connections: usize,
-    handshakes: usize,
     failures: Vec<Instant>,
     /// An approved device used this address.
     known: Option<Instant>,
 }
 
-impl Caller {
-    fn recent_failures(&mut self, now: Instant) -> usize {
-        self.failures
-            .retain(|at| now.duration_since(*at) < FAILURE_WINDOW);
-        self.failures.len()
-    }
-
-    fn is_known(&self, now: Instant) -> bool {
-        self.known
-            .is_some_and(|at| now.duration_since(at) < KNOWN_FOR)
-    }
-}
-
 #[derive(Default)]
-struct Counts {
-    total: Caller,
-    strangers: usize,
+struct Book {
+    /// The oldest one first.
+    places: Vec<Place>,
+    last_id: u64,
     callers: HashMap<IpAddr, Caller>,
+    failures: Vec<Instant>,
+    /// Somebody was turned away or had to go because of the others.
+    full: Option<Instant>,
 }
 
-/// Who may connect. A flood from strangers never uses up what the addresses of
-/// approved devices need.
+impl Book {
+    /// Nothing is kept about an address longer than it matters.
+    fn forget(&mut self, now: Instant) {
+        let recent = |at: &Instant| now.duration_since(*at) < FAILURE_WINDOW;
+        self.failures.retain(recent);
+        self.callers.retain(|_, caller| {
+            caller.failures.retain(recent);
+            caller.known = caller
+                .known
+                .filter(|at| now.duration_since(*at) < KNOWN_FOR);
+            caller.known.is_some() || !caller.failures.is_empty()
+        });
+    }
+
+    fn count(&self, which: impl Fn(&Place) -> bool) -> usize {
+        self.places.iter().filter(|place| which(place)).count()
+    }
+
+    /// The oldest of `which`, once it has had its chance.
+    fn oldest(&self, which: impl Fn(&Place) -> bool, now: Instant) -> Option<usize> {
+        let oldest = self.places.iter().position(which)?;
+        let waited = now.duration_since(self.places[oldest].started);
+        (waited >= FAIR_CHANCE).then_some(oldest)
+    }
+
+    /// The stranger that makes room for a caller at `address`. Whoever holds
+    /// more places than the caller would gives one up at once, so it takes as
+    /// many addresses as there are places to make anybody wait.
+    fn stranger_to_close(&self, address: Option<IpAddr>, now: Instant) -> Option<usize> {
+        let held = |address| self.count(|place| place.is_stranger() && place.address == address);
+        let strangers = self.places.iter().enumerate().rev();
+        let greediest = strangers
+            .filter(|(_, place)| place.is_stranger())
+            .map(|(index, place)| (held(place.address), index))
+            .max_by_key(|(held, _)| *held);
+        greediest
+            .filter(|(most, _)| *most > held(address) + 1)
+            .map(|(_, index)| index)
+            .or_else(|| self.oldest(Place::is_stranger, now))
+    }
+}
+
+/// Who may connect. At a limit, a newcomer takes the place of somebody who has
+/// not signed in, so that strangers never keep an approved device out, not even
+/// one on a network it was never on before.
 #[derive(Default)]
-pub(crate) struct Limits(Mutex<Counts>);
+pub(crate) struct Limits(Mutex<Book>);
 
 /// A router that puts its own address on everything it forwards hides who is
 /// calling, so only the totals apply then.
@@ -120,106 +176,131 @@ fn address_of(ip: IpAddr) -> Option<IpAddr> {
 }
 
 impl Limits {
-    fn admit(self: &Arc<Self>, ip: IpAddr, now: Instant) -> Option<Permit> {
+    /// The receiver resolves when the connection has to end.
+    fn admit(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        now: Instant,
+    ) -> Option<(Permit, oneshot::Receiver<()>)> {
         let address = address_of(ip);
-        let mut counts = self.0.lock().unwrap();
-        let counts = &mut *counts;
-        // Nothing is kept about an address longer than it matters.
-        counts.callers.retain(|_, caller| {
-            caller.connections > 0 || caller.is_known(now) || caller.recent_failures(now) > 0
-        });
-        let known = address
-            .and_then(|address| counts.callers.get(&address))
-            .is_some_and(|caller| caller.is_known(now));
-        if counts.total.connections >= MAX_CONNECTIONS
-            || (!known
-                && (counts.strangers >= MAX_STRANGERS
-                    || counts.total.handshakes >= MAX_HANDSHAKES
-                    || counts.total.recent_failures(now) >= MAX_FAILURES))
-        {
+        let mut book = self.0.lock().unwrap();
+        let book = &mut *book;
+        book.forget(now);
+        let caller = address.and_then(|address| book.callers.get(&address));
+        let known = caller.is_some_and(|caller| caller.known.is_some());
+        let failed = caller.map_or(0, |caller| caller.failures.len());
+        if failed >= MAX_FAILURES_PER_ADDRESS {
             return None;
         }
-        if let Some(address) = address {
-            let caller = counts.callers.entry(address).or_default();
-            if caller.connections >= MAX_PER_ADDRESS
-                || caller.handshakes >= MAX_HANDSHAKES_PER_ADDRESS
-                || caller.recent_failures(now) >= MAX_FAILURES_PER_ADDRESS
-            {
-                return None;
-            }
-            caller.connections += 1;
-            caller.handshakes += 1;
+        // Too many wrong guesses in all: one is enough now to be turned away.
+        if !known && book.failures.len() >= MAX_FAILURES && (failed > 0 || address.is_none()) {
+            book.full = Some(now);
+            return None;
         }
-        counts.total.connections += 1;
-        counts.total.handshakes += 1;
-        counts.strangers += usize::from(!known);
-        Some(Permit {
-            limits: Arc::clone(self),
+
+        let here = |place: &Place| address.is_some() && place.address == address;
+        let waiting_here = |place: &Place| here(place) && !place.signed_in;
+        let gives_way = if book.count(here) >= MAX_PER_ADDRESS
+            || book.count(waiting_here) >= MAX_STRANGERS_PER_ADDRESS
+        {
+            Some(book.oldest(waiting_here, now)?)
+        } else if book.places.len() >= MAX_CONNECTIONS
+            || (!known && book.count(Place::is_stranger) >= MAX_STRANGERS)
+        {
+            book.full = Some(now);
+            Some(book.stranger_to_close(address, now)?)
+        } else {
+            None
+        };
+        if let Some(index) = gives_way {
+            book.places.remove(index);
+        }
+
+        book.last_id += 1;
+        let id = book.last_id;
+        let (open, closed) = oneshot::channel();
+        book.places.push(Place {
+            id,
             address,
-            stranger: !known,
-            shaking_hands: true,
-        })
+            started: now,
+            known,
+            signed_in: false,
+            _open: open,
+        });
+        let limits = Arc::clone(self);
+        Some((
+            Permit(Visitor {
+                limits,
+                id,
+                address,
+            }),
+            closed,
+        ))
     }
 
-    pub(crate) fn sign_in_failed(&self, ip: IpAddr) {
+    /// Strangers take up so much that somebody may be turned away who should
+    /// not be, such as the SWARM service when it checks the address.
+    fn crowded(&self, now: Instant) -> bool {
+        let book = self.0.lock().unwrap();
+        let lately = |at: &Instant| now.duration_since(*at) < FAILURE_WINDOW;
+        book.full.as_ref().is_some_and(lately)
+            || book.count(Place::is_stranger) >= MAX_STRANGERS
+            || book.failures.iter().filter(|at| lately(at)).count() >= MAX_FAILURES
+    }
+}
+
+/// Whoever is on the other end of a connection. Comes with each request.
+#[derive(Clone)]
+pub(crate) struct Visitor {
+    limits: Arc<Limits>,
+    id: u64,
+    address: Option<IpAddr>,
+}
+
+impl Visitor {
+    pub(crate) fn sign_in_failed(&self) {
         let now = Instant::now();
-        let mut counts = self.0.lock().unwrap();
-        // The list stays as short as the limit, however many fail.
-        if counts.total.recent_failures(now) < MAX_FAILURES {
-            counts.total.failures.push(now);
+        let mut book = self.limits.0.lock().unwrap();
+        let book = &mut *book;
+        book.forget(now);
+        // The lists stay as short as the limits, however many fail.
+        if book.failures.len() < MAX_FAILURES {
+            book.failures.push(now);
         }
-        if let Some(caller) = address_of(ip).and_then(|ip| counts.callers.get_mut(&ip)) {
-            if caller.recent_failures(now) < MAX_FAILURES_PER_ADDRESS {
+        if let Some(address) = self.address {
+            let caller = book.callers.entry(address).or_default();
+            if caller.failures.len() < MAX_FAILURES_PER_ADDRESS {
                 caller.failures.push(now);
             }
         }
     }
 
-    pub(crate) fn signed_in(&self, ip: IpAddr) {
-        let mut counts = self.0.lock().unwrap();
-        if let Some(caller) = address_of(ip).and_then(|ip| counts.callers.get_mut(&ip)) {
-            caller.known = Some(Instant::now());
+    pub(crate) fn signed_in(&self) {
+        let mut book = self.limits.0.lock().unwrap();
+        for place in &mut book.places {
+            place.signed_in |= place.id == self.id;
+            place.known |= self.address.is_some() && place.address == self.address;
+        }
+        if let Some(address) = self.address {
+            book.callers.entry(address).or_default().known = Some(Instant::now());
         }
     }
 }
 
 /// One connection's place, given back when it is dropped.
-struct Permit {
-    limits: Arc<Limits>,
-    address: Option<IpAddr>,
-    stranger: bool,
-    shaking_hands: bool,
-}
-
-impl Permit {
-    fn handshake_done(&mut self) {
-        if !std::mem::take(&mut self.shaking_hands) {
-            return;
-        }
-        let mut counts = self.limits.0.lock().unwrap();
-        counts.total.handshakes -= 1;
-        if let Some(caller) = self.address.and_then(|ip| counts.callers.get_mut(&ip)) {
-            caller.handshakes -= 1;
-        }
-    }
-}
+struct Permit(Visitor);
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.handshake_done();
-        let mut counts = self.limits.0.lock().unwrap();
-        counts.total.connections -= 1;
-        counts.strangers -= usize::from(self.stranger);
-        if let Some(caller) = self.address.and_then(|ip| counts.callers.get_mut(&ip)) {
-            caller.connections -= 1;
-        }
+        let mut book = self.0.limits.0.lock().unwrap();
+        book.places.retain(|place| place.id != self.0.id);
     }
 }
 
 // ---------- the listener ----------
 
 struct Certificate {
-    ip: Ipv4Addr,
+    names: Vec<String>,
     issued: Instant,
 }
 
@@ -250,13 +331,13 @@ impl Listener {
         })
     }
 
-    /// Presents a certificate for `ip` from now on.
-    fn certify(&mut self, ca: &HttpCa, ip: Ipv4Addr) -> Result<(), String> {
+    /// Presents a certificate for these names from now on.
+    fn certify(&mut self, ca: &HttpCa, names: Vec<String>) -> Result<(), String> {
         let current = self.certificate.as_ref();
-        if current.is_some_and(|have| have.ip == ip && have.issued.elapsed() < REISSUE) {
+        if current.is_some_and(|have| have.names == names && have.issued.elapsed() < REISSUE) {
             return Ok(());
         }
-        let leaf = issue_http_leaf(ca, vec![ip.to_string()]).map_err(|err| err.to_string())?;
+        let leaf = issue_http_leaf(ca, names.clone()).map_err(|err| err.to_string())?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -265,7 +346,7 @@ impl Listener {
             .map_err(|err| err.to_string())?;
         self.tls.send_replace(Some(Arc::new(config)));
         self.certificate = Some(Certificate {
-            ip,
+            names,
             issued: Instant::now(),
         });
         Ok(())
@@ -292,27 +373,31 @@ async fn accept(
         let Some(config) = tls.borrow().clone() else {
             continue;
         };
-        let Some(permit) = limits.admit(caller.ip(), Instant::now()) else {
+        let Some((permit, displaced)) = limits.admit(caller.ip(), Instant::now()) else {
             continue;
         };
-        let app = app.clone().layer(Extension(ConnectInfo(caller)));
+        let app = app
+            .clone()
+            .layer(Extension(permit.0.clone()))
+            .layer(Extension(ConnectInfo(caller)));
         let mut open = open.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = serve(stream, TlsAcceptor::from(config), app, permit) => {}
-                // Only ever ends: nothing is sent.
+                _ = serve(stream, TlsAcceptor::from(config), app) => {}
+                // These only ever end: nothing is sent.
                 _ = open.changed() => {}
+                _ = displaced => {}
             }
+            drop(permit);
         });
     }
 }
 
-async fn serve(stream: TcpStream, tls: TlsAcceptor, app: Router, mut permit: Permit) {
+async fn serve(stream: TcpStream, tls: TlsAcceptor, app: Router) {
     let _ = stream.set_nodelay(true);
     let Ok(Ok(stream)) = timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await else {
         return;
     };
-    permit.handshake_done();
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
@@ -416,7 +501,8 @@ impl Remote {
             (context.client.clone(), context.access_token.clone())
         };
         let ca = core.http_ca.as_deref().map(|ca| ca.cert_pem.as_str());
-        let request = client.publish_roku_address(&token, address, ca);
+        let crowded = self.limits.crowded(Instant::now());
+        let request = client.publish_roku_address(&token, address, ca, crowded);
         match timeout(CHECK_TIMEOUT, request).await {
             Ok(Ok(verified)) => Some(verified),
             Ok(Err(err)) => {
@@ -476,11 +562,9 @@ impl Keeper {
         let stale = remote.stale.swap(false, Ordering::SeqCst);
         let previous = self.checked.filter(|(checked, ..)| *checked == address);
         let due = previous.is_none_or(|(_, at, verified)| {
-            let wait = if verified == Some(true) {
-                RECHECK
-            } else {
-                RETRY
-            };
+            // While it is crowded, a good answer can be one from before.
+            let sure = verified == Some(true) && !remote.limits.crowded(Instant::now());
+            let wait = if sure { RECHECK } else { RETRY };
             stale || at.elapsed() >= wait
         });
         if due {
@@ -509,7 +593,7 @@ impl Keeper {
         {
             // Before the router is asked, or the port could lead to whatever
             // other program has it.
-            let app = core.http_media.remote_router(Arc::clone(&remote.limits));
+            let app = core.http_media.remote_router();
             let bound = Listener::bind(remote.port, app, Arc::clone(&remote.limits)).await;
             self.listener = Some(bound.map_err(|err| {
                 tracing::warn!(%err, port = remote.port, "could not listen for Roku away from home");
@@ -526,8 +610,15 @@ impl Keeper {
             };
             (state, false)
         })?;
+        let stun = core.stun.lock().await;
+        let record = stun.as_ref().ok_or((RokuAccess::Checking, false))?;
+        let names = vec![
+            address.ip().to_string(),
+            roku_certificate_name(&record.link.device_id),
+        ];
+        drop(stun);
         let listener = self.listener.as_mut().ok_or((RokuAccess::Failed, true))?;
-        listener.certify(ca, *address.ip()).map_err(|err| {
+        listener.certify(ca, names).map_err(|err| {
             tracing::warn!(%err, "could not issue a certificate for Roku");
             (RokuAccess::Failed, true)
         })?;
@@ -558,54 +649,102 @@ mod tests {
 
     #[test]
     fn strangers_are_limited_without_keeping_an_approved_device_out() {
+        let start = Instant::now();
+        let later = start + FAIR_CHANCE;
+        let at_home: IpAddr = "203.0.113.7".parse().unwrap();
+        let on_the_road: IpAddr = "203.0.113.8".parse().unwrap();
+        let hidden: IpAddr = "192.168.1.1".parse().unwrap();
+        type Ip = fn(usize) -> String;
+        // Who floods, how many of them get in, and who may have to wait until
+        // the oldest of them has had its chance.
+        let cases: [(&str, Ip, usize, &[IpAddr]); 5] = [
+            ("one address", |_| "198.51.100.1".into(), 16, &[]),
+            (
+                "a few addresses",
+                |i| format!("198.51.100.{}", i % 4),
+                64,
+                &[],
+            ),
+            (
+                "many addresses",
+                |i| format!("198.51.100.{i}"),
+                64,
+                &[on_the_road, hidden],
+            ),
+            (
+                "the device's own network",
+                |_| "203.0.113.8".into(),
+                16,
+                &[on_the_road],
+            ),
+            (
+                "behind the router's own address",
+                |_| "192.168.1.1".into(),
+                64,
+                &[hidden],
+            ),
+        ];
+        for (case, ip, expected, waits) in cases {
+            for device in [at_home, on_the_road, hidden] {
+                let limits = Arc::new(Limits::default());
+                let (permit, _) = limits.admit(at_home, start).unwrap();
+                permit.0.signed_in();
+                drop(permit);
+                let flood: Vec<_> = (0..200)
+                    .filter_map(|call| limits.admit(ip(call).parse().unwrap(), start))
+                    .collect();
+                let open = || limits.0.lock().unwrap().places.len();
+                assert_eq!(open(), expected, "{case}");
+                assert_eq!(limits.crowded(start), expected == MAX_STRANGERS, "{case}");
+
+                let waits = waits.contains(&device);
+                let (now, when) = if waits {
+                    (later, "waits")
+                } else {
+                    (start, "at once")
+                };
+                assert_eq!(
+                    limits.admit(device, start).is_none(),
+                    waits,
+                    "{case}: {device}"
+                );
+                let (permit, mut displaced) = limits.admit(device, now).unwrap_or_else(|| {
+                    panic!("{case}: {device} was kept out ({when})");
+                });
+                permit.0.signed_in();
+                // Nobody takes a place that somebody signed in on.
+                let again: Vec<_> = (0..200)
+                    .filter_map(|call| limits.admit(ip(call).parse().unwrap(), later))
+                    .collect();
+                assert!(displaced.try_recv() == Err(oneshot::error::TryRecvError::Empty));
+                drop((flood, again, permit));
+                assert_eq!(open(), 0, "{case}: places are given back");
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_guesses_are_limited_without_keeping_others_out() {
         let now = Instant::now();
-        let device: IpAddr = "203.0.113.7".parse().unwrap();
-        let open = |limits: &Arc<Limits>, calls: usize, ip: fn(usize) -> String| -> Vec<Permit> {
-            (0..calls)
-                .filter_map(|call| limits.admit(ip(call).parse().unwrap(), now))
-                .map(|mut permit| {
-                    permit.handshake_done();
-                    permit
-                })
-                .collect()
-        };
-        let one: fn(usize) -> String = |_| "198.51.100.1".into();
-        let many: fn(usize) -> String = |i| format!("198.51.100.{i}");
-        let router: fn(usize) -> String = |_| "192.168.1.1".into();
-
         let limits = Arc::new(Limits::default());
-        drop(limits.admit(device, now).map(|permit| {
-            limits.signed_in(device);
-            permit
-        }));
-        for (case, ip, expected) in [
-            ("one address", one, MAX_PER_ADDRESS),
-            ("many addresses", many, MAX_STRANGERS),
-            ("behind the router's own address", router, MAX_STRANGERS),
-        ] {
-            let held = open(&limits, 200, ip);
-            assert_eq!(held.len(), expected, "{case}");
-            assert!(limits.admit(device, now).is_some(), "{case}");
-            drop(held);
-        }
-
-        let stuck: Vec<_> = (0..200)
-            .filter_map(|i| limits.admit(many(i).parse().unwrap(), now))
-            .collect();
-        assert_eq!(stuck.len(), MAX_HANDSHAKES);
-        assert!(limits.admit(device, now).is_some(), "unfinished handshakes");
-        drop(stuck);
-
-        let guesser = one(0).parse().unwrap();
-        let held = limits.admit(guesser, now);
-        for _ in 0..MAX_FAILURES_PER_ADDRESS {
-            limits.sign_in_failed(guesser);
-        }
-        drop(held);
-        assert!(limits.admit(guesser, now).is_none(), "too many guesses");
-        assert!(limits.admit(many(2).parse().unwrap(), now).is_some());
-        assert!(limits.admit(device, now).is_some());
+        let guess = |ip: &str| {
+            let permit = limits
+                .admit(ip.parse().unwrap(), now)
+                .map(|(permit, _)| permit);
+            permit.map(|permit| permit.0.sign_in_failed()).is_some()
+        };
+        let guesses = (0..100).filter(|_| guess("198.51.100.1")).count();
+        assert_eq!(guesses, MAX_FAILURES_PER_ADDRESS);
+        let guesses = (0..1000)
+            .filter(|i| guess(&format!("192.0.2.{}", i % 20)))
+            .count();
+        assert_eq!(guesses, MAX_FAILURES - MAX_FAILURES_PER_ADDRESS);
+        assert!(guess("203.0.113.7"), "an address nobody guessed from");
+        assert!(!guess("203.0.113.7"), "at the limit, one is enough");
+        assert!(limits.crowded(now));
         let later = Instant::now() + FAILURE_WINDOW;
-        assert!(limits.admit(guesser, later).is_some(), "a minute later");
+        assert!(limits
+            .admit("198.51.100.1".parse().unwrap(), later)
+            .is_some());
     }
 }

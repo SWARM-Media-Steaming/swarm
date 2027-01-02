@@ -311,11 +311,11 @@ impl HttpMediaService {
 
     /// What a Roku away from home reaches: no pairing, error reports, health or
     /// debug hook, and every caller counts as remote. See [`crate::roku_https`].
-    pub(crate) fn remote_router(&self, limits: Arc<crate::roku_https::Limits>) -> Router {
+    pub(crate) fn remote_router(&self) -> Router {
         let state = self.app_state.clone();
         playback_routes()
             .layer(middleware::from_fn_with_state(
-                (state.clone(), limits),
+                state.clone(),
                 require_remote_member,
             ))
             .layer(middleware::from_fn_with_state(
@@ -441,6 +441,7 @@ pub async fn start(
     let pairing_routes = Router::new()
         .route("/pair/begin", post(pair_begin))
         .route("/pair/poll", post(pair_poll))
+        .route("/pair/prove", post(pair_prove))
         .route("/pair/service", post(pair_service))
         .route("/pair/retire", post(pair_retire))
         .layer(middleware::from_fn(reject_cross_site))
@@ -751,8 +752,8 @@ async fn require_bearer(
 /// Authentication for the listener the internet can reach. Only a device on the
 /// synced device list gets in, and every refusal looks the same.
 async fn require_remote_member(
-    State((state, limits)): State<(AppState, Arc<crate::roku_https::Limits>)>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<AppState>,
+    Extension(visitor): Extension<crate::roku_https::Visitor>,
     mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
@@ -763,11 +764,11 @@ async fn require_remote_member(
         .zip(secret)
         .filter(|(roster, secret)| roster.contains_remote(&token_hash(secret)));
     let Some((roster, secret)) = member else {
-        limits.sign_in_failed(addr.ip());
+        visitor.sign_in_failed();
         // Guessing again takes a new connection, which is limited.
         return (StatusCode::UNAUTHORIZED, [(header::CONNECTION, "close")]).into_response();
     };
-    limits.signed_in(addr.ip());
+    visitor.signed_in();
     if request.method() == axum::http::Method::POST {
         let body = axum::body::to_bytes(std::mem::take(request.body_mut()), MAX_REMOTE_BODY);
         match tokio::time::timeout(REMOTE_BODY_TIMEOUT, body).await {
@@ -962,6 +963,50 @@ async fn pair_poll(
     })
 }
 
+#[derive(serde::Deserialize)]
+struct PairProveRequest {
+    /// 64 hex digits the device made up for this question.
+    nonce: String,
+    /// Which device is asking, in a form only this server can read.
+    device: String,
+}
+
+#[derive(serde::Serialize)]
+struct PairProveResponse {
+    proof: String,
+}
+
+/// Shows an approved device that this is its server, before it sends its
+/// secret over plain HTTP. On another network anybody can have this server's
+/// home address. Both sides only show that they know the SHA-256 of the secret,
+/// which tells whoever is listening nothing.
+///
+/// Never to be added to a listener the internet reaches: whoever poses as this
+/// server somewhere else would pass the question on.
+async fn pair_prove(
+    State(state): State<AppState>,
+    Json(body): Json<PairProveRequest>,
+) -> Result<Json<PairProveResponse>, StatusCode> {
+    if body.nonce.len() != 64 || !body.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let paired = state.state_db.http_media_devices().await.map_err(|err| {
+        tracing::error!(%err, "http media auth lookup failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let listed = state.members.iter().flat_map(AllowedPeers::remote_peers);
+    let mut hashes = paired
+        .into_iter()
+        .map(|device| device.token_hash)
+        .chain(listed);
+    let known_by = |who: &str, hash: &str| token_hash(&format!("{who}/1:{}:{hash}", body.nonce));
+    let hash = hashes.find(|hash| known_by("swarm-device", hash) == body.device);
+    let hash = hash.ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok(Json(PairProveResponse {
+        proof: known_by("swarm-server", &hash),
+    }))
+}
+
 /// The paired device's token hash, or a refusal. Only for a device this server
 /// approved itself: one on the synced device list has nothing to ask for.
 async fn home_device(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
@@ -985,15 +1030,25 @@ struct PairServiceRequest {
 
 /// A device approved here hands over the code the SWARM service gave it, so
 /// that it also works away from home. The owner already approved it, so nobody
-/// is asked again.
+/// is asked again. See [`crate::ServerCore::approve_paired_roku`] for what that
+/// can't be used for.
 async fn pair_service(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<PairServiceRequest>,
 ) -> StatusCode {
-    if let Err(refused) = home_device(&state, &headers).await {
-        return refused;
+    let hash = match home_device(&state, &headers).await {
+        Ok(hash) => hash,
+        Err(refused) => return refused,
+    };
+    let Some(core) = state.core.get().and_then(std::sync::Weak::upgrade) else {
+        return StatusCode::NOT_FOUND;
+    };
+    // Nothing to gain yet, and the device could not tell by the device list
+    // that it was this server that took its code.
+    if core.roku_access() != crate::roku_https::RokuAccess::Working {
+        return StatusCode::CONFLICT;
     }
     if body.code.len() != 8 || !body.code.bytes().all(|b| b.is_ascii_digit()) {
         return StatusCode::BAD_REQUEST;
@@ -1001,10 +1056,7 @@ async fn pair_service(
     if !state.pair_limiter.allow(addr.ip()) {
         return StatusCode::TOO_MANY_REQUESTS;
     }
-    let Some(core) = state.core.get().and_then(std::sync::Weak::upgrade) else {
-        return StatusCode::NOT_FOUND;
-    };
-    match core.approve_paired_roku(&body.code).await {
+    match core.approve_paired_roku(&body.code, &hash).await {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::FORBIDDEN,
         Err(err) => {

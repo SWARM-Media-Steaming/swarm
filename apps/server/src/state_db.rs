@@ -19,6 +19,7 @@
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use swarm_core::rest::SwarmSummary;
 
@@ -52,6 +53,14 @@ pub struct HttpMediaDeviceRecord {
     pub name: String,
     pub paired_at: i64,
     pub last_seen_at: Option<i64>,
+}
+
+/// See [`StateDb::save_handed_over`].
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct HandedOver {
+    pub fingerprint: String,
+    pub token_hash: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +121,12 @@ impl StateDb {
                 paired_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_http_media_device_paired_at ON http_media_device(paired_at DESC);
+            CREATE TABLE IF NOT EXISTS handed_over_device (
+                fingerprint TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                listed INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS swarm_dependent_device (
                 fingerprint TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -385,6 +400,83 @@ impl StateDb {
         Ok(())
     }
 
+    /// Notes, before it is approved there, which device on the SWARM service's
+    /// list an HTTP-paired device turned itself into. It has one at a time, and
+    /// the two are one device to the owner: same name, removed together.
+    pub async fn save_handed_over(
+        &self,
+        token_hash: &str,
+        fingerprint: &str,
+        name: &str,
+    ) -> sqlx::Result<()> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO handed_over_device (fingerprint, token_hash, name) VALUES (?, ?, ?)",
+        )
+        .bind(fingerprint)
+        .bind(token_hash)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The one that `id`, a token hash or a fingerprint, belongs to.
+    pub async fn handed_over(&self, id: &str) -> sqlx::Result<Option<HandedOver>> {
+        sqlx::query_as(
+            "SELECT fingerprint, token_hash, name FROM handed_over_device \
+             WHERE fingerprint = ?1 OR token_hash = ?1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Names by fingerprint.
+    pub async fn handed_over_names(&self) -> sqlx::Result<HashMap<String, String>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT fingerprint, name FROM handed_over_device")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Forgets an HTTP-paired device together with what it turned itself into.
+    pub async fn remove_handed_over(&self, device: &HandedOver) -> sqlx::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for statement in [
+            "DELETE FROM http_media_device WHERE token_hash = ?",
+            "DELETE FROM handed_over_device WHERE token_hash = ?",
+        ] {
+            sqlx::query(statement)
+                .bind(&device.token_hash)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+
+    /// Compares these devices with the SWARM service's list. One that was on it
+    /// and is gone was removed, so the token it came from goes too.
+    pub async fn sync_handed_over(&self, on_list: &HashSet<String>) -> sqlx::Result<()> {
+        let rows: Vec<(String, bool)> =
+            sqlx::query_as("SELECT fingerprint, listed FROM handed_over_device")
+                .fetch_all(&self.pool)
+                .await?;
+        for (fingerprint, was_listed) in rows {
+            if on_list.contains(&fingerprint) {
+                sqlx::query("UPDATE handed_over_device SET listed = 1 WHERE fingerprint = ?")
+                    .bind(&fingerprint)
+                    .execute(&self.pool)
+                    .await?;
+            } else if was_listed {
+                if let Some(device) = self.handed_over(&fingerprint).await? {
+                    self.remove_handed_over(&device).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Devices that reach this server through SWARM, as of the last roster
     /// that could be fetched. Kept on disk because the answer is needed
     /// precisely when the roster *cannot* be fetched: it decides whether an
@@ -450,6 +542,10 @@ impl StateDb {
             .await?;
         sqlx::query("DELETE FROM stun_link WHERE id = ?")
             .bind(STUN_LINK_ROW_ID)
+            .execute(&mut *tx)
+            .await?;
+        // Leaving the service is not removing the devices paired at home.
+        sqlx::query("DELETE FROM handed_over_device")
             .execute(&mut *tx)
             .await?;
         tx.commit().await

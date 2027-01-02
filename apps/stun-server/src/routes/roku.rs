@@ -22,7 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use swarm_core::rest::{RokuAddressRequest, RokuAddressResponse};
+use swarm_core::rest::{roku_certificate_name, RokuAddressRequest, RokuAddressResponse};
 use tokio::sync::Semaphore;
 
 /// Servers check again every two minutes.
@@ -68,6 +68,12 @@ impl Addresses {
 
     fn withdraw(&self, device_id: &str) {
         self.entries.lock().unwrap().remove(device_id);
+    }
+
+    /// Whether this is what was confirmed last, and not long ago.
+    fn holds(&self, device_id: &str, url: &str, ca_pem: &str) -> bool {
+        self.get(device_id)
+            .is_some_and(|(listed, ca)| listed == url && ca == ca_pem)
     }
 
     fn publish(&self, device_id: String, url: String, ca_pem: String) -> bool {
@@ -126,9 +132,10 @@ fn one_certificate(pem: &str) -> Option<reqwest::Certificate> {
     reqwest::Certificate::from_pem(pem.as_bytes()).ok()
 }
 
-/// Whether a server with a certificate from `ca` for this very address answers.
-/// It is asked without a credential, so the right answer is a refusal.
-async fn answers(url: &str, ca: reqwest::Certificate) -> bool {
+/// Whether a server with a certificate from `ca` for this very address and
+/// `device_id` answers. It is asked without a credential, so the right answer
+/// is a refusal.
+async fn answers(url: &str, ca: reqwest::Certificate, device_id: &str) -> bool {
     let client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
         .add_root_certificate(ca)
@@ -136,11 +143,20 @@ async fn answers(url: &str, ca: reqwest::Certificate) -> bool {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(CHECK_TIMEOUT)
+        .tls_info(true)
         .build();
     let Ok(client) = client else { return false };
     let request = client.get(format!("{url}/catalog/thumbprint"));
-    let answer = request.send().await;
-    answer.is_ok_and(|answer| answer.status() == reqwest::StatusCode::UNAUTHORIZED)
+    let Ok(answer) = request.send().await else {
+        return false;
+    };
+    // The chain is verified, and a name is plain text in a certificate.
+    let name = roku_certificate_name(device_id);
+    let tls = answer.extensions().get::<reqwest::tls::TlsInfo>();
+    let certificate = tls.and_then(|tls| tls.peer_certificate());
+    let named =
+        certificate.is_some_and(|der| der.windows(name.len()).any(|part| part == name.as_bytes()));
+    named && answer.status() == reqwest::StatusCode::UNAUTHORIZED
 }
 
 #[utoipa::path(post, path = "/api/v1/devices/roku-address", request_body = RokuAddressRequest,
@@ -178,10 +194,15 @@ pub async fn publish(
         .try_acquire()
         .map_err(|_| AppError::too_many_requests())?;
     let url = format!("https://{address}");
-    let verified =
-        answers(&url, ca).await && addresses.publish(device.device_id.clone(), url, ca_pem);
+    let device_id = device.device_id;
+    let verified = if answers(&url, ca, &device_id).await {
+        addresses.publish(device_id.clone(), url, ca_pem)
+    } else {
+        // Not renewed, so it lapses unless a later check gets through.
+        request.crowded && addresses.holds(&device_id, &url, &ca_pem)
+    };
     if !verified {
-        addresses.withdraw(&device.device_id);
+        addresses.withdraw(&device_id);
     }
     Ok(Json(RokuAddressResponse { verified }))
 }

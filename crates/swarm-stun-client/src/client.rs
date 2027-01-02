@@ -96,16 +96,19 @@ impl StunClient {
 
     /// Asks the service to check from outside that this server answers at
     /// `address` with a certificate from `ca_pem`, and to tell the approved
-    /// devices if it does. No address withdraws the one it has.
+    /// devices if it does. No address withdraws the one it has. When `crowded`,
+    /// a failed check leaves a confirmed address listed until it lapses.
     pub async fn publish_roku_address(
         &self,
         access_token: &str,
         address: Option<std::net::SocketAddrV4>,
         ca_pem: Option<&str>,
+        crowded: bool,
     ) -> Result<bool, StunClientError> {
         let request = RokuAddressRequest {
             address,
             ca_pem: ca_pem.filter(|_| address.is_some()).map(str::to_string),
+            crowded,
         };
         let path = "/api/v1/devices/roku-address";
         let answer: RokuAddressResponse =

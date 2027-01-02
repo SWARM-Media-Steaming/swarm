@@ -580,6 +580,40 @@ fn trusting(ca_pem: &str) -> reqwest::Client {
         .unwrap()
 }
 
+/// What a server's HTTPS port is to somebody without a secret.
+async fn refuse_over_https(
+    ca: &swarm_p2p::http_tls::HttpCa,
+    device_id: &str,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    let names = vec![
+        "127.0.0.1".to_string(),
+        swarm_core::rest::roku_certificate_name(device_id),
+    ];
+    let leaf = swarm_p2p::http_tls::issue_http_leaf(ca, names).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.cert_der], leaf.key_der)
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let refusing = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = tls.accept(stream).await.unwrap();
+            let _ = stream.read(&mut [0u8; 1024]).await;
+            let refusal = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(refusal).await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+    });
+    (address, refusing)
+}
+
 #[tokio::test]
 async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
     use sha2::{Digest, Sha256};
@@ -677,6 +711,13 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
             404,
         ),
         (
+            "proving itself, which somebody posing as it could pass on",
+            Method::POST,
+            "/pair/prove",
+            &secret,
+            404,
+        ),
+        (
             "error reports",
             Method::POST,
             "/errors/report",
@@ -692,6 +733,58 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
         ),
     ] {
         assert_eq!(status(method, path, bearer).await, expected, "{case}");
+    }
+
+    // Nobody who only holds on to a connection keeps an approved device out.
+    let this_server: SocketAddr = url.strip_prefix("https://").unwrap().parse().unwrap();
+    let mut idle = Vec::new();
+    for _ in 0..64 {
+        idle.push(tokio::net::TcpStream::connect(this_server).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let newcomer = trusting(&ca)
+        .get(format!("{url}/catalog/thumbprint"))
+        .bearer_auth(&secret)
+        .send();
+    assert_eq!(newcomer.await.expect("kept out").status(), 200);
+    let mut byte = [0u8; 1];
+    let oldest = tokio::io::AsyncReadExt::read(&mut idle[0], &mut byte);
+    let oldest = tokio::time::timeout(Duration::from_secs(1), oldest).await;
+    assert!(!matches!(oldest.expect("still open"), Ok(1)));
+    drop(idle);
+
+    // Another server behind the same router can't have this one's address
+    // listed as its own. With a certificate of its own it is listed until a
+    // check fails, unless strangers could be why it failed.
+    let (attic, attic_id) = linked
+        .join("Attic", DeviceType::Server, "a".repeat(64))
+        .await;
+    let service = StunClient::new(&linked.stun_base);
+    let publish = |address: SocketAddr, ca: &str, crowded: bool| {
+        let SocketAddr::V4(address) = address else {
+            panic!("{address}");
+        };
+        let (service, attic, ca) = (&service, &attic, ca.to_string());
+        async move {
+            let answer = service.publish_roku_address(attic, Some(address), Some(&ca), crowded);
+            answer.await.unwrap()
+        }
+    };
+    for crowded in [false, true] {
+        assert!(
+            !publish(this_server, &ca, crowded).await,
+            "crowded: {crowded}"
+        );
+    }
+    let (attics, closing) = refuse_over_https(&other_ca, &attic_id).await;
+    assert!(publish(attics, &other_ca.cert_pem, false).await);
+    closing.abort();
+    let _ = closing.await;
+    for (crowded, listed) in [(true, true), (false, false), (true, false)] {
+        let verified = publish(attics, &other_ca.cert_pem, crowded).await;
+        assert_eq!(verified, listed, "crowded: {crowded}");
+        let address = linked.roku_address(&token, &attic_id).await;
+        assert_eq!(address.is_some(), listed, "crowded: {crowded}");
     }
 
     let play = |http: &reqwest::Client, url: &str| {
@@ -765,9 +858,6 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
     assert_eq!(linked.router.open_ports(), [0u16; 0], "open after the exit");
 
     // The service connects to nobody but the server that is asking.
-    let (attic, _) = linked
-        .join("Attic", DeviceType::Server, "a".repeat(64))
-        .await;
     let (client, _) = linked.join("TV", DeviceType::Client, "b".repeat(64)).await;
     let ca = swarm_p2p::http_tls::ensure_http_ca(tempfile::tempdir().unwrap().path()).unwrap();
     let ca = ca.cert_pem.as_str();
@@ -784,9 +874,8 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
         ("two certificates", &attic, here.as_str(), two.as_str(), 400),
         ("not a server", &client, here.as_str(), ca, 403),
     ] {
-        let service = StunClient::new(&linked.stun_base);
         let answer = service
-            .publish_roku_address(token, Some(address.parse().unwrap()), Some(ca))
+            .publish_roku_address(token, Some(address.parse().unwrap()), Some(ca), false)
             .await;
         let Err(swarm_stun_client::StunClientError::Api { status, .. }) = answer else {
             panic!("{case}: {answer:?}");

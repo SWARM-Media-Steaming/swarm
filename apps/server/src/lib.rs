@@ -57,7 +57,7 @@ use tokio::sync::Mutex;
 
 use crate::handshake_gate::{Entry, HandshakeGate};
 use crate::link::{is_transient_address, AddressWatch, LinkPolicy, SwarmLinkState, SwarmLinkStatus};
-use crate::my_devices::ApprovalWatch;
+use crate::my_devices::{not_connected, ApprovalWatch};
 use crate::punch_connect::{respond_to_punch_offer, PunchConnectError, ReceivedOffer};
 use crate::router_port::{RouterPort, RouterPortPolicy, RouterPortSettings, RouterPortState};
 use crate::transcode_activity::{TranscodeActivityMeter, TranscodeActivitySample};
@@ -1786,6 +1786,8 @@ impl ServerCore {
         BTreeMap::from([
             ("peer_addr".to_string(), peer_addr.to_string()),
             ("http_media_port".to_string(), self.http_media_addr.port().to_string()),
+            // A Roku asks this server to prove itself before it trusts it.
+            ("http_media_proof".to_string(), "1".to_string()),
         ])
     }
 
@@ -1995,12 +1997,55 @@ impl ServerCore {
 
     /// Approves the code of a Roku that is paired with this server already, so
     /// that it also works away from home. False when the code is not a Roku's.
-    async fn approve_paired_roku(&self, code: &str) -> Result<bool, ServerError> {
+    ///
+    /// The owner approved one device, and its token crosses the home network in
+    /// the clear. So it is good for one device on the service's list at a time,
+    /// which has the name the owner knows, goes when the owner removes either
+    /// of the two, and is announced.
+    async fn approve_paired_roku(&self, code: &str, token_hash: &str) -> Result<bool, ServerError> {
         let asking = self.lookup_activation(code).await?;
-        if asking.platform != "roku" {
+        if asking.platform != "roku" || asking.cert_fingerprint.is_empty() {
             return Ok(false);
         }
-        self.approve_activation(&asking.activation_id).await?;
+        let link = self.stun.lock().await;
+        let ctx = link.as_ref().ok_or_else(not_connected)?;
+        // The owner may have removed it just now.
+        let Some(name) = self.state_db.http_media_device_name(token_hash).await? else {
+            return Ok(false);
+        };
+        let earlier = self.state_db.handed_over(token_hash).await?;
+        let earlier = earlier.map(|device| device.fingerprint);
+        if earlier.as_ref() != Some(&asking.cert_fingerprint) {
+            if self.allowed.is_approved(&asking.cert_fingerprint) {
+                // Somebody else's.
+                return Ok(false);
+            }
+            if let Some(earlier) = &earlier {
+                self.take_off_list(ctx, earlier, true).await?;
+                self.allowed.revoke(earlier);
+            }
+        }
+        // Noted first: whatever goes wrong from here on, it is never on the
+        // list without the owner being able to tell where it came from.
+        self.state_db
+            .save_handed_over(token_hash, &asking.cert_fingerprint, &name)
+            .await?;
+        ctx.client
+            .approve_activation(&ctx.access_token, &asking.activation_id)
+            .await?;
+        drop(link);
+        let message = format!(
+            "{name}, which you approved at home, can now connect from anywhere. If you don't \
+             know this device, remove it in My Devices."
+        );
+        if let Err(error) = self
+            .library
+            .record_server_notification("success", "A Roku now works away from home", &message)
+            .await
+        {
+            tracing::warn!(%error, "could not save the notification about a Roku");
+        }
+        self.sync_roster().await?;
         Ok(true)
     }
 
@@ -2864,6 +2909,7 @@ impl ServerCore {
         // just being on the LAN. Remembered so an outage can be judged by
         // whether it affects anyone.
         let mut dependents: BTreeMap<String, String> = BTreeMap::new();
+        let names = self.state_db.handed_over_names().await?;
         for swarm in &ctx.link.swarms {
             match ctx.client.swarm_devices(&ctx.access_token, &swarm.id).await {
                 Ok(roster) => {
@@ -2873,8 +2919,10 @@ impl ServerCore {
                         {
                             continue;
                         }
-                        dependents.insert(device.cert_fingerprint.clone(), device.name.clone());
-                        client_names.insert(device.cert_fingerprint.clone(), device.name);
+                        let name = names.get(&device.cert_fingerprint).cloned();
+                        let name = name.unwrap_or(device.name);
+                        dependents.insert(device.cert_fingerprint.clone(), name.clone());
+                        client_names.insert(device.cert_fingerprint.clone(), name);
                         remote.insert(device.cert_fingerprint);
                     }
                 }
@@ -2894,6 +2942,7 @@ impl ServerCore {
         // Only reached when every roster was fetched, so a transient failure
         // never wipes what is known.
         self.record_swarm_dependents(dependents).await;
+        self.state_db.sync_handed_over(&remote).await?;
         let deadline = std::time::Instant::now() + REMOTE_ROSTER_TTL;
         self.allowed.replace_remote(remote.into_iter().map(|fingerprint| (fingerprint, deadline)));
         self.note_approvals_changed();

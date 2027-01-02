@@ -3,6 +3,7 @@
 // the real ServerCodeTask, through brs_eval.js. Only the network, the clock,
 // the registry and drawing are stubbed.
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const test = require("node:test");
 const { Interpreter, AA, Node, fromJson } = require("./brs_eval");
 const { buildChildren } = require("./player_harness");
@@ -305,6 +306,13 @@ function getCode({ net, home = [], known = "", issued = null, at = {}, seconds =
 }
 
 const CA = "-----BEGIN CERTIFICATE-----\nden\n-----END CERTIFICATE-----\n";
+const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
+// How a server that takes these secrets shows a TV that it is its own.
+const prove = (...secrets) => (token, { nonce, device: asking }) => {
+    assert.ok(!token, "the secret is not part of the question");
+    const known = secrets.map(sha256).find((hash) => asking === sha256(`swarm-device/1:${nonce}:${hash}`));
+    return known ? [200, { proof: sha256(`swarm-server/1:${nonce}:${known}`) }] : [401, null];
+};
 const activation = { code: "12345678", activation_id: "a1", poll_token: "poll", access_token: "access" };
 const approved = { status: "approved", device_id: "d1", swarm: { id: "s1" } };
 const device = (metadata, more = {}) => ({ device_id: "srv", device_type: "server", name: "Den", cert_fingerprint: "den", online: true, metadata, ...more });
@@ -319,7 +327,9 @@ const service = (devices) => (method, url, token, body, second) => {
 test("a server that takes the service's code is let in with the TV's secret, or kept for later if it can't be reached", () => {
     const net = service([device({ peer_addr: "192.168.0.10:8543", http_media_port: "9000" })]);
     const run = getCode({ net: (...request) => {
-        if (request[1].startsWith("http://192.168.0.10:9000/")) return [request[2] === "secret-1" && request[4] > 14 ? 200 : 401, {}];
+        const [, url, token, body, second] = request;
+        if (url === "http://192.168.0.10:9000/pair/prove") return second > 14 ? prove("secret-1")(token, body) : [401, null];
+        if (url.startsWith("http://192.168.0.10:9000/")) return [token === "secret-1" ? 200 : 401, {}];
         return net(...request);
     } });
     assert.deepEqual(run.shown.map(({ code, approved: taken }) => code || taken), [undefined, "12345678", true]);
@@ -338,6 +348,7 @@ test("an older server is asked for a code of its own", () => {
     const net = service([device({ peer_addr: "192.168.0.10:8543" })]);
     const run = getCode({ net: (...request) => {
         const [method, url, , body] = request;
+        if (url === "http://192.168.0.10:8546/pair/prove") return [404, null];
         if (url === "http://192.168.0.10:8546/catalog/thumbprint") return [401, null];
         if (url === "http://192.168.0.10:8546/pair/begin") return [200, { activation_id: "h", poll_token: "hp", code: "87654321" }];
         if (url === "http://192.168.0.10:8546/pair/poll") return body.poll_token === "hp" ? [200, { status: "approved", token: "home-token" }] : [400, null];
@@ -427,7 +438,9 @@ test("a code is followed until it runs out and then replaced, without asking the
 const HOME = "http://192.168.0.10:8546";
 const AWAY = "https://203.0.113.5:8548";
 const MOVED = "https://203.0.113.9:8548";
-const remote = (roku_url, more) => device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546", roku_url, roku_ca: CA }, more);
+const atHome = { peer_addr: "192.168.0.10:8543", http_media_port: "8546" };
+const proving = { ...atHome, http_media_proof: "1" };
+const remote = (roku_url, more, roku_ca = CA) => device({ ...proving, roku_url, roku_ca }, more);
 const paired = { ...den, homeUrl: HOME, remoteUrl: AWAY, httpCaPem: CA };
 const homeOnly = { baseUrl: HOME, serverName: "Den", serverFingerprint: "den", httpCaPem: CA };
 
@@ -462,28 +475,38 @@ function onTv({ saved, token = "secret", ip = "", link = true, answers }) {
     return tv;
 }
 
-test("the TV follows its server between home and away, and says what is wrong when it can't", () => {
+test("the TV follows its server between home and away, never shows a stranger its secret, and says what is wrong", () => {
     const list = (...devices) => () => [200, { devices }];
     const roster = "https://service/";
+    const own = { [`${HOME}/pair/prove`]: prove("secret"), [HOME]: 200 };
+    // Whatever has the server's home address on another network takes any secret.
+    const stranger = { [HOME]: 200 };
+    const posing = { [`${HOME}/pair/prove`]: 404, [HOME]: 200 };
     const cases = [
-        ["at home", { ip: "203.0.113.5", answers: { [HOME]: 200, [AWAY]: 200 } }, HOME],
-        ["away, where something else has its address", { ip: "198.51.100.7", answers: { [HOME]: 200, [AWAY]: 200 } }, AWAY],
-        ["back home", { saved: { ...paired, baseUrl: AWAY }, ip: "203.0.113.5", answers: { [HOME]: 200, [AWAY]: 200 } }, HOME],
+        ["at home", { ip: "203.0.113.5", answers: { ...own, [AWAY]: 200 } }, HOME],
+        ["away, where something else has its address", { ip: "198.51.100.7", answers: { ...stranger, [AWAY]: 200 } }, AWAY],
+        ["away, and Roku doesn't know this network's address", { answers: { ...stranger, [AWAY]: 200 } }, AWAY],
+        ["away, while the list is missing its address", { ip: "198.51.100.7", steps: ["Check", "Refresh", "Check"], answers: { ...stranger, [AWAY]: 200, [roster]: list(device(atHome)) } }, AWAY],
+        ["back home", { saved: { ...paired, baseUrl: AWAY }, ip: "203.0.113.5", answers: { ...own, [AWAY]: 200 } }, HOME],
         ["the home got another internet address", { ip: "198.51.100.7", answers: { [MOVED]: 200, [roster]: list(remote(MOVED)) } }, MOVED],
-        ["at home after that, with no way in from outside", { ip: "203.0.113.9", answers: { [HOME]: 200, [roster]: list(device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })) } }, HOME],
+        ["at home after that, with no way in from outside", { ip: "203.0.113.9", answers: { ...own, [roster]: list(device(proving)) } }, HOME],
         ["saved by an earlier version", { saved: den, answers: { [AWAY]: 200, [roster]: list(remote(AWAY)) } }, AWAY],
+        ["an older server at home", { saved: den, answers: { ...posing, [roster]: list(device(atHome)) } }, HOME],
+        ["an older server at home, without the service", { saved: den, answers: { ...posing, [roster]: 503 } }, HOME],
         ["no network", { link: false, answers: {} }, "You're offline."],
         ["no internet", { answers: {} }, "You're offline."],
-        ["no service", { ip: "198.51.100.7", answers: { [roster]: 503 } }, "Can't reach the SWARM service."],
+        ["no service", { ip: "198.51.100.7", answers: { ...posing, [roster]: 503 } }, "Can't reach the SWARM service."],
         ["the computer is off", { ip: "198.51.100.7", answers: { [roster]: list(remote(AWAY, { online: false })) } }, '"Den" is offline.'],
         ["no answer", { ip: "198.51.100.7", answers: { [roster]: list(remote(AWAY)) } }, '"Den" is online but didn\'t answer.'],
-        ["no way in from outside", { ip: "198.51.100.7", answers: { [roster]: list(device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })) } }, "This network is blocking"],
-        ["only known at home", { saved: homeOnly, ip: "198.51.100.7", answers: {} }, "This TV can't reach it right now."],
+        ["no way in from outside, and a stranger at its address", { ip: "198.51.100.7", answers: { ...stranger, [roster]: list(device(atHome)) } }, "This network is blocking"],
+        ["a stranger posing as an older server", { saved: den, answers: { ...posing, [roster]: list(device(proving)) } }, "This network is blocking"],
+        ["another authority under its name", { ip: "198.51.100.7", answers: { [MOVED]: 200, [roster]: list(remote(MOVED, {}, "-----BEGIN CERTIFICATE-----\nother")) } }, "This network is blocking"],
+        ["only known at home", { saved: homeOnly, ip: "198.51.100.7", answers: stranger }, "This TV can't reach it right now."],
         ["taken off the list", { ip: "198.51.100.7", answers: { [roster]: 401 } }, "removed"],
     ];
-    for (const [label, setting, expected] of cases) {
+    for (const [label, { steps = ["Check"], ...setting }, expected] of cases) {
         const tv = onTv({ saved: paired, ...setting });
-        const result = plain(tv.call("Check"));
+        const result = steps.map((step) => plain(tv.call(step))).at(-1);
         if (expected.startsWith("http")) {
             assert.equal(result.state, "connected", label);
             assert.equal(tv.store.connection.baseUrl, expected, label);
@@ -496,34 +519,41 @@ test("the TV follows its server between home and away, and says what is wrong wh
             assert.ok(text.callByName("Swarm.Connection.FailureText", [result.failure, "Den"], new AA()).startsWith(expected), `${label}: ${result.failure}`);
             assert.equal(tv.store.connection.serverName, "Den", `${label}: kept`);
         }
-        if (expected === AWAY && setting.saved === undefined) {
-            assert.ok(!tv.requests.some(({ url }) => url.startsWith("http://")), `${label}: nothing over plain HTTP`);
-        }
+        const inTheClear = tv.requests.some(({ url, token }) => url.startsWith("http://") && token);
+        assert.equal(inTheClear, expected === HOME, `${label}: the secret over plain HTTP`);
     }
 });
 
-test("a TV approved only at home gets on the service's list by itself, and an older server is left alone", () => {
-    for (const [label, known, expected] of [["new server", true, "new-secret"], ["older server", false, "secret"]]) {
+test("a TV approved only at home gets on its own server's list by itself, and on nobody else's", () => {
+    const cases = [
+        ["new server", {}, true],
+        ["older server", { proves: 404 }, false],
+        ["a stranger at its address", { proves: 200 }, false],
+        ["a server that can't be reached from outside", { takesCodes: 409 }, false],
+        // It may know the old token, which went over plain HTTP at home.
+        ["a stranger who learned the old token", { authority: "-----BEGIN CERTIFICATE-----\nother" }, false],
+    ];
+    for (const [label, { proves, takesCodes = 400, authority = CA }, expected] of cases) {
         let handed = "";
         const tv = onTv({ saved: homeOnly, answers: {
+            [`${HOME}/pair/prove`]: proves || ((...question) => prove("secret", ...(handed ? ["new-secret"] : []))(...question)),
             [`${HOME}/pair/service`]: (token, { code }) => {
-                if (!known) return [404, null];
                 if (token !== "secret") return [401, null];
                 handed = code;
-                return [code ? 204 : 400, null];
+                return [code ? 204 : takesCodes, null];
             },
             [`${HOME}/pair/retire`]: (token) => [token === "secret" ? 204 : 401, null],
-            [`${HOME}/catalog`]: (token) => [token === "new-secret" && handed === "12345678" ? 200 : 401, {}],
             [`${SERVICE}/activations/a1`]: () => [200, approved],
             [`${SERVICE}/activations`]: () => [201, activation],
+            [`${SERVICE}/swarms/s1/devices`]: (token) => [token === "access" ? 200 : 401, { devices: [remote(AWAY, {}, authority)] }],
         } });
-        assert.equal(tv.call("Upgrade", "TV", "tv"), known, label);
-        assert.equal(tv.store.token, expected, label);
-        assert.equal(tv.store.connection.swarmId, known ? "s1" : undefined, label);
-        if (!known) {
-            assert.equal(tv.requests.length, 1, "no code is asked for in vain");
-            continue;
-        }
+        assert.equal(tv.call("Upgrade", "TV", "tv"), expected, label);
+        assert.equal(tv.store.token, expected ? "new-secret" : "secret", label);
+        assert.equal(tv.store.connection.swarmId, expected ? "s1" : undefined, label);
+        const asked = tv.requests.some(({ url }) => url === `${SERVICE}/activations`);
+        assert.equal(asked, handed !== "", `${label}: no code is asked for in vain`);
+        if (!expected) continue;
+        assert.equal(tv.store.connection.remoteUrl, AWAY, "ready to leave home");
         tv.call("Retire");
         assert.ok(!("retiredToken" in tv.store.connection), "the old token is given up");
     }

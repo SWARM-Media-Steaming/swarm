@@ -64,6 +64,14 @@ impl AllowedPeers {
             .is_some_and(|deadline| *deadline > std::time::Instant::now())
     }
 
+    /// Everybody [`Self::contains_remote`] holds for now.
+    pub fn remote_peers(&self) -> Vec<String> {
+        let now = std::time::Instant::now();
+        let inner = self.inner.read().unwrap();
+        let current = inner.remote.iter().filter(|(_, deadline)| **deadline > now);
+        current.map(|(peer, _)| peer.clone()).collect()
+    }
+
     pub fn insert(&self, fingerprint: &str) {
         self.inner
             .write()

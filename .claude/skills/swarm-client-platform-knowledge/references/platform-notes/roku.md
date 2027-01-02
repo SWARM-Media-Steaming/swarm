@@ -163,15 +163,21 @@ lists it for approved devices as `roku_url` and `roku_ca`.
   no DNS name, so a publicly trusted certificate would need one and a service to issue it.
   `Swarm.Http.TrustServer` writes the PEM to `tmp:/swarm-server-ca.pem`. `CertificatesFor` uses
   that file for every `https://` address that is an IP address, and the public bundle for the
-  rest. A missing file makes the request fail; verification is never turned off.
-- **Route.** `Connection.bs` tries home, then away. When `GetExternalIp()` shows another internet
-  address than the server's, home is skipped: whatever has that private address here is a
-  stranger's, and the secret would go to it over plain HTTP. If Roku gives no internet address,
-  or the server lists none, the TV cannot tell and does try the home address.
+  rest. A missing file makes the request fail; verification is never turned off. A server never
+  changes its authority, so the TV ignores another one listed under its fingerprint.
+- **Route.** `Connection.bs` tries home, then away. The secret goes over plain HTTP only to a
+  server that proved it is this TV's own (`Recognize`, `/pair/prove` in the HTTP contract).
+  `GetExternalIp()` only saves time: when it shows another internet address than the server's,
+  home is skipped. Never decide by it alone, because it can be empty.
+- **Older servers** can't prove themselves. `mustProve` in the saved connection, once set, stops
+  the TV from believing that its server is one. It is never cleared, so a server that goes back to
+  a version before #906 needs to approve its Rokus again.
 - **Following.** `AppState.checkRoute` runs every minute, and at once after a failed library load
   or an interrupted video or song. It sets `authToken`, then `serverBaseUrl`. A screen with a
   request that waits for the server observes `serverBaseUrl`.
-- **Home-only TVs** get on the service's list by themselves (`Connection.Upgrade`). The new
+- **Home-only TVs** get on the service's list by themselves (`Connection.Upgrade`), once their
+  server can be reached from outside. Nothing is saved unless the list that took the TV names the
+  server with the authority the TV already has (`ownServerIn`). The new
   secret is saved at once and used from the next launch, or earlier when the address changes.
   The old token is given up after that (`Retire`).
 - **Not verified on hardware.** Nobody has yet seen a real Roku accept a private authority from

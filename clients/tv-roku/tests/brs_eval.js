@@ -13,6 +13,7 @@
 // comparing mismatched types, setting a node field that is not declared,
 // or setting a node field with the wrong type all fail the run.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { installRokuDependencies } = require('./dependencies');
@@ -81,6 +82,29 @@ function fromJson(value) {
     return aa;
   }
   return value;
+}
+
+function byteArray() {
+  const array = { bytes: Buffer.alloc(0) };
+  array.brsMethods = {
+    fromasciistring: (text) => {
+      array.bytes = Buffer.from(text);
+      return null;
+    },
+    count: () => array.bytes.length,
+  };
+  return array;
+}
+
+function digest() {
+  let hash;
+  return { brsMethods: {
+    setup: (name) => {
+      hash = name;
+      return 0;
+    },
+    process: (array) => crypto.createHash(hash).update(array.bytes).digest('hex'),
+  } };
 }
 
 function typeName(v) {
@@ -801,6 +825,8 @@ class Interpreter {
         return (kind, nodeType, ...args) => {
           if (kind === 'roRegistrySection' && this.registrySection) return this.registrySection(nodeType);
           if (kind === 'roRegex') return regex(nodeType, args[0]);
+          if (kind === 'roByteArray') return byteArray();
+          if (kind === 'roEVPDigest') return digest();
           // Platform objects a test supplies, e.g. roDeviceInfo.
           if (this.objectFactory && kind !== 'roSGNode') return this.objectFactory(kind);
           if (kind !== 'roSGNode') throw new BrsRuntimeError(`CreateObject(${kind}) not stubbed`);

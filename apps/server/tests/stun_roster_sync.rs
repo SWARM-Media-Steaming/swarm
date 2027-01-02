@@ -22,6 +22,8 @@ use swarm_core::rest::{ActivationStatus, DeviceRegistration, DeviceType};
 use swarm_media::roots::MediaRoot;
 use swarm_p2p::endpoint::{connect, send_request};
 use swarm_p2p::identity::{ensure_identity, DeviceIdentity};
+use swarm_server::roku_https::RokuAccess;
+use swarm_server::router_port::{RouterPortPolicy, RouterPortSettings};
 use swarm_server::{Approval, ServerConfig, ServerCore, TokenStoreMode};
 use swarm_stun_client::StunClient;
 
@@ -34,6 +36,13 @@ use swarm_stun_client::StunClient;
 static INTEGRATION_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn spawn_stun_server() -> String {
+    // Never contacted, but a server advertising none leaves the signaling
+    // link down, so the supervisor re-provisions mid-test and rotates the
+    // access token under an in-flight request.
+    spawn_stun_server_with_reflector(9).await
+}
+
+async fn spawn_stun_server_with_reflector(reflector_port: u16) -> String {
     let admin_url = std::env::var("SWARM_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
     let (db, _scratch) = stun_server::db::connect_scratch_db(&admin_url, "swarm-roster-sync-stun")
@@ -42,10 +51,7 @@ async fn spawn_stun_server() -> String {
     let config = StunConfig {
         database_url: "scratch".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
-        // Never contacted, but a server advertising none leaves the signaling
-        // link down, so the supervisor re-provisions mid-test and rotates the
-        // access token under an in-flight request.
-        reflector_ports: vec![9],
+        reflector_ports: vec![reflector_port],
         public_url: "http://test.invalid".into(),
         session_ttl_secs: 3600,
         join_code_ttl_secs: 900,
@@ -81,6 +87,7 @@ async fn spawn_stun_server() -> String {
         mailer: Mailer::from_config(None),
         http: reqwest::Client::new(),
     });
+    state.hub.roku.allow_loopback();
     let router = build_router(state, None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -214,11 +221,17 @@ async fn start_media_server_with(
     managed_rendezvous_url: Option<String>,
     demo_mode: bool,
 ) -> Arc<ServerCore> {
+    ServerCore::start_with_demo_mode(config_for(tag, managed_rendezvous_url), true, demo_mode)
+        .await
+        .unwrap()
+}
+
+fn config_for(tag: &str, managed_rendezvous_url: Option<String>) -> ServerConfig {
     let base = std::env::temp_dir().join(format!("swarm-roster-sync-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let media_root = base.join("media");
     std::fs::create_dir_all(&media_root).unwrap();
-    let config = ServerConfig {
+    ServerConfig {
         media_roots: vec![MediaRoot {
             label: "local".to_string(),
             path: media_root,
@@ -234,10 +247,7 @@ async fn start_media_server_with(
         // automated test — see swarm_stun_client::TokenStore::file_only.
         token_store_mode: TokenStoreMode::FileOnly,
         managed_rendezvous_url,
-    };
-    ServerCore::start_with_demo_mode(config, true, demo_mode)
-        .await
-        .unwrap()
+    }
 }
 
 /// A TV: its own certificate and, once something approved it, its one
@@ -698,8 +708,24 @@ async fn removing_a_tv_stops_it_on_that_server_alone() {
 async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
     use sha2::{Digest, Sha256};
     let _test_guard = INTEGRATION_TEST_LOCK.lock().await;
-    let stun_base = spawn_stun_server().await;
-    let server = start_media_server("roku-code", Some(stun_base.clone())).await;
+    let reflector = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let reflector_port = reflector.local_addr().unwrap().port();
+    tokio::spawn(stun_server::reflector::serve(reflector));
+    let stun_base = spawn_stun_server_with_reflector(reflector_port).await;
+    let probe = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let roku_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let policy = RouterPortPolicy {
+        find_router: Arc::new(|| None),
+        // The reflector runs on this machine, so it sees everyone there.
+        reachable: |ip| ip.is_loopback(),
+        roku_port,
+        ..Default::default()
+    };
+    let config = config_for("roku-code", Some(stun_base.clone()));
+    let server = ServerCore::start_with_router(config, false, policy)
+        .await
+        .unwrap();
     let secret = "5".repeat(64);
     let mut roku = Tv::new("roku-code-tv");
     roku.identity.fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
@@ -750,50 +776,138 @@ async fn an_approved_roku_uses_the_home_http_port_with_its_secret() {
             .json(&body);
         async move { request.send().await.unwrap() }
     };
-    let begun: serde_json::Value =
-        pair("/pair/begin", "", serde_json::json!({ "name": "Den Roku" }))
-            .await
-            .json()
-            .await
-            .unwrap();
-    let code = begun["code"].as_str().unwrap();
-    let (_, home_token) = server.approve_http_media_pairing(code).await.unwrap();
-    let secret = "7".repeat(64);
-    let mut registration = roku.registration();
-    registration.machine_id = "den-roku".into();
-    registration.cert_fingerprint = hex::encode(Sha256::digest(secret.as_bytes()));
+    let pair_at_home = || async {
+        let begun = pair("/pair/begin", "", serde_json::json!({ "name": "Den Roku" })).await;
+        let begun: serde_json::Value = begun.json().await.unwrap();
+        let code = begun["code"].as_str().unwrap();
+        server.approve_http_media_pairing(code).await.unwrap().1
+    };
+    let sha256 = |text: &str| hex::encode(Sha256::digest(text.as_bytes()));
+    // The Roku that `secret` belongs to gets a code, which `token` hands over.
+    let hand_over = |platform: &str, secret: &str, token: &str| {
+        let mut registration = roku.registration();
+        registration.name = "Not the name the owner knows".into();
+        registration.machine_id = format!("machine-{secret}");
+        registration.cert_fingerprint = sha256(secret);
+        registration.platform = platform.into();
+        let (stun, pair, token) = (&stun, &pair, token.to_string());
+        async move {
+            let activation = stun.create_activation(registration, None).await.unwrap();
+            let code = serde_json::json!({ "code": activation.code });
+            let handed = pair("/pair/service", &token, code).await;
+            (handed.status().as_u16(), activation)
+        }
+    };
+    let home_token = pair_at_home().await;
+    let (first, second) = ("7".repeat(64), "8".repeat(64));
+    assert_eq!(
+        hand_over("roku", &first, &home_token).await.0,
+        409,
+        "can't work away yet"
+    );
+    server.set_roku_port(RouterPortSettings {
+        automatic: false,
+        manual_port: Some(roku_port),
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.roku_access() != RokuAccess::Working {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            server.roku_access()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     for (platform, token, expected) in [
         ("android-tv", &home_token, 403),
-        ("roku", &secret, 401),
+        ("roku", &first, 401),
         ("roku", &home_token, 204),
     ] {
-        registration.platform = platform.into();
-        let activation = stun
-            .create_activation(registration.clone(), None)
-            .await
-            .unwrap();
-        let handed = pair(
-            "/pair/service",
-            token,
-            serde_json::json!({ "code": activation.code }),
-        )
-        .await;
-        assert_eq!(handed.status(), expected, "{platform}");
         assert_eq!(
-            status(secret.clone()).await == 200,
-            expected == 204,
+            hand_over(platform, &first, token).await.0,
+            expected,
             "{platform}"
         );
+        let approved = status(first.clone()).await == 200;
+        assert_eq!(approved, expected == 204, "{platform}");
     }
-    assert_eq!(
-        pair("/pair/retire", &home_token, serde_json::json!({}))
-            .await
-            .status(),
-        204
-    );
-    assert_eq!(status(home_token).await, 401, "retired");
-    assert_eq!(status(secret).await, 200);
-    assert_eq!(server.my_devices().await.unwrap().devices.len(), 1);
+
+    // Before it sends either secret, it makes sure that this is its server.
+    let nonce = "9".repeat(64);
+    for (case, secret, known) in [
+        ("home token", &home_token, true),
+        ("secret", &first, true),
+        ("a stranger's", &second, false),
+    ] {
+        let proof = |who: &str| sha256(&format!("{who}/1:{nonce}:{}", sha256(secret)));
+        let question = serde_json::json!({ "nonce": nonce, "device": proof("swarm-device") });
+        let answer = pair("/pair/prove", "", question).await;
+        assert_eq!(answer.status(), if known { 200 } else { 401 }, "{case}");
+        if known {
+            let answer: serde_json::Value = answer.json().await.unwrap();
+            assert_eq!(answer["proof"], proof("swarm-server"), "{case}");
+        }
+    }
+
+    // The token is good for one device at a time, which the owner is told about.
+    assert_eq!(hand_over("roku", &second, &home_token).await.0, 204);
+    assert_eq!(status(first).await, 401, "replaced");
+    assert_eq!(status(second.clone()).await, 200);
+    let notices = server.library.list_server_notifications().await.unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(notices
+        .iter()
+        .all(|notice| notice.message.contains("Den Roku")));
+
+    let names = || async {
+        let devices = server.my_devices().await.unwrap().devices;
+        devices
+            .into_iter()
+            .map(|device| device.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names().await, ["Den Roku", "Den Roku"]);
+    let retired = pair("/pair/retire", &home_token, serde_json::json!({})).await;
+    assert_eq!(retired.status(), 204);
+    assert_eq!(status(home_token.clone()).await, 401, "retired");
+    assert_eq!(hand_over("roku", &"a".repeat(64), &home_token).await.0, 401);
+    assert_eq!(status(second.clone()).await, 200);
+    assert_eq!(names().await, ["Den Roku"]);
+
+    // Wherever the owner removes it, nothing that came from it is left.
+    for case in ["retired", "for home", "for away", "by the service"] {
+        let (home_token, secret, activation) = if case == "retired" {
+            (home_token.clone(), second.clone(), None)
+        } else {
+            let (home_token, secret) = (pair_at_home().await, sha256(case));
+            let (handed, activation) = hand_over("roku", &secret, &home_token).await;
+            assert_eq!(handed, 204, "{case}");
+            assert_eq!(status(home_token.clone()).await, 200, "{case}");
+            (home_token, secret, Some(activation))
+        };
+        assert_eq!(status(secret.clone()).await, 200, "{case}");
+        if let ("by the service", Some(activation)) = (case, activation) {
+            let token = &activation.access_token;
+            let polled = stun.activation_status(&activation.activation_id, &activation.poll_token);
+            let device_id = polled.await.unwrap().device_id.unwrap();
+            stun.leave_swarm(token, &link.swarms[0].id, &device_id)
+                .await
+                .unwrap();
+            server.resync().await.unwrap();
+        } else {
+            let devices = server.my_devices().await.unwrap().devices;
+            let for_home = |id: &str| id.strip_prefix("http:") == Some(&sha256(&home_token));
+            let entry = devices
+                .iter()
+                .find(|entry| for_home(&entry.id) == (case == "for home"));
+            server.remove_my_device(&entry.unwrap().id).await.unwrap();
+        }
+        assert_eq!(names().await, [""; 0], "{case}");
+        server.resync().await.unwrap();
+        for secret in [home_token, secret] {
+            assert_eq!(status(secret).await, 401, "{case}");
+        }
+    }
 }
 
 /// A server self-reports where it can be dialed (`peer_addr` metadata) —

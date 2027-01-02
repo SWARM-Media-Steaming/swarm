@@ -210,7 +210,7 @@ function connectThroughService(approved as object) as object
         roster = Swarm.Demo.Roster(Swarm.Demo.ServiceUrl, approved.swarmId, issued.accessToken, Swarm.Demo.RequestLimitMs)
         waitMs = 1000
         for each server in Swarm.Connection.ServersIn(roster.json)
-            found = Swarm.Connection.Reach(server, issued.secret)
+            found = Swarm.Connection.Reach(server, issued.secret, true)
             if found.reply.ok then return { approval: approvalFor(server, found.baseUrl, approved, true) }
             if found.reply.status = 401
                 if not server.takesServiceCodes and server.homeUrl <> ""
@@ -245,6 +245,7 @@ function approvalFor(server as object, baseUrl as string, approved as object, re
             serverName: server.serverName
             serverFingerprint: server.serverFingerprint
             httpCaPem: server.httpCaPem
+            mustProve: server.mustProve
             serviceUrl: Swarm.Demo.ServiceUrl
             swarmId: approved.swarmId
             accessToken: approved.issued.accessToken

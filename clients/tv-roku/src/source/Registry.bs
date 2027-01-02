@@ -290,7 +290,8 @@ namespace Swarm.Registry
 
     ' ---- server connection ----
     ' { baseUrl (in use), homeUrl, remoteUrl, httpCaPem (for remoteUrl),
-    '   serverName, serverFingerprint }, and for a TV on the SWARM service's list
+    '   serverName, serverFingerprint, mustProve (see Connection.Recognize) },
+    ' and for a TV on the SWARM service's list
     ' { serviceUrl, swarmId, accessToken, deviceId, retiredToken }
 
     function LoadConnection() as dynamic

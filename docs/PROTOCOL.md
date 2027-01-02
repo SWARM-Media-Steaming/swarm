@@ -85,9 +85,10 @@ UDP datagram `b"bind"` → JSON reply `{"ip": "<observed ip>", "port": <observed
 Roku can't use QUIC or punch holes, so away from home it connects by HTTPS to one TCP port open on the server's router (port 8548 on the computer).
 
 - **The port.** It follows the same switch, lease, renewal, removal and public-address rules as the `forwarded` candidate. A port opened by hand for Roku is a setting of its own.
-- **Publishing.** The server calls `POST /api/v1/devices/roku-address` with its public address and certificate authority. The service connects there from outside, only if the address is the one the call came from, and lists it for approved devices as `roku_url` and `roku_ca` when a certificate from that authority answers. The server repeats this every two minutes, after a change at once, and withdraws the address when the listener stops. Unconfirmed addresses lapse after five minutes.
+- **Publishing.** The server calls `POST /api/v1/devices/roku-address` with its public address and certificate authority. The service connects there from outside, only if the address is the one the call came from, and lists it for approved devices as `roku_url` and `roku_ca` when a certificate from that authority answers. The server repeats this every two minutes, after a change at once, and withdraws the address when the listener stops. Unconfirmed addresses lapse after five minutes. A server whose connections are taken up by strangers says so (`crowded`), and a failed check then does not withdraw the address early.
 - **Sign-in.** The Roku sends its secret as a bearer token. Its SHA-256 is the fingerprint on the device list. The server accepts nothing else there.
-- **Certificate.** It names the public IP address, is issued by the server's own authority and is replaced when the address changes. The Roku trusts that authority for that server and no other.
+- **At home.** The same secret goes over plain HTTP, so the server first proves with `POST /pair/prove` that it knows the secret's SHA-256. Only the home listeners answer that question.
+- **Certificate.** It names the public IP address and the server's device ID (`<device id>.roku.invalid`, which only the service checks), is issued by the server's own authority and is replaced when the address changes. The Roku trusts that authority for that server and no other.
 
 Route memory: persist the last successful candidate per peer and try it first next time — preference changes, the trusted candidate set never widens (Drone rule).
 

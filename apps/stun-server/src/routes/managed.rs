@@ -420,15 +420,15 @@ pub async fn lookup_activation(
         return Err(AppError::too_many_requests());
     }
     owner_swarm(&state, &headers).await?;
-    let row: Option<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, device_name, platform, expires_at FROM device_activations \
+    let row: Option<(String, String, String, i64, String)> = sqlx::query_as(
+        "SELECT id, device_name, platform, expires_at, cert_fingerprint FROM device_activations \
          WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2",
     )
     .bind(token_hash(req.code.trim()))
     .bind(now())
     .fetch_optional(&state.db)
     .await?;
-    let Some((activation_id, device_name, platform, expires_at)) = row else {
+    let Some((activation_id, device_name, platform, expires_at, cert_fingerprint)) = row else {
         state.blocker.record_failure(addr.ip());
         return Err(AppError::not_found(
             "activation code is invalid, expired, or already used",
@@ -440,6 +440,7 @@ pub async fn lookup_activation(
         device_name,
         platform,
         expires_at: rfc3339(expires_at),
+        cert_fingerprint,
     }))
 }
 

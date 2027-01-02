@@ -140,9 +140,12 @@ impl StateDb {
         .execute(&pool)
         .await?;
         // Additive columns for "last connected" and device kind, reported to
-        // the SWARM service's admin view (see `lan_client_report`).
+        // the SWARM service's admin view (see `lan_client_report`), and what
+        // came later.
         for (table, column, decl) in [
             ("local_peer", "last_seen_at", "INTEGER"),
+            // See `may_join_service`.
+            ("local_peer", "taken_off_service", "INTEGER NOT NULL DEFAULT 0"),
             ("http_media_device", "last_seen_at", "INTEGER"),
             ("http_media_device", "platform", "TEXT"),
         ] {
@@ -303,7 +306,8 @@ impl StateDb {
     pub async fn save_local_peer(&self, fingerprint: &str, name: &str) -> sqlx::Result<()> {
         sqlx::query(
             "INSERT INTO local_peer (fingerprint, name, paired_at) VALUES (?, ?, ?) \
-             ON CONFLICT(fingerprint) DO UPDATE SET name = excluded.name, paired_at = excluded.paired_at",
+             ON CONFLICT(fingerprint) DO UPDATE SET name = excluded.name, paired_at = excluded.paired_at, \
+             taken_off_service = 0",
         )
         .bind(fingerprint)
         .bind(name)
@@ -328,6 +332,18 @@ impl StateDb {
                 last_seen_at,
             })
             .collect())
+    }
+
+    /// Whether a device paired at home may be given the SWARM service's approval
+    /// without its owner. Not once it was taken off this server's list there
+    /// (on the account website, say), or removing it would undo itself.
+    pub async fn may_join_service(&self, fingerprint: &str) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM local_peer WHERE fingerprint = ? AND taken_off_service = 0)",
+        )
+        .bind(fingerprint)
+        .fetch_one(&self.pool)
+        .await
     }
 
     pub async fn remove_local_peer(&self, fingerprint: &str) -> sqlx::Result<()> {
@@ -395,6 +411,8 @@ impl StateDb {
     /// precisely when the roster *cannot* be fetched: it decides whether an
     /// outage affects anyone. Replaced wholesale so a device removed from the
     /// swarm stops counting.
+    ///
+    /// For a list the service really gave, use [`Self::save_service_roster`].
     pub async fn replace_swarm_dependents(
         &self,
         devices: &[(String, String)],
@@ -414,6 +432,33 @@ impl StateDb {
             .await?;
         }
         tx.commit().await
+    }
+
+    /// [`Self::replace_swarm_dependents`] with the service's own answer, which
+    /// also says who was taken off the list and who was approved again.
+    pub async fn save_service_roster(&self, devices: &[(String, String)]) -> sqlx::Result<()> {
+        let listed: std::collections::HashSet<&str> =
+            devices.iter().map(|(fingerprint, _)| fingerprint.as_str()).collect();
+        for (fingerprint, _) in self.swarm_dependents().await? {
+            if !listed.contains(fingerprint.as_str()) {
+                self.set_taken_off_service(&fingerprint, true).await?;
+            }
+        }
+        for fingerprint in listed {
+            self.set_taken_off_service(fingerprint, false).await?;
+        }
+        self.replace_swarm_dependents(devices).await
+    }
+
+    async fn set_taken_off_service(&self, fingerprint: &str, off: bool) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE local_peer SET taken_off_service = ?1 WHERE fingerprint = ?2 AND taken_off_service <> ?1",
+        )
+        .bind(off)
+        .bind(fingerprint)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// `(fingerprint, name)` pairs, ordered by name.

@@ -97,10 +97,20 @@ impl StunClient {
         access_token: &str,
         code: &str,
     ) -> Result<ActivationPreview, StunClientError> {
+        self.lookup_code(access_token, code, None).await
+    }
+
+    async fn lookup_code(
+        &self,
+        access_token: &str,
+        code: &str,
+        expected_fingerprint: Option<String>,
+    ) -> Result<ActivationPreview, StunClientError> {
         self.post_json(
             "/api/v1/activations/lookup",
             &LookupActivationRequest {
                 code: code.to_string(),
+                expected_fingerprint,
             },
             Some(access_token),
         )
@@ -118,6 +128,28 @@ impl StunClient {
             Some(access_token),
         )
         .await
+    }
+
+    /// Keep the certificate constraint on both calls. An older service
+    /// rejects the extra lookup field before we ever send an approval.
+    pub async fn approve_peer_activation(
+        &self,
+        access_token: &str,
+        code: &str,
+        fingerprint: &str,
+    ) -> Result<ActivationStatusResponse, StunClientError> {
+        let preview = self
+            .lookup_code(access_token, code, Some(fingerprint.to_owned()))
+            .await?;
+        let response = self.http
+            .post(format!("{}/api/v1/activations/{}/approve", self.base_url, preview.activation_id))
+            .bearer_auth(access_token)
+            .header("x-swarm-peer-fingerprint", fingerprint)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .map_err(|e| StunClientError::Network(e.to_string()))?;
+        Self::parse_response(response).await
     }
 
     pub async fn activation_status(

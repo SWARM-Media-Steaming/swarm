@@ -90,6 +90,9 @@ prevent. Recording it is not optional busywork.
       `clients/` — don't rely on memory; a new client can have been added since you last
       looked. Today: Fire TV, Roku, Android phones and tablets, and iPhone and iPad. The
       last two come from the same `clients/mobile` code.)
+- [ ] If this touched pairing or how a server is reached: does a device approved at home
+      still end up working away from home with no second code (`AwayAccess` in `:core`,
+      for Fire TV, Android and iOS), and does removing it end both?
 - [ ] If this touched the phone and tablet app: is it in shared code, do both the Android
       and the iPhone app have it, and is every difference between them forced by the
       platform and recorded?

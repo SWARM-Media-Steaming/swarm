@@ -15,7 +15,7 @@ use crate::routes::swarms::device_type_str;
 use crate::security::{generate_join_code, generate_token, new_id, token_hash, AllocationLimiter};
 use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::Json;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
@@ -158,8 +158,56 @@ async fn upsert_device(
         .await?;
         id
     } else {
-        let id = new_id();
-        sqlx::query(
+        return insert_device(connection, user_id, device, access_token_hash).await;
+    };
+    replace_metadata(connection, &id, &device.metadata).await?;
+    Ok(id)
+}
+
+/// Registers a device that only proved its certificate. Its machine id is its
+/// own claim, so it never selects a record: one held by another certificate
+/// keeps its sign-in and its servers, and this device gets a record of its own.
+async fn register_peer(
+    connection: &mut PgConnection,
+    user_id: &str,
+    mut device: DeviceRegistration,
+    access_token_hash: &str,
+) -> ApiResult<String> {
+    let own: Option<String> = sqlx::query_scalar(
+        "SELECT machine_id FROM devices WHERE user_id = $1 AND cert_fingerprint = $2 \
+           AND device_type = 'client' AND NOT is_demo ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&device.cert_fingerprint)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some(machine_id) = own {
+        device.machine_id = machine_id;
+        detach_foreign_approvals(connection, user_id, &device.machine_id).await?;
+        return upsert_device(connection, user_id, &device, access_token_hash).await;
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND machine_id = $2)",
+    )
+    .bind(user_id)
+    .bind(&device.machine_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    if taken {
+        device.machine_id = format!("cert-{}", device.cert_fingerprint);
+    }
+    insert_device(connection, user_id, &device, access_token_hash).await
+}
+
+async fn insert_device(
+    connection: &mut PgConnection,
+    user_id: &str,
+    device: &DeviceRegistration,
+    access_token_hash: &str,
+) -> ApiResult<String> {
+    let ts = now();
+    let id = new_id();
+    sqlx::query(
             "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, \
              access_token_hash, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
@@ -176,8 +224,6 @@ async fn upsert_device(
         .bind(ts)
         .execute(&mut *connection)
         .await?;
-        id
-    };
     replace_metadata(connection, &id, &device.metadata).await?;
     Ok(id)
 }
@@ -420,7 +466,9 @@ pub async fn lookup_activation(
         return Err(AppError::too_many_requests());
     }
     owner_swarm(&state, &headers).await?;
-    let Some(preview) = pending_activation(&state, &req.code).await? else {
+    let Some(preview) =
+        pending_activation(&state, &req.code, req.expected_fingerprint.as_deref()).await?
+    else {
         state.blocker.record_failure(addr.ip());
         return Err(AppError::not_found(
             "activation code is invalid, expired, or already used",
@@ -433,13 +481,16 @@ pub async fn lookup_activation(
 pub(super) async fn pending_activation(
     state: &SharedState,
     code: &str,
+    expected_fingerprint: Option<&str>,
 ) -> ApiResult<Option<ActivationPreview>> {
     let row: Option<(String, String, String, i64)> = sqlx::query_as(
         "SELECT id, device_name, platform, expires_at FROM device_activations \
-         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2",
+         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2
+           AND ($3::text IS NULL OR (cert_fingerprint = $3 AND device_type = 'client'))",
     )
     .bind(token_hash(code.trim()))
     .bind(now())
+    .bind(expected_fingerprint)
     .fetch_optional(&state.db)
     .await?;
     Ok(row.map(
@@ -461,16 +512,26 @@ pub async fn approve_activation(
 ) -> ApiResult<Json<ActivationStatusResponse>> {
     let (swarm_id, swarm_name) = owner_swarm(&state, &headers).await?;
     let mut tx = state.db.begin().await?;
-    let approved =
-        approve_in_transaction(&state, &mut tx, &activation_id, swarm_id, swarm_name, false)
-            .await?;
+    let approved = approve_in_transaction(
+        &state,
+        &mut tx,
+        &activation_id,
+        swarm_id,
+        swarm_name,
+        false,
+        headers.get("x-swarm-peer-fingerprint"),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(approved))
 }
 
 /// The one approval of a code the service gave out, for SWARM Server and for
 /// the website. The caller has checked who owns `swarm_id`. With `website` a
-/// code that is already approved is refused instead of answered again.
+/// code that is already approved is refused instead of answered again. `peer`
+/// is the certificate of an already approved device speaking over its own
+/// connection; the code must belong to that same device. The website never
+/// speaks for a device and passes none.
 pub(super) async fn approve_in_transaction(
     state: &SharedState,
     tx: &mut PgConnection,
@@ -478,6 +539,7 @@ pub(super) async fn approve_in_transaction(
     swarm_id: String,
     swarm_name: String,
     website: bool,
+    peer: Option<&HeaderValue>,
 ) -> ApiResult<ActivationStatusResponse> {
     // Serialize the limit check across different codes for this server,
     // and the single-use check across different servers for this code.
@@ -507,6 +569,13 @@ pub(super) async fn approve_in_transaction(
     else {
         return Err(AppError::not_found("activation not found"));
     };
+    if let Some(expected) = peer {
+        if expected.as_bytes() != cert_fingerprint.as_bytes() || device_type != "client" {
+            return Err(AppError::forbidden(
+                "activation does not belong to this peer",
+            ));
+        }
+    }
     if status == "approved" {
         if website {
             return Err(AppError::not_found("This code has already been used."));
@@ -534,9 +603,11 @@ pub(super) async fn approve_in_transaction(
         // A demo record never joins another swarm. `create_activation`
         // refuses demo tokens; this keeps an approval from doing it anyway.
         let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL AND NOT is_demo",
+            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL AND NOT is_demo
+             AND (NOT $2 OR device_type = 'client') FOR UPDATE",
         )
         .bind(&requesting_device_id)
+        .bind(peer.is_some())
         .fetch_optional(&mut *tx)
         .await?;
         if fingerprint.as_deref() != Some(cert_fingerprint.as_str()) {
@@ -565,8 +636,12 @@ pub(super) async fn approve_in_transaction(
             app_version,
             metadata,
         };
-        detach_foreign_approvals(&mut *tx, &user_id, &registration.machine_id).await?;
-        upsert_device(&mut *tx, &user_id, &registration, &access_hash).await?
+        if peer.is_some() {
+            register_peer(&mut *tx, &user_id, registration, &access_hash).await?
+        } else {
+            detach_foreign_approvals(&mut *tx, &user_id, &registration.machine_id).await?;
+            upsert_device(&mut *tx, &user_id, &registration, &access_hash).await?
+        }
     };
     add_membership(&mut *tx, &swarm_id, &device_id).await?;
     let changed = sqlx::query(

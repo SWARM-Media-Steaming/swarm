@@ -158,8 +158,56 @@ async fn upsert_device(
         .await?;
         id
     } else {
-        let id = new_id();
-        sqlx::query(
+        return insert_device(connection, user_id, device, access_token_hash).await;
+    };
+    replace_metadata(connection, &id, &device.metadata).await?;
+    Ok(id)
+}
+
+/// Registers a device that only proved its certificate. Its machine id is its
+/// own claim, so it never selects a record: one held by another certificate
+/// keeps its sign-in and its servers, and this device gets a record of its own.
+async fn register_peer(
+    connection: &mut PgConnection,
+    user_id: &str,
+    mut device: DeviceRegistration,
+    access_token_hash: &str,
+) -> ApiResult<String> {
+    let own: Option<String> = sqlx::query_scalar(
+        "SELECT machine_id FROM devices WHERE user_id = $1 AND cert_fingerprint = $2 \
+           AND device_type = 'client' AND NOT is_demo ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&device.cert_fingerprint)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some(machine_id) = own {
+        device.machine_id = machine_id;
+        detach_foreign_approvals(connection, user_id, &device.machine_id).await?;
+        return upsert_device(connection, user_id, &device, access_token_hash).await;
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND machine_id = $2)",
+    )
+    .bind(user_id)
+    .bind(&device.machine_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    if taken {
+        device.machine_id = format!("cert-{}", device.cert_fingerprint);
+    }
+    insert_device(connection, user_id, &device, access_token_hash).await
+}
+
+async fn insert_device(
+    connection: &mut PgConnection,
+    user_id: &str,
+    device: &DeviceRegistration,
+    access_token_hash: &str,
+) -> ApiResult<String> {
+    let ts = now();
+    let id = new_id();
+    sqlx::query(
             "INSERT INTO devices (id, user_id, name, device_type, machine_id, cert_fingerprint, platform, app_version, \
              access_token_hash, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
@@ -176,8 +224,6 @@ async fn upsert_device(
         .bind(ts)
         .execute(&mut *connection)
         .await?;
-        id
-    };
     replace_metadata(connection, &id, &device.metadata).await?;
     Ok(id)
 }
@@ -422,10 +468,12 @@ pub async fn lookup_activation(
     owner_swarm(&state, &headers).await?;
     let row: Option<(String, String, String, i64)> = sqlx::query_as(
         "SELECT id, device_name, platform, expires_at FROM device_activations \
-         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2",
+         WHERE code_hash = $1 AND status = 'pending' AND expires_at >= $2
+           AND ($3::text IS NULL OR (cert_fingerprint = $3 AND device_type = 'client'))",
     )
     .bind(token_hash(req.code.trim()))
     .bind(now())
+    .bind(&req.expected_fingerprint)
     .fetch_optional(&state.db)
     .await?;
     let Some((activation_id, device_name, platform, expires_at)) = row else {
@@ -474,6 +522,14 @@ pub async fn approve_activation(
     else {
         return Err(AppError::not_found("activation not found"));
     };
+    let peer = headers.get("x-swarm-peer-fingerprint");
+    if let Some(expected) = peer {
+        if expected.as_bytes() != cert_fingerprint.as_bytes() || device_type != "client" {
+            return Err(AppError::forbidden(
+                "activation does not belong to this peer",
+            ));
+        }
+    }
     if status == "approved" {
         if approved_swarm.as_deref() != Some(&swarm_id) {
             return Err(AppError::forbidden(
@@ -511,9 +567,11 @@ pub async fn approve_activation(
         // A demo record never joins another swarm. `create_activation`
         // refuses demo tokens; this keeps an approval from doing it anyway.
         let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL AND NOT is_demo",
+            "SELECT cert_fingerprint FROM devices WHERE id = $1 AND revoked_at IS NULL AND NOT is_demo
+             AND (NOT $2 OR device_type = 'client') FOR UPDATE",
         )
         .bind(&requesting_device_id)
+        .bind(peer.is_some())
         .fetch_optional(&mut *tx)
         .await?;
         if fingerprint.as_deref() != Some(cert_fingerprint.as_str()) {
@@ -542,8 +600,12 @@ pub async fn approve_activation(
             app_version,
             metadata,
         };
-        detach_foreign_approvals(&mut tx, &user_id, &registration.machine_id).await?;
-        upsert_device(&mut tx, &user_id, &registration, &access_hash).await?
+        if peer.is_some() {
+            register_peer(&mut tx, &user_id, registration, &access_hash).await?
+        } else {
+            detach_foreign_approvals(&mut tx, &user_id, &registration.machine_id).await?;
+            upsert_device(&mut tx, &user_id, &registration, &access_hash).await?
+        }
     };
     add_membership(&mut tx, &swarm_id, &device_id).await?;
     let changed = sqlx::query(

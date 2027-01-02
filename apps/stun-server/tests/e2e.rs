@@ -2357,6 +2357,39 @@ async fn a_server_cannot_replace_the_identity_another_server_approved() {
         .unwrap();
     let listed = roster.devices.iter().find(|d| d.device_id == tv).unwrap();
     assert_eq!(listed.cert_fingerprint, "22".repeat(32));
+
+    // Nor can A for a device it vouches for by certificate (#907): a machine id
+    // that is taken selects nobody else's record, and the same certificate
+    // asking again keeps its own.
+    let http = reqwest::Client::new();
+    let mut vouched = Vec::new();
+    for _ in 0..2 {
+        let device = registration("Family Room TV", DeviceType::Client, "tv-1", "55");
+        let activation: CreateActivationResponse = http
+            .post(format!("{base}/api/v1/activations"))
+            .json(&serde_json::json!({ "device": device }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let approve = |fingerprint: String| {
+            http.post(format!("{base}/api/v1/activations/{}/approve", activation.activation_id))
+                .bearer_auth(&a.access_token)
+                .header("x-swarm-peer-fingerprint", fingerprint)
+                .json(&serde_json::json!({}))
+                .send()
+        };
+        assert_eq!(approve("99".repeat(32)).await.unwrap().status().as_u16(), 403);
+        let approved: ActivationStatusResponse =
+            approve("55".repeat(32)).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(roster_status(&base, &a.swarm.id, &activation.access_token).await, 200);
+        vouched.push(approved.device_id.unwrap());
+    }
+    assert_eq!(vouched[0], vouched[1]);
+    assert_ne!(vouched[0], other);
+    assert_eq!(roster_status(&base, &a.swarm.id, &other_token).await, 200);
     scratch.cleanup().await;
 }
 

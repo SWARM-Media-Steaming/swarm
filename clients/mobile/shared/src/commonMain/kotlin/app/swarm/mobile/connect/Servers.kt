@@ -102,6 +102,10 @@ class Servers(
     fun usableNow(): List<SwarmDevice> =
         usableServers(saved.roster.value, saved.homeServers.value, platform.discovery.servers.value)
 
+    /** Servers that answered just now, and that the SWARM service doesn't know this device uses. */
+    fun connectedAtHomeOnly(): List<SwarmDevice> =
+        usableNow().filter { it.homeOnly && it.fingerprint in reached.value }
+
     /**
      * Reopens the link to the SWARM service and asks it for the device list
      * of every server at once. Its being down leaves the servers last known.

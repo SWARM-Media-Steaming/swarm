@@ -188,6 +188,10 @@ class SavedLibraryStartupTest {
         },
     )
 
+    /** What was asked of a server about working away from home, and whether it knows the question. */
+    private val awayRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile private var setsUpAway = false
+
     private fun mediaServer(library: () -> CatalogManifest) = object : PeerConnection {
         override fun request(
             path: String, range: ByteRange?, ifNoneMatch: String?, playback: PlaybackPreferences?,
@@ -199,6 +203,11 @@ class SavedLibraryStartupTest {
             if (path.startsWith("/catalog/changes?") && path.endsWith("=${manifest.thumbprint}")) {
                 held = manifest.thumbprint
                 Thread.sleep(50)
+                return PeerResponse(PeerResponseHeader(204, 0, "application/json"), ByteArrayInputStream(ByteArray(0)))
+            }
+            if (path.startsWith("/activation/remote") && setsUpAway) {
+                awayRequests += path
+                if (path.endsWith("/ABCD")) codeTaken = true
                 return PeerResponse(PeerResponseHeader(204, 0, "application/json"), ByteArrayInputStream(ByteArray(0)))
             }
             if (path.startsWith("/play/")) playGate.await(30, TimeUnit.SECONDS)
@@ -604,6 +613,33 @@ class SavedLibraryStartupTest {
         viewModel.backFromMovieDetail()
         assertEquals(listOf("Alpha", "Bravo", "Charlie", "Delta"), viewModel.titles())
         assertEquals(emptyList<SwarmDevice>(), viewModel.library()?.unreachable)
+    }
+
+    /** Issue #907. The rules are shared with the phone apps, whose tests cover them. */
+    @Test
+    fun `a server approved at home is used through the service as well, without leaving the page`() {
+        saveHomeNetworkSession()
+        setsUpAway = true
+        serverGate.countDown()
+        serviceGate.countDown()
+        val viewModel = viewModel(serviceUrl = service.url("/").toString())
+        await("the home server never answered") { held == "v1" }
+        assertEquals("true", viewModel.library()?.devices?.single()?.metadata?.get("lan_only"))
+        val open = viewModel.library()!!.entries.first()
+        viewModel.openMovieDetail(open)
+
+        fun entry() = (viewModel.state.value as UiState.MovieDetail).entry
+        await("the server was never set up for away") { entry().sources == listOf(device.deviceId) }
+        assertEquals(listOf("/activation/remote", "/activation/remote/ABCD"), awayRequests.toList())
+        assertEquals(open.fingerprint, entry().fingerprint)
+        viewModel.backFromMovieDetail()
+        assertEquals(listOf("Alpha", "Bravo", "Charlie"), viewModel.titles())
+        assertEquals(null, viewModel.library()?.devices?.single()?.metadata?.get("lan_only"))
+        // Both approvals are kept for the next start.
+        await("the approval was not saved") {
+            io { AndroidConnectionStore(application).servers() }.map { it.device.deviceId } == listOf(device.deviceId)
+        }
+        assertEquals(listOf("Den"), io { AndroidLanConnectionStore(application).all() }.map { it.server.name })
     }
 
     @Test

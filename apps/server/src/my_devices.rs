@@ -6,6 +6,7 @@
 
 use crate::{ServerCore, ServerError};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use swarm_core::rest::DeviceType;
@@ -17,6 +18,12 @@ use tokio::sync::watch;
 const HTTP_ID_PREFIX: &str = "http:";
 
 const RECENT_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long a device waits before it may hand over another code. Every wrong
+/// one counts against this server's own address at the SWARM service.
+const HOME_APPROVAL_INTERVAL: Duration = Duration::from_secs(30);
+const HOME_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10);
+const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// Track exact activity in memory between the throttled writes for the
 /// admin report. Only the monotonic clock determines whether a request
@@ -130,6 +137,88 @@ impl ApprovalWatch {
 }
 
 impl ServerCore {
+    /// Gives a device paired at home the SWARM service's approval as well, so
+    /// it also works away from home. Without a `code` this only says whether it
+    /// could now, which spends none. `fingerprint` comes from the connection's
+    /// own certificate, and the service approves the code only if it was made
+    /// for that certificate.
+    ///
+    /// Answers with the peer protocol's status: 204 done (or ready), 403 never
+    /// for this device, 429 asked too soon, 503 not now.
+    pub(crate) async fn approve_home_peer(&self, fingerprint: &str, code: Option<&str>) -> u16 {
+        if code.is_some() {
+            {
+                let mut attempts = self.peer_activations.lock().unwrap();
+                attempts.retain(|_, last| last.elapsed() < HOME_APPROVAL_INTERVAL);
+                if attempts.contains_key(fingerprint) {
+                    return 429;
+                }
+                attempts.insert(fingerprint.to_owned(), Instant::now());
+            }
+            // A device on the service's list that asks to be put on it may just
+            // have been taken off there, which the last sync couldn't know.
+            let listed = match self.state_db.swarm_dependents().await {
+                Ok(devices) => devices.iter().any(|(listed, _)| listed == fingerprint),
+                Err(_) => return 503,
+            };
+            if listed && self.sync_roster().await.is_err() {
+                return 503;
+            }
+        }
+        // Held until the service answers: a removal waits for it, and then
+        // finds the device on the service's list. A roster sync holds it too.
+        let Ok(link) = tokio::time::timeout(LINK_WAIT, self.stun.lock()).await else {
+            return 503;
+        };
+        if !self.allowed.contains(fingerprint) {
+            return 403;
+        }
+        match self.state_db.may_join_service(fingerprint).await {
+            Ok(true) => {}
+            Ok(false) => return 403,
+            Err(_) => return 503,
+        }
+        let Some(ctx) = link.as_ref() else { return 503 };
+        if !self.is_serving() || !self.signaling_alive.load(Ordering::SeqCst) {
+            return 503;
+        }
+        // Only the server that owns its list on the service can approve.
+        let managed = self.state_db.load_managed_swarm_identity().await;
+        let Ok(Some(managed)) = managed else {
+            return 503;
+        };
+        if !ctx
+            .link
+            .swarms
+            .iter()
+            .any(|swarm| swarm.id == managed.swarm_id)
+        {
+            return 503;
+        }
+        let Some(code) = code else { return 204 };
+        let approval = tokio::time::timeout(
+            HOME_APPROVAL_TIMEOUT,
+            ctx.client
+                .approve_peer_activation(&ctx.access_token, code, fingerprint),
+        )
+        .await;
+        match approval {
+            Ok(Ok(_)) => {
+                drop(link);
+                // The service has it. The regular sync repeats a failed one.
+                if let Err(err) = self.sync_roster().await {
+                    tracing::debug!(%err, "could not refresh the device list after an approval");
+                }
+                204
+            }
+            Ok(Err(StunClientError::Api {
+                status: 403 | 404, ..
+            })) => 403,
+            Ok(Err(StunClientError::Api { status: 429, .. })) => 429,
+            _ => 503,
+        }
+    }
+
     /// Every device approved for this server.
     pub async fn my_devices(&self) -> Result<MyDevices, ServerError> {
         let mut by_fingerprint: BTreeMap<String, MyDevice> = BTreeMap::new();

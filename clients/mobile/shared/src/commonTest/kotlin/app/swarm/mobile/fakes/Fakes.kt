@@ -149,6 +149,9 @@ class FakePairing : LanPairing {
 
 class FakeService : SwarmService {
     var givesCodes = true
+
+    /** The sign-in each code was asked for with. */
+    val codesFor = mutableListOf<String?>()
     var status = ActivationStatus.PENDING
 
     /** What the owner's server is called once it approved this device. */
@@ -162,6 +165,7 @@ class FakeService : SwarmService {
 
     override suspend fun createActivation(device: DeviceRegistration, accessToken: String?): CreateActivationResponse {
         if (!givesCodes) throw StunClientError.Network("no route")
+        codesFor += accessToken
         return CreateActivationResponse("activation", "87654321", "poll", "token", "2030-01-01T00:00:00Z")
     }
 
@@ -215,6 +219,10 @@ class FakeServers : ServerTransport {
 
     override suspend fun nextChange(server: SwarmDevice, all: List<SwarmDevice>): LibraryChange = awaitCancellation()
     override suspend fun canReach(server: SwarmDevice) = false
+
+    /** Answers a server's small questions. An older server knows none of them. */
+    var answers: (SwarmDevice, String) -> Int? = { _, _ -> 404 }
+    override suspend fun ask(server: SwarmDevice, path: String): Int? = answers(server, path)
     override fun lastAttempt(serverId: String): ConnectionAttempt? = byId[serverId]?.let(outOfReach::get)
     override suspend fun dropConnections() = Unit
     override suspend fun preferDirect(serverId: String) = Unit

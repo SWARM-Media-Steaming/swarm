@@ -87,9 +87,12 @@ class ServerAdder(
         ::registration,
         nearby,
         service = { platform.service },
-        accessToken = { saved.membership.value?.let { platform.tokens.load() } },
+        accessToken = ::accessToken,
     )
     val code: StateFlow<ServerCode> = codes.current
+
+    /** This device's sign-in at the SWARM service, if it has one. */
+    suspend fun accessToken(): String? = saved.membership.value?.let { platform.tokens.load() }
 
     private val demoIsUp = MutableStateFlow(false)
 
@@ -151,7 +154,7 @@ class ServerAdder(
         onAdded(library)
     }
 
-    private fun registration() = DeviceRegistration(
+    fun registration() = DeviceRegistration(
         name = deviceName,
         deviceType = DeviceType.CLIENT,
         machineId = platform.device.machineId,
@@ -170,6 +173,12 @@ class ServerAdder(
                 finish(approval.swarm.name)
             }
         }
+    }
+
+    /** The SWARM service approved this device for a server it already used at home. */
+    suspend fun saveAwayApproval(approval: ServerApproval.ThroughService, server: SwarmDevice) {
+        saveMembership(approval.accessToken, approval.deviceId, approval.swarm, approval.keepsOthers)
+        welcome(listOf(server), approval.swarm.id)
     }
 
     private suspend fun saveMembership(token: String, deviceId: String, swarm: SwarmSummary, keepOthers: Boolean) {

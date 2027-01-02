@@ -259,7 +259,8 @@ pub(super) async fn lookup(
         state.app.blocker.record_failure(ip);
         return Err(invalid());
     }
-    let matched = if let Some(preview) = managed::pending_activation(&state.app, code).await? {
+    let matched = if let Some(preview) = managed::pending_activation(&state.app, code, None).await?
+    {
         if servers.iter().all(|s| !s.website_approval) {
             return Err(disabled());
         }
@@ -366,6 +367,7 @@ async fn finish_approval(
             server.swarm_id.clone(),
             server.name.clone(),
             true,
+            None,
         )
         .await?;
         approved.device_id.ok_or_else(invalid)?

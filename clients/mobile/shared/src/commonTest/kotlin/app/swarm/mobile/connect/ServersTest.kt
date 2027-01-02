@@ -6,10 +6,12 @@ import app.swarm.mobile.fakes.CABIN
 import app.swarm.mobile.fakes.DEMO
 import app.swarm.mobile.fakes.FakePlatform
 import app.swarm.mobile.fakes.STUDIO
+import app.swarm.mobile.fakes.movie
 import app.swarm.tv.app.data.RosterServer
 import app.swarm.tv.core.connect.ConnectionAttempt
 import app.swarm.tv.core.connect.ConnectionFailure
 import app.swarm.tv.core.connect.connectionFailureMessage
+import app.swarm.tv.core.rest.ActivationStatus
 import app.swarm.tv.core.rest.SwarmDevice
 import app.swarm.tv.core.rest.SwarmSummary
 import kotlin.test.Test
@@ -114,5 +116,65 @@ class ServersTest {
         runCurrent()
         assertTrue(model.adder.demoAvailable.value)
         assertEquals(listOf("cabin-list"), platform.service.left)
+    }
+
+    /** Issue #907. Fire TV runs the same rules. */
+    @Test
+    fun `a server approved at home is set up for away by itself and nothing else changes`() = runTest {
+        val studio = CABIN.copy(deviceId = "studio", name = STUDIO.name, certFingerprint = STUDIO.certFingerprint)
+        approvedByCabin()
+        val list = SwarmSummary("studio-list", STUDIO.name)
+        val asked = mutableListOf<String>()
+        var ready: Int? = 503
+        platform.service.approvedInto = list
+        platform.service.lists[list.id] = listOf(studio.copy(certFingerprint = "e".repeat(64)))
+        platform.nearby.value = listOf(STUDIO)
+        platform.servers.libraries[CABIN.certFingerprint] = listOf(movie("Heist"))
+        platform.servers.answers = { server, path ->
+            assertEquals(STUDIO.certFingerprint, server.fingerprint)
+            asked += path
+            if (path.endsWith("/87654321")) platform.service.status = ActivationStatus.APPROVED
+            ready
+        }
+        val model = app()
+        model.saved.homeServers.value = listOf(STUDIO)
+        model.enterForeground()
+        fun homeOnly() = model.servers.rows.value.single { it.name == STUDIO.name }.homeOnly
+        fun pass(minutes: Int) {
+            testScheduler.advanceTimeBy(minutes * 60_000L)
+            runCurrent()
+        }
+
+        // The server isn't ready, or too old to know the question: no code is spent, and it is asked less and less.
+        for (answer in listOf(503, 404)) {
+            ready = answer
+            pass(60)
+        }
+        assertEquals(List(asked.size) { "/activation/remote" }, asked)
+        assertTrue(asked.size in 4..5, "asked ${asked.size} times in two hours")
+        assertEquals(emptyList(), platform.service.codesFor)
+
+        // Ready, but while something plays it waits.
+        ready = 204
+        model.play(model.library.view.value.entries.single())
+        pass(12 * 60)
+        assertEquals(emptyList(), platform.service.codesFor)
+        model.video.close()
+
+        // The service names another certificate for this server: refused, and taken back.
+        pass(1)
+        assertEquals(listOf<String?>("token"), platform.service.codesFor)
+        assertEquals(listOf(list.id), platform.service.left)
+        assertTrue(homeOnly())
+
+        platform.service.lists[list.id] = listOf(studio)
+        pass(7 * 60)
+        assertFalse(homeOnly())
+        assertEquals(listOf("cabin-list", list.id), model.saved.membership.value?.swarms?.map { it.id })
+        assertEquals("token", platform.tokens.load())
+        assertEquals(setOf("Cabin", STUDIO.name), model.servers.rows.value.mapTo(hashSetOf()) { it.name })
+        platform.nearby.value = emptyList()
+        runCurrent()
+        assertEquals("203.0.113.7:8543", model.servers.usable.value.single { it.deviceId == "studio" }.address)
     }
 }

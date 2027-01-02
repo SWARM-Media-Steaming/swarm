@@ -21,10 +21,14 @@ use stun_server::hub::Hub;
 use stun_server::routes::build_router;
 use stun_server::security::BruteForceBlocker;
 use stun_server::state::AppState;
-use swarm_core::rest::{DeviceRegistration, DeviceType};
+use swarm_core::peer::PeerRequest;
+use swarm_core::rest::{CreateActivationResponse, DeviceRegistration, DeviceType};
 use swarm_media::roots::MediaRoot;
 use swarm_server::link::{SwarmLinkState, SwarmLinkStatus};
-use swarm_server::{ServerConfig, ServerCore, TokenStoreMode};
+use swarm_p2p::endpoint::{connect, send_request};
+use swarm_p2p::identity::{DeviceIdentity, IdentityPem};
+use swarm_server::{Approval, ServerConfig, ServerCore, TokenStoreMode};
+use swarm_stun_client::StunClient;
 
 // Full-process fixtures (mDNS, QUIC, HTTP, SQLite) that compete when run
 // concurrently — same reason `stun_roster_sync.rs` serializes its cases. This
@@ -275,6 +279,159 @@ async fn a_service_that_is_down_at_startup_is_connected_to_once_it_appears() {
     let (json, _) = health(&core).await;
     assert_eq!(json["swarm_link"]["state"], "connected");
     assert_eq!(json["swarm_link"]["signaling"], true);
+}
+
+/// A device approved with a code from the server itself, at home.
+struct HomeDevice {
+    identity: DeviceIdentity,
+    registration: DeviceRegistration,
+}
+
+impl HomeDevice {
+    async fn paired_with(core: &ServerCore, name: &str) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let identity = IdentityPem::generate().unwrap().load().unwrap();
+        let registration = DeviceRegistration {
+            cert_fingerprint: identity.fingerprint.clone(),
+            ..tv(name, "00")
+        };
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", core.pairing_port()))
+            .await
+            .unwrap();
+        let begin = serde_json::json!({
+            "action": "begin", "name": name, "fingerprint": identity.fingerprint,
+        });
+        socket.write_all(format!("{begin}\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        core.approve_lan_pairing(answer["code"].as_str().unwrap())
+            .await
+            .unwrap();
+        Self {
+            identity,
+            registration,
+        }
+    }
+
+    async fn code(&self, url: &str) -> CreateActivationResponse {
+        StunClient::new(url)
+            .create_activation(self.registration.clone(), None)
+            .await
+            .unwrap()
+    }
+
+    async fn connect(&self, core: &ServerCore) -> quinn::Connection {
+        connect(core.listen_addr, &self.identity, &core.identity.fingerprint)
+            .await
+            .unwrap()
+    }
+
+    async fn hand_over(&self, core: &ServerCore, code: Option<&str>) -> u16 {
+        let code = code.map(|code| format!("/{code}")).unwrap_or_default();
+        ask(&self.connect(core).await, &format!("/activation/remote{code}"))
+            .await
+            .unwrap()
+    }
+
+    async fn approvals(&self, core: &ServerCore) -> Vec<Approval> {
+        let devices = core.my_devices().await.unwrap().devices;
+        let mut mine = devices.iter().filter(|d| d.id == self.identity.fingerprint);
+        let approvals = mine.next().map(|d| d.approvals.clone()).unwrap_or_default();
+        assert!(mine.next().is_none(), "one device must be listed once");
+        approvals
+    }
+}
+
+async fn ask(connection: &quinn::Connection, path: &str) -> Option<u16> {
+    let request = PeerRequest {
+        path: path.into(),
+        range: None,
+        if_none_match: None,
+        playback: None,
+        error_report: None,
+        like: None,
+    };
+    let (header, _) = send_request(connection, &request).await.ok()?;
+    Some(header.status)
+}
+
+/// Issue #907: approved at home while the service was down, a device gets the
+/// service's approval as well once it is back. Nobody else gets in that way,
+/// and taking it off ends both approvals.
+#[tokio::test]
+async fn a_device_approved_at_home_gets_the_services_approval_without_another_code() {
+    let _guard = INTEGRATION_TEST_LOCK.lock().await;
+    fast_timing();
+    let addr = reserve_addr();
+    let url = format!("http://{addr}");
+    let core = ServerCore::start(test_config("home-approval", Some(url.clone())))
+        .await
+        .unwrap();
+    let phone = HomeDevice::paired_with(&core, "phone").await;
+    let removed = HomeDevice::paired_with(&core, "removed").await;
+    let thief = HomeDevice::paired_with(&core, "thief").await;
+    let hasty = HomeDevice::paired_with(&core, "hasty").await;
+    assert_eq!(phone.hand_over(&core, None).await, 503, "no remote access yet");
+    assert_eq!(hasty.hand_over(&core, Some("00000000")).await, 503);
+
+    let _service = RunningService::start(addr);
+    wait_for(&core, "the link to come up", |s| s.state == SwarmLinkState::Connected).await;
+    assert_eq!(phone.hand_over(&core, None).await, 204);
+    let activation = phone.code(&url).await;
+    let old_connection = removed.connect(&core).await;
+    core.remove_my_device(&removed.identity.fingerprint).await.unwrap();
+
+    for (case, answer, expected) in [
+        ("another device's code", thief.hand_over(&core, Some(&activation.code)).await, 403),
+        ("asked again too soon", hasty.hand_over(&core, Some(&hasty.code(&url).await.code)).await, 429),
+        ("not a code", phone.hand_over(&core, Some("../../1")).await, 400),
+    ] {
+        assert_eq!(answer, expected, "{case}");
+    }
+    let code = removed.code(&url).await.code;
+    assert_eq!(ask(&old_connection, &format!("/activation/remote/{code}")).await, None);
+    for device in [&phone, &thief, &hasty] {
+        assert_eq!(device.approvals(&core).await, [Approval::Network]);
+    }
+    assert!(removed.approvals(&core).await.is_empty());
+
+    assert_eq!(phone.hand_over(&core, Some(&activation.code)).await, 204);
+    assert_eq!(phone.approvals(&core).await, [Approval::Network, Approval::Swarm]);
+    // The phone's own sign-in now finds the server through the service.
+    let client = StunClient::new(&url);
+    let swarm = core.stun_link().await.unwrap().swarms[0].id.clone();
+    let roster = client.swarm_devices(&activation.access_token, &swarm).await.unwrap();
+    assert!(roster.devices.iter().any(|d| d.cert_fingerprint == core.identity.fingerprint));
+
+    // Taken off on the service's side, it does not put itself back.
+    let listed = roster
+        .devices
+        .iter()
+        .find(|d| d.cert_fingerprint == phone.identity.fingerprint)
+        .unwrap();
+    client
+        .leave_swarm(&activation.access_token, &swarm, &listed.device_id)
+        .await
+        .unwrap();
+    core.resync().await.unwrap();
+    assert_eq!(phone.hand_over(&core, None).await, 403);
+    assert_eq!(phone.approvals(&core).await, [Approval::Network]);
+
+    // Removed in My Devices, an upgraded device is out at home and away.
+    let tablet = HomeDevice::paired_with(&core, "tablet").await;
+    let activation = tablet.code(&url).await;
+    assert_eq!(tablet.hand_over(&core, Some(&activation.code)).await, 204);
+    let connection = tablet.connect(&core).await;
+    assert_eq!(ask(&connection, "/catalog/thumbprint").await, Some(200));
+    core.remove_my_device(&tablet.identity.fingerprint).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), connection.closed())
+        .await
+        .expect("its open connection must end");
+    core.resync().await.unwrap();
+    assert!(!core.allowed.contains(&tablet.identity.fingerprint));
+    assert!(tablet.approvals(&core).await.is_empty());
+    assert!(client.swarm_devices(&activation.access_token, &swarm).await.is_err());
 }
 
 /// The service dies while the server is connected (live sessions closed, as

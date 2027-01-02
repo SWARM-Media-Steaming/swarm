@@ -85,6 +85,9 @@ class PunchFallback(
 /** Which method last got a connection to a given peer — see [CatalogSession]'s route-memory doc comment. */
 enum class ConnectionRoute { DIRECT, PUNCH }
 
+/** A server may ask the SWARM service before it answers, which it gives up on sooner than this. */
+private const val ASK_TIMEOUT_MS = 30_000L
+
 /**
  * `docs/PROTOCOL.md`'s route memory ("persist the last successful
  * candidate per peer and try it first next time — preference changes, the
@@ -536,6 +539,31 @@ class CatalogSession internal constructor(
             }
         }
     }
+
+    /**
+     * The status [device] gives for a request that has no body to speak of, or
+     * null if it doesn't answer. Not repeated, for the caller to decide.
+     */
+    suspend fun ask(device: SwarmDevice, path: String, clientCertificate: X509Certificate, clientKey: PrivateKey): Int? =
+        coroutineScope {
+            val connection = connectionFor(device, clientCertificate, clientKey) ?: return@coroutineScope null
+            val request = async(Dispatchers.IO) {
+                runCatching {
+                    val response = connection.request(path = path)
+                    response.body.use { it.readBytes() }
+                    response.header.status
+                }.getOrNull()
+            }
+            try {
+                withTimeoutOrNull(ASK_TIMEOUT_MS) { request.await() }
+            } finally {
+                if (!request.isCompleted) {
+                    // Closing the connection is what ends kwik's blocking read.
+                    request.cancel()
+                    evictConnection(device.deviceId, connection)
+                }
+            }
+        }
 
     /**
      * Sends [report] to [device] for triage on that server's own swarm page

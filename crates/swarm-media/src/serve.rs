@@ -51,7 +51,13 @@ pub enum QuicObservation {
 
 type ConnectionObserver = dyn Fn(QuicObservation) + Send + Sync;
 
+/// This hook is only reached from an authenticated QUIC stream. HTTP
+/// requests can supply a playback owner, so it must stay out of resolve().
+type PeerActivation = dyn Fn(String, Option<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = u16> + Send>>
+    + Send + Sync;
+
 pub struct MediaService {
+    peer_activation: std::sync::OnceLock<Box<PeerActivation>>,
     connection_observer: std::sync::OnceLock<Arc<ConnectionObserver>>,
     active_quic_connections: AtomicU64,
     library: Arc<Library>,
@@ -617,6 +623,7 @@ impl MediaService {
             demo_mode: AtomicBool::new(false),
             adhoc_refresh_running: Arc::new(AtomicBool::new(false)),
             adhoc_wake: Arc::new(tokio::sync::Notify::new()),
+            peer_activation: std::sync::OnceLock::new(),
             connection_observer: std::sync::OnceLock::new(),
             active_quic_connections: AtomicU64::new(0),
             adhoc_refresh_spawns: Arc::new(AtomicU64::new(0)),
@@ -737,6 +744,10 @@ impl MediaService {
         self.artwork_cache_monitor
             .snapshot(self.artwork_cache_enabled.load(Ordering::Relaxed))
             .await
+    }
+
+    pub fn set_peer_activation(&self, handler: Box<PeerActivation>) {
+        let _ = self.peer_activation.set(handler);
     }
 
     pub fn set_peer_seen_hook(&self, hook: PeerSeenHook) {
@@ -2304,6 +2315,20 @@ pub async fn handle_stream(
     playback_owner: &str,
 ) -> Result<(), P2pError> {
     let request = read_request(&mut recv).await?;
+    const REMOTE: &str = "/activation/remote";
+    if request.path == REMOTE || request.path.starts_with("/activation/remote/") {
+        let code = request.path.strip_prefix("/activation/remote/");
+        let result = match service.peer_activation.get() {
+            None => 404,
+            // Only at home, where the device was paired. "Not now": it may be home later.
+            Some(_) if !is_lan => 503,
+            Some(_) if code.is_some_and(|s| s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit())) => 400,
+            Some(handler) => handler(playback_owner.to_owned(), code.map(str::to_owned)).await,
+        };
+        write_response_header(&mut send, &status(result).header).await?;
+        send.finish().ok();
+        return Ok(());
+    }
     // Preparing HLS can legitimately take over a minute. If the TV closes
     // the stream or crashes during that wait, stop polling FFmpeg and drop
     // `plan()` immediately. Its pending-session guard then kills the encoder

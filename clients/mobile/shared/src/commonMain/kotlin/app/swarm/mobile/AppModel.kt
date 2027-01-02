@@ -5,6 +5,7 @@
 package app.swarm.mobile
 
 import app.swarm.mobile.connect.AddRequest
+import app.swarm.mobile.connect.HomeServerUpgrade
 import app.swarm.mobile.connect.ServerAdder
 import app.swarm.mobile.connect.Servers
 import app.swarm.mobile.connect.address
@@ -94,6 +95,13 @@ class AppModel(
         scope.launch { saved.kidMode.flow.drop(1).collect { stopWhatKidModeHides() } }
         scope.launch { music.state.collect { if (it == null) navigator.close(Page.NowPlaying) } }
         scope.launch { library.showStored(servers.usableNow()) }
+        val upgrade = HomeServerUpgrade(
+            platform, saved, servers, adder, library,
+            inFront = { foreground },
+            quiet = { video.state.value == null && music.state.value == null },
+            onUpgraded = ::refresh,
+        )
+        scope.launch { upgrade.run() }
     }
 
     fun enterForeground() {

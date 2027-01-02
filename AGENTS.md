@@ -85,6 +85,12 @@ wording, settings and behavior. Before changing `clients/mobile`, `clients/tv-an
 `clients/tv-android/android-shared` or `crates/swarm-mobile`, read and follow
 [the mobile parity rule](.claude/rules/mobile-parity.md).
 
+## Every device works at home and away
+
+An approved device must reach its server from the home network and from anywhere else over the
+internet, on every client. Before changing `clients`, `apps/server`, `apps/stun-server` or `crates`,
+read and follow [the works anywhere rule](.claude/rules/works-anywhere.md).
+
 ## App store rules
 
 Amazon and Roku review the TV apps before listing them. Before changing `clients/tv-android` or

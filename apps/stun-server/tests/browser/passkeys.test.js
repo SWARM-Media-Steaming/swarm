@@ -1,6 +1,6 @@
 // Signing in to the account site in a real browser: passkeys, with a virtual
-// authenticator, and Google, with a fake one on another site. Chromium runs
-// against the real service and pages.
+// authenticator, and Google, with a fake one on another site. Also adding a
+// device from the account page. Chromium runs against the real service and pages.
 // SWARM_TEST_DATABASE_URL names the Postgres server to use, as for the Rust
 // tests. Run with `npm ci && npx playwright install chromium && npm test`.
 
@@ -223,6 +223,61 @@ test("the passkey button shows only on Sign in, in browsers that support passkey
   await signInWithPassword(unsupported);
   await openAccount(unsupported);
   assert.equal(await unsupported.locator("#passkey-create").isVisible(), false);
+});
+
+test("a code typed on the account page adds the device once it is approved", async () => {
+  const anyone = async (path, data) => {
+    const response = await context.request.post(`${site.base}${path}`, { data });
+    assert.equal(response.ok(), true, `${path}: ${response.status()}`);
+    return response.json();
+  };
+  const device = (name, device_type, byte, platform) => ({
+    name, device_type, machine_id: name, cert_fingerprint: byte.repeat(32), platform, app_version: "1.0.0",
+  });
+  const swarm_id = "a1".repeat(32);
+  const claim_token = "b2".repeat(32);
+  await anyone("/api/v1/managed-swarms/provision", {
+    swarm_id, claim_token, swarm_name: "Den library", device: device("Den library", "server", "c3", "macos"),
+  });
+  const { token } = await anyone("/api/platform/v1/enrollments", {
+    swarm_id, claim_token, credential_hash: "d4".repeat(32),
+  });
+  const shown = await anyone("/api/v1/activations", { device: device("Cabin <b>TV</b>", "client", "e5", "android-tv") });
+
+  const { page } = await openPage();
+  await signInWithPassword(page);
+  await openAccount(page);
+  await page.waitForSelector("#add-device-no-server:not([hidden])");
+  await page.goto(`${site.base}/#enroll=${token}`);
+  await page.reload();
+  await page.click("#enroll-confirm");
+  await page.waitForFunction(() => !sessionStorage.getItem("swarm-enroll"));
+  await openAccount(page);
+
+  // The sign-in counts as too old once, so the page asks who is there first.
+  await page.route("**/activations/lookup", (route) => route.fulfill({
+    status: 403, json: { code: "reauthenticate", message: "Sign in again." },
+  }), { times: 1 });
+  await page.fill("#add-device-code", shown.code);
+  await page.click("#add-device-form [type=submit]");
+  await page.fill("#reauth-password", site.password);
+  await page.click("#reauth-form [type=submit]");
+
+  const result = page.locator("#add-device-result");
+  await result.getByText("Cabin <b>TV</b>").waitFor();
+  assert.match(await result.innerText(), /Fire TV · for Den library[^]*Approve only a device you have in front of you/);
+  await page.click("#add-device-cancel");
+  await result.getByText("was not added").waitFor();
+  assert.equal(await page.locator("[data-server-devices] .item").count(), 0);
+
+  await page.fill("#add-device-code", shown.code);
+  await page.click("#add-device-form [type=submit]");
+  await page.click("#add-device-approve");
+  await result.getByText("will connect shortly").waitFor();
+  await page.locator("[data-server-devices] .item").getByText("Cabin <b>TV</b>").waitFor();
+  await page.locator("[data-server-devices] .item button").click();
+  await page.click("#confirm-ok");
+  await page.locator("[data-server-devices] .item").waitFor({ state: "detached" });
 });
 
 // Last, because it leaves Google on and the test above needs every provider off.

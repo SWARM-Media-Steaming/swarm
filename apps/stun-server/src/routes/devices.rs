@@ -671,6 +671,8 @@ pub async fn report_lan_clients(
         .execute(&mut *tx)
         .await?;
     }
+    let present: Vec<String> = req.clients.iter().map(|c| c.client_key.trim().into()).collect();
+    super::platform::pairing::forget_removed(&mut tx, &device_id, &present, ts).await?;
     tx.commit().await?;
     Ok(Json(super::auth::StatusResponse {
         status: "ok".into(),

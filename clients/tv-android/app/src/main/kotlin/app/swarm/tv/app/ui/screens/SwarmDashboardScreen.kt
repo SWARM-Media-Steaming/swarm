@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
@@ -691,7 +692,7 @@ private fun LanPairingOverlay(
         if (activation == null && busy) {
             Text("Requesting a secure activation code…", color = SwarmMuted, fontSize = 13.sp)
         } else if (activation != null) {
-            Text("Enter this code under My Devices in the media server app", color = SwarmMuted, fontSize = 13.sp)
+            Text(ServerCode(activation.code, server.name).instructions, color = SwarmMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
             Text(
                 activation.code.chunked(4).joinToString("  "),

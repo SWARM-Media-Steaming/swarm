@@ -34,6 +34,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(payload?.message || `Request failed (${response.status})`);
     error.status = response.status;
+    error.code = payload?.code;
     throw error;
   }
   return payload;
@@ -103,7 +104,7 @@ function signInMethods(u) {
 }
 const DEVICE_TYPES = { server: "Media server", client: "Client device", both: "Server + client" };
 
-const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android phone or tablet", "android-tv": "Fire TV", firetv: "Fire TV", roku: "Roku", ios: "iPhone or iPad", test: "Test" };
+const PLATFORMS = { macos: "macOS", windows: "Windows", linux: "Linux", android: "Android phone or tablet", "android-tv": "Fire TV", firetv: "Fire TV", roku: "Roku", ios: "iPhone or iPad", "swarm app": "Fire TV, phone or tablet", test: "Test" };
 function platform(value) {
   const key = String(value || "").toLowerCase();
   if (key.startsWith("firetv")) return "Fire TV";
@@ -295,6 +296,33 @@ function stopPasskeyPrompt() {
   passkeyPrompt = null;
 }
 
+// Have the browser answer a sign-in challenge, ready for passkey/finish.
+async function askForPasskey(started, options = {}) {
+  const credential = await navigator.credentials.get({
+    publicKey: {
+      ...started.publicKey,
+      challenge: bytesFromBase64Url(started.publicKey.challenge),
+      allowCredentials: (started.publicKey.allowCredentials || []).map(withBinaryId),
+    },
+    ...options,
+  });
+  const response = credential.response;
+  return {
+    ceremony: started.ceremony,
+    credential: {
+      id: credential.id,
+      rawId: base64UrlFromBytes(credential.rawId),
+      type: credential.type,
+      response: {
+        authenticatorData: base64UrlFromBytes(response.authenticatorData),
+        clientDataJSON: base64UrlFromBytes(response.clientDataJSON),
+        signature: base64UrlFromBytes(response.signature),
+        userHandle: response.userHandle ? base64UrlFromBytes(response.userHandle) : null,
+      },
+    },
+  };
+}
+
 // Ask the browser for a passkey and sign in with it. `autofill` waits quietly
 // in the email field's suggestions; otherwise the browser's prompt opens.
 async function passkeySignIn(autofill) {
@@ -319,32 +347,13 @@ async function passkeySignIn(autofill) {
         offerPasskeyAutofill();
       }, 4 * 60 * 1000);
     }
-    const credential = await navigator.credentials.get({
-      publicKey: {
-        ...started.publicKey,
-        challenge: bytesFromBase64Url(started.publicKey.challenge),
-        allowCredentials: (started.publicKey.allowCredentials || []).map(withBinaryId),
-      },
+    const answer = await askForPasskey(started, {
       signal: prompt.signal,
       ...(autofill ? { mediation: "conditional" } : {}),
     });
     // A passkey was chosen, so a refusal below is worth another offer.
     offerAgain = true;
-    const response = credential.response;
-    await api("/api/v1/auth/passkey/finish", { method: "POST", body: {
-      ceremony: started.ceremony,
-      credential: {
-        id: credential.id,
-        rawId: base64UrlFromBytes(credential.rawId),
-        type: credential.type,
-        response: {
-          authenticatorData: base64UrlFromBytes(response.authenticatorData),
-          clientDataJSON: base64UrlFromBytes(response.clientDataJSON),
-          signature: base64UrlFromBytes(response.signature),
-          userHandle: response.userHandle ? base64UrlFromBytes(response.userHandle) : null,
-        },
-      },
-    } });
+    await api("/api/v1/auth/passkey/finish", { method: "POST", body: answer });
     offerAgain = false;
     stopPasskeyPrompt();
     await refreshSession();
@@ -637,7 +646,7 @@ async function renderDashboard() {
         <div class="item-meta">${plural(s.device_count, "device")} · created ${esc(new Date(s.created_at).toLocaleDateString())}</div>
       </div>
       ${s.managed
-        ? `<span class="subtle hide-sm" title="Add devices from the SWARM app on that computer">Managed in app</span>`
+        ? `<a class="button small secondary" href="#/account">Add a device</a>`
         : `<div class="row-actions">
             <button type="button" class="button small secondary" data-code="${esc(s.id)}" data-name="${esc(s.name)}">Join code</button>
             <button type="button" class="button small danger" data-delete-swarm="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Delete ${esc(s.name)}">✕</button>
@@ -655,7 +664,7 @@ $("#create-swarm").addEventListener("submit", async (event) => {
   } catch (err) { toast(err.message, "error"); }
 });
 
-for (const button of $$("#resend-verify, #passkey-resend-verify")) {
+for (const button of $$("#resend-verify, #passkey-resend-verify, #add-device-resend-verify")) {
   button.addEventListener("click", async () => {
     try {
       await api("/api/v1/auth/resend-verification", { method: "POST" });
@@ -748,6 +757,145 @@ async function renderAccount() {
   ]);
   $("#analytics-preference").checked = preferences.analytics;
   renderPlatformServers(servers);
+  renderAddDevice(servers);
+}
+
+// ---------- add a device ----------
+
+// The device shows a code and its owner types it here. Looking a code up never
+// approves anything: that takes the Approve button on what comes back.
+
+const ADD_DEVICE_ERRORS = {
+  client_limit: "That server has reached its device limit. Remove a device from it, then try again.",
+  rate_limited: "Too many tries. Wait a few minutes, then try again.",
+};
+const ROKU_NOTE = "A Roku plays from your server only on your home network. If it's somewhere else now, it connects once both are on the same network.";
+let addDeviceServers = [];
+
+function renderAddDevice(servers) {
+  addDeviceServers = servers;
+  const linked = servers.length > 0;
+  $("#add-device-no-server").hidden = linked;
+  $("#add-device-verify").hidden = !linked || session.email_verified;
+  $("#add-device-form").hidden = !linked || !session.email_verified;
+  // Back from confirming who they are at a sign-in provider.
+  const code = sessionStorage.getItem("swarm-add-device");
+  sessionStorage.removeItem("swarm-add-device");
+  if (code && linked && session.email_verified) {
+    $("#add-device-code").value = code;
+    lookUpDevice();
+  }
+}
+
+function addDeviceMessage(text) {
+  $("#add-device-result").innerHTML = text ? `<p class="subtle" style="margin-top:12px">${esc(text)}</p>` : "";
+}
+
+// Run `action`, asking who is there first if they signed in too long ago.
+async function addDeviceStep(action) {
+  try {
+    return await action();
+  } catch (err) {
+    if (err.code === "reauthenticate") {
+      if (await confirmIdentity()) return lookUpDevice();
+      return addDeviceMessage("The device was not added.");
+    }
+    return addDeviceMessage(ADD_DEVICE_ERRORS[err.code] || err.message);
+  }
+}
+
+async function lookUpDevice() {
+  const code = $("#add-device-code").value.replace(/\D/g, "");
+  if (code.length !== 8) return addDeviceMessage("Enter the 8-digit code shown on your device.");
+  addDeviceMessage("Checking…");
+  return addDeviceStep(async () => {
+    const found = await api("/api/platform/v1/activations/lookup", { method: "POST", body: { code } });
+    showFoundDevice(found);
+  });
+}
+
+function showFoundDevice(found) {
+  const fixed = addDeviceServers.find((s) => s.id === found.server_id);
+  const choices = addDeviceServers.filter((s) => s.website_approval);
+  const box = $("#add-device-result");
+  const server = fixed || (choices.length === 1 ? choices[0] : null);
+  box.innerHTML = `
+    <div class="item" style="margin-top:12px">${deviceIcon("client")}
+      <div><div class="item-title">${esc(found.device_name)}</div>
+        <div class="item-meta">${esc(platform(found.platform))}${server ? ` · for ${esc(server.name)}` : ""}</div></div><span></span></div>
+    ${server ? "" : `<div class="field" style="margin-top:12px"><label for="add-device-server">Server</label>
+      <select id="add-device-server">${choices.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select></div>`}
+    <p style="margin:12px 0">Approve only a device you have in front of you. Someone could send you their code to get into your library.</p>
+    ${found.platform === "roku" ? `<p class="subtle" style="margin-bottom:12px">${ROKU_NOTE}</p>` : ""}
+    <div class="row-actions">
+      <button type="button" class="button small ghost" id="add-device-cancel">Cancel</button>
+      <button type="button" class="button small primary" id="add-device-approve">Approve</button>
+    </div>`;
+  $("#add-device-cancel").addEventListener("click", () => {
+    $("#add-device-code").value = "";
+    addDeviceMessage("The device was not added.");
+  });
+  $("#add-device-approve").addEventListener("click", (event) => {
+    event.currentTarget.disabled = true;
+    const serverId = server ? server.id : $("#add-device-server").value;
+    addDeviceStep(async () => {
+      await api("/api/platform/v1/activations/approve", { method: "POST", body: { confirmation: found.confirmation, server_id: serverId } });
+      $("#add-device-code").value = "";
+      addDeviceMessage(`${found.device_name} was approved and will connect shortly. You can remove it under Linked media servers.${found.platform === "roku" ? ` ${ROKU_NOTE}` : ""}`);
+      const card = $$("#platformServers details").find((el) => el.dataset.server === serverId);
+      if (card) {
+        card.open = true;
+        await card.loadDevices();
+      }
+    });
+  });
+}
+
+$("#add-device-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  lookUpDevice();
+});
+
+// Resolves true once the person has signed in again, in place. A sign-in
+// provider leaves the page instead and comes back to the account page.
+function confirmIdentity() {
+  const dialog = $("#reauth-dialog");
+  const form = $("#reauth-form");
+  const again = { "x-swarm-reauthenticate": "1" };
+  form.hidden = !session.has_password;
+  $("#reauth-password").value = "";
+  $("#reauth-options").innerHTML = [
+    passkeysSupported() ? `<button type="button" class="button secondary" id="reauth-passkey"><span class="sso-mark" aria-hidden="true">${KEY_MARK}</span> Use a passkey</button>` : "",
+    ...(session.linked_providers || []).filter((p) => providers.includes(p)).map((p) => `
+      <a class="button ${p === "google" ? "google" : "secondary"}" data-reauth-provider href="/api/v1/oauth/${p}/start?mode=reauth">
+        <span class="sso-mark" aria-hidden="true">${p === "google" ? GOOGLE_LOGO : PROVIDER_MARKS[p]}</span> Continue with ${PROVIDER_NAMES[p]}</a>`),
+  ].join("");
+  for (const link of $$("[data-reauth-provider]")) {
+    link.addEventListener("click", () => sessionStorage.setItem("swarm-add-device", $("#add-device-code").value));
+  }
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const done = (value) => { dialog.close(); $("#reauth-password").value = ""; resolve(value); };
+    const attempt = (signIn) => async (event) => {
+      event.preventDefault();
+      try {
+        await signIn();
+        done(true);
+      } catch (err) { if (!passkeyPromptClosed(err)) toast(err.message, "error"); }
+    };
+    form.onsubmit = attempt(() => api("/api/v1/auth/login", {
+      method: "POST", headers: again, body: { email: session.email, password: $("#reauth-password").value },
+    }));
+    const passkey = $("#reauth-passkey");
+    if (passkey) {
+      passkey.onclick = attempt(async () => {
+        const started = await api("/api/v1/auth/passkey/start", { method: "POST" });
+        await api("/api/v1/auth/passkey/finish", { method: "POST", headers: again, body: await askForPasskey(started) });
+      });
+    }
+    $("#reauth-cancel").onclick = () => done(false);
+    dialog.oncancel = () => done(false);
+  });
 }
 
 const isoFromSeconds = (secs) => (secs ? new Date(secs * 1000).toISOString() : null);
@@ -759,7 +907,9 @@ function renderPlatformServers(servers) {
     const path = `/api/platform/v1/servers/${encodeURIComponent(server.id)}`;
     const online = server.heartbeat_at && Date.now() / 1000 - server.heartbeat_at < 180;
     const card = document.createElement("details");
+    card.dataset.server = server.id;
     card.innerHTML = `<summary>${status(online)} ${esc(server.name)} <span class="subtle">· last heartbeat ${esc(ago(isoFromSeconds(server.heartbeat_at)))}</span></summary>
+      <p class="subtle" style="margin-top: 10px">Adding devices from this website is ${server.website_approval ? "on" : "off"}. Change it in SWARM Server, under My Devices.</p>
       <div class="list" data-server-devices style="margin: 10px 0"></div>
       <form class="inline-form" style="margin-bottom: 10px">
         <input type="text" value="${esc(server.name)}" maxlength="64" required aria-label="Server name" />
@@ -779,18 +929,20 @@ function renderPlatformServers(servers) {
       await api(path, { method: "DELETE" });
       await renderAccount();
     }));
-    card.addEventListener("toggle", run(async () => {
-      if (!card.open) return;
+    let request = 0;
+    card.loadDevices = async () => {
+      const current = ++request;
       const [devices, stats] = await Promise.all([api(`${path}/devices`), api(`${path}/statistics`)]);
+      if (current !== request) return;
       const box = $("[data-server-devices]", card);
       box.innerHTML = `<p class="subtle">Optional metrics, last 7 days · ${plural(stats.connections, "connection")} · ${plural(Math.round(stats.duration_seconds / 60), "minute")}</p>`
-        + (devices.length ? "" : `<p class="subtle">No remote devices paired.</p>`);
+        + (devices.length ? "" : `<p class="subtle">No devices added through SWARM yet.</p>`);
       for (const device of devices) {
         const row = document.createElement("div");
         row.className = "item";
         row.innerHTML = `${deviceIcon("client")}
           <div><div class="item-title">${esc(device.name)} · ${device.online ? "Online" : "Offline"}</div>
-            <div class="item-meta">last seen ${esc(ago(isoFromSeconds(device.last_seen_at)))}</div></div>
+            <div class="item-meta">${esc(platform(device.platform))} · last seen ${esc(ago(isoFromSeconds(device.last_seen_at)))}</div></div>
           <button type="button" class="button small danger">Revoke</button>`;
         $("button", row).addEventListener("click", run(async () => {
           if (!await confirmAction(`Revoke ${device.name}?`, "It loses access to this server right away.", "Revoke device")) return;
@@ -799,7 +951,8 @@ function renderPlatformServers(servers) {
         }));
         box.append(row);
       }
-    }));
+    };
+    card.addEventListener("toggle", run(async () => { if (card.open) await card.loadDevices(); }));
     list.append(card);
   }
 }

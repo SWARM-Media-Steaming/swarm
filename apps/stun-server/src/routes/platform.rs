@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod admin;
+pub(super) mod pairing;
 mod telemetry;
 
 const ENROLLMENT_TTL: i64 = 900;
@@ -30,6 +31,7 @@ pub(super) struct PlatformState {
     telemetry: PgPool,
     enrollment_limit: Arc<AllocationLimiter>,
     telemetry_limit: Arc<AllocationLimiter>,
+    lookup_limit: Arc<AllocationLimiter>,
     admin: Option<Arc<admin::Credentials>>,
 }
 
@@ -39,12 +41,16 @@ pub(super) fn router(app: SharedState, telemetry: PgPool) -> Router<SharedState>
         telemetry,
         enrollment_limit: Arc::new(AllocationLimiter::strict(20, Duration::from_secs(60))),
         telemetry_limit: Arc::new(AllocationLimiter::strict(240, Duration::from_secs(60))),
+        lookup_limit: Arc::new(AllocationLimiter::strict(30, Duration::from_secs(60))),
         admin: admin::Credentials::from_env().map(Arc::new),
     };
     Router::new()
         .route("/enrollments", post(start_enrollment))
         .route("/enrollments/claim", post(claim_enrollment))
         .route("/heartbeat", post(heartbeat))
+        .route("/website-approval", put(pairing::set_setting))
+        .route("/activations/lookup", post(pairing::lookup))
+        .route("/activations/approve", post(pairing::approve))
         .route("/telemetry", post(telemetry::ingest))
         .route("/preferences", get(preferences).put(set_preferences))
         .route("/servers", get(list_servers))
@@ -214,7 +220,7 @@ async fn claim_enrollment(
          JOIN devices d ON d.id = m.owner_device_id WHERE m.swarm_id = $5
          ON CONFLICT (swarm_id) DO UPDATE SET credential_hash = excluded.credential_hash
          WHERE media_servers.owner_user_id = excluded.owner_user_id
-         RETURNING id, name, platform, app_version, registered_at, heartbeat_at",
+         RETURNING id, name, platform, app_version, registered_at, heartbeat_at, website_approval",
     )
     .bind(new_id())
     .bind(&user.user_id)
@@ -239,6 +245,7 @@ struct HeartbeatStatus {
     server_id: String,
     analytics: bool,
     connection_reports: bool,
+    website_approval: bool,
 }
 
 async fn heartbeat(
@@ -257,9 +264,9 @@ async fn heartbeat(
             "invalid app version",
         ));
     }
-    let (server_id, owner): (String, String) = sqlx::query_as(
+    let (server_id, owner, website_approval): (String, String, bool) = sqlx::query_as(
         "UPDATE media_servers SET heartbeat_at = $1, app_version = $2
-         WHERE credential_hash = $3 RETURNING id, owner_user_id",
+         WHERE credential_hash = $3 RETURNING id, owner_user_id, website_approval",
     )
     .bind(now())
     .bind(request.app_version)
@@ -285,6 +292,7 @@ async fn heartbeat(
         server_id,
         analytics,
         connection_reports: true,
+        website_approval,
     }))
 }
 
@@ -306,6 +314,7 @@ struct Server {
     app_version: String,
     registered_at: i64,
     heartbeat_at: Option<i64>,
+    website_approval: bool,
 }
 
 async fn list_servers(
@@ -314,7 +323,7 @@ async fn list_servers(
 ) -> ApiResult<Json<Vec<Server>>> {
     let user = require_session(&state.app, &jar).await?;
     let servers = sqlx::query_as(
-        "SELECT id, name, platform, app_version, registered_at, heartbeat_at
+        "SELECT id, name, platform, app_version, registered_at, heartbeat_at, website_approval
          FROM media_servers WHERE owner_user_id = $1 ORDER BY registered_at, id",
     )
     .bind(&user.user_id)
@@ -406,16 +415,29 @@ async fn list_devices(
          JOIN devices d ON d.id = sd.device_id
          JOIN managed_swarm_owners owner ON owner.swarm_id = m.swarm_id
          WHERE m.id = $1 AND m.owner_user_id = $2 AND d.id <> owner.owner_device_id
-         AND d.revoked_at IS NULL ORDER BY sd.joined_at",
+         AND d.revoked_at IS NULL
+         UNION ALL
+         SELECT $3 || a.device_id, a.device_name, a.platform, a.approved_at, l.last_seen_at
+         FROM website_approvals a JOIN media_servers m ON a.server_id = m.id
+         JOIN managed_swarm_owners owner ON owner.swarm_id = m.swarm_id
+         LEFT JOIN lan_clients l ON l.server_device_id = owner.owner_device_id AND l.client_key = a.device_id
+         WHERE m.id = $1 AND m.owner_user_id = $2 AND a.local_pairing AND a.removed_at IS NULL
+           AND a.device_id <> ''
+         ORDER BY 4",
     )
     .bind(id)
     .bind(user.user_id)
+    .bind(pairing::LOCAL_PREFIX)
     .fetch_all(&state.app.db)
     .await?;
     Ok(Json(
         rows.into_iter()
             .map(|(id, name, platform, joined_at, last_seen_at)| Device {
-                online: state.app.hub.is_online(&id),
+                // A home device has no session with the service. Its server
+                // reports when it last connected.
+                online: state.app.hub.is_online(&id)
+                    || id.starts_with(pairing::LOCAL_PREFIX)
+                        && last_seen_at.is_some_and(|ts| ts >= now() - ONLINE_WINDOW),
                 id,
                 name,
                 platform,
@@ -457,6 +479,9 @@ async fn remove_device(
 ) -> ApiResult<StatusCode> {
     require_csrf(&jar, &headers)?;
     let user = require_session(&state.app, &jar).await?;
+    if let Some(local) = device.strip_prefix(pairing::LOCAL_PREFIX) {
+        return pairing::remove_local(&state, &user.user_id, &id, local).await;
+    }
     let result = sqlx::query(
         "DELETE FROM swarm_devices WHERE device_id = $1 AND swarm_id IN (
            SELECT m.swarm_id FROM media_servers m

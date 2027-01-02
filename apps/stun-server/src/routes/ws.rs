@@ -304,6 +304,12 @@ async fn handle(state: SharedState, addr: SocketAddr, mut socket: WebSocket) {
                     SignalMessage::Presence { streaming, .. } => {
                         broadcast_presence(&state, &device_id, device_type, true, streaming).await;
                     }
+                    SignalMessage::WebsiteReady { server_id } if server_id.len() == 32 => {
+                        state.hub.website_ready(&device_id, &session_id, server_id);
+                    }
+                    SignalMessage::WebsiteReply { request_id, result } => {
+                        state.hub.website_reply(&device_id, &session_id, &request_id, result);
+                    }
                     SignalMessage::Bye {} => break,
                     // hello twice, acks, pongs, errors from clients: ignore.
                     _ => {}

@@ -316,7 +316,7 @@ const service = (devices) => (method, url, token, body, second) => {
     return undefined;
 };
 
-test("a server that takes the service's code is found at home and let in with the TV's secret", () => {
+test("a server that takes the service's code is let in with the TV's secret, or kept for later if it can't be reached", () => {
     const net = service([device({ peer_addr: "192.168.0.10:8543", http_media_port: "9000" })]);
     const run = getCode({ net: (...request) => {
         if (request[1].startsWith("http://192.168.0.10:9000/")) return [request[2] === "secret-1" && request[4] > 14 ? 200 : 401, {}];
@@ -328,6 +328,10 @@ test("a server that takes the service's code is found at home and let in with th
     assert.equal(run.approval.reachable, true);
     assert.equal(run.approval.connection.baseUrl, "http://192.168.0.10:9000");
     assert.equal(run.approval.connection.accessToken, "access");
+
+    const { approval } = getCode({ net });
+    assert.equal(approval.reachable, false);
+    assert.equal(approval.connection.swarmId, "s1");
 });
 
 test("an older server is asked for a code of its own", () => {
@@ -343,12 +347,6 @@ test("an older server is asked for a code of its own", () => {
     assert.deepEqual([second.serverName, second.secondCode], ["Den", true]);
     assert.equal(run.approval.token, "home-token");
     assert.equal(run.approval.connection.serverFingerprint, "den");
-});
-
-test("an approved server that can't be reached is kept for later", () => {
-    const run = getCode({ net: service([device({ peer_addr: "192.168.0.10:8543", http_media_port: "8546" })]) });
-    assert.equal(run.approval.reachable, false);
-    assert.equal(run.approval.connection.swarmId, "s1");
 });
 
 test("the secret never leaves the home network without the server's own certificate", () => {
@@ -400,7 +398,7 @@ test("with no code to be had, a typed address is asked", () => {
     assert.equal(run.approval.connection.baseUrl, "http://192.168.0.9:9000");
 });
 
-test("codes are replaced when they run out, without asking the service too often", () => {
+test("a code is followed until it runs out and then replaced, without asking the service too often", () => {
     const cases = [
         ["works for 10 minutes", 600, 7],
         ["never works", 0, 70],
@@ -417,9 +415,8 @@ test("codes are replaced when they run out, without asking the service too often
         const asked = run.requests.filter(({ url }) => url === `${SERVICE}/activations`).length;
         assert.ok(asked > 1 && asked <= most, `${label}: asked ${asked} times in an hour`);
     }
-});
 
-test("a code from before is followed, not asked for again", () => {
+    // One from before the page was left is followed, not asked for again.
     const run = getCode({ seconds: 8, issued: { code: "11112222", activationId: "a1", pollToken: "poll", accessToken: "access", secret: "kept" }, net: service([]) });
     assert.equal(run.shown[0].code, "11112222");
     assert.ok(run.requests.every(({ url }) => url === `${SERVICE}/activations/a1`));

@@ -463,14 +463,6 @@ async fn start_a_handshake(server: SocketAddr, device: &DeviceIdentity, fingerpr
 }
 
 #[tokio::test]
-async fn registering_with_stun_leaves_the_server_ready_to_accept_a_punched_connection() {
-    let mut linked = Linked::new("punch", false).await;
-    let connection = linked.connect().await;
-    assert_serves(&connection).await;
-    connection.close(0u32.into(), b"done");
-}
-
-#[tokio::test]
 async fn a_device_connects_through_the_router_when_punching_is_impossible() {
     let mut linked = Linked::new("router", false).await;
     linked.server.set_router_port(RouterPortSettings {
@@ -524,8 +516,12 @@ async fn a_device_connects_through_the_router_when_punching_is_impossible() {
 }
 
 #[tokio::test]
-async fn a_dead_forwarded_port_still_ends_in_a_punched_connection() {
+async fn a_device_is_punched_through_without_a_router_port_or_with_a_dead_one() {
     let mut linked = Linked::new("dead", false).await;
+    let connection = linked.connect().await;
+    assert_serves(&connection).await;
+    connection.close(0u32.into(), b"done");
+
     // Takes packets and never answers, like a forward to the wrong computer.
     let dead = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let dead_port = dead.local_addr().unwrap().port();
@@ -767,12 +763,9 @@ async fn a_roku_plays_over_https_away_from_home_while_it_is_approved() {
 
     server.close_router_port().await;
     assert_eq!(linked.router.open_ports(), [0u16; 0], "open after the exit");
-}
 
-#[tokio::test]
-async fn the_service_only_checks_the_address_a_server_calls_from() {
-    let linked = Linked::new("roku-check", false).await;
-    let (server, _) = linked
+    // The service connects to nobody but the server that is asking.
+    let (attic, _) = linked
         .join("Attic", DeviceType::Server, "a".repeat(64))
         .await;
     let (client, _) = linked.join("TV", DeviceType::Client, "b".repeat(64)).await;
@@ -783,14 +776,14 @@ async fn the_service_only_checks_the_address_a_server_calls_from() {
     let (here, neighbor) = (format!("127.0.0.1:{port}"), format!("127.0.0.2:{port}"));
     let two = format!("{ca}{ca}");
     for (case, token, address, ca, expected) in [
-        ("another address", &server, neighbor.as_str(), ca, 400),
-        ("somebody on the internet", &server, "8.8.8.8:443", ca, 400),
-        ("home network", &server, "192.168.0.1:80", ca, 400),
-        ("no port", &server, "127.0.0.1:0", ca, 400),
-        ("no certificate", &server, here.as_str(), "hello", 400),
+        ("another address", &attic, neighbor.as_str(), ca, 400),
+        ("somebody on the internet", &attic, "8.8.8.8:443", ca, 400),
+        ("home network", &attic, "192.168.0.1:80", ca, 400),
+        ("no port", &attic, "127.0.0.1:0", ca, 400),
+        ("no certificate", &attic, here.as_str(), "hello", 400),
         (
             "two certificates",
-            &server,
+            &attic,
             here.as_str(),
             two.as_str(),
             400,
